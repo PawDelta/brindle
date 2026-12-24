@@ -16,7 +16,7 @@ import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { clearChatDrafts } from "../Session/Chat/Composer";
 import { Prose } from "../Session/Native/Prose";
-import { ChannelView, READ_EVERY_MS, useReadMarker } from "./ChannelView";
+import { ChannelView, LINK_GRACE_MS, READ_EVERY_MS, useReadMarker } from "./ChannelView";
 import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
 import { PersonCard } from "./PersonCard";
@@ -77,6 +77,35 @@ describe("Chat", () => {
     expect(within(panel).queryByTestId("notice-add")).toBeNull();
     // The channel's footer names who wrote the last reply, once the thread's rows say.
     expect(within(screen.getByTestId("reply-box")).getByTestId("ai-badge")).toBeTruthy();
+  });
+
+  it("says why a channel's messages may be missing, and does not call it empty while it is unfilled", async () => {
+    const { client } = fakeChat([]);
+    const store = createAppStore();
+    const as = (link: ChatStateDTO["link"], behind = false): ChatStateDTO => ({ on: true, link, org: "org_a",
+      me: { sub: "usr_me", handle: "me" }, conversations: [{ conv: "c_general", type: "channel", name: "general", behind }] });
+    store.dispatch({ type: "chat_state", state: as("live") });
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    const empty = () => document.querySelector('[data-state="empty"]');
+    const notice = () => screen.queryByTestId("link-notice")?.dataset.state;
+    await waitFor(() => expect(empty()).toBeTruthy());
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => { store.dispatch({ type: "chat_state", state: as("connecting") }); });
+      expect(notice()).toBeUndefined();                     // a normal start passes through this
+      await act(async () => { vi.advanceTimersByTime(LINK_GRACE_MS); });
+      expect(notice()).toBe("connecting");
+      await act(async () => { store.dispatch({ type: "chat_state", state: as("offline") }); });
+      expect(notice()).toBe("offline");
+      await act(async () => { store.dispatch({ type: "chat_state", state: as("live", true) }); });
+      expect(notice()).toBeUndefined();
+      expect(empty()).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(LINK_GRACE_MS); });
+      expect(notice()).toBe("behind");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -824,6 +853,14 @@ describe("Chat screens", () => {
     expect(screen.getAllByTestId("pending-row")).toHaveLength(1);
   });
 
+  it("a server without Team chat leaves no empty chat groups in the sidebar", async () => {
+    const { store } = chatApp();
+    const groups = () => document.querySelector('[data-testid="chat-groups"]');
+    await waitFor(() => expect(groups()).toBeTruthy());
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, link: "unavailable", org: "o_acme" } }));
+    expect(groups()).toBeNull();
+  });
+
   it("rename keeps the displayed version across a chat_state refresh until confirmed", async () => {
     const conv = "c_search";
     const { daemon, store } = chatApp([channelRow(conv)]);
@@ -1134,6 +1171,12 @@ describe("Chat screens", () => {
     });
     if (outcome === "success") expect(store.getState().chat.convs.c_proj.links).toEqual([]);
     await act(async () => release.done());
+    if (outcome === "conflict") {
+      // The link was refused: the sheet says so, and leaving it opens the channel that was made.
+      expect(within(form).getByRole("alert").dataset.state).toBe("unlinked");
+      expect(screen.queryByTestId("channel-header")).toBeNull();
+      fireEvent.click(within(form).getByTestId("open-made-channel"));
+    }
     const header = await screen.findByTestId("channel-header");
     if (outcome !== "success") {
       expect(store.getState().chat.convs.c_proj).toMatchObject({ ...changed, ...activity });

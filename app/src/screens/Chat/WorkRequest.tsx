@@ -160,6 +160,11 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       )}
       {request.session && <p className={notice} data-testid="request-session">A session on this machine works on it.</p>}
       {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
+      {!pending && request.refused_action && (
+        <p className={alert} role="alert" data-state="refused" data-code={request.refused_code ?? undefined}>
+          The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.
+        </p>
+      )}
       {error && <p className={alert} role="alert">{error}</p>}
       {status && state === "submitted" && (
         <p className="text-xs text-ink-3" data-state="waiting-for">Waiting for {to}, whose session would run the work · it does not expire</p>

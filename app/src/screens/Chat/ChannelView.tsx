@@ -46,11 +46,13 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
   const account = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const { setHost, folded } = useRailWidth();
 
+  const unavailable = useAppState((s) => s.chat.link === "unavailable");
+
   if (!row) {
-    const state = chat ? "missing" : whyOff ? "off" : "loading";
+    const state = unavailable ? "unavailable" : chat ? "missing" : whyOff ? "off" : "loading";
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center p-8 text-[13.5px] text-ink-3" data-testid="channel-view" data-state={state} role="status">
-        {state === "missing" ? "This conversation isn't one you can open." : state === "off" ? "Team chat is off." : "Opening…"}
+        {state === "unavailable" ? LINK_SAYS.unavailable : state === "missing" ? "This conversation isn't one you can open." : state === "off" ? "Team chat is off." : "Opening…"}
       </div>
     );
   }
@@ -58,6 +60,38 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
     <div ref={setHost} className={`flex min-h-0 min-w-0 flex-1 ${folded ? "flex-col" : "flex-row"}`} data-testid="channel-view" data-state="open">
       <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
     </div>
+  );
+}
+
+/* A normal start passes through "connecting", and a new message through "behind": neither is said
+   before it has lasted this long. */
+export const LINK_GRACE_MS = 4000;
+
+const LINK_SAYS = {
+  unavailable: "Team chat isn't available on this server yet.",
+  offline: "Not connected to Team chat: newer messages may be missing.",
+  connecting: "Still connecting to Team chat: newer messages may be missing.",
+  behind: "Some messages haven't arrived yet.",
+};
+
+/* Above a conversation whose messages may not all be there: why. */
+export function LinkNotice({ conv }: { conv: string }) {
+  const state = useAppState((s) => s.chat.link !== "live" ? s.chat.link : s.chat.convs[conv]?.behind ? "behind" : null);
+  const passing = state === "connecting" || state === "behind";
+  const [lasted, setLasted] = useState(false);
+  useEffect(() => {
+    if (!passing) return;
+    const timer = setTimeout(() => setLasted(true), LINK_GRACE_MS);
+    return () => {
+      clearTimeout(timer);
+      setLasted(false);
+    };
+  }, [passing]);
+  if (!state || (passing && !lasted)) return null;
+  return (
+    <p role="status" data-testid="link-notice" data-state={state} className="shrink-0 border-b border-line bg-surface-2 px-4 py-1.5 text-[12.5px] text-ink-2">
+      {LINK_SAYS[state]}
+    </p>
   );
 }
 
@@ -189,6 +223,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
             {row.type === "channel" && <button type="button" className={quiet} data-testid="channel-library" onClick={() => navigate({ screen: "knowledge", view: "docs", conv })}>Library</button>}
           </>} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
+        <LinkNotice conv={conv} />
         {hold.failed && <p role="alert" data-state="failed" className="px-5 py-1.5 text-[12.5px] text-sap">Couldn't read this conversation just now.</p>}
         <MessageList
           label="Messages"
@@ -210,7 +245,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
               footer={m.replies ? <Replies conv={conv} root={m.seq} count={m.replies} at={m.last_reply_at} onOpen={() => openThread(m.seq)} /> : null} />
           )}
           renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
-          empty={w && !w.stale && <p className="px-5 py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
+          empty={w && !w.stale && !row.behind && <p className="px-5 py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
         />
         <div className="shrink-0 px-4 pb-4">
           <Composer value={text} onText={setText} onSend={send}
@@ -321,6 +356,9 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
   const currentAccount = useDirectoryAccount(conv);
   const me = useAppState((s) => s.chat.me?.sub);
   const brindle = useChatFeature("brindle");
+  /* A member added or removed is an event in the channel's log: the daemon drops its kept directory as it
+     applies it, so the list (and the @here count) is read again when the log moves and once applied. */
+  const { head, behind } = row;
   useEffect(() => {
     let live = true;
     Promise.resolve().then(() => {
@@ -339,6 +377,6 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [client, conv, channel, title, currentAccount, me, brindle]);
+  }, [client, conv, channel, title, currentAccount, me, brindle, head, behind]);
   return scope?.conv === conv ? scope.scope : undefined;
 }

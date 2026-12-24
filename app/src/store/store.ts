@@ -181,7 +181,8 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet
   if (!item.chat) return true;
   const { org, conv } = item.chat;
   if (org !== chat.org) return false;
-  if (item.kind === "chat_work_request" || item.kind === "permission") return true;
+  // `chat_unsent` is listed because its conversation is gone.
+  if (item.kind === "chat_work_request" || item.kind === "permission" || item.kind === "chat_unsent") return true;
   if (deleted.has(JSON.stringify([org, conv, item.chat.root ?? 0, item.chat.seq]))) return false;
   // A reset clears removal history. The daemon supplies the full list with the verified account.
   return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));

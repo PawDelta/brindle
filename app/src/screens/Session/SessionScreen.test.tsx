@@ -246,7 +246,7 @@ function mount(terminals: Record<string, Pane>, data: Partial<DaemonData> = {}, 
     inTestContext(wrap(<Harness client={client} root={sessionRoot} repo={repo} refresh={sync.refresh} store={store} agents={agents} onOpen={(r, repo) => opened.push([r, repo])} />), { client, store }, { daemon: true, sessions: true, views: views === undefined ? daemon.ptyViews() : views }),
   );
   const term = () => fake.Xterm.all.at(-1)!;
-  return { daemon, sync, term, opened };
+  return { daemon, sync, term, opened, store };
 }
 
 /* The app's sidebar beside the session, on that session's route. */
@@ -269,6 +269,15 @@ const surface = () => screen.getByTestId("provider-surface");
 const title = () => screen.getByTestId("surface-title").textContent;
 
 describe("SessionScreen", () => {
+  it("says the conversation is private in a repository a channel links, on a server with @brindle", async () => {
+    const { store } = mount({});
+    await screen.findByTestId("chat-area");
+    expect(screen.queryByTestId("session-private")).toBeNull();
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", link: "live", me: { sub: "u_me" }, features: ["brindle"],
+      conversations: [{ conv: "c_general", type: "channel", name: "general", links: [{ address: "github.com/acme/proj", repo_root: REPO }] }] } }));
+    expect(await screen.findByTestId("session-private")).toBeTruthy();
+  });
+
   it("labels the session header with the agent role and model display", async () => {
     const reviewer = {
       ...worker.agents![0],

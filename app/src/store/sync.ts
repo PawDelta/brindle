@@ -69,7 +69,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       // previous membership must never reach the notification watcher.
       const { rejoins } = store.getState().chat;
       const currentInbox = rejoins === chat.rejoins ? inbox : inbox.filter((item) =>
-        !item.chat || item.kind === "chat_work_request" || item.kind === "permission"
+        !item.chat || item.kind === "chat_work_request" || item.kind === "permission" || item.kind === "chat_unsent"
         || rejoins.get(item.chat.conv) === chat.rejoins.get(item.chat.conv));
       store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner, inboxGen: chat.gen });
       return false;

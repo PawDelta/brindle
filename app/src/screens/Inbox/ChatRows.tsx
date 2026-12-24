@@ -11,6 +11,7 @@ import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAva
 import type { Route } from "../../routes";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
+import { PendingRow } from "../Chat/Pending";
 import { AiBadge, useChatFeature } from "../Chat/people";
 import { seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
@@ -78,7 +79,24 @@ function AccountUnfollow({ chat, client, read, account }: ThreadProps & { accoun
     onClick={unfollow}>Unfollow</button>;
 }
 
-export function ChatRows({ row, client, navigate, onRead }: ChatRowsProps): ReactElement {
+/* What was never sent in a conversation the person was removed from, shown as a refused row shows. */
+function Unsent({ row, client }: ChatRowsProps): ReactElement {
+  const item = row.items[0];
+  const chat = item.chat!;
+  return (
+    <div className="iq-item read" data-testid="chat-row" data-kind={item.kind} data-key={row.key} data-part={row.part} data-state="unsent">
+      <p className="px-4 pt-2 text-[12.5px] text-ink-3">Written in a conversation you can no longer open.</p>
+      <PendingRow client={client} me="" removed pending={{ client_id: item.request_id!, conv: chat.conv, root: chat.root ?? null,
+        text: item.excerpt ?? "", state: "refused", code: item.detail ?? null }} />
+    </div>
+  );
+}
+
+export function ChatRows(props: ChatRowsProps): ReactElement {
+  return props.row.items[0].kind === "chat_unsent" ? <Unsent {...props} /> : <MessageRow {...props} />;
+}
+
+function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElement {
   const item = row.items[0];
   const chat = item.chat!;
   const [open, setOpen] = useState(false);

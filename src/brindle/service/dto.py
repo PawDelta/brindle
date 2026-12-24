@@ -1946,10 +1946,10 @@ class ChatConvDTO(_DTO):
 
 class ChatStateDTO(_DTO):
     """``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
-    ``chat_off`` or ``entitlement_required``."""
+    ``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat."""
     on: bool
     why_off: str | None = None
-    link: Literal["live", "connecting", "offline"] = "offline"
+    link: Literal["live", "connecting", "offline", "unavailable"] = "offline"
     org: str | None = None
     me: ChatMeDTO | None = None
     settings: dict[str, Any] | None = None
@@ -2251,6 +2251,9 @@ class ChatRequestDTO(_DTO):
     mine: Literal["assignee", "sender"] | None = None
     actions: list[Literal["accept", "reject", "delete"]] = []
     pending_decision: Literal["accept", "reject"] | None = None
+    # This account's latest act on the request that the server refused, with its code.
+    refused_action: str | None = None
+    refused_code: str | None = None
     session: str | None = None
 
     def to_json(self) -> dict[str, Any]:
@@ -2433,8 +2436,9 @@ class ChatTeamRuleDTO(_DTO):
 
 class ChatTeamRulesDTO(_DTO):
     """The org's team rules, with who last changed the library and when (the server keeps no author
-    per rule)."""
+    per rule). ``stale``: the library couldn't be fetched, so this is the copy kept on this machine."""
     rules: list[ChatTeamRuleDTO] = []
     version: int = 0
     updated_by: str | None = None
     updated_at: float | None = None
+    stale: bool = False

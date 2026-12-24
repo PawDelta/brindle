@@ -26,6 +26,7 @@ from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
 from brindle.providers import get_provider
 from brindle.service.dto import (
+    ChatInboxDTO,
     InboxActionDTO,
     InboxChoiceDTO,
     InboxItemDTO,
@@ -539,7 +540,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         notices = _org_notices()
     # Every repo's: the feed row for a plan the person was told about is hidden whichever repo is shown.
     approvals = plans.approval_inbox_items(db, None, me)
-    team_items = _team_items(db, me, {i.doc for i in approvals if i.doc is not None})
+    team_items = _team_items(db, me, {i.doc for i in approvals if i.doc is not None}) + _unsent_items(db, me)
     if scoped:
         team_items = [i for i in team_items if i.chat is None or i.chat.org == expected_org]
     team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
@@ -949,6 +950,24 @@ def _team_items(db: DB, owner: str | None, approved: set) -> list[InboxItemDTO]:
     return [item for item in inbox_team.items(owner, db)
             if not (item.kind == inbox_team.PROGRESS and item.doc in approved)
             and (item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item))]
+
+
+def _unsent_items(db: DB, owner: str | None) -> list[InboxItemDTO]:
+    """What ``owner`` wrote and could not send before being removed from the conversation: one row each,
+    to copy or discard (``request_id`` is its outbox key, ``detail`` the server's reason)."""
+    if owner is None:
+        return []
+    from brindle import plan_outbox
+
+    out = []
+    for row in plan_outbox.unsent_removed(db, owner):
+        org, _, conv = row["doc"].partition("/")
+        key = f"chat-unsent:{conv}:{row['client_id']}"
+        out.append(InboxItemDTO(
+            kind="chat_unsent", reason="Not sent", item_key=key, read=True, request_id=row["client_id"],
+            detail=row["code"], excerpt=plan_outbox.unsent_text(row),
+            chat=ChatInboxDTO(key=key, org=org, conv=conv, root=row["body"].get("root") or None, waiting=True)))
+    return out
 
 
 def _review_items(db: DB, repo_root: str | None, me: str | None = None) -> list[InboxItemDTO]:

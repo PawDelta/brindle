@@ -21,7 +21,7 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brindle import chat_cache, plan_outbox, private_file
+from brindle import bus, chat_cache, inbox_team, plan_outbox, private_file
 from brindle.daemon.routes_actions import _endpoint
 from brindle.db import DB
 from brindle.service.dto import (
@@ -259,7 +259,7 @@ def _post(row: dict, sub: str) -> dict:
 
 
 def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[dict]:
-    """Pending posts and teammate requests, plus refused edits or deletes on this page."""
+    """Pending posts and teammate requests, plus the edits and deletes on this page still waiting or refused."""
     rows = [r for r in plan_outbox.chat_rows(db, sub, f"{org}/{conv}")
             if (r["kind"] == "chat" and (r["body"].get("root") or None) == root)
             or (root is None and r["kind"] == "request" and r["tail"] == "/requests")]
@@ -271,7 +271,7 @@ def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[di
         elif row["tail"] == "/messages":
             if row["client_id"] not in arrived:
                 pending.append(_pending_dto(conv, row))
-        elif row["state"] == "refused" and (target := re.fullmatch(r"/messages/([1-9][0-9]*)", row["tail"])):
+        elif target := re.fullmatch(r"/messages/([1-9][0-9]*)", row["tail"]):
             operation = "delete" if row["body"].get("delete") else "edit"
             pending.append({**_pending_dto(conv, row), "operation": operation, "seq": int(target[1])})
     return pending
@@ -344,7 +344,7 @@ def chat_state(db: DB, params: Params, body: Body) -> dict:
     if link.off:
         return ChatStateDTO(on=False, why_off=link.off, org=org).to_json()
     if not me:
-        return ChatStateDTO(on=True, org=org, link="connecting").to_json()
+        return ChatStateDTO(on=True, org=org, link="unavailable" if link.unavailable else "connecting").to_json()
     try:
         with _cache_read(db, me["sub"], link):
             rows = [r for r in chat_cache.convs(db, org) if not r.get("ended_at") and r.get("row") not in (None, "", "{}")]
@@ -358,7 +358,8 @@ def chat_state(db: DB, params: Params, body: Body) -> dict:
             raise
         return ChatStateDTO(on=True, org=org, link="connecting").to_json()      # the owner changed mid-read
     running = link._task is not None and not link._task.done()
-    return ChatStateDTO(on=True, org=org, link="live" if link.live else ("connecting" if running else "offline"),
+    state = "unavailable" if link.unavailable else "live" if link.live else "connecting" if running else "offline"
+    return ChatStateDTO(on=True, org=org, link=state,
                         me=ChatMeDTO.model_validate(me), settings=settings, features=features,
                         conversations=conversations).to_json()
 
@@ -673,6 +674,7 @@ def chat_outbox_discard(db: DB, params: Params, body: Body) -> dict:
         if not plan_outbox.discard_chat(db, sub, row["doc"], row["client_id"]):
             raise ServiceError("conflict", "only a message the server refused can be discarded", 409)
     _publish(db, org, "pending", conv=row["doc"].split("/", 1)[1], client_id=row["client_id"])
+    bus.publish(db, inbox_team.CHANGED)    # the Inbox lists it when its conversation is gone
     return {"removed": True}
 
 
@@ -1469,11 +1471,11 @@ def _refetch_library(org: str) -> None:
 # library's own route (server.md, "Cards, r1"), not a chat route.
 
 
-def _rules_reply(lib: Any) -> dict:
+def _rules_reply(lib: Any, stale: bool = False) -> dict:
     rules = sorted((lib.team_rules if lib is not None else {}).values(), key=lambda r: r.name)
     body = (lib.body or {}) if lib is not None else {}
     return ChatTeamRulesDTO(rules=[ChatTeamRuleDTO(name=r.name, text=r.text, scope=r.scope) for r in rules],
-                            version=lib.version if lib is not None else 0,
+                            version=lib.version if lib is not None else 0, stale=stale,
                             updated_by=body.get("updated_by"), updated_at=body.get("updated_at")).to_json()
 
 
@@ -1488,10 +1490,12 @@ def chat_rules(db: DB, params: Params, body: Body) -> dict:
         except org_profiles.LibraryUnavailable as e:
             if str(e) == "record_changed":
                 raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
-            # A cached library is fine for viewing, but cannot authorize Undo.
-            if params.get("fresh") in ("1", "true"):
+            # A cached library is fine for viewing, but cannot authorize Undo. With none, an empty
+            # list would say the team has no rules.
+            cached = None if params.get("fresh") in ("1", "true") else org_profiles.load_cached(org)
+            if cached is None:
                 raise ServiceError("library_unavailable", str(e), 502) from None
-            return _rules_reply(org_profiles.load_cached(org))
+            return _rules_reply(cached, stale=True)
 
 
 def _rule_pin(link: Any) -> dict:
@@ -1612,8 +1616,11 @@ def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
         actions = ["accept", "reject"]
     elif mine == "sender" and waiting:
         actions = ["delete"]
+    refused = plan_outbox.refused_act(db, sub, f"{org}/{view.get('conv') or ''}", view.get("request"))
     return ChatRequestDTO.model_validate({**view, "mine": mine, "actions": actions, "session": session,
-                                         "pending_decision": decision})
+                                         "pending_decision": decision,
+                                         "refused_action": str(refused["body"].get("action")) if refused else None,
+                                         "refused_code": refused["code"] if refused else None})
 
 
 def chat_requests(db: DB, params: Params, body: Body) -> dict:
@@ -1737,6 +1744,7 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
         return reply
 
     with conversation_write(db, sub, link, conv, live):
+        plan_outbox.discard_refused_acts(db, sub, doc, request)
         plan_outbox.queue_chat(db, sub, doc, (client_id, f"/requests/{request}/act", act), kind="request", launch=launch)
     plan_outbox.deliver_chat(db, sub, doc, send)
     if "reply" in got:

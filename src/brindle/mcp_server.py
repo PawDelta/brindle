@@ -1997,6 +1997,8 @@ def record_decision(topic: str, decision: str, rationale: str, paths: list[str] 
                 f"{_decision_line(existing)}\nPass supersedes={existing['id'][:8]} to replace it.")
     told = knowledge.notify_decision(db, target.repo_root, made, root_id)
     text = f"Recorded decision {made['id'][:8]}."
+    if made.get("not_shared"):
+        text += f" It was recorded on this machine but not shared with your team: {made['not_shared']}."
     if made["supersedes"]:
         text += f" It supersedes {made['supersedes'][:8]}."
     if told:

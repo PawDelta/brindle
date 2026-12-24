@@ -1,7 +1,7 @@
 """The team @brindle contract as agreed with the server (pawdelta-web holds the same files): the fixtures
 under tests/fixtures/team_brindle/. The daemon passes what the server says (``features``,
 ``brindle_in_channels``, ``git_locations``, ``ai``, ``sources``, ``via``) on to the app as
-it came. Presence's two fixtures are for its own change, after this one.
+it came.
 
 The files must equal pawdelta-web's copies. Set PAWDELTA_WEB to a pawdelta-web checkout (and
 PAWDELTA_WEB_REF to a branch or commit there, to read its fixtures from git instead of the working tree)
@@ -44,7 +44,7 @@ class ContractApi(ThreadApi):
         return BOOT
 
     def people(self, q, conv=None) -> dict:
-        return {"people": [fixture("person_ai"), fixture("person_presence")]}
+        return {"people": [fixture("person_ai")]}
 
     def request(self, request) -> dict:
         return {"request": fixture("request_via")}
@@ -65,10 +65,7 @@ def test_what_the_server_says_about_brindle_reaches_the_app_as_it_came(db, monke
         k: BOOT["settings"][k] for k in ("brindle_in_channels", "git_locations")}
 
     people = {p["sub"]: p for p in routes_chat.chat_people(db, {}, {})["people"]}
-    for name in ("person_ai", "person_presence"):
-        want = fixture(name)
-        got = people[want["sub"]]
-        assert got["ai"] == want.get("ai", False), name
+    assert people[fixture("person_ai")["sub"]]["ai"] is True
     [member] = routes_chat.chat_members(db, {"conv": CONV}, {})["members"]
     assert member["ai"] is True
 

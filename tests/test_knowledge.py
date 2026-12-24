@@ -288,6 +288,8 @@ def _mcp_process(monkeypatch, account):
     pytest.param(None, True, False, False, id="signed-out", marks=pytest.mark.variant(
         "signed out: no owner to queue for")),
     ("busy", True, False, False),                                # the sign-in can't be read: unknown is not signed in
+    pytest.param("busy", "unlinked_repo", False, False, id="busy-unlinked", marks=pytest.mark.variant(
+        "a decision that is never shared must not be reported as not shared")),
 ])
 def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch, account, cached, private, queued):
     """The MCP server records in its own process, where the daemon's chat link does not exist: the
@@ -308,6 +310,8 @@ def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch,
                                         session="quiet" if private else "lead")
     rows = plan_outbox.chat_rows(db, "usr_me", "org_a/library")
     assert [(r["kind"], r["client_id"]) for r in rows] == ([("decision", made["id"])] if queued else [])
+    # Only a decision that should have gone to the team and didn't says why.
+    assert ("not_shared" in made) == (account == "busy" and cached is True)
 
 
 def test_pre_activation_decisions_stay_local_until_explicitly_shared(db, repo, monkeypatch):

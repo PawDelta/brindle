@@ -74,6 +74,7 @@ export const KIND_LABEL: Record<string, string> = {
   chat_answer: "Answer",
   chat_told: "Request",
   chat_work_request: "Work request",
+  chat_unsent: "Not sent",
 };
 
 /* What the app can repair itself for a `setup` item, by its `fix` (engine

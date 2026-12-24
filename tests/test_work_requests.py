@@ -224,6 +224,29 @@ def test_pending_decision_blocks_reject_until_queued_accept_settles(accepting, m
     assert launched == [settled["session"]] and [body["action"] for _, body in api.acts] == ["accept"]
 
 
+def test_a_queued_answer_the_server_refuses_later_says_why_and_can_be_given_again(accepting, monkeypatch):
+    api, _launched, client, _repo = accepting
+    path = "/v1/chat/requests/req_1"
+    body = {"action": "reject", "reason": "no", "expect": "submitted"}
+
+    def failing(status, code):
+        def act(*args):
+            raise chat_link.ChatError(status, code, code)
+        return act
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "act", failing(503, "unavailable"))
+        assert client.post(path + "/act", json=body).status_code == 202
+        patch.setattr(api, "act", failing(403, "forbidden"))
+        asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    shown = client.get(path).json()
+    assert (shown["refused_action"], shown["refused_code"], shown["actions"]) == ("reject", "forbidden",
+                                                                                 ["accept", "reject"])
+    again = client.post(path + "/act", json=body)          # reaches the server, not the old refused row
+    assert again.status_code == 200, again.text
+    assert again.json()["request"]["state"] == "rejected" and not again.json()["request"].get("refused_action")
+
+
 @pytest.mark.parametrize("start_fails", [
     pytest.param(False, marks=pytest.mark.variant(
         "Duplicate offline accepts and repeated drains must produce one server act and one restricted session")),
@@ -1320,7 +1343,19 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     api, root = _accepted_lead(accepting, monkeypatch)
     db = DB()
     assert "session" not in api.request("req_1")["request"]
-    chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1", "action": "complete", "summary": "done"})
+
+    def settled(*args):
+        raise chat_link.ChatError(409, "request_settled", "settled")
+
+    # A queued act the server refuses is told to the agent the next time it asks.
+    complete = {"id": "request:req_1", "action": "complete", "summary": "done"}
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "act", settled)
+        chat_verbs.run(db, root, "team_request_status", complete)
+        asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert "request_settled" in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
+    chat_verbs.run(db, root, "team_request_status", complete)
+    assert "request_settled" not in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert api.requests["req_1"]["state"] == "completed"
     assert api.acts[-1][1]["summary"] == "done" and "as" not in api.acts[-1][1]     # the owner acts, not the session

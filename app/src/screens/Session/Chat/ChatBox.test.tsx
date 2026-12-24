@@ -366,11 +366,11 @@ describe("ChatBox paste/drop owner", () => {
     expect(screen.getByTestId("mention-list").querySelectorAll("[role=option]")).toHaveLength(1);
   });
 
-  it("UC-20 the mention picker finds a person by their full name, over two words", () => {
+  it("UC-20 the mention picker finds a person by their full name, over two words", async () => {
     const people = { repliesReach: false, people: [{ key: "u_sam", name: "sam", full: "Sam Okafor", group: "member" as const },
       { key: "u_maya", name: "maya", group: "member" as const }] };
     function Box({ scope }: { scope: MentionScope }) {
-      const [text, setText] = useState("");
+      const [text, setText] = useDraftText("full-name");
       return <Composer value={text} onText={setText} onSend={async () => undefined} placeholder="Message #general" draftKey="full-name" attach={false} people={scope} />;
     }
     const view = render(<Box scope={people} />);
@@ -382,6 +382,10 @@ describe("ChatBox paste/drop owner", () => {
     fireEvent.change(box, { target: { value: "@", selectionStart: 1, selectionEnd: 1 } });
     expect(screen.getByTestId("mention-none").dataset.none).toBe("direct");
     expect(screen.queryByTestId("mention-list")).toBeNull();
+    // Enter closes it for that "@" alone: once the send empties the box, a new "@" says it again.
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1, selectionEnd: 1 } });
+    expect(screen.getByTestId("mention-none").dataset.none).toBe("direct");
   });
 
   it("Enter on a word that matches only @here sends it as typed, and never picks @here", async () => {
@@ -396,7 +400,10 @@ describe("ChatBox paste/drop owner", () => {
     const type = () => fireEvent.change(box, { target: { value: "@all", selectionStart: 4, selectionEnd: 4 } });
     type();
     expect(screen.getByRole("option").getAttribute("aria-selected")).toBe("false");
-    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    // The key is released while the send is still in flight and the box still holds the text.
+    act(() => { fireEvent.keyDown(box, { key: "Enter" }); fireEvent.keyUp(box, { key: "Enter" }); });
+    expect(screen.queryByTestId("mention-list")).toBeNull();
+    await act(async () => {});
     expect(sent).toEqual(["@all"]);
     expect(screen.queryByTestId("mention-list")).toBeNull();
     // Arrowing to it first is a choice.

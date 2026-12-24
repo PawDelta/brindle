@@ -608,6 +608,8 @@ export interface ChatRequestDTO {
   open_question?: boolean;
   pending_decision?: ("accept" | "reject") | null;
   preset?: string | null;
+  refused_action?: string | null;
+  refused_code?: string | null;
   request: string;
   seq?: number;
   session?: string | null;
@@ -1320,7 +1322,7 @@ export interface ChatSlackUrlDTO {
 }
 /**
  * ``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
- * ``chat_off`` or ``entitlement_required``.
+ * ``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatStateDTO".
@@ -1328,7 +1330,7 @@ export interface ChatSlackUrlDTO {
 export interface ChatStateDTO {
   conversations?: ChatConvDTO[];
   features?: string[];
-  link?: "live" | "connecting" | "offline";
+  link?: "live" | "connecting" | "offline" | "unavailable";
   me?: ChatMeDTO | null;
   on: boolean;
   org?: string | null;
@@ -1353,13 +1355,14 @@ export interface ChatTeamRuleDTO {
 }
 /**
  * The org's team rules, with who last changed the library and when (the server keeps no author
- * per rule).
+ * per rule). ``stale``: the library couldn't be fetched, so this is the copy kept on this machine.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatTeamRulesDTO".
  */
 export interface ChatTeamRulesDTO {
   rules?: ChatTeamRuleDTO[];
+  stale?: boolean;
   updated_at?: number | null;
   updated_by?: string | null;
   version?: number;

@@ -1,5 +1,5 @@
 /* The @brindle preview scenes (app/e2e/team-chat-brindle.e2e.ts): an organization whose server has @brindle
-   and presence. `?scene=team-brindle` is David, `?scene=team-brindle-sam` is Sam; what @brindle does with a
+   `?scene=team-brindle` is David, `?scene=team-brindle-sam` is Sam; what @brindle does with a
    message, the test delivers. The fake daemon has no organization settings, so this serves them. */
 
 import type { DaemonClient, OrgSettings } from "../src/api/client";
@@ -11,10 +11,10 @@ const AT = Math.round(Date.now() / 1000) - 3600;
 const ORG = "o_acme";
 
 const PEOPLE: ChatPrincipalDTO[] = [
-  { kind: "person", sub: "u_david", handle: "david", name: "David", presence: "active" },
-  { kind: "person", sub: "u_maya", handle: "maya", name: "Maya", presence: "active" },
-  { kind: "person", sub: "u_sam", handle: "sam", name: "Sam", presence: "away" },
-  { kind: "person", sub: "u_ana", handle: "ana", name: "Ana", presence: "away" },
+  { kind: "person", sub: "u_david", handle: "david", name: "David" },
+  { kind: "person", sub: "u_maya", handle: "maya", name: "Maya" },
+  { kind: "person", sub: "u_sam", handle: "sam", name: "Sam" },
+  { kind: "person", sub: "u_ana", handle: "ana", name: "Ana" },
   { kind: "person", sub: "brindle", handle: "brindle", name: "brindle", member: true, ai: true },
 ];
 
@@ -32,7 +32,7 @@ export function teamBrindleScene(daemon: FakeDaemon, client: DaemonClient, as: "
         { id: "c_general:1", seq: 1, at: AT, by: { kind: "person", sub: "u_maya", handle: "maya" }, text: "Lock work starts today.", kind: "message" },
       ] },
       threads: {}, pending: [],
-      members: { c_general: PEOPLE.filter((p) => p.sub !== "u_ana").map((p) => ({ kind: "person", sub: p.sub!, member: true, ai: p.ai, presence: p.presence })) },
+      members: { c_general: PEOPLE.filter((p) => p.sub !== "u_ana").map((p) => ({ kind: "person", sub: p.sub!, member: true, ai: p.ai })) },
       people: PEOPLE,
       addresses: { [REPO]: "github.com/acme/search" },
       requests: [],

@@ -1,7 +1,7 @@
 /* The server's @brindle shapes (tests/fixtures/team_brindle) against the app's client types:
    each field the app reads is there under the app's name and holds the kind of value the app's type says.
    tsc is what checks that (`tsc -b`): a renamed field, or a string where the app reads a boolean or a list,
-   fails to compile. Presence's two fixtures are for its own change, after this one. */
+   fails to compile. */
 
 import { expect, it } from "vitest";
 import bootstrap from "../../../tests/fixtures/team_brindle/bootstrap_features.json";

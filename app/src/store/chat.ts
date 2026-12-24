@@ -68,7 +68,7 @@ export interface ChatConvDTO {
 export interface ChatStateDTO {
   on: boolean;
   why_off?: string | null;
-  link?: "live" | "connecting" | "offline";
+  link?: "live" | "connecting" | "offline" | "unavailable";
   org?: string;
   me?: ChatMeDTO;
   settings?: Record<string, unknown>;
@@ -292,6 +292,8 @@ export interface ChatRequestDTO {
   version?: number;
   mine?: "assignee" | "sender" | null;
   pending_decision?: "accept" | "reject" | null;
+  refused_action?: string | null;            // this account's act the server refused, and why
+  refused_code?: string | null;
   actions?: string[];
   session?: string | null;
   via?: string | null;                       // "brindle": it passed the request on
@@ -374,7 +376,7 @@ function withHeld(held: [number, number][], from: number, to: number): [number, 
 export interface ChatState {
   on: boolean;
   whyOff: string | null;
-  link: "live" | "connecting" | "offline";
+  link: "live" | "connecting" | "offline" | "unavailable";
   org: string | null;
   me: ChatMeDTO | null;
   settings: Record<string, unknown> | null;

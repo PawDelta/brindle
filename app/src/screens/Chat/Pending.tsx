@@ -116,10 +116,11 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
   };
 }
 
-/* One message on its way: dimmed while it waits; refused, the reason, Send again and Discard. */
-export function PendingRow({ client, pending, me }: { client: DaemonClient; pending: ChatPendingDTO; me: string }): ReactElement {
+/* One message on its way: dimmed while it waits; refused, the reason, Send again and Discard. `removed`:
+   its conversation is gone (the Inbox's row), so it offers Copy in place of Send again. */
+export function PendingRow({ client, pending, me, removed = false }: { client: DaemonClient; pending: ChatPendingDTO; me: string; removed?: boolean }): ReactElement {
   const store = useStore();
-  const { fresh, requireAccount } = useAccountGuard(pending.conv);
+  const { fresh, requireAccount } = useAccountGuard(removed ? undefined : pending.conv);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refused = pending.state === "refused";
@@ -148,10 +149,13 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
         {refused ? (
           <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-sap">
             <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
-            <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
+            {removed ? (content && (
+              <button type="button" className={`${button} px-2 py-0.5 text-xs`} data-testid="unsent-copy" disabled={busy}
+                onClick={() => act(() => navigator.clipboard.writeText(content))}>Copy</button>
+            )) : <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
               if (!conv) throw new Error("Missing conversation.");
               await sendChatPending(store, pending, () => client.chatSendAgain(conv, pending.client_id, requireAccount()), fresh, "resend");
-            })}>Send again</button>
+            })}>Send again</button>}
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
               if (!conv) throw new Error("Missing conversation.");
               await client.chatDiscard(conv, pending.client_id, requireAccount());

@@ -1167,8 +1167,12 @@ def search(db: DB, org: str, query: str, conv: str | None = None, sender: str | 
         sql += " AND m.thread = 0"
     try:
         rows = db.conn.execute(sql + " ORDER BY m.at DESC, m.seq DESC LIMIT ?", (*args, int(limit))).fetchall()
-    except sqlite3.OperationalError:      # a SQLite without FTS5 has no index: nothing is found
-        return []
+    except sqlite3.OperationalError:
+        # A SQLite without FTS5 has no index: nothing is found. Any other failure (a locked or full
+        # database) is an error, not an empty answer.
+        if db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chat_fts'").fetchone() is None:
+            return []
+        raise
     hits = []
     for row in rows:
         by = (json.loads(row["message"]).get("by") if row["message"] else None) or \

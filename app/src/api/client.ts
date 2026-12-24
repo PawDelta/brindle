@@ -49,7 +49,10 @@ import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";             
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
 export type TeamRuleScopeKind = "repo" | "channel" | "org";
 export interface TeamRuleDTO { name: string; text: string; scope: TeamRuleScope }
-export interface TeamRulesDTO { rules: TeamRuleDTO[]; version: number; updated_by?: string | null; updated_at?: number | null }
+export interface TeamRulesDTO {
+  rules: TeamRuleDTO[]; version: number; updated_by?: string | null; updated_at?: number | null;
+  stale?: boolean;    // the Library couldn't be reached: this is the machine's copy
+}
 import type {
   AccountDTO,
   AgentDTO,

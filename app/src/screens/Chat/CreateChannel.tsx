@@ -4,12 +4,12 @@
    channel, its name is filled in and the project is linked once it exists. Creating waits on the server:
    there is nothing to show until it exists. */
 
-import { useCallback, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PrincipalPicker } from "../../components/PrincipalPicker";
 import { Sheet } from "../../components/Sheet";
 import { field, main, quiet } from "../../components/ui";
-import type { ChatConvDTO, Who } from "../../store/chat";
+import type { ChatConvDTO, ChatState, Who } from "../../store/chat";
 import { chatCreationFresh } from "../../store/chatAccount";
 import { useStore } from "../../store/useStore";
 
@@ -36,6 +36,9 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
   const [members, setMembers] = useState<Who[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The channel exists but its project could not be linked: the sheet stays to say so, and leaving it
+  // opens the channel.
+  const [unlinked, setUnlinked] = useState<{ row: ChatConvDTO; why: string; rejoins: ChatState["rejoins"] } | null>(null);
   const { org, sub } = account;
   const load = useCallback(async (q: string) => {
     if (!currentAccount()) return [];
@@ -45,8 +48,21 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
   const clean = channelName(name);
   const ready = direct ? members.length > 0 : clean.length > 0;
 
+  // A dismissed sheet has nothing to say it on: the conversation it made is still handed on.
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
+  const leave = () => {
+    if (!unlinked) return onClose();
+    const { row, rejoins } = unlinked;
+    if (!currentAccount() || !chatCreationFresh(store.getState().chat, rejoins, row.conv)) return onClose();
+    onCreated(store.getState().chat.convs[row.conv] ?? row);
+  };
+
   const create = async () => {
-    if (!ready || busy || !currentAccount()) return;
+    if (!ready || busy || unlinked || !currentAccount()) return;
     const { rejoins } = store.getState().chat;
     const current = (conv: string) => currentAccount() && chatCreationFresh(store.getState().chat, rejoins, conv);
     setBusy(true);
@@ -57,17 +73,20 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
       if (!suggested) return onCreated(conv);
 
       let linked: ChatConvDTO | undefined;
+      let why: string | undefined;
       try {
         linked = await client.chatLinks(conv.conv, [suggested.repo], conv.version ?? undefined, account);
-      } catch {
-        // The channel exists; its project can be linked from Members.
+      } catch (e) {
+        why = said(e);       // the channel exists: its project can be linked from Members
       }
       if (!current(conv.conv)) return;
       // A refresh during the PUT can bring both channel edits and independent unread marks.
       const row = store.getState().chat.convs[conv.conv] ?? conv;
-      onCreated(linked && row.version === conv.version
+      const made = linked && row.version === conv.version
         ? { ...row, links: linked.links, version: linked.version }
-        : row);
+        : row;
+      if (why !== undefined && shown.current) return setUnlinked({ row: made, why, rejoins });
+      onCreated(made);
     } catch (e) {
       if (currentAccount()) setError(said(e));
     } finally {
@@ -76,10 +95,12 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
   };
 
   return (
-    <Sheet label={direct ? "New message" : "Create a channel"} title={direct ? "New message" : "Create a channel"} onClose={onClose} testId="create-channel" fixed
+    <Sheet label={direct ? "New message" : "Create a channel"} title={direct ? "New message" : "Create a channel"} onClose={leave} testId="create-channel" fixed
       footer={<div className="flex justify-end gap-2">
-        <button type="button" className={quiet} onClick={onClose}>Cancel</button>
-        <button type="button" className={main} disabled={!ready || busy} onClick={() => void create()}>{direct ? "Start" : "Create"}</button>
+        {unlinked ? <button type="button" className={main} data-testid="open-made-channel" onClick={leave}>Open #{unlinked.row.name}</button> : <>
+          <button type="button" className={quiet} onClick={onClose}>Cancel</button>
+          <button type="button" className={main} disabled={!ready || busy} onClick={() => void create()}>{direct ? "Start" : "Create"}</button>
+        </>}
       </div>}>
       <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         {!direct && (
@@ -107,6 +128,11 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
         {suggested && <p className="text-[12.5px] text-ink-3">Links {suggested.address} to the channel once it exists.</p>}
         <PrincipalPicker label={direct ? "People" : "Members"} value={members} onChange={setMembers} load={load} kinds={direct ? ["person"] : ["person", "team"]} />
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        {unlinked && suggested && (
+          <p role="alert" data-state="unlinked" className="text-[12.5px] text-sap">
+            #{unlinked.row.name} was created, but {suggested.address} couldn't be linked: {unlinked.why}. Link it from Members.
+          </p>
+        )}
       </form>
     </Sheet>
   );

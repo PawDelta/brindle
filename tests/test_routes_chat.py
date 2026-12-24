@@ -490,10 +490,13 @@ def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monk
     edit = client.patch(f"{channel}/1", json={"text": "revision"})
     delete = client.delete(f"{channel}/2", params={"root": 1})
     assert edit.status_code == delete.status_code == 202
-    assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
+    changes = ((channel, edit, "edit", 1), (thread, delete, "delete", 2))
+    # Waiting, then refused: either way the page says the old text is not the last word.
+    for page, response, operation, seq in changes:
+        assert client.get(page).json()["pending"] == [{**response.json(), "operation": operation, "seq": seq}]
 
     plan_outbox.refuse_chat(db.conn, f"{ORG}/c_general")
-    for page, response, operation, seq in ((channel, edit, "edit", 1), (thread, delete, "delete", 2)):
+    for page, response, operation, seq in changes:
         assert client.get(page).json()["pending"] == [
             {**response.json(), "state": "refused", "code": "forbidden", "operation": operation, "seq": seq}
         ]
@@ -501,7 +504,8 @@ def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monk
     resent = client.post(f"/v1/chat/outbox/{edit.json()['client_id']}/send", json={})
     assert resent.status_code == 202 and resent.json() == edit.json()
     assert client.delete(f"/v1/chat/outbox/{delete.json()['client_id']}").is_success
-    assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
+    assert client.get(channel).json()["pending"] == [{**edit.json(), "operation": "edit", "seq": 1}]
+    assert client.get(thread).json()["pending"] == []
 
 
 def test_refused_same_key_actions_target_only_the_named_conversation(monkeypatch):
@@ -529,6 +533,44 @@ def test_refused_same_key_actions_target_only_the_named_conversation(monkeypatch
     assert client.get("/v1/chat/conversations/c_general/messages").json()["pending"] == []
     other, = client.get("/v1/chat/conversations/c_general2/messages").json()["pending"]
     assert (other["text"], other["state"]) == ("c_general2", "refused")
+
+
+def test_what_was_unsent_before_removal_stays_in_its_accounts_inbox_until_discarded(monkeypatch):
+    from brindle.service import inbox
+
+    signed_in(monkeypatch, FakeApi(convs={"c_general": []}))
+    db = DB()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    sent = client.post("/v1/chat/conversations/c_general/messages", json={"client_id": K1, "text": "kept words"})
+    assert sent.status_code == 202
+    account = [ME["sub"]]
+    monkeypatch.setattr(inbox, "_my_sub", lambda *_: account[0])
+
+    def unsent() -> list:
+        return [(i.request_id, i.excerpt, i.chat.conv) for i in inbox.items(db, None) if i.kind == "chat_unsent"]
+
+    assert unsent() == []       # still in the conversation, which shows it
+    chat_cache.forget_conv(db, ORG, "c_general")
+    assert unsent() == [(K1, "kept words", "c_general")]
+    account[0] = "another-account"
+    assert unsent() == []
+    account[0] = ME["sub"]
+    assert client.delete(f"/v1/chat/outbox/{K1}", params={"conv": "c_general"}).is_success
+    assert unsent() == []
+
+
+def test_a_search_that_fails_is_not_an_empty_answer():
+    from types import SimpleNamespace
+
+    conn = DB().conn
+
+    def execute(sql, args=()):
+        if "MATCH" in sql:
+            raise sqlite3.OperationalError("database is locked")
+        return conn.execute(sql, args)
+
+    with pytest.raises(sqlite3.OperationalError):
+        chat_cache.search(SimpleNamespace(conn=SimpleNamespace(execute=execute)), ORG, "word")
 
 
 def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatch):

@@ -308,6 +308,14 @@ it.each(["read", "write"])("drops rules, the editor and Undo across account chan
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+it("says an offline copy is stale, and that a server without Team chat isn't a missing sign-in", async () => {
+  const { client } = library();
+  const store = openRules({ ...client, chatRules: async () => ({ rules: [], version: 3, stale: true }) });
+  await waitFor(() => expect(screen.getByTestId("team-rules").querySelector('[data-state="stale"]')).toBeTruthy());
+  act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "unavailable" } }));
+  expect(document.querySelector('[data-state="unavailable"]')).toBeTruthy();
+});
+
 it("F-library-rules-8 one open reads the rules once, though Strict Mode replays its effects", async () => {
   let reads = 0;
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async () => {
