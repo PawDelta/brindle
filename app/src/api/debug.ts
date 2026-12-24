@@ -15,6 +15,7 @@ import type { DaemonClient, DebugLevel, DebugState } from "./client";
 let sink: DaemonClient | null = null;
 let enabled = false;
 let hasStreamState = false;
+let pendingOffRequests = 0;
 let awaitingStreamOff = false;
 let appVersion: string | undefined = isTauri() ? undefined : version;
 
@@ -33,21 +34,16 @@ export function debugRecording(client: DaemonClient, recording: boolean): void {
 }
 
 export async function setDebugLogging(client: DaemonClient, on: boolean): Promise<DebugState> {
-  const previousAwaitingStreamOff = awaitingStreamOff;
-  // Stop immediately, including while a snapshot taken before the PUT is in flight.
-  if (!on) awaitingStreamOff = true;
+  // A liveness frame can confirm off only after the PUT has succeeded.
+  if (!on) pendingOffRequests++;
   try {
     const state = await client.setDebug(on);
-    // Once the stream has confirmed off, it may already have reported a newer state.
-    if (on || awaitingStreamOff) {
-      awaitingStreamOff = !on;
-      sink = client;
-      enabled = state.staff && state.enabled;
-    }
+    awaitingStreamOff = !on;
+    sink = client;
+    enabled = state.staff && state.enabled;
     return state;
-  } catch (error) {
-    if (!on && awaitingStreamOff) awaitingStreamOff = previousAwaitingStreamOff;
-    throw error;
+  } finally {
+    if (!on) pendingOffRequests--;
   }
 }
 
@@ -64,7 +60,7 @@ export function watchDebug(client: DaemonClient): void {
 }
 
 export function logDebug(source: string, level: DebugLevel, message: string, detail?: Record<string, unknown>): void {
-  if (!sink || !enabled || awaitingStreamOff) return;
+  if (!sink || !enabled || pendingOffRequests || awaitingStreamOff) return;
   try {
     void sink.debugLog({ source, level, message, detail, app_version: appVersion }).catch(() => {});
   } catch {
