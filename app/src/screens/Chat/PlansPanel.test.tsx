@@ -22,7 +22,7 @@ const question: InboxItemDTO = {
   choices: [{ id: "1", label: "Keep the new index" }],
 };
 
-function mount() {
+function mount(otherPlanInFirst = false) {
   const daemon = new FakeDaemon({ inbox: [question] });
   const client = daemon.client();
   vi.spyOn(client, "docs").mockResolvedValue({ docs: [firstPlan, secondPlan] });
@@ -33,11 +33,14 @@ function mount() {
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state: { on: true, org: "acme", me: { sub: "me" }, conversations: [first, second] } });
   store.dispatch({ type: "snapshot", workspaces: [], inbox: [question] });
-  const to = (channel: ChatConvDTO) => inTestStore(
-    <PlansPanel client={client} channel={channel} messages={[{ seq: 1, library: [{ doc: channel === first ? firstPlan.id : secondPlan.id, access: true }] }]}
-      folded={false} onClose={() => {}} navigate={() => {}} />,
-    store,
-  );
+  const to = (channel: ChatConvDTO) => {
+    const linked = channel !== first ? [secondPlan] : otherPlanInFirst ? [firstPlan, secondPlan] : [firstPlan];
+    return inTestStore(
+      <PlansPanel client={client} channel={channel} messages={[{ seq: 1, library: linked.map(({ id }) => ({ doc: id, access: true })) }]}
+        folded={false} onClose={() => {}} navigate={() => {}} />,
+      store,
+    );
+  };
   const view = render(to(first));
   return { client, daemon, sharedDesign, switchChannel: () => view.rerender(to(second)) };
 }
@@ -74,4 +77,29 @@ it("drops the old plan read and question failure after switching channels", asyn
   expect(within(panel).queryByRole("alert")).toBeNull();
   fireEvent.click(await within(panel).findByRole("button", { name: "1 drafting" }));
   expect(within(panel).getByRole("button", { name: secondPlan.title })).toBeTruthy();
+});
+
+it("shows a comment's recorded time and attachments and the files behind a possible clash", async () => {
+  const { sharedDesign } = mount(true);
+  const sharedFile = "segment/writer.py";
+  const at = 1_800_000_000;
+  sharedDesign.mockImplementation(async (id) => ({
+    lede: "",
+    split: [{ id: "step", title: "Update the writer", files: [sharedFile, `${id}/only-here.py`] }],
+    threads: id === firstPlan.id ? [{
+      id: 1, author: "reviewer", author_name: "Maya", kind: "comment", status: "open", at,
+      text: "Can we keep the old index?", attachments: ["index-notes.txt"],
+      anchor: { kind: "section" }, rev: 1,
+    }] : [],
+  }) as unknown as SharedDesign);
+
+  fireEvent.click(await screen.findByRole("button", { name: firstPlan.title }));
+  const comments = within(await screen.findByRole("region", { name: "Open comments" }));
+  const author = comments.getByText("Maya").parentElement;
+  expect(author?.querySelector("time")?.dateTime).toBe(new Date(at * 1000).toISOString());
+  expect(comments.getByText("index-notes.txt")).toBeTruthy();
+  const clashes = within(await screen.findByRole("region", { name: "Could clash with" }));
+  expect(clashes.getByRole("button", { name: secondPlan.title })).toBeTruthy();
+  expect(clashes.getByText(sharedFile)).toBeTruthy();
+  expect(clashes.queryByText(`${secondPlan.id}/only-here.py`)).toBeNull();
 });

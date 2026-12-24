@@ -10,6 +10,7 @@ import type { InboxActions } from "../Inbox/useInboxActions";
 import { changedAgo, signOffRows, signOffs, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
 import { OwnershipActions, type Ownership } from "../Library/PlanOwnership";
 import { planTitle, type StuckPlan } from "./channelPlans";
+import { clockTime } from "./messageTime";
 import { MessagePerson } from "./PersonCard";
 
 export const planTint = "bg-[color-mix(in_srgb,var(--here)_50%,var(--canvas-2))]";
@@ -43,7 +44,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   const [read, setRead] = useState<{ record: DesignRecord; design: SharedDesign | null }>();
   const design = read?.record === record ? read.design : undefined;
   const peerIds = JSON.stringify(related.filter((doc) => doc.id !== plan.id && (!repo || !doc.plan_repo || doc.plan_repo === repo)).map((doc) => doc.id).sort());
-  const [matches, setMatches] = useState<{ design: SharedDesign; ids: string; matches: string[] }>();
+  const [matches, setMatches] = useState<{ design: SharedDesign; ids: string; files: ReadonlyMap<string, readonly string[]> }>();
   useEffect(() => {
     let live = true;
     void client.sharedDesign(id, repo).then((design) => {
@@ -59,9 +60,10 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
     let live = true;
     void Promise.all(ids.map(async (other) => {
       const plan = await client.sharedDesign(other).catch(() => null);
-      return plan?.split.some((step) => step.files?.some((file) => files.has(file))) ? other : null;
+      const common = new Set(plan?.split.flatMap((step) => (step.files ?? []).filter((file) => files.has(file))));
+      return [other, [...common]] as const;
     })).then((got) => {
-      if (live) setMatches({ design, ids: peerIds, matches: got.filter((id): id is string => id !== null) });
+      if (live) setMatches({ design, ids: peerIds, files: new Map(got.filter(([, common]) => common.length > 0)) });
     });
     return () => { live = false; };
   }, [client, design, peerIds]);
@@ -74,16 +76,16 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   const named = (who: string, known?: string | null) => nameOf(who, known || design?.teammate_names?.[who]);
   const steps = design?.split.length ? design.split : mine ? record.tasks ?? [] : [];
   const clashes = design && matches?.design === design && matches.ids === peerIds
-    ? related.filter((doc) => matches.matches.includes(doc.id)) : [];
+    ? related.flatMap((doc) => {
+      const files = matches.files.get(doc.id);
+      return files ? [{ doc, files }] : [];
+    }) : [];
   const changeActor = history?.find((event) => event.kind === "changes" && event.at === held?.at)?.actor;
   const changeComment = changeActor && threads.find((thread) => thread.author === changeActor && thread.sent);
   const note = question && actions.notes[itemKey(question)];
-  const questionStep = mine && question ? design?.split.find((step) =>
-    (question.agent_id && step.agent_id === question.agent_id) || (question.section && step.id === question.section)) : undefined;
   const prompt = question && <div className={`space-y-2 rounded-md p-3 ${planTint}`}>
-    <h3 className="text-xs font-semibold text-ink">{questionStep?.title || "Waiting on you"}</h3>
     <p className="whitespace-pre-wrap text-ink">{question.detail || question.reason}</p>
-    <QuestionMenu key={`${itemKey(question)}:${itemDecision(question)}`} item={question} actions={actions} placeholder="Your answer…" />
+    <QuestionMenu key={`${itemKey(question)}:${itemDecision(question)}`} item={question} actions={actions} placeholder="Your answer…" inline />
     {note && <p role="alert" className="text-xs">{note.text}</p>}
   </div>;
   return <>
@@ -139,16 +141,29 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       {threads.length > 0 && <section className="mt-6" aria-label="Open comments">
         <h3 className={heading}>Open comments</h3>
         <ul className="space-y-3">
-          {threads.map((thread) => <li key={thread.id}>
-            <p className="text-ink">{named(thread.author, thread.author_name)}</p>
-            <p className="whitespace-pre-wrap">{thread.text}</p>
-          </li>)}
+          {threads.map((thread) => {
+            const at = new Date(thread.at * 1000);
+            return <li key={thread.id}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-ink">{named(thread.author, thread.author_name)}</span>
+                {thread.at > 0 && Number.isFinite(at.getTime()) && <time className="shrink-0 font-mono text-[11px] text-ink-3"
+                  dateTime={at.toISOString()} title={at.toLocaleString()}>{clockTime(at)}</time>}
+              </div>
+              <p className="whitespace-pre-wrap">{thread.text}</p>
+              {!!thread.attachments?.length && <ul aria-label="Attached files" className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-ink-3">
+                {[...new Set(thread.attachments)].map((file) => <li key={file}><code>{file}</code></li>)}
+              </ul>}
+            </li>;
+          })}
         </ul>
       </section>}
       {clashes.length > 0 && <section className="mt-6" aria-label="Could clash with">
         <h3 className={heading}>Could clash with</h3>
         <ul className="space-y-1">
-          {clashes.map((doc) => <li key={doc.id}><button type="button" className="text-left underline underline-offset-2" onClick={() => onSelect(doc)}>{planTitle(doc)}</button></li>)}
+          {clashes.map(({ doc, files }) => <li key={doc.id}>
+            <button type="button" className="text-left underline underline-offset-2" onClick={() => onSelect(doc)}>{planTitle(doc)}</button>
+            <p className="text-xs text-ink-3">Both change <code>{files.join(", ")}</code></p>
+          </li>)}
         </ul>
       </section>}
       {approved.length > 0 && <p className="mt-6 text-xs text-ink-3">Approved by {approved.map((person) => named(person)).join(", ")}.</p>}
@@ -177,6 +192,6 @@ export function HeldLine({ held, name, me, now = Date.now() / 1000, className = 
   const age = days ? `${days} ${days === 1 ? "day" : "days"}` : changedAgo(held.at, now);
   const weekday = new Date(held.at * 1000).toLocaleDateString(undefined, { weekday: "short" });
   return <span className={`text-xs leading-[18px] text-ink-3 ${className}`}>
-    <span className="text-ink">{age}</span>{held.who && ` with ${held.who === me ? "you" : name}`}, {held.reason === "no change" ? `No change since ${weekday}` : held.reason}
+    <span className="text-ink">{age}</span>{held.who && ` with ${held.who === me ? "you" : name}`}, {held.reason === "no change" ? `no change since ${weekday}` : held.reason}
   </span>;
 }

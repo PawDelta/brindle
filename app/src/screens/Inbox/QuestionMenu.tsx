@@ -5,13 +5,14 @@ import type { InboxActions } from "./useInboxActions";
 
 export const menuQuestion = (item: InboxItemDTO) => item.kind === "question" && !!item.choices?.length;
 
-export function QuestionMenu({ item, actions, onAnswered, placeholder, view, triage }: {
+export function QuestionMenu({ item, actions, onAnswered, placeholder, view, triage, inline = false }: {
   item: InboxItemDTO;
   actions: InboxActions;
   onAnswered?(text: string): void;
   placeholder: string;
   view?: ReactNode;
   triage?: ReactNode;
+  inline?: boolean;
 }) {
   const [other, setOther] = useState(false);
   const [text, setText] = useState("");
@@ -27,14 +28,16 @@ export function QuestionMenu({ item, actions, onAnswered, placeholder, view, tri
   };
   if (menu && !other) return (
     <div className="iq-question" data-testid="question-card">
-      <div className="iq-choices" role="menu" data-testid="question-choices">
+      <div className={inline ? "flex flex-wrap items-center gap-1.5" : "iq-choices"} role="menu" data-testid="question-choices">
         {item.choices!.map((c) => (
           <button key={c.id} type="button" role="menuitem" className="btn btn-secondary text-xs" data-testid="question-choice" data-choice={c.id}
             disabled={busy} onClick={() => actions.run(item, "choose", { token: item.request_id, choice: c.id }, done(c.label))}>{c.label}</button>
         ))}
-        <button type="button" role="menuitem" className="btn btn-quiet text-xs" data-testid="question-other" disabled={busy} onClick={() => setOther(true)}>Other answer…</button>
+        <button type="button" role="menuitem" className="btn btn-quiet text-xs" data-testid="question-other" disabled={busy} onClick={() => setOther(true)}>
+          {inline ? "Something else" : "Other answer…"}
+        </button>
       </div>
-      <div className="iq-acts">{view}{triage}</div>
+      {(view || triage) && <div className="iq-acts">{view}{triage}</div>}
     </div>
   );
   return (
