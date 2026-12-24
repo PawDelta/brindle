@@ -4401,10 +4401,12 @@ def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
     return text
 
 
-def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], bool]) -> bool:
+def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], bool], *,
+                             track_delivery: Callable[[int], None] | None = None) -> bool:
     """Commit a caller's claim and the corresponding message in one transaction.
 
     Pull delivery also saves any needed notice before attempting its handover.
+    ``track_delivery`` records the message carrying the text in the same transaction.
     """
     from brindle import identity_lock
 
@@ -4415,15 +4417,18 @@ def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], 
     with db.tx():
         if not claim():
             return False
-        queued = queue_system_message(db, agent, body, pull=pull)
+        queued = queue_system_message(db, agent, body, pull=pull, track_delivery=track_delivery)
     hand_over_system_message(db, agent, queued)
     return True
 
 
-def queue_system_message(db: DB, agent: Agent, body: str, *, pull: bool) -> tuple[int, str] | None:
+def queue_system_message(db: DB, agent: Agent, body: str, *, pull: bool,
+                         track_delivery: Callable[[int], None] | None = None) -> tuple[int, str] | None:
     """Save a system message and its delivery notice in the caller's transaction."""
     if pull:
-        db.enqueue_held(agent.id, body, None)
+        message_id = db.enqueue_held(agent.id, body, None)
+        if track_delivery:
+            track_delivery(message_id)
         unread = db.claim_notice(agent.id)
         if unread is None:
             return None
@@ -4431,7 +4436,10 @@ def queue_system_message(db: DB, agent: Agent, body: str, *, pull: bool) -> tupl
     else:
         text = _message_text(db, agent, body, None,
                              condensed=agent.mode == "interactive" and agent.provider != "shell")
-    return db.enqueue(agent.id, text, None, notice=pull), text
+    queued = db.enqueue(agent.id, text, None, notice=pull)
+    if track_delivery and not pull:
+        track_delivery(queued)
+    return queued, text
 
 
 def hand_over_system_message(db: DB, agent: Agent, queued: tuple[int, str] | None) -> None:
@@ -8447,7 +8455,8 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
 
 
 def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
-                   waiter: bool = False) -> dict | None:
+                   waiter: bool = False, *, ended_at: float | None = None,
+                   permission_pending: bool = False) -> dict | None:
     """What the Stop hook decides: a "block" with the reason to carry on, or
     None to let the agent stop. ``via_inbox``: the reason will be sent as an
     inbox message (or handed to its waiter) rather than block the stop, so
@@ -8458,7 +8467,7 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     if agent.mode == "doc_question":
         from brindle.pro import doc_questions
 
-        doc_questions.turn_ended(db, agent)
+        doc_questions.turn_ended(db, agent, ended_at=ended_at)
         return None
     raw_bg = payload.get("background_tasks")
     running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
@@ -8477,6 +8486,10 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
 
         pilot.wait_ended(db, agent)
     if agent.mode == "interactive":
+        if not running_bg and not permission_pending:
+            from brindle.pro import doc_questions
+
+            doc_questions.turn_ended(db, agent, ended_at=ended_at)
         # Every supervisor turn ends here: start any queued task a cut-off or
         # manual merge left waiting (its "Started" note is delivered below).
         try:
@@ -9058,6 +9071,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
+        ended_at = time.time()
+        permission_pending = agent.mode == "interactive" and db.hook_permission_request(agent.id) is not None
         _record_turn_usage(db, agent)
         if payload.get(TURN_ABORTED) is not True:
             turn_succeeded(db, agent)
@@ -9098,12 +9113,14 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         from brindle import wake
 
         if agent.mode == "interactive" and wake.enabled(agent):
-            decision = _stop_decision(db, agent, payload, via_inbox=True, waiter=True)
+            decision = _stop_decision(db, agent, payload, via_inbox=True, waiter=True, ended_at=ended_at,
+                                      permission_pending=permission_pending)
             if decision:
                 db.enqueue(agent_id, decision["reason"], None)
             return None
         if agent.mode == "interactive" and inbox.usable(agent):
-            decision = _stop_decision(db, agent, payload, via_inbox=True)
+            decision = _stop_decision(db, agent, payload, via_inbox=True, ended_at=ended_at,
+                                      permission_pending=permission_pending)
             if decision and inbox.send(agent, decision["reason"]):
                 return None
             if decision and payload.get("stop_hook_active"):
@@ -9114,12 +9131,14 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         # A worker with the waiter: its queued mail goes to the waiter this
         # Stop just started, framed like a supervisor's; its own reminders
         # (report_result) still block the stop.
-        return _stop_decision(db, agent, payload, waiter=wake.enabled(agent))
+        return _stop_decision(db, agent, payload, waiter=wake.enabled(agent), ended_at=ended_at,
+                              permission_pending=permission_pending)
     elif event == "codex-notify":
         # Codex's notify command runs when a turn completes; it can't block the
         # stop, so a queued message is typed into the pane instead.
         from brindle import quota
 
+        ended_at = time.time()
         thread = payload.get("thread-id")
         if isinstance(thread, str) and thread and thread != agent.session_ref:
             db.update_agent(agent_id, session_ref=thread)   # names its rollout (brindle.usage)
@@ -9144,10 +9163,10 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             db.set_status(agent_id, "idle", only_if=agent.status)
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
-            if agent.mode == "doc_question":
+            if agent.mode in ("doc_question", "interactive"):
                 from brindle.pro import doc_questions
 
-                doc_questions.turn_ended(db, agent)
+                doc_questions.turn_ended(db, agent, ended_at=ended_at)
             if agent.mode == "interactive" and not db.pending_count(agent_id):
                 from brindle import autopilot as pilot, chat
 
@@ -9181,7 +9200,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         # The turn ended on an API error; no Stop hook follows.
         from brindle import quota
 
-        if agent.mode == "doc_question":
+        if agent.mode in ("doc_question", "interactive"):
             from brindle.pro import doc_questions
 
             doc_questions.turn_ended(db, agent, failed=True)

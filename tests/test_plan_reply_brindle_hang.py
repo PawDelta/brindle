@@ -110,28 +110,58 @@ def test_library_plan_follow_up_finishes_in_the_same_thread(db, lib, session, mo
 
 
 @pytest.fixture
-def assigned_helper(db, lib, asker, monkeypatch):
-    db.update_agent(asker.id, mode="doc_question")
+def assigned_helper(db, lib, asker, monkeypatch, request):
+    mode = getattr(request, "param", "doc_question")
+    db.update_agent(asker.id, mode=mode, headless=int(mode == "doc_question"))
     helper = db.get_agent(asker.id)
-    monkeypatch.setattr(doc_questions, "_start", lambda *_: helper)
+    if mode == "doc_question":
+        monkeypatch.setattr(doc_questions, "_start", lambda *_: helper)
+    else:
+        monkeypatch.setattr(agents, "pulls_messages", lambda *_: True)
+        monkeypatch.setattr(agents, "hand_over_system_message", lambda *_: None)
     lib.comment({"rev": 1, "anchor": SECTION, "text": "Why these workers?", "question": True}, {})
     question = lib.threads[-1]
     thread = question["id"]
 
-    assert doc_questions.dispatch(db, DOC, thread)["state"] == "sent"
+    repo = db.get_workspace(helper.workspace_id).repo_root
+    assignment = doc_questions.dispatch(db, DOC, thread, repo_root=repo)
+    assert assignment == {"agent_id": helper.id, "state": "sent"}
     assert db.pop_pending(helper.id)
     return helper, question
 
 
+@pytest.mark.parametrize("assigned_helper", [
+    "doc_question",
+    pytest.param("interactive", marks=pytest.mark.variant("the asker's live supervisor must settle its own question")),
+], indirect=True)
 def test_unposted_answer_gets_one_reminder_and_a_thread_reply(db, lib, assigned_helper):
     helper, question = assigned_helper
     thread = question["id"]
+    if helper.mode == "interactive":
+        # Only the notice was taken. A capped Stop must leave the unread
+        # question alone, and the Stop of the turn waiting on work must too.
+        assert db.unread_count(helper.id)
+        agents._stop_decision(db, helper, {"stop_hook_active": True})
+        assert not db.pending_count(helper.id)
+        assert db.read_held(helper.id)
+        agents._stop_decision(db, helper, {"stop_hook_active": True, "background_tasks": [{"id": "bg"}]})
+        assert not db.pending_count(helper.id)
+        db.clear_agent_wait(helper.id, kind="background")
+        db.set_status(helper.id, "processing")
+        helper = db.get_agent(helper.id)
     assert agents._stop_decision(db, helper, {"stop_hook_active": True}) is None
     reminder = db.pop_pending(helper.id)
     assert reminder and DOC in reminder.body and str(thread) in reminder.body
     # The helper ended its turn with plain chat output. It gets one chance
     # to post that answer, through the same tool that owns the assignment.
     assert not question["replies"]
+    if helper.mode == "interactive":
+        db.set_status(helper.id, "waiting")
+        waiting = db.get_agent(helper.id)
+        agents._stop_decision(db, waiting, {"stop_hook_active": True})
+        assert doc_questions.dispatch(db, DOC, thread)["state"] == "reminded"
+        db.set_status(helper.id, "processing")
+        helper = db.get_agent(helper.id)
     reminder = agents._stop_decision(db, helper, {"stop_hook_active": True})
     assert reminder is None
     shared_docs.sync_open(db)
