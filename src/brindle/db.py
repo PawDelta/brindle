@@ -3720,22 +3720,29 @@ class DB:
             return c.execute(f"INSERT OR IGNORE INTO {table} (workspace_id) VALUES (?)",
                              (workspace_id,)).rowcount == 1
 
-    def claim_memory_index_ask(self, path: Path, now: float, last_allowed: float) -> bool:
-        """One reminder per index across sessions. A busy DB can skip this optional write."""
+    def _memory_index_write(self, sql: str, values: tuple) -> bool:
+        """An optional write: skipped, not waited for, when the DB is busy."""
         connection = (nullcontext(self.conn) if self.path == ":memory:" else
                       closing(sqlite3.connect(self.path, timeout=_NO_BUSY_WAIT, isolation_level=None)))
         try:
             with connection as c:
-                return c.execute(
-                    "INSERT INTO memory_index_asks (path, asked_at) VALUES (?, ?) "
-                    "ON CONFLICT(path) DO UPDATE SET asked_at=excluded.asked_at "
-                    "WHERE memory_index_asks.asked_at <= ?",
-                    (paths.key(path), now, last_allowed),
-                ).rowcount == 1
+                return c.execute(sql, values).rowcount == 1
         except sqlite3.OperationalError as exc:
             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
                 return False
             raise
+
+    def claim_memory_index_ask(self, path: Path, now: float, last_allowed: float) -> bool:
+        """One reminder per index across sessions."""
+        return self._memory_index_write(
+            "INSERT INTO memory_index_asks (path, asked_at) VALUES (?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET asked_at=excluded.asked_at "
+            "WHERE memory_index_asks.asked_at <= ?", (paths.key(path), now, last_allowed))
+
+    def forget_memory_index_ask(self, path: Path) -> None:
+        key = (paths.key(path),)
+        if self.conn.execute("SELECT 1 FROM memory_index_asks WHERE path=?", key).fetchone():
+            self._memory_index_write("DELETE FROM memory_index_asks WHERE path=?", key)
 
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:

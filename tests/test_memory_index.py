@@ -1,8 +1,10 @@
 import json
+import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -98,6 +100,7 @@ def test_session_start_uses_byte_limit_without_wake(db, memory_project):
     assert "watchPaths" not in reply
 
 
+@pytest.mark.variant("the person's own settings choose the folder")
 def test_session_start_checks_the_configured_memory_folder(db, memory_project):
     workspace, config, index = memory_project
     index.write_text("- unused default\n" * 180, encoding="utf-8")
@@ -121,24 +124,96 @@ def test_session_start_checks_a_named_project_folder(db, memory_project, monkeyp
     assert _start(db, workspace, config, "chat", project="shared")["additionalContext"]
 
 
-def test_session_start_trusts_only_the_reported_shortened_folder(db, memory_project, monkeypatch):
-    workspace, config, default = memory_project
-    monkeypatch.setattr(memory_index, "_LONGEST_SLUG", 12)
-    name = default.parents[1].name[:12]
-    other = _memory_path(config, f"{name}-other")
-    other.parent.mkdir(parents=True)
-    other.write_text("- topic\n" * 180, encoding="utf-8")
-    assert not _start(db, workspace, config, "no-index", project=f"{name}-own")
+def _choose_folder(checkout, config, name, lines, file="settings.local.json", **settings):
+    folder = config / name
+    folder.mkdir(parents=True)
+    (folder / "MEMORY.md").write_text("- topic\n" * lines, encoding="utf-8")
+    (checkout / ".claude").mkdir(exist_ok=True)
+    (checkout / ".claude" / file).write_text(
+        json.dumps({"autoMemoryDirectory": str(folder), **settings}), encoding="utf-8")
 
-    own = _memory_path(config, f"{name}-own")
-    own.parent.mkdir(parents=True)
-    own.write_text("- topic\n" * 180, encoding="utf-8")
-    assert _start(db, workspace, config, "full", project=f"{name}-own")["additionalContext"]
+
+@pytest.mark.parametrize(("file", "settings", "asked"), [
+    pytest.param("settings.local.json", {}, True,
+                 marks=pytest.mark.variant("a personal choice for one project counts")),
+    pytest.param("settings.local.json", {"permissions": {"blockReadsOutsideWorkingDirectories": True}}, False,
+                 marks=pytest.mark.variant("Claude ignores the choice under this restriction")),
+    pytest.param("settings.json", {}, False,
+                 marks=pytest.mark.variant("a repository must not choose the file brindle opens")),
+])
+def test_session_start_follows_only_a_personal_folder_choice(db, memory_project, file, settings, asked):
+    workspace, config, index = memory_project
+    index.write_text("- topic\n" * (1 if asked else 180), encoding="utf-8")   # the folder not in use
+    _choose_folder(Path(workspace.path), config, "chosen", 180, file, **settings)
+
+    assert bool(_start(db, workspace, config, "chat")) is asked
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Claude reads only the launch folder's local settings on Windows")
+@pytest.mark.variant("the main checkout's choice beats the linked one's")
+def test_linked_checkout_follows_the_main_checkouts_folder_choice(db, repo, tmp_path):
+    checkout = tmp_path / "linked"
+    git.add_worktree(repo, checkout, "linked", "main")
+    config = tmp_path / "claude-profile"
+    _choose_folder(checkout, config, "from-linked", 1)
+    _choose_folder(Path(repo), config, "from-main", 180)
+
+    assert _start(db, workspaces.adopt_root(db, str(checkout)), config, "chat")["additionalContext"]
+
+
+def test_linked_checkout_of_a_separate_git_folder(db, repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(memory_index, "_GIT_PROBE_BUDGET", 60)
+    storage = tmp_path / "storage"
+    git.run(["init", "--separate-git-dir", str(storage)], repo)
+    checkout = tmp_path / "linked"
+    git.add_worktree(repo, checkout, "linked", "main")
+    config = tmp_path / "claude-profile"
+    index = _memory_path(config, storage)
+    index.parent.mkdir(parents=True)
+    index.write_text("- topic\n" * 180, encoding="utf-8")
+
+    assert _start(db, workspaces.adopt_root(db, str(checkout)), config, "chat")["additionalContext"]
+
+
+def test_long_project_name_matches_claudes():
+    # Hashes from a separate JavaScript implementation; the rule was checked against Claude Code 2.1.358.
+    # The last one's 32-bit number is negative.
+    assert memory_index._project_name("/srv/" + "a" * 200) == "-srv-" + "a" * 195 + "-7bwfuv"
+    assert memory_index._project_name("/srv/" + "k" * 200) == "-srv-" + "k" * 195 + "-xlx2gp"
+
+
+def test_session_start_asks_again_once_a_tidied_index_refills(db, memory_project):
+    workspace, config, index = memory_project
+    asked = []
+    for lines in (180, 20, 205, 205):
+        index.write_text("- topic\n" * lines, encoding="utf-8")
+        asked.append(bool(_start(db, workspace, config, f"chat-{len(asked)}")))
+    assert asked == [True, False, True, False]
+
+
+@pytest.mark.variant("a link moved mid-check must not silence the new file")
+def test_retargeted_index_keeps_its_own_reminder(db, memory_project, monkeypatch):
+    workspace, config, index = memory_project
+    old, new = config / "old.md", config / "new.md"
+    old.write_text("- topic\n" * 180, encoding="utf-8")
+    new.write_text("- topic\n" * 180, encoding="utf-8")
+    index.symlink_to(old)
+    measure = memory_index._index_size
+
+    def retarget_after_measuring(path):
+        size = measure(path)
+        index.unlink()
+        index.symlink_to(new)
+        return size
+
+    monkeypatch.setattr(memory_index, "_index_size", retarget_after_measuring)
+    assert _start(db, workspace, config, "first")
+    assert _start(db, workspace, config, "second")   # the new file was never asked about
 
 
 @pytest.mark.parametrize("excluded", [
     pytest.param("small", marks=pytest.mark.variant("one line under the threshold must not ask")),
-    "worker",
+    pytest.param("worker", marks=pytest.mark.variant("a worker must not tidy its supervisor's memory")),
     pytest.param("headless", marks=pytest.mark.variant("a headless run has no person to tidy up after")),
     "environment",
     "user",

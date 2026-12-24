@@ -45,34 +45,75 @@ def _index_size(path: Path) -> str | None:
     return None
 
 
-def _memory_folder(project: Path, root: Path, launched: str) -> Path | None:
-    """The auto-memory folder by the person's own settings, or None when they turned it off.
-
-    Claude also reads managed, project and local settings. Those aren't worked out here: a
-    repository can write some of them, and the reminder tells Claude to ignore it when
-    auto memory is off in the session.
-    """
-    config = project.parent.parent
+def _settings(path: Path) -> dict:
     try:
-        with open(config / "settings.json", "rb", opener=_open_nonblocking) as file:
+        with open(path, "rb", opener=_open_nonblocking) as file:
             settings = json.loads(file.read(_MAX_SETTINGS_BYTES))
     except (OSError, ValueError):
-        settings = None
-    if not isinstance(settings, dict):
-        settings = {}
-    if settings.get("autoMemoryEnabled") is False:
+        return {}
+    return settings if isinstance(settings, dict) else {}
+
+
+def _memory_root(cwd: Path) -> Path:
+    """The folder Claude names a project's memory after: one for all of a repository's checkouts."""
+    try:
+        git_dir, common, top = git.run(
+            ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"],
+            cwd, timeout=_GIT_PROBE_BUDGET).stdout.splitlines()
+    except git.GitError:
+        if any((p / ".git").exists() for p in (cwd, *cwd.parents)):
+            raise
+        return cwd
+    if git_dir == common:
+        return Path(top)
+    # With --separate-git-dir, a linked checkout's memory goes by the git folder itself.
+    return Path(common).parent if Path(common).name == ".git" else Path(common)
+
+
+def _project_name(root: str) -> str:
+    """Claude's folder name for a project: a long one is cut and ends in a hash of the path."""
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", root)
+    if len(slug) <= _LONGEST_SLUG:
+        return slug
+    value = 0
+    for unit in memoryview(root.encode("utf-16-le")).cast("H"):
+        value = (value * 31 + unit) & 0xFFFFFFFF
+    value = min(value, 2**32 - value)   # the size of the signed 32-bit number
+    digits = ""
+    while value:
+        value, digit = divmod(value, 36)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + digits
+    return f"{slug[:_LONGEST_SLUG]}-{digits or '0'}"
+
+
+def _memory_folder(project: Path, cwd: Path, root: Path) -> Path | None:
+    """Where Claude keeps this session's auto memory, or None when it's off or not ours to look at.
+
+    A folder the project's shared settings chose is left alone: a repository wrote that. Managed
+    settings aren't read; the reminder tells Claude to ignore it when auto memory is off.
+    """
+    config = project.parent.parent
+    personal = [cwd / ".claude" / "settings.local.json"]
+    if root != cwd and os.name != "nt":
+        personal.insert(0, root / ".claude" / "settings.local.json")   # the main checkout's wins
+    local = [_settings(path) for path in personal]
+    shared, user = _settings(cwd / ".claude" / "settings.json"), _settings(config / "settings.json")
+    layers = [*local, shared, user]
+    if next((on for s in layers if isinstance(on := s.get("autoMemoryEnabled"), bool)), True) is False:
         return None
-    directory = settings.get("autoMemoryDirectory")
-    if isinstance(directory, str) and (Path(directory).is_absolute() or directory.startswith("~/")):
+    for layer in layers:
+        directory = layer.get("autoMemoryDirectory")
+        if not isinstance(directory, str) or not (Path(directory).is_absolute() or directory.startswith("~/")):
+            continue
+        # Under this restriction Claude uses no folder that a project's settings chose.
+        restricted = any(isinstance(rules := s.get("permissions"), dict)
+                         and rules.get("blockReadsOutsideWorkingDirectories") is True for s in layers)
+        if layer is shared or (layer is not user and restricted):
+            return None
         return Path(directory).expanduser()
     if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
         return project / "memory"   # one named folder, whichever repository it runs in
-    projects = config / "projects"
-    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
-    if len(slug) <= _LONGEST_SLUG:
-        return projects / slug / "memory"
-    # The hash isn't ours to compute: only a session launched in the root itself reports that folder.
-    return project / "memory" if paths.same(launched, root) else None
+    return config / "projects" / _project_name(str(root)) / "memory"
 
 
 def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
@@ -92,21 +133,17 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
         if ws is None:
             return None
         cwd = Path(payload.get("cwd") or ws.path)
-        if paths.same(cwd, ws.path):
+        if paths.same(cwd, ws.path) and (Path(ws.repo_root) / ".git").is_dir():
             root = Path(ws.repo_root)
         else:
-            try:
-                root = Path(git.main_repo_root(cwd, timeout=_GIT_PROBE_BUDGET))
-            except git.GitError:
-                if any((p / ".git").exists() for p in (cwd, *cwd.parents)):
-                    return None
-                root = cwd
-        folder = _memory_folder(project, root, ws.path)
+            root = _memory_root(cwd)
+        folder = _memory_folder(project, cwd, root)
         if folder is None:
             return None
-        index = folder / "MEMORY.md"
+        index = (folder / "MEMORY.md").resolve()   # once, so the file measured is the one claimed
         size = _index_size(index)
         if size is None:
+            db.forget_memory_index_ask(index)   # tidied: it may ask again as soon as it fills up
             return None
         context = (
             "If auto memory is off in this session, ignore this note. "
@@ -119,7 +156,7 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
             "and 20,000 bytes. Tell the user what you did in one short line."
         )
         now = time()
-        return context if db.claim_memory_index_ask(index.resolve(), now, now - _COOLDOWN) else None
+        return context if db.claim_memory_index_ask(index, now, now - _COOLDOWN) else None
     except Exception:  # noqa: BLE001 -- never fail a SessionStart over memory maintenance
         log.exception("brindle: couldn't check the Claude auto-memory index")
         return None
