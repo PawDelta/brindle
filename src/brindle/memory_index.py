@@ -28,6 +28,7 @@ def _open_nonblocking(path, flags):
 
 
 def _index_size(path: Path) -> str | None:
+    """How full the index is, "" when it has room, None when it can't be measured."""
     try:
         with open(path, "rb", opener=_open_nonblocking) as file:
             info = os.fstat(file.fileno())
@@ -42,12 +43,14 @@ def _index_size(path: Path) -> str | None:
     lines = data.count(b"\n") + bool(data and not data.endswith(b"\n"))
     if lines >= _LINE_TRIGGER or len(data) >= _BYTE_TRIGGER:
         return f"{lines:,} lines and {len(data):,} bytes"
-    return None
+    return ""
 
 
 def _settings(path: Path) -> dict:
     try:
         with open(path, "rb", opener=_open_nonblocking) as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return {}
             settings = json.loads(file.read(_MAX_SETTINGS_BYTES))
     except (OSError, ValueError):
         return {}
@@ -88,8 +91,6 @@ def _project_name(root: str) -> str:
 
 def _personal(path: Path) -> bool:
     """Whether a local settings file is the person's own, not one the repository carries."""
-    if path.is_symlink() or path.parent.is_symlink():
-        return False
     try:
         return not git.run(["ls-files", "--", f":(icase){path.name}"], path.parent,
                            timeout=_GIT_PROBE_BUDGET).stdout.strip()
@@ -107,8 +108,11 @@ def _memory_folder(project: Path, cwd: Path, root: Path) -> Path | None:
     personal = [cwd / ".claude" / "settings.local.json"]
     if root != cwd and os.name != "nt":
         personal.insert(0, root / ".claude" / "settings.local.json")   # the main checkout's wins
+    project_file = cwd / ".claude" / "settings.json"
+    if any(p.is_symlink() or p.parent.is_symlink() for p in (*personal, project_file)):
+        return None   # a repository can point these anywhere: don't open them
     local = [_settings(path) for path in personal]
-    shared, user = _settings(cwd / ".claude" / "settings.json"), _settings(config / "settings.json")
+    shared, user = _settings(project_file), _settings(config / "settings.json")
     layers = [*local, shared, user]
     if next((on for s in layers if isinstance(on := s.get("autoMemoryEnabled"), bool)), True) is False:
         return None
@@ -154,8 +158,8 @@ def hook_context(db: DB, agent: Agent, payload: dict) -> str | None:
         index = (folder / "MEMORY.md").resolve()   # once, so the file measured is the one claimed
         asked_at = db.memory_index_asked_at(index)   # before measuring: see forget_memory_index_ask
         size = _index_size(index)
-        if size is None:
-            if asked_at is not None:
+        if not size:
+            if size is not None and asked_at is not None:
                 db.forget_memory_index_ask(index, asked_at)   # tidied: ask again as soon as it fills up
             return None
         context = (

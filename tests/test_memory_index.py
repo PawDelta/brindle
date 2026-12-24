@@ -196,6 +196,39 @@ def test_a_committed_local_settings_file_is_not_a_personal_choice(db, repo, tmp_
     assert _start(db, workspace, config, "personal")["additionalContext"]
 
 
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+@pytest.mark.variant("each file a repository can turn into a link")
+def test_linked_project_settings_are_never_opened(db, memory_project, monkeypatch, name):
+    workspace, config, index = memory_project
+    index.write_text("- topic\n" * 180, encoding="utf-8")
+    target = config / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    settings = Path(workspace.path) / ".claude"
+    settings.mkdir()
+    (settings / name).symlink_to(target)
+    opened = []
+    real = memory_index._open_nonblocking
+    monkeypatch.setattr(memory_index, "_open_nonblocking",
+                        lambda path, flags: opened.append(Path(path).name) or real(path, flags))
+
+    assert not _start(db, workspace, config, "chat")
+    assert name not in opened
+
+
+def test_a_failed_read_keeps_the_cooldown(db, memory_project, monkeypatch):
+    workspace, config, index = memory_project
+    index.write_text("- topic\n" * 180, encoding="utf-8")
+    assert _start(db, workspace, config, "first")
+
+    def refuse(path, flags):
+        raise PermissionError(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_index, "_open_nonblocking", refuse)
+        assert not _start(db, workspace, config, "unreadable")
+    assert not _start(db, workspace, config, "again")
+
+
 @pytest.mark.variant("a reset must not erase an ask made after it looked")
 def test_a_late_reset_keeps_another_sessions_newer_ask(db, memory_project, monkeypatch):
     workspace, config, index = memory_project
