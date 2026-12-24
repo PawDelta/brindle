@@ -521,7 +521,7 @@ function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | nu
       {state === "fixing" && <span aria-hidden="true" data-pr-pulse className="mr-1 inline-block size-1.5 rounded-full bg-current motion-safe:animate-pulse" />}
       <button
         type="button"
-        className="hover:underline"
+        className="hover:underline focus-visible:-outline-offset-2"
         title={`Open ${url}`}
         onClick={(e) => {
           e.stopPropagation();
