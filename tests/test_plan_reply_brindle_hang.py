@@ -176,7 +176,8 @@ def test_unposted_answer_gets_one_reminder_and_a_thread_reply(db, lib, assigned_
 
 
 @pytest.mark.parametrize("provider,busy,idle", [
-    ("opencode", "ctrl+p commands    esc interrupt", "ctrl+p commands"),
+    pytest.param("opencode", "ctrl+p commands    esc interrupt", "ctrl+p commands",
+                 marks=pytest.mark.variant("a lost Stop event leaves the pane as the only sign the turn ended")),
     pytest.param("claude", "Enter to confirm\n\n✳ Thinking…", "❯ \n? for shortcuts",
                  marks=pytest.mark.variant("a live spinner wins over quoted dialog text")),
     pytest.param("codex", "› \n90% context left · esc to \x1b[1minterrupt\x1b[0m", "› \n90% context left",
@@ -212,7 +213,7 @@ def test_unposted_answer_with_a_missed_hook(db, lib, assigned_helper, monkeypatc
 
 
 @pytest.mark.parametrize("legacy", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("an unresolved delivery must not strand its question")),
     pytest.param(True, marks=pytest.mark.variant("an older assignment must find the unresolved message without its ID")),
 ])
 def test_unposted_answer_after_unresolved_interactive_delivery(db, lib, asker, monkeypatch, legacy):
@@ -262,7 +263,7 @@ def test_unposted_answer_leaves_background_work_alone_until_cancelled(db, lib, a
 
 
 @pytest.mark.parametrize("keyed", [
-    True,
+    pytest.param(True, marks=pytest.mark.variant("a late answer races the failure reply, and only one may post")),
     pytest.param(False, marks=pytest.mark.variant("an older Library confirms the lost write from its visible replies")),
 ])
 def test_unposted_answer_recovers_a_lost_failure_response(db, lib, assigned_helper, monkeypatch, keyed):
@@ -318,6 +319,7 @@ def test_a_deleted_question_is_removed_from_the_posting_queue(db, lib, assigned_
     assert doc_questions._assignment(db, DOC, question["id"], "user_1")["state"] == "unavailable"
 
 
+@pytest.mark.variant("a refused answer must hand the question back so a shorter one can post")
 def test_a_supervisor_can_replace_a_refused_payload(db, lib, assigned_helper):
     helper, question = assigned_helper
     website = Website(lib)
