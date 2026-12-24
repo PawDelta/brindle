@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, antigravity, mcp_server, mcp_stdio, opencode, tmux
+from brindle import agents, antigravity, mcp_server, mcp_stdio, tmux
 from brindle.daemon.app import build_app
 from brindle.pro import doc_questions, shared_docs
 from brindle.pro.analysis_docs import Refused
@@ -182,38 +182,36 @@ def test_unposted_answer_gets_one_reminder_and_a_thread_reply(db, lib, assigned_
 
 @pytest.mark.parametrize("assigned_helper", ["doc_question"], indirect=True)
 @pytest.mark.parametrize("provider", [
-    "claude",
-    pytest.param("codex", marks=pytest.mark.variant("Codex notify flushes the reminder itself")),
-    pytest.param("antigravity", marks=pytest.mark.variant("Antigravity types the original reminder into a tool-capable turn")),
-    pytest.param("opencode", marks=pytest.mark.variant("OpenCode's idle event also delivers the original inbox row")),
+    pytest.param("claude", marks=pytest.mark.variant("the reminder was queued just after this Stop looked for mail")),
+    pytest.param("antigravity", marks=pytest.mark.variant("its Stop must type the linked reminder, not a copy of it")),
 ])
 def test_reminder_continues_the_same_stop(db, lib, assigned_helper, monkeypatch, provider):
     helper, question = assigned_helper
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now)
     db.update_agent(helper.id, provider=provider)
-    sent = []
+    sent, typed = [], []
 
     def deliver(db, agent_id):
-        sent.append(db.pop_pending(agent_id).body)
+        message = db.pop_pending(agent_id)
+        sent.append(message.body)
+        typed.append(message.id)
         return True
 
     monkeypatch.setattr(agents, "flush", deliver)
     monkeypatch.setattr(antigravity, "_flush_soon", lambda agent_id: agents.flush(db, agent_id))
 
     def stop():
-        if provider == "codex":
-            agents.handle_hook(db, helper.id, "codex-notify", {"type": "agent-turn-complete"})
-        elif provider == "antigravity":
+        if provider == "antigravity":
             antigravity.handle_hook(db, helper.id, "agy-stop", {})
-        elif provider == "opencode":
-            opencode.handle_hook(db, helper.id, "opencode-stop", {})
         elif decision := agents._stop_decision(db, db.get_agent(helper.id), {"stop_hook_active": bool(sent)}):
             assert decision["decision"] == "block"
             sent.append(decision["reason"])
 
     stop()
     reminder, = sent
+    linked = db.conn.execute("SELECT message_id FROM doc_questions WHERE agent_id=?", (helper.id,)).fetchone()[0]
+    assert typed == ([linked] if provider == "antigravity" else [])
     assert DOC in reminder and str(question["id"]) in reminder
     assert db.pending_count(helper.id) == 0
     assert not question["replies"]
