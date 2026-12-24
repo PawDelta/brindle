@@ -239,7 +239,7 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "media_post_blocked":
       return [];
     case "media_offer":
-      return ["Media", item.media_offer?.handle];
+      return ["Encore", item.media_offer?.handle];
     case "pr_ready":
       return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, ctx.repoName(item), ...prFacts(item), branch && <span className="mono">{branch}</span>];
     case "pr_opened":

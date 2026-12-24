@@ -29,7 +29,7 @@ const SCREENS = [
   }],
   ["06-end-launch", "end"],
   ["07-tell-media", "tell", async (page) => {
-    await page.fill('input[aria-label="Tell Media"]', "Winter Blend is out Thursday 9am. Don't say anything before the shop page is up.");
+    await page.fill('input[aria-label="Tell Encore"]', "Winter Blend is out Thursday 9am. Don't say anything before the shop page is up.");
   }],
   ["08-read-back", "read-back"],
   ["09-change-read-back", "change"],

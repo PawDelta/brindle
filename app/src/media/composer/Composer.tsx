@@ -193,7 +193,7 @@ export function Composer(props: ComposerProps) {
   const emailWaiting = waitingEmail(email);
   const emailCancelable = canCancelEmail(email);
   const emailChanged = emailWaiting && (email.sourceChanged || (mode === "schedule" && emailSource !== emailSourceOf(doc)));
-  const emailProblem = emailChanged ? "The post changed after Media wrote its email. Skip the email and add it again to use the new words."
+  const emailProblem = emailChanged ? "The post changed after Encore wrote its email. Skip the email and add it again to use the new words."
     : emailWaiting && email.state === "embargoed" ? "The email is held. Open Email to see what needs attention."
     : emailWaiting && (!email.audienceId || !email.sender.email || !email.sender.name) ? "Set up the email audience and sender in Accounts."
     : emailWaiting && emailTimeEdit !== undefined && Number.isNaN(new Date(emailTimeEdit).getTime()) ? "Choose a time for the email." : "";
@@ -385,7 +385,7 @@ export function Composer(props: ComposerProps) {
     try {
       await enqueue(work);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Media could not keep the email version.");
+      setActionError(error instanceof Error ? error.message : "Encore could not keep the email version.");
     } finally {
       emailWorking.current = false;
       setEmailBusy(false);
@@ -463,13 +463,13 @@ export function Composer(props: ComposerProps) {
     setAsking(true);
     try {
       const to = await make();
-      if (to === null || to === from) { setAskError(to === null ? "Media could not change it just now." : "That is how it already reads."); return; }
+      if (to === null || to === from) { setAskError(to === null ? "Encore could not change it just now." : "That is how it already reads."); return; }
       if (docRef.current !== before && textFor(docRef.current, platform) !== from) return;  // the person kept typing
       const prevOwn = docRef.current.edits[platform];
       setDoc((d) => d.edits[platform] !== undefined ? { ...d, edits: { ...d.edits, [platform]: to } } : { ...d, text: to });
       setPending({ platform, own: prevOwn !== undefined, prevOwn, summary: summaryFor(from, to), request, from, to });
     } catch {
-      setAskError("Media could not change it just now.");
+      setAskError("Encore could not change it just now.");
     } finally {
       setAsking(false);
     }
@@ -909,7 +909,7 @@ export function Composer(props: ComposerProps) {
           {props.below}
           {blank && props.starters?.(fill)}
           </>}
-          {emailBusy && !email && <p role="status" className="mt-3 text-sm text-ink-2">Media is writing the email…</p>}
+          {emailBusy && !email && <p role="status" className="mt-3 text-sm text-ink-2">Encore is writing the email…</p>}
           {actionError && <p role="alert" data-action-error className="mt-2 px-1 text-sm text-fail">{actionError}</p>}
         </div>
       </div>

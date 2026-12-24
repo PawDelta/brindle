@@ -56,6 +56,7 @@ import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
+import { ProductSwitch } from "./ProductSwitch";
 import { Preflight } from "./Preflight";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
@@ -188,16 +189,12 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
   const media = useMediaEnabled();
   return (
     <aside className="side flex w-16 shrink-0 flex-col items-center gap-[10px] border-r border-line bg-canvas-2 pb-3.5 pt-[18px]" aria-label="Sidebar" data-testid="slim-rail">
-      <Logo mark className="mb-3 text-[18px]" onHome={() => navigate({ screen: "new" })} />
+      {media ? <div className="mb-3"><ProductSwitch compact current="dev" onSwitch={() => navigate({ screen: "media" })} /></div>
+        : <Logo mark className="mb-3 text-[18px]" onHome={() => navigate({ screen: "new" })} />}
       <button type="button" className={RAIL_BUTTON} aria-label={total > 0 ? `Inbox, ${total} needing you` : "Inbox"} title="Inbox" data-testid="inbox-link" data-walkthrough="inbox" onClick={() => navigate({ screen: "inbox" })}>
         <InboxIcon size={18} />
         {total > 0 && <span className="side-nb absolute -right-1 -top-1 scale-75">{total}</span>}
       </button>
-      {media && (
-        <button type="button" className={`${RAIL_BUTTON} w-auto px-1.5 text-[12.5px] font-medium`} data-testid="media-link" onClick={() => navigate({ screen: "media" })}>
-          Media
-        </button>
-      )}
       <button type="button" className={RAIL_BUTTON} aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings" })}>
         <GearIcon size={18} />
       </button>
@@ -963,11 +960,12 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   return (
     <aside className="side flex min-h-0 w-[352px] max-w-full shrink-0 flex-col gap-[10px] overflow-hidden border-r border-line bg-canvas-2 px-[12px] pb-[12px] pt-[14px] text-[13px] text-ink" aria-label="Sidebar">
       <div className="flex shrink-0 items-center gap-s1 px-1.5 pb-1">
-        <Logo className="text-[17px]" onHome={() => navigate({ screen: "new" })} />
+        {media ? <ProductSwitch current="dev" onSwitch={() => navigate({ screen: "media" })} />
+          : <Logo className="text-[17px]" onHome={() => navigate({ screen: "new" })} />}
         <span className="flex-1" />
         <button
           type="button"
-          className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium ${route.screen === "new" ? "border-pass/40 bg-pass-soft text-pass" : "border-pass/30 bg-pass-soft/60 text-ink-2 hover:bg-pass-soft hover:text-pass"}`}
+          className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium ${route.screen === "new" ? "border-pass/40 bg-pass-soft text-pass" : "border-pass/30 bg-pass-soft/60 text-ink-2 hover:bg-pass-soft hover:text-pass"}`}
           aria-current={route.screen === "new" ? "page" : undefined}
           title="New session (⌘N)"
           data-walkthrough="new-session"
@@ -983,17 +981,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
-      {media && (
-        <button
-          type="button"
-          className={`mx-1 flex items-center rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] font-medium ${route.screen === "media" ? "bg-surface-2 text-ink" : "text-ink-3 hover:bg-surface-2"}`}
-          aria-current={route.screen === "media" ? "page" : undefined}
-          data-testid="media-link"
-          onClick={() => navigate({ screen: "media" })}
-        >
-          Media
-        </button>
-      )}
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />

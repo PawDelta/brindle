@@ -7,9 +7,11 @@ import { ONBOARDED_KEY } from "../api/providers";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
 import { MEDIA_KEY } from "./enabled";
+import { handleMediaConnectLink } from "./connect/officialConnect";
 import { automationData, automationOffer as OFFER } from "../test/mediaOutreach";
 
 vi.mock("../components/PtyTerminal", () => import("../test/panes"));
+vi.mock("../api/open", async (original) => ({ ...await original<typeof import("../api/open")>(), openExternal: async () => {} }));
 
 beforeEach(() => {
   localStorage.clear();
@@ -39,7 +41,7 @@ function open(route: Parameters<typeof App>[0]["initialRoute"]) {
 
 it("keeps Media out of the app while its switch is off, even on its route", async () => {
   const side = await open({ screen: "media" });
-  expect(within(side).queryByTestId("media-link")).toBeNull();
+  expect(within(side).queryByTestId("product-switch")).toBeNull();
   expect(document.querySelector("[data-media]")).toBeNull();
 });
 
@@ -55,12 +57,14 @@ it("shows a failed draft pass as one Today row and clears it after another pass"
   await waitFor(() => expect(posts.queryByRole("listitem")).toBeNull());
 });
 
-it("offers Reconnect on the expired account's Today row", async () => {
+it.each([false, true])("opens the expired account from Today when the account list fails: %s", async (listFails) => {
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = mediaDaemon();
   daemon.mediaSetup = { ...daemon.mediaSetup, done: true, accounts: [
     { id: "other", platform: "x", handle: "@other" }, { id: "expired", platform: "bluesky", handle: "@expired" },
   ] };
+  daemon.mediaOfficial = [];
+  daemon.mediaOfficialUnavailable = listFails;
   daemon.mediaToday = { ...daemon.mediaToday, posts: [], issues: [
     { kind: "account", accountId: "expired", platform: "bluesky", handle: "@expired", disconnected: false },
   ] };
@@ -69,10 +73,81 @@ it("offers Reconnect on the expired account's Today row", async () => {
 
   const [row] = within(await screen.findByRole("region", { name: "Posts" })).getAllByRole("listitem");
   fireEvent.click(within(row).getByRole("button", { name: "Reconnect" }));
-  expect(await screen.findByRole("region", { name: "@expired details" })).toBeTruthy();
+  const details = await screen.findByRole("region", { name: "@expired details" });
+  if (listFails) {
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(details.querySelector("[data-state=unknown]")).toBeTruthy();
+  } else {
+    expect(await within(details).findByRole("button", { name: /Continue with Bluesky/ })).toBeTruthy();
+    expect(details.querySelector("[data-state=not-connected]")).toBeTruthy();
+  }
+  expect(within(details).getByRole("button", { name: "Resume" })).toBeTruthy();
 });
 
-it("opens Set up with the disconnected handle ready to connect", async () => {
+it.each([
+  ["the person paused", true, "paused"],
+  ["the network locked", false, "reconnect"],
+] as const)("offers sign-in only when it helps an account %s", async (_who, pausedHere, state) => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  const daemon = mediaDaemon();
+  daemon.mediaSetup = { ...daemon.mediaSetup, done: true, accounts: [{ id: "own", platform: "bluesky", handle: "@own" }] };
+  daemon.mediaOfficial = [{ account_id: "server", platform: "bluesky", handle: "@own", status: "paused" }];
+  if (pausedHere) daemon.mediaPauses.own = { accountId: "own", kind: "manual", date: "Today", reason: "", at: "now", canReconnect: "You", held: [], more: [], told: [] };
+  show({ screen: "media", view: "accounts", item: "own" }, daemon);
+
+  const details = await screen.findByRole("region", { name: "@own details" });
+  await waitFor(() => expect(details.querySelector(`[data-state=${state}]`)).toBeTruthy());
+  expect(within(details).queryByRole("button", { name: /Continue with Bluesky/ }) === null).toBe(pausedHere);
+});
+
+it("drops a finished login's status once the account needs signing in again", async () => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  const daemon = mediaDaemon();
+  daemon.mediaSetup = { ...daemon.mediaSetup, done: true, accounts: [{ id: "own", platform: "bluesky", handle: "@own" }] };
+  daemon.mediaOfficial = [];
+  const state = "s".repeat(43);
+  daemon.mediaConnectRoute = (_method, path) => {
+    if (!path.endsWith("/finish")) return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
+    const account = { account_id: "server", platform: "bluesky" as const, handle: "@own", status: "connected" as const };
+    daemon.mediaOfficial = [account];
+    return Response.json({ account });
+  };
+  show({ screen: "media", view: "accounts", item: "own" }, daemon);
+  const details = async () => within(await screen.findByRole("region", { name: "@own details" }));
+  fireEvent.click(await (await details()).findByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  act(() => { handleMediaConnectLink(`brindle://media/connect?state=${state}&code=accepted`); });
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("connected"));
+
+  // the network ends the sign-in while another page is open: coming back shows it
+  fireEvent.click(screen.getByRole("button", { name: /^Calendar/ }));
+  daemon.mediaOfficial = [{ account_id: "server", platform: "bluesky", handle: "@own", status: "needs_reconnect" }];
+  fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
+  await (await details()).findByRole("button", { name: /Continue with Bluesky/ });
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+
+  // connected again, then the server can't be asked: what it said before isn't shown as still true
+  const visit = async (shown: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /^Calendar/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
+    await waitFor(() => expect(screen.getByRole("region", { name: "@own details" }).querySelector(`[data-state=${shown}]`)).toBeTruthy());
+  };
+  daemon.mediaOfficial = [
+    { account_id: "server", platform: "bluesky", handle: "@own", status: "connected" },
+    { account_id: "namesake", platform: "bluesky", handle: "@own", status: "connected" },
+  ];
+  await visit("connected");
+  expect(within(screen.getByRole("region", { name: "Bluesky" })).getAllByRole("button", { name: /@own/ })).toHaveLength(2);
+  // the one that signed in is gone, and its namesake's row doesn't claim that login
+  daemon.mediaOfficial = [{ account_id: "namesake", platform: "bluesky", handle: "@own", status: "connected" }];
+  await visit("connected");
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  daemon.mediaOfficialUnavailable = true;
+  await visit("unknown");
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("opens Set up with a disconnected handle and leaves it disconnected if sign-in is unavailable", async () => {
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = mediaDaemon();
   daemon.mediaSetup = { ...daemon.mediaSetup, done: true, accounts: [{ id: "other", platform: "bluesky", handle: "@other" }] };
@@ -84,9 +159,9 @@ it("opens Set up with the disconnected handle ready to connect", async () => {
   const [row] = within(await screen.findByRole("region", { name: "Posts" })).getAllByRole("listitem");
   fireEvent.click(within(row).getByRole("button", { name: "Reconnect" }));
   const handle = await screen.findByText("@gone");
-  fireEvent.click(within(handle.closest("li")!).getByRole("button", { name: "Connect Bluesky" }));
-  fireEvent.click(screen.getByRole("button", { name: /Start drafting/ }));
-  await waitFor(() => expect(daemon.mediaSetup.accounts.some((a) => a.handle === "@gone")).toBe(true));
+  fireEvent.click(within(handle.closest("li")!).getByRole("button", { name: /Continue with Bluesky/ }));
+  expect((await screen.findByRole("alert")).getAttribute("data-connect-state")).toBe("signed-out");
+  expect(daemon.mediaSetup.accounts.some((a) => a.handle === "@gone")).toBe(false);
 });
 
 it.each(["unclear", "failed"] as const)("opens and keeps a %s send from another day selectable", async (state) => {
@@ -119,27 +194,32 @@ it("opens from the slim rail a Mac with no code project starts on", async () => 
   daemon.mediaOn = true;
   show({ screen: "new" }, daemon);
   const rail = await screen.findByTestId("slim-rail");
-  fireEvent.click(within(rail).getByTestId("media-link"));
+  fireEvent.click(within(rail).getByTestId("product-switch"));
+  expect(document.activeElement).toBe(within(rail).getByTestId("product-dev"));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(within(rail).getByTestId("product-encore"));
+  fireEvent.click(within(rail).getByTestId("product-encore"));
   await screen.findByRole("navigation", { name: "Media" });
 });
 
 it("turns on from Settings › General: Media shows in the sidebar and its views open, and turning it off hides it again", async () => {
   const side = await open({ screen: "settings", tab: "general" });
-  const media = await screen.findByRole("switch", { name: "Media" });
+  const media = await screen.findByRole("switch", { name: "Encore" });
   expect(media.getAttribute("aria-checked")).toBe("false");
-  expect(within(side).queryByTestId("media-link")).toBeNull();
+  expect(within(side).queryByTestId("product-switch")).toBeNull();
 
   // on, then off, then on again: the sidebar's link follows the switch each time
   fireEvent.click(media);
   await waitFor(() => expect(media.getAttribute("aria-checked")).toBe("true"));
-  expect(within(side).queryByTestId("media-link")).toBeTruthy();
+  expect(within(side).queryByTestId("product-switch")).toBeTruthy();
   fireEvent.click(media);
   await waitFor(() => expect(media.getAttribute("aria-checked")).toBe("false"));
-  expect(within(side).queryByTestId("media-link")).toBeNull();
+  expect(within(side).queryByTestId("product-switch")).toBeNull();
   fireEvent.click(media);
   await waitFor(() => expect(media.getAttribute("aria-checked")).toBe("true"));
   fireEvent.click(within(side).getByRole("button", { name: "← Sessions" }));
-  fireEvent.click(await within(side).findByTestId("media-link"));
+  fireEvent.click(await within(side).findByTestId("product-switch"));
+  fireEvent.click(within(side).getByTestId("product-encore"));
   const shown = await waitFor(() => {
     const el = document.querySelector<HTMLElement>("[data-media]");
     expect(el).toBeTruthy();
@@ -199,7 +279,7 @@ it("searches what Media holds from its sidebar, and a hit opens the view it live
     }],
   }];
   const media = await screen.findByRole("complementary", { name: "Media sidebar" });
-  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Media" }), { target: { value: "uploads" } });
+  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Encore" }), { target: { value: "uploads" } });
   fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /Uploads/ }));
   expect(within(media).getByRole("button", { name: /Sources/ }).getAttribute("aria-current")).toBe("page");
   expect(screen.queryByRole("listbox", { name: "Search results" })).toBeNull();
@@ -208,7 +288,7 @@ it("searches what Media holds from its sidebar, and a hit opens the view it live
 
   // the view stays mounted: a rule edited on the way is still there, and searching for the same source again
   // selects it again after another was picked by hand
-  const search = () => within(media).getByRole("searchbox", { name: "Search Media" });
+  const search = () => within(media).getByRole("searchbox", { name: "Search Encore" });
   fireEvent.change(screen.getByLabelText("Rule"), { target: { value: "Edited rule" } });
   fireEvent.click(screen.getByRole("button", { name: /Customer email/ }));
   expect(screen.getByRole("complementary", { name: "Customer email rule" })).toBeTruthy();
@@ -218,7 +298,7 @@ it("searches what Media holds from its sidebar, and a hit opens the view it live
   expect((screen.getByLabelText("Rule") as HTMLInputElement).value).toBe("Edited rule");
 
   // a reply is drawn on Today: the hit opens it there, selected
-  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Media" }), { target: { value: "replies drafted" } });
+  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Encore" }), { target: { value: "replies drafted" } });
   fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /replies drafted/ }));
   const reply = await screen.findByText("3 replies drafted", { selector: "li *" });
   expect(reply.closest("li")!.getAttribute("aria-current")).toBe("true");
@@ -269,7 +349,7 @@ it("fills its sidebar from the engine, with none of the demo's names, counts or 
   await within(media).findByText("Robin Vale");
   // the name is the label alone: no number is made up beside it
   expect(within(media).getByRole("button", { name: "Today" })).toBeTruthy();
-  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Media" }), { target: { value: "latte art" } });
+  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Encore" }), { target: { value: "latte art" } });
   expect(await screen.findByRole("button", { name: /Latte art evening/ })).toBeTruthy();
 });
 
@@ -282,8 +362,8 @@ it("shows Media's own sidebar in the Dev sidebar's place while Media is open, an
   expect(screen.getAllByRole("navigation", { name: "Media" })).toHaveLength(1);
   expect(within(media).getByRole("button", { name: /Settings/ })).toBeTruthy();
 
-  fireEvent.click(media.querySelector<HTMLElement>("[aria-haspopup='menu']")!);
-  fireEvent.click(within(media).getByRole("menuitemradio", { name: "Dev" }));
+  fireEvent.click(within(media).getByTestId("product-switch"));
+  fireEvent.click(within(media).getByTestId("product-dev"));
   expect(await screen.findByRole("complementary", { name: "Sidebar" })).toBeTruthy();
   expect(screen.queryByRole("complementary", { name: "Media sidebar" })).toBeNull();
 });
@@ -380,7 +460,7 @@ async function offerCard() {
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = mediaDaemon();
   show({ screen: "inbox" }, daemon);
-  fireEvent.click(await screen.findByRole("tab", { name: /Media/ }));
+  fireEvent.click(await screen.findByRole("tab", { name: /Encore/ }));
   return { card: within(await screen.findByRole("article", { name: OFFER.title })), daemon };
 }
 /* Settings, on its Automation tab: the Settings rail has it open, and its page is the one showing. */
