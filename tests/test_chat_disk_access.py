@@ -59,17 +59,43 @@ def _cached_file(db):
     cached.write_text("private")
 
 
-@pytest.mark.parametrize("state", [
-    pytest.param(None, marks=pytest.mark.variant("without Team chat the command is not chat storage's to refuse")),
-    pytest.param(lambda db: chat_cache.set_person(db, "org", "on_since", 1.0),
-                 marks=pytest.mark.variant("chat on for an account")),
-    pytest.param(_unsent, marks=pytest.mark.variant("words left in the outbox after chat went off")),
-    pytest.param(_cached_file, marks=pytest.mark.variant("a cached file with no row left")),
-    pytest.param(lambda db: config.db_path().write_bytes(b"not a database" * 100),
+def _chat_on(db):
+    chat_cache.set_person(db, "org", "on_since", 1.0)
+
+
+def _intent_after_leaving(db):
+    """An accept the server never settled: leaving the organization clears the cache, not this."""
+    _chat_on(db)
+    db.save_chat_intent("org", "u", "p1", {"attempt": "a", "confirmed": 0, "rule": {"text": "private"}})
+    chat_cache.forget_org(db, "org")
+
+
+def _session_row(db, column, value):
+    db.conn.execute(f"INSERT INTO chat_sessions (root_id, {column}) VALUES ('r', ?)", (value,))
+
+
+@pytest.mark.parametrize("state,command,denied", [
+    pytest.param(None, "du -sh {db}", False,
+                 marks=pytest.mark.variant("without Team chat the command is not chat storage's to refuse")),
+    pytest.param(None, "cat {glob}", False,
+                 marks=pytest.mark.variant("without Team chat an indirect name isn't refused either")),
+    pytest.param(_chat_on, "du -sh {db}", True, marks=pytest.mark.variant("chat on for an account")),
+    pytest.param(_chat_on, "cat {glob}", True, marks=pytest.mark.variant("an indirect name is refused with chat")),
+    pytest.param(_unsent, "du -sh {db}", True,
+                 marks=pytest.mark.variant("words left in the outbox after chat went off")),
+    pytest.param(_cached_file, "du -sh {db}", True, marks=pytest.mark.variant("a cached file with no row left")),
+    pytest.param(_intent_after_leaving, "du -sh {db}", True,
+                 marks=pytest.mark.variant("a decision still owed after leaving the organization")),
+    pytest.param(lambda db: db.conn.execute("INSERT INTO chat_log_heads VALUES ('r', 'org', 'u', 'd', 1)"),
+                 "du -sh {db}", True, marks=pytest.mark.variant("a log head outlives sign-out")),
+    pytest.param(lambda db: _session_row(db, "org", "org"), "du -sh {db}", True,
+                 marks=pytest.mark.variant("a session offered to an organization")),
+    pytest.param(lambda db: _session_row(db, "private", 1), "du -sh {db}", False,
+                 marks=pytest.mark.variant("a local private switch is not Team chat state")),
+    pytest.param(lambda db: config.db_path().write_bytes(b"not a database" * 100), "du -sh {db}", True,
                  marks=pytest.mark.variant("state that can't be read counts as in use")),
 ])
-@pytest.mark.parametrize("command", ["du -sh {db}", "cat {glob}"])
-def test_shell_naming_the_database(db, state, command):
+def test_shell_naming_the_database(db, state, command, denied):
     """Without Team chat a command naming brindle.db is the policy's to decide; with it, chat storage's."""
     path = str(config.db_path())
     req = permissions.Request("claude", "bash", "Bash", cwd="/", command=command.format(db=path, glob=path[:-1] + "?"))
@@ -77,8 +103,8 @@ def test_shell_naming_the_database(db, state, command):
         db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         state(db)
     decision = permissions.decide(req, rules=[], unmatched="allow", saved=[])
-    assert decision.decision == ("deny" if state else "allow")
-    if state and "{db}" in command:
+    assert decision.decision == ("deny" if denied else "allow")
+    if denied and "{db}" in command:
         assert decision == permissions.chat_storage_denial(req)     # not the credential stores' reason
 
 

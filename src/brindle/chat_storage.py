@@ -34,10 +34,15 @@ def denied_paths() -> tuple[str, ...]:
     return tuple(dict.fromkeys(form(p) for p in roots for form in (os.path.abspath, os.path.realpath)))
 
 
-# Where Team chat keeps something: its cache, files still to delete, and the unsent words the outbox
-# keeps after chat goes off (kind 'plan' is not chat, and an outbox without kinds predates chat).
-_ROWS = tuple((table, "") for table in ("chat_convs", "chat_person", "chat_messages", "chat_files",
-                                         "chat_file_cleanup")) + (("plan_outbox", " WHERE kind!='plan'"),)
+# Where Team chat keeps something, as (table, the column that tells its rows apart, filter): its cache,
+# files still to delete, and what outlives turning it off (unsent words, unsettled decisions, sessions'
+# log positions). Not every outbox row is chat's ('plan' rows aren't, nor any in an outbox without
+# kinds), and a session with no organization is only a local private switch.
+_ROWS = (*((table, "", "") for table in ("chat_convs", "chat_person", "chat_messages", "chat_files",
+                                         "chat_file_cleanup", "chat_rereads", "chat_owed_mail",
+                                         "chat_decision_intents", "chat_log_heads", "chat_log_attempts")),
+         ("plan_outbox", "kind", " WHERE kind!='plan'"),
+         ("chat_sessions", "org", " WHERE org!=''"))
 
 
 def _holds_files(directory: str) -> bool:
@@ -63,9 +68,9 @@ def in_use() -> bool:
         except FileNotFoundError:
             return False
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
-            for table, where in _ROWS:
+            for table, column, where in _ROWS:
                 columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-                if (columns and (not where or "kind" in columns)
+                if (columns and column in columns | {""}
                         and conn.execute(f"SELECT 1 FROM {table}{where} LIMIT 1").fetchone()):
                     return True
         return False
