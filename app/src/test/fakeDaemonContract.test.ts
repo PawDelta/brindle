@@ -77,6 +77,8 @@ function seeded(): FakeDaemon {
       files: { f_notes: "contract notes\n" },
       requests: REQUESTS,
       slackChannels: { C0CONTRACT: "contract" },
+      logs: { "u_me/d_me/s_cache": [{ seq: 1, ts: AT, type: "turn_start", content: "Cache it" },
+        { seq: 2, ts: AT, type: "assistant", content: "Warming.", stop_reason: "end_turn" }] },
     } });
 }
 
@@ -184,7 +186,8 @@ it("the fake daemon's answers to the Team chat routes", async () => {
   await call("chatDecide", "POST", "/chat/suggestions/sg_1/decide", { action: "add", conv });
   await call("chatRevokeAgent", "DELETE", `/chat/agents/${agentId}`);
 
-  // The private switch: the person's own session is the fixture workspace's supervisor.
+  // The person's own session log, and the private switch (their session is the fixture workspace's supervisor).
+  await call("chatSessionLog", "GET", "/chat/sessions/u_me/d_me/s_cache/log", undefined, { via: conv });
   await call("chatSessionPrivate", "PUT", "/chat/sessions/sup1/private", { private: true });
 
   // Slack. The recorder has made a decision in its checkout by now, so this machine knows it; and it finishes

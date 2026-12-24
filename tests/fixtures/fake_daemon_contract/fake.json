@@ -16,7 +16,9 @@
      "waited": 0,
      "open_question": false,
      "version": 2,
+     "via": null,
      "preset": null,
+     "pending_decision": null,
      "session": null,
      "request": "wr_1",
      "from": {
@@ -73,33 +75,30 @@
       "sub": "u_me",
       "handle": "me",
       "name": "Me",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      },
      {
       "kind": "person",
       "sub": "u_maya",
       "handle": "maya",
       "name": "Maya",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      },
      {
       "kind": "person",
       "sub": "u_jon",
       "handle": "jon",
       "name": "Jon",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      }
     ]
    }
@@ -235,7 +234,8 @@
      "version": 4
     },
     "committed": null,
-    "library": null
+    "library": null,
+    "publication": null
    }
   }
  ],
@@ -383,22 +383,20 @@
       "sub": "u_me",
       "handle": "me",
       "name": "Me",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      },
      {
       "kind": "person",
       "sub": "u_maya",
       "handle": "maya",
       "name": "Maya",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      }
     ]
    }
@@ -436,6 +434,7 @@
       "session": null,
       "files": [],
       "library": [],
+      "sources": [],
       "replies": 2,
       "last_reply_at": 1765238402,
       "edited_at": null,
@@ -485,6 +484,7 @@
         "doc": "doc_1"
        }
       ],
+      "sources": [],
       "replies": 0,
       "last_reply_at": null,
       "edited_at": null,
@@ -517,6 +517,7 @@
       "session": null,
       "files": [],
       "library": [],
+      "sources": [],
       "replies": 0,
       "last_reply_at": null,
       "edited_at": null,
@@ -557,6 +558,7 @@
       "session": null,
       "files": [],
       "library": [],
+      "sources": [],
       "replies": 0,
       "last_reply_at": null,
       "edited_at": null,
@@ -622,6 +624,7 @@
       "session": null,
       "files": [],
       "library": [],
+      "sources": [],
       "replies": 0,
       "last_reply_at": null,
       "edited_at": null,
@@ -662,6 +665,7 @@
       "session": null,
       "files": [],
       "library": [],
+      "sources": [],
       "replies": 0,
       "last_reply_at": null,
       "edited_at": null,
@@ -784,44 +788,40 @@
       "sub": "u_me",
       "handle": "me",
       "name": "Me",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      },
      {
       "kind": "person",
       "sub": "u_maya",
       "handle": "maya",
       "name": "Maya",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      },
      {
       "kind": "person",
       "sub": "u_jon",
       "handle": "jon",
       "name": "Jon",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      },
      {
       "kind": "team",
       "sub": "t_contract",
       "handle": null,
       "name": "Contract team",
-      "tag": null,
-      "goal": null,
       "member": null,
-      "owner": null,
-      "size": 1
+      "size": 1,
+      "ai": false,
+      "presence": null
      }
     ]
    }
@@ -932,9 +932,12 @@
       "what": "backlog_item",
       "title": "Nightly fuzzing",
       "text": "Fuzz the parser.",
-      "proposed_by": "contract-bot"
+      "proposed_by": "contract-bot",
+      "publication": null,
+      "code": null
      }
-    ]
+    ],
+    "next_cursor": null
    }
   }
  ],
@@ -1051,22 +1054,20 @@
       "sub": "u_me",
       "handle": "me",
       "name": "Me",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      },
      {
       "kind": "person",
       "sub": "u_jon",
       "handle": "jon",
       "name": "Jon",
-      "tag": null,
-      "goal": null,
       "member": true,
-      "owner": null,
-      "size": null
+      "size": null,
+      "ai": false,
+      "presence": null
      }
     ]
    }
@@ -1102,7 +1103,9 @@
     "waited": 0,
     "open_question": false,
     "version": 1,
+    "via": null,
     "preset": null,
+    "pending_decision": null,
     "session": null,
     "request": "wr_1",
     "from": {
@@ -1151,7 +1154,9 @@
       "waited": 0,
       "open_question": false,
       "version": 1,
+      "via": null,
       "preset": null,
+      "pending_decision": null,
       "session": null,
       "request": "wr_1",
       "from": {
@@ -1194,7 +1199,9 @@
       "waited": 0,
       "open_question": false,
       "version": 1,
+      "via": null,
       "preset": null,
+      "pending_decision": null,
       "session": null,
       "request": "wr_2",
       "from": {
@@ -1384,7 +1391,6 @@
    "status": 200,
    "content_type": "application/json",
    "body": {
-    "tag": "contract",
     "private": true,
     "offered": false,
     "log_delete": null,
@@ -1393,32 +1399,6 @@
     "request": null,
     "preset": null,
     "root_id": "sup1"
-   }
-  }
- ],
- "chatSessionTag": [
-  {
-   "status": 200,
-   "content_type": "application/json",
-   "body": {
-    "tag": "contract",
-    "private": false,
-    "offered": false,
-    "log_delete": null,
-    "conv": null,
-    "state": "idle",
-    "request": null,
-    "preset": null,
-    "root_id": "sup1"
-   }
-  }
- ],
- "chatSessionTell": [
-  {
-   "status": 200,
-   "content_type": "application/json",
-   "body": {
-    "queued": true
    }
   }
  ],
@@ -1592,6 +1572,7 @@
      "create_channels": "everyone",
      "retention_days": null
     },
+    "features": [],
     "conversations": [
      {
       "type": "channel",
@@ -1741,6 +1722,7 @@
       "session": null,
       "files": [],
       "library": [],
+      "sources": [],
       "replies": 0,
       "last_reply_at": null,
       "edited_at": null,
@@ -1785,40 +1767,6 @@
     "size": 15,
     "state": "queued",
     "masked": false
-   }
-  }
- ],
- "chatWork": [
-  {
-   "status": 200,
-   "content_type": "application/json",
-   "body": {
-    "people": [
-     {
-      "handle": "maya",
-      "name": "Maya",
-      "sub": "u_maya",
-      "sessions": [
-       {
-        "sub": "u_maya",
-        "device": "d_maya",
-        "tag": "cache",
-        "goal": "Cache the search index",
-        "repo": "github.com/acme/search",
-        "branch": "feat/cache",
-        "state": "working",
-        "milestone": null,
-        "blocked_on": null,
-        "plan": null,
-        "since": 1765238400,
-        "mine": false,
-        "root_id": null,
-        "session": "s_cache"
-       }
-      ]
-     }
-    ],
-    "finished": []
    }
   }
  ]

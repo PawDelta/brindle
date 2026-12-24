@@ -35,7 +35,7 @@ export function WorkRequestRow({ row, client, navigate, onRead }: WorkRequestRow
   const [open, setOpen] = useState(false);
   const who = senderOf(item);
   // @brindle passed it on. (The generated DTO gains `via` with the daemon's part of this.)
-  const passed = (chat as { via?: string | null }).via === "brindle";
+  const passed = chat.via === "brindle";
   const isUnread = unread(row);
   const read = () => {
     const keys = teamKeys(row);

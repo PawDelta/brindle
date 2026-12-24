@@ -227,6 +227,8 @@ export interface FakeChat {
   pending: ChatPendingDTO[];                    // the outbox's rows not yet in the cache
   members: Record<string, ChatMemberDTO[]>;     // by conv
   people: ChatPrincipalDTO[];                   // the picker's rows
+  /* s3: the person's own session logs, by `${owner}/${device}/${session}`. */
+  logs?: Record<string, Record<string, unknown>[]>;
   /* c1: a checkout's chat address by its root (null: no remote); by default github.com/acme/<folder>. */
   addresses?: Record<string, string | null>;
   /* c1: each team's people by the team's id (a team row is in `people` with kind "team"). */
@@ -269,7 +271,7 @@ const chatByOut = (by: object) => filled({ kind: "person", sub: null, device: nu
 const chatPartyOut = (party: object | undefined) =>
   filled({ kind: "person", sub: null, agent: null, session: null, handle: null, name: null }, party ?? {});
 const chatPrincipalOut = (p: ChatPrincipalDTO) =>
-  filled({ kind: "person", sub: null, handle: null, name: null, tag: null, goal: null, member: null, owner: null, size: null }, p);
+  filled({ kind: "person", sub: null, handle: null, name: null, member: null, size: null, ai: false, presence: null }, p);
 const chatPendingOut = (p: ChatPendingDTO) => filled({ root: null, text: "", state: "waiting", code: null, at: null }, p);
 const chatGrantsOut = (g: ChatGrantsDTO | undefined) =>
   filled({ channels: [], chat: false, work_requests: false, library: "none", rules: "none", learnings: "none" }, g ?? {});
@@ -285,13 +287,14 @@ const CHAT_SETTINGS = { team_chat: true, transcripts: false, slack: false, outsi
 function chatPostOut(m: ChatPostDTO, me: string | undefined): Record<string, unknown> {
   const by = m.by;
   return filled({ id: null, root: null, at: null, by: null, to: [], text: "", kind: null, mentions: [], session: null, files: [],
-    library: [], replies: 0, last_reply_at: null, edited_at: null, deleted: false, via: null, request: null, client_id: null,
+    library: [], sources: [], replies: 0, last_reply_at: null, edited_at: null, deleted: false, via: null, request: null, client_id: null,
     mine: !!by && !!me && by.sub === me && (by.kind === "person" || by.kind === "supervisor"), notices: [], passed: [], rule: null }, {
     ...m,
     by: by && chatByOut(by),
     mentions: m.mentions?.map((x) => filled({ session: null, tag: null }, x)),
     files: m.files?.map((f) => filled({ name: null, type: null, size: null, state: null, masked: false }, f)),
     library: m.library?.map((l) => filled({ title: null, kind: null, stage: null, access: null }, l)),
+    sources: m.sources?.map((s) => filled({ title: null, detail: null, linked: false }, s)),
   });
 }
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
@@ -3538,7 +3541,7 @@ export class FakeDaemon {
     const assignee = !!me && r.to?.sub === me;
     const mine = assignee ? "assignee" : !!me && r.from?.sub === me ? "sender" : null;
     return filled({ kind: "work", state: "submitted", conv: "", seq: 0, title: "", text: "", about: {}, created_at: null,
-      waited: 0, open_question: false, version: null, preset: null, session: null }, {
+      waited: 0, open_question: false, version: null, via: null, preset: null, pending_decision: null, session: null }, {
       ...r, from: chatPartyOut(r.from), to: chatPartyOut(r.to), allow: { write_files: false, ...r.allow },
       exchange: (r.exchange ?? []).map((e) => filled({ at: null, type: "", text: "" }, { ...e, by: chatPartyOut(e.by) })),
       mine, actions: (r.state ?? "submitted") !== "submitted" ? [] : assignee ? (r.session ? [] : ["accept", "reject"]) : mine === "sender" ? ["delete"] : [] });
@@ -3548,10 +3551,10 @@ export class FakeDaemon {
   private chatRoute(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
     const chat = this.data.chat;
     if (path === "/chat" && method === "GET") {
-      if (!chat) return json({ on: false, why_off: "signed_out", link: "offline", org: null, me: null, settings: null, conversations: [] });
+      if (!chat) return json({ on: false, why_off: "signed_out", link: "offline", org: null, me: null, settings: null, features: [], conversations: [] });
       const s = chat.state;
       const on = s.on;
-      return json(filled({ why_off: null, link: "offline", org: null, me: null, settings: null, conversations: [] }, {
+      return json(filled({ why_off: null, link: "offline", org: null, me: null, settings: null, features: [], conversations: [] }, {
         ...s, me: s.me && filled({ sub: null, handle: null, name: null, notify: "all", pause_until: null, told_notify: "always" }, s.me),
         settings: on ? { ...CHAT_SETTINGS, ...s.settings } : s.settings,
         conversations: on ? (s.conversations ?? []).filter((c) => !c.ended_at).map((c) => this.chatConvOut(chat, c)) : [] }));
@@ -3667,6 +3670,18 @@ export class FakeDaemon {
     const checkout = (address: unknown) =>
       typeof address === "string" ? (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null : null;
 
+    // s2: the person's own session log (one an earlier version uploaded), read through a channel (`via`);
+    // read-only. A teammate's is never read.
+    const log = path.match(/^\/chat\/sessions\/([^/]+)\/([^/]+)\/([^/]+)\/log$/);
+    if (log && method === "GET") {
+      if (decodeURIComponent(log[1]) !== me) return error("forbidden", "only the session's owner can read its log", 403);
+      if (!query.via) return error("invalid", "via names the channel the session shows in", 422);
+      const events = inConv(query.via) ? chat.logs?.[log.slice(1, 4).map(decodeURIComponent).join("/")] : undefined;
+      if (!events) return error("not_found", "no such session log", 404);
+      const rows = events.filter((e) => Number(e.seq) > (Number(query.after) || 0)).map((e) => filled({ v: 1, masked: 1 }, e));
+      return json({ events: rows, head: Number(events[events.length - 1]?.seq ?? 0), more: false, read_only: true });
+    }
+
     // s2: the person's own session on this machine (a root agent): its private switch.
     const own = path.match(/^\/chat\/sessions\/([^/]+)(?:\/(private))?$/);
     if (own) {
@@ -3728,7 +3743,8 @@ export class FakeDaemon {
         .sort((a, b) => (b.message.at ?? 0) - (a.message.at ?? 0) || b.message.seq - a.message.seq);
       return json({ proposals: cards.map(({ conv: c, message }) => ({ proposal: message.rule!.proposal, conv: c, seq: message.seq,
         at: message.at ?? null, area: "library", what: message.rule!.what ?? null, title: message.rule!.title ?? "",
-        text: message.rule!.text ?? "", proposed_by: message.rule!.proposed_by ?? null })) });
+        text: message.rule!.text ?? "", proposed_by: message.rule!.proposed_by ?? null, publication: null, code: null })),
+        next_cursor: null });
     }
     const putRule = (name: string, text: string, scope: TeamRulesDTO["rules"][number]["scope"]) => {
       const rules = chat.rules ?? (chat.rules = { rules: [], version: 0 });
@@ -3760,9 +3776,9 @@ export class FakeDaemon {
       const text = String(body.text ?? "") || (proposal ?? suggestion)!.text || "";
       const rule = action === "add" && !inRepo && (proposal ? proposal.area === "rules" : true)
         ? putRule(`team/${id.toLowerCase()}`, text, { kind: "org" }) : null;
+      const library = proposal?.area === "library" && action === "add" ? (proposal.title || "Proposal").slice(0, 120) : null;
       return json({ decided: proposal ? (action === "add" ? "accepted" : "rejected") : action === "add" ? "added" : "not_now",
-        rule, committed: root ? `${root}/.brindle/rules/learned.md` : null,
-        library: proposal?.area === "library" && action === "add" ? (proposal.title || "Proposal").slice(0, 120) : null });
+        rule, committed: root ? `${root}/.brindle/rules/learned.md` : null, library, publication: library ? "queued" : null });
     }
     // r1: the org's team rules (the org library's), written whole and read back.
     const rules = path.match(/^\/chat\/rules(?:\/(.+))?$/);
@@ -3888,7 +3904,7 @@ export class FakeDaemon {
         return json({ disconnected: true });
       }
     }
-    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links|read|prefs|work|files|ask-teammate|order|slack)(?:\/([^/]+))?)?$/);
+    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links|read|prefs|files|ask-teammate|order|slack)(?:\/([^/]+))?)?$/);
     if (!m) return error("not_found", `no route ${path}`, 404);
     const [, conv, part, item] = m;
     const row = inConv(conv);
