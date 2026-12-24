@@ -32,13 +32,14 @@ export interface ChannelViewProps {
   thread?: number;
   at?: number;
   navigate(route: Route): void;
+  refresh?(): Promise<void>;
 }
 
 export function ChannelView(props: ChannelViewProps): ReactElement {
   return <ChatScope client={props.client}><Channel key={props.conv} {...props} /></ChatScope>;
 }
 
-function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): ReactElement {
+function Channel({ client, conv, thread, at, navigate, refresh }: ChannelViewProps): ReactElement {
   const row = useAppState((s) => s.chat.convs[conv]);
   const chat = useAppState((s) => s.chat.on);
   const whyOff = useAppState((s) => s.chat.whyOff);
@@ -58,7 +59,7 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
   }
   return (
     <div className="flex min-h-0 min-w-0 flex-1" data-testid="channel-view" data-state="open">
-      <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
+      <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} refresh={refresh} />
     </div>
   );
 }
@@ -102,7 +103,7 @@ function Replies({ conv, message, count, onOpen }: { conv: string; message: Chat
   return <ReplyBox title={threadTitle(message)} count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
 }
 
-function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
+function Open({ client, row, thread, at, navigate, folded, refresh }: Omit<ChannelViewProps, "conv"> & { row: ChatConvDTO; folded: boolean }) {
   const store = useStore();
   const conv = row.conv;
   const brindle = useChatFeature("brindle");
@@ -284,7 +285,8 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
         </div>
       </section>
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
-      {plansVisible && <PlansPanel folded={folded} onClose={closePlans} />}
+      {plansVisible && <PlansPanel client={client} channel={row} messages={w?.messages} folded={folded} onClose={closePlans}
+        navigate={navigate} refresh={refresh} onLink={setLinked} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate}
         onGroup={(made) => {
           if (!current()) return;

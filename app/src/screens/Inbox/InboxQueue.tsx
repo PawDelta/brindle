@@ -18,8 +18,8 @@
    an unread team row has a dot and a bolder title, and opening it, or Done,
    marks it read on every machine. */
 
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import type { DaemonClient, InboxAction, LibraryPerson } from "../../api/client";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { DaemonClient, LibraryPerson } from "../../api/client";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
@@ -28,13 +28,14 @@ import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
-import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
+import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
   LONG_WAIT_MS, TABS, TABS_FROM, activeRows, ageOf, clearRow, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
 import { MediaOffer } from "./MediaOffer";
+import { menuQuestion, QuestionMenu } from "./QuestionMenu";
 import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
 import { chatPrefs } from "../../store/appUpdates";
@@ -94,7 +95,6 @@ export interface InboxQueueProps {
 const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
 const STOPPED = ["question", "waiting"];
 /* A question asked through Claude's menu (its item carries `choices`): the card names no session. */
-const menuQuestion = (item: InboxItemDTO) => item.kind === "question" && !!item.choices?.length;
 /* Kinds whose one action goes somewhere other than the item's session (a doc, a plan, GitHub). */
 const ELSEWHERE = ["doc", "changes_requested", "signed_off", "pr_opened", "pr_failed"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
@@ -993,81 +993,21 @@ function RowBody(props: RowProps & { title: string }) {
 /* The answer box: Enter sends it to the agent at once (Shift+Enter is a new line). Taken, the row settles to
    "Answered" and says the agent is working again; refused (the session closed meanwhile), the row stays open
    with the text and one line saying why. */
-function AnswerBox(props: RowProps & { openSession: ReactNode; triage: ReactNode }) {
-  const [other, setOther] = useState(false);
-  const item = props.row.items[0];
-  if (!menuQuestion(item)) return <AnswerText {...props} />;
-  const go = props.ctx.goTo(item);
-  const view = go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>View in session ↗</button>;
-  return other ? <AnswerText {...props} openSession={view} /> : <QuestionMenu {...props} view={view} onOther={() => setOther(true)} />;
-}
-
-/* What an answer to `item` settles to: a menu question's line and note name no session. */
-function answered(item: InboxItemDTO, ctx: QueueContext, text: string): [Omit<DoneEntry, "key" | "at">, string] {
-  const who = ctx.who(item) ?? "agent";
-  const where = menuQuestion(item) ? null : ctx.sessionTitle(item);
-  return [{ what: "Answered", text, where: where ?? "", back: false }, [`${who} is working again`, where].filter(Boolean).join(" · ")];
-}
-
-/* A question asked through Claude's menu: brindle's avatar beside the question, its choices one per line (a click
-   answers at once), and "Other answer…" for the text box. */
-function QuestionMenu({ row, ctx, actions, settle, triage, view, onOther }: RowProps & { triage: ReactNode; view: ReactNode; onOther(): void }) {
+function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps & { openSession: ReactNode; triage: ReactNode }) {
   const item = row.items[0];
-  const busy = actions.busy.has(itemKey(item));
-  const choose = (c: { id: string; label: string }) => actions.run(item, "choose", { token: item.request_id, choice: c.id }, (ok) => {
-    if (ok) settle(...answered(item, ctx, c.label));
-  });
-  return (
-    <div className="iq-question" data-testid="question-card">
-      <div className="iq-choices" role="menu" data-testid="question-choices">
-        {item.choices!.map((c) => (
-          <button key={c.id} type="button" role="menuitem" className="btn btn-secondary text-xs" data-testid="question-choice" data-choice={c.id}
-            disabled={busy} onClick={() => choose(c)}>{c.label}</button>
-        ))}
-        <button type="button" role="menuitem" className="btn btn-quiet text-xs" data-testid="question-other" disabled={busy} onClick={onOther}>Other answer…</button>
-      </div>
-      <div className="iq-acts">
-        {view}
-        {triage}
-      </div>
-    </div>
-  );
-}
-
-function AnswerText({ row, ctx, actions, settle, openSession, triage }: RowProps & { openSession: ReactNode; triage: ReactNode }) {
-  const item = row.items[0];
-  const [text, setText] = useState("");
-  const busy = actions.busy.has(itemKey(item));
+  const menu = menuQuestion(item);
+  const go = menu ? ctx.goTo(item) : undefined;
+  const view = menu
+    ? go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>View in session ↗</button>
+    : openSession;
   const who = ctx.who(item) ?? "agent";
   const isRoot = !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
-  const send = (e?: FormEvent) => {
-    e?.preventDefault();
-    const said = text.trim();
-    if (!said || busy) return;
-    // A menu question takes the words in Claude's own "Type something." entry; a plain one as a message.
-    const [action, body]: [InboxAction, Record<string, unknown>] = menuQuestion(item)
-      ? ["choose", { token: item.request_id, text: said }]
-      : ["answer", { text: said, request_id: item.request_id ?? undefined }];
-    actions.run(item, action, body, (ok) => {
-      if (ok) settle(...answered(item, ctx, said));
-    });
-  };
-  const onKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      send();
-    }
-  };
-  return (
-    <form onSubmit={send} data-testid="answer-form">
-      <div className="iq-box"><textarea rows={2} placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`} aria-label="Your answer" data-testid="answer-box" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} /></div>
-      <div className="iq-acts">
-        <button type="submit" className="btn btn-primary text-xs" data-testid="answer-send" disabled={busy}>Answer <Kbd k="⏎" /></button>
-        {openSession}
-        {triage}
-      </div>
-    </form>
-  );
+  return <QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} view={view} triage={triage}
+    placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`}
+    onAnswered={(text) => {
+      const where = menu ? null : ctx.sessionTitle(item);
+      settle({ what: "Answered", text, where: where ?? "", back: false }, [`${who} is working again`, where].filter(Boolean).join(" · "));
+    }} />;
 }
 
 /* A design's comment threads, read from the Library when the row opens (the inbox row carries only the newest

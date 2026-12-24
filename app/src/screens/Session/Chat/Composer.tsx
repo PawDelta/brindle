@@ -142,6 +142,12 @@ export const clearChatDrafts = () => {
 type Next<T> = T | ((now: T) => T);
 const resolve = <T,>(next: Next<T>, now: T): T => (typeof next === "function" ? (next as (now: T) => T)(now) : next);
 
+export function seedDraftText(key: string, text: string): void {
+  const draft = slots.get(key) ?? EMPTY;
+  if (draft.text || draft.files.length || draft.pastes.length || draft.linked || draft.token !== null) return;
+  change(key, (slot) => ({ ...slot, text }));
+}
+
 /* A draft's text and its setter, kept with its files under `key` (`chat:<conv>`, `chat:<conv>:<root>`, an agent id). */
 export function useDraftText(key: string): [string, (next: Next<string>) => void] {
   const { text } = useSyncExternalStore(watch, () => slots.get(key) ?? EMPTY);
