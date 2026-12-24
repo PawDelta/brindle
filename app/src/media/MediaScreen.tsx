@@ -258,13 +258,13 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
 
 const NETWORKS: Platform[] = ["x", "bluesky", "linkedin", "instagram", "facebook", "youtube", "tiktok"];
 
-function withOfficialAccounts(accounts: MediaAccount[], official: OfficialAccount[] | null): MediaAccount[] {
-  const confirmed = new Map(official?.map((a) => [accountIdentity(a.platform, a.handle), a]));
+function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[] | null, justConnected: OfficialAccount[]): MediaAccount[] {
+  const confirmed = new Map([...(listed ?? []).filter((a) => !justConnected.some((c) => c.account_id === a.account_id)), ...justConnected].map((a) => [accountIdentity(a.platform, a.handle), a]));
   const state = (a: OfficialAccount): MediaAccount["state"] => a.status === "connected" ? "connected" : "reconnect";
   const merged = accounts.map((a): MediaAccount => {
     const identity = accountIdentity(a.platform, a.handle);
     const match = confirmed.get(identity);
-    if (!match) return { ...a, state: a.state === "invited" ? "invited" : official === null ? "unknown" : "not-connected" };
+    if (!match) return { ...a, state: a.state === "invited" ? "invited" : listed === null ? "unknown" : "not-connected" };
     confirmed.delete(identity);
     // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking
     // the account, which signing in again ends.
@@ -352,15 +352,12 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
   const officialLoad = useLoaded(client ? async () => ({ ...await client.mediaOfficialAccounts(), revision: connect.revision }) : null,
     connect.revision, client);
   const engineAccounts = fresh && fresh.client === client && fresh.revision === connect.revision ? fresh.accounts : accountsLoad.data?.accounts;
-  const officialAccounts = useMemo(() => {
-    const listed = officialLoad.data?.accounts ?? null;
-    const connected = connect.account;
-    if (!connected || officialLoad.data?.revision === connect.revision) return listed;
-    // Finish already confirmed this account. Display it while the full list reloads.
-    return [...(listed ?? []).filter((a) => a.account_id !== connected.account_id), connected];
-  }, [officialLoad.data, connect.account, connect.revision]);
-  const accounts = useMemo(() => engineAccounts ? withOfficialAccounts(engineAccounts, officialAccounts) : (client ? null : ACCOUNTS),
-    [client, engineAccounts, officialAccounts]);
+  const accounts = useMemo(() => {
+    if (!engineAccounts) return client ? null : ACCOUNTS;
+    // A login already confirmed these. They show while the list that will hold them is read, or can't be.
+    const confirmed = connect.confirmed.filter((c) => c.revision > (officialLoad.data?.revision ?? -1)).map((c) => c.account);
+    return withOfficialAccounts(engineAccounts, officialLoad.data?.accounts ?? null, confirmed);
+  }, [client, engineAccounts, officialLoad.data, connect.confirmed]);
   const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
   const saved = savedLoad.data;
   const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;

@@ -20,7 +20,9 @@ type ConnectProblem = "connect_forbidden" | "account_limit" | "connect_conflict"
 type Phase = "idle" | "starting" | "waiting" | "finishing" | "connected" | "cancelled" | "expired" | "refused" | "unavailable" | "signed-out" | "failed" | ConnectProblem;
 type Attempt = { client: DaemonClient; target: ConnectTarget; finishing?: boolean; grant?: { state: string; session: string; expires: number } };
 export type ConnectTarget = { view: "accounts" | "setup"; accountId: string; platform: Platform };
-export type ConnectSnapshot = { phase: Phase; revision: number; sessionRevision: number; target?: ConnectTarget; account?: OfficialAccount };
+export type ConnectSnapshot = { phase: Phase; revision: number; sessionRevision: number; target?: ConnectTarget; account?: OfficialAccount;
+  /* Every account a login connected, with the revision it connected at: a list read since then has it already. */
+  confirmed: { account: OfficialAccount; revision: number }[] };
 
 export function accountIdentity(platform: Platform, handle: string) {
   return `${platform}:${handle.replace(/^@/, "").toLowerCase()}`;
@@ -37,15 +39,15 @@ export function connectedLoginAccount(accounts: Pick<MediaAccount, "id" | "platf
 let pending: Attempt | undefined;
 // Logins still open in the browser when the person moved on to another account. Each can still finish.
 let earlier: Attempt[] = [];
-let snapshot: ConnectSnapshot = { phase: "idle", revision: 0, sessionRevision: 0 };
+let snapshot: ConnectSnapshot = { phase: "idle", revision: 0, sessionRevision: 0, confirmed: [] };
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
 
-function show(phase: Phase, changes: Partial<Pick<ConnectSnapshot, "target" | "account" | "sessionRevision">> = {}) {
-  snapshot = { ...snapshot, ...changes, phase, revision: snapshot.revision + Number(phase === "connected") };
+function show(phase: Phase, changes: Partial<Pick<ConnectSnapshot, "target" | "account" | "sessionRevision" | "confirmed">> = {}) {
+  snapshot = { ...snapshot, ...changes, phase };
   for (const listener of listeners) listener();
 }
 
@@ -55,15 +57,17 @@ function end(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   show(phase, { account });
 }
 
+/* Ends an attempt wherever it is. One the person moved on from leaves the login on screen as it is. */
 function settle(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
+  if (pending !== attempt && !earlier.includes(attempt)) return;
+  if (phase === "connected" && account) {
+    const revision = snapshot.revision + 1;
+    snapshot = { ...snapshot, revision, confirmed: [...snapshot.confirmed.filter((c) => c.account.account_id !== account.account_id), { account, revision }] };
+  }
   if (pending === attempt) return end(attempt, phase, account);
-  if (!earlier.includes(attempt)) return;
   earlier = earlier.filter((a) => a !== attempt);
-  if (!pending) return show(phase, { target: attempt.target, account });
-  if (phase !== "connected") return;
-  // Another login is on screen: leave its status alone, and have the account lists read again.
-  snapshot = { ...snapshot, revision: snapshot.revision + 1 };
-  for (const listener of listeners) listener();
+  if (pending) show(snapshot.phase);
+  else show(phase, { target: attempt.target, account });
 }
 
 function expired() {
@@ -127,7 +131,7 @@ export function cancelOfficialConnect() {
 export function officialConnectSessionChanged() {
   pending = undefined;
   earlier = [];
-  show("idle", { target: undefined, account: undefined, sessionRevision: snapshot.sessionRevision + 1 });
+  show("idle", { target: undefined, account: undefined, confirmed: [], sessionRevision: snapshot.sessionRevision + 1 });
 }
 
 export function handleMediaConnectLink(raw: string): boolean {

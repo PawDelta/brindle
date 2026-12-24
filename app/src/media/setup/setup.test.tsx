@@ -172,22 +172,26 @@ it("reopens on an unfinished Set up after a sign-in, and says when the account l
   const daemon = newDaemon();
   daemon.mediaNoAccounts = true;
   daemon.mediaOfficial = [{ account_id: "x:1", platform: "x", handle: "@acme", status: "connected" }];
-  const state = "s".repeat(43);
+  const state = (platform: string) => platform.padEnd(43, "s");
   daemon.mediaConnectRoute = (_method, path) => path.endsWith("/finish")
     ? Response.json({ account: { account_id: "bluesky:1", platform: "bluesky", handle: "@acme.bsky.social", status: "connected" } })
-    : Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
+    : Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state: state(path.split("/").at(-1)!), session: "session" });
   let nudge = () => {};
   const waiting: string[] = [];
   open(daemon, undefined, new DeepLinkInbox({ take: async () => waiting.splice(0), subscribe: async (on) => { nudge = on; } }));
 
   await screen.findByRole("heading", { level: 1, name: "Set up" });
-  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
-  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  for (const network of [/Continue with Bluesky/, /Continue with Facebook/]) {
+    fireEvent.click(screen.getByRole("button", { name: network }));
+    await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
+  }
   daemon.mediaOfficialUnavailable = true;
-  await act(async () => { waiting.push(`brindle://media/connect?state=${state}&code=accepted`); nudge(); });
+  await act(async () => { waiting.push(`brindle://media/connect?state=${state("bluesky")}&code=accepted`); nudge(); });
 
   const warning = await screen.findByRole("alert");
+  // the earlier login is kept without the list, and the later one still waits
   expect(screen.getByText("@acme.bsky.social")).toBeTruthy();
+  expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting");
   daemon.mediaOfficialUnavailable = false;
   fireEvent.click(within(warning.parentElement!).getByRole("button"));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
