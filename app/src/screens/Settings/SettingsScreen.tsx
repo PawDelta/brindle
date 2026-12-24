@@ -75,7 +75,7 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ClaudePermissionMode, Config, DaemonClient, DebugState, DoctorCheck, KeyInfo, Meta, OpenCodePermissionMode, ProviderConnection, ProviderInstalled, UserSettings } from "../../api/client";
 import { ProviderUpdatesSetting } from "./ProviderUpdatesSetting";
-import { debugState } from "../../api/debug";
+import { debugState, setDebugLogging } from "../../api/debug";
 import { connected, factsOf, settingsNote, turnedOff } from "../../api/providers";
 import { VisualsSetting } from "./VisualsSetting";
 import type { Install } from "../../api/providersInstall";
@@ -661,9 +661,8 @@ function DebugLogging({ client }: { client: DaemonClient }) {
     setSaving(true);
     setError(null);
     try {
-      const s = await client.setDebug(on);
+      const s = await setDebugLogging(client, on);
       setState(s);
-      debugState(client, s);
     } catch (e) {
       setError(message(e));
     } finally {

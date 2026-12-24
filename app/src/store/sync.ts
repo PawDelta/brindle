@@ -4,6 +4,7 @@
    once it ends. */
 
 import type { DaemonClient } from "../api/client";
+import { debugRecording } from "../api/debug";
 import { EventStream, type EventStreamOptions } from "../api/events";
 import { BusyReads, snapshotTicket, type AppStore } from "./store";
 
@@ -94,6 +95,9 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       if (state === "open") void refresh();
     },
     onMessage(message) {
+      if (message.type === "liveness" && typeof message.debug_enabled === "boolean") {
+        debugRecording(client, message.debug_enabled);
+      }
       store.dispatch({ type: "stream", message });
       // A lane freeing reads again only what it refused. And while a read waits on a busy lane, asking
       // again before it frees would only be refused again.
