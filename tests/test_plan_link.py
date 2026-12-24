@@ -7,7 +7,7 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import cli, mcp_server, plan_docs, plans, visual_offers, visuals
+from brindle import cli, mcp_server, plan_docs, plans, repos, visual_offers, visuals
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds, peer, routes_read
@@ -15,7 +15,7 @@ from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
-from test_plan_take import DOC, VIEW, Crash, board  # noqa: F401 - board is a fixture
+from test_plan_take import DOC, KEY, VIEW, Crash, board  # noqa: F401 - board is a fixture
 from test_plan_taken import approved_shared_plan, library, ownership  # noqa: F401 - library is a fixture
 from test_plans import AUTH, PLAN, TOKEN, session  # noqa: F401 - session is a fixture
 
@@ -287,6 +287,18 @@ def test_a_link_into_a_session_of_another_repository_is_refused(db, session, boa
         po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
     refused(po.NOT_CLONED, lambda: po.link_session(db, ref, "elsewhere"))
     assert not [c for c in board.calls if c[0] == "POST"]       # nothing claimed
+
+
+@pytest.mark.variant("the plan's repository is one the session has attached, not the one it runs in")
+def test_a_shared_plan_of_an_attached_repository_is_imported_into_that_repository(db, session, board, tmp_path,
+                                                                                 monkeypatch):
+    boss, _ = session
+    lib = str(tmp_path / "lib")
+    (tmp_path / "lib").mkdir()
+    monkeypatch.setattr(repos, "attached", lambda db_, root_id: [repos.Attached("lib", lib)])
+    monkeypatch.setattr(po, "repo_key_of", lambda root, org, **kw: KEY if root == lib else None)
+    pid = po.link_session(db, DOC, boss.id)["plan_id"]
+    assert visuals.get(db, pid)["repo_root"] == lib
 
 
 @pytest.mark.variant("the Library account signed in now isn't the one that holds the build")

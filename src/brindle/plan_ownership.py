@@ -351,7 +351,7 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
 
 
 def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, org_id: str | None = None,
-                link: bool = False) -> str:
+                link: bool = False, repo_root: str | None = None) -> str:
     """The local plan, already approved, for Library document ``doc_id``, held by the session
     whose root is ``root_id`` (the supervisor ``build_from_board`` created, launch deferred), in
     one transaction: its visual and row with ``origin``, its revision (source ``import``), its
@@ -361,7 +361,8 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     author's vote), never ``confirmed``, which is the viewer's own vote. The builder's import of
     the same revision, still live (``_imported``), answers its plan. ``link``: the import of a
     session linking the plan (``link_session``), refused when that session holds another, which is
-    told of the plan in the same transaction. Returns the plan id."""
+    told of the plan in the same transaction. ``repo_root``: the plan's repository, when it is one
+    the session has attached (None: the session's own). Returns the plan id."""
     import secrets
 
     from brindle import bus, plan_docs, plans, visuals
@@ -390,8 +391,9 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     vid, now = "v_" + secrets.token_hex(6), time.time()
     decision = {"approved": True, "picks": picks, "comments": [], "note": None, "at": now, "rev": 1,
                 "attachments": [], "answers": {}, "by": me, "via": VIA_BOARD}
-    path = visuals.page_path(ws.repo_root, root_id, vid, 1)
-    visuals._private_dir(visuals.store_root(ws.repo_root))
+    repo_root = repo_root or ws.repo_root
+    path = visuals.page_path(repo_root, root_id, vid, 1)
+    visuals._private_dir(visuals.store_root(repo_root))
     with db.tx() as c:
         again = _imported(c, doc_id, me, view["rev"])
         if again is not None:
@@ -400,7 +402,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
             _refuse_other_plan(db, root_id, None)
         visuals._write_atomic(path, plans._page(title, new["markdown"]).encode("utf-8"))
         try:
-            _insert_import(c, vid, doc_id, new, title, root_id, ws.repo_root, me, plan_docs.TEAMMATE + author, now,
+            _insert_import(c, vid, doc_id, new, title, root_id, repo_root, me, plan_docs.TEAMMATE + author, now,
                            decision=decision, origin=origin)
             c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at,"
                       " built_at, library_rev) VALUES (?,1,1,'building',?,?,?,?,?)",
@@ -423,7 +425,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-    bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root_id, agent_id=root_id, visual=vid,
+    bus.publish(db, "visual.published", repo_root=repo_root, root_id=root_id, agent_id=root_id, visual=vid,
                 rev=1)
     bus.publish_agent(db, "visual.plan_changed", root_id, visual=vid, rev=1)
     if queued is not None:
@@ -2673,8 +2675,10 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
         _content(view)                          # an unreadable revision stops here, before the claim
         detail = _detail(doc_id, client=client, store=store)
         view = {**view, "title": detail.get("title")}
+        repo_root = None
         if pid is None:
-            _checkout(db, detail.get("repo_key"), org, roots=_session_repos(db, root_id), client=client, store=store)
+            repo_root = _checkout(db, detail.get("repo_key"), org, roots=_session_repos(db, root_id), client=client,
+                                  store=store)
         else:      # approved here and not signed on the Library yet: signed first, as its own Build does
             row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()
             if (_approved_version(db, pid)[1] == view["rev"]
@@ -2685,7 +2689,7 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
                     log.info("brindle: couldn't sign plan %s's approval before linking it", pid, exc_info=True)
         block = _server(BUILD, doc_id, {"rev": view["rev"]}, client=client, store=store)
         if pid is None:
-            pid = import_plan(db, doc_id, view, block, root_id=root_id, org_id=org, link=True)
+            pid = import_plan(db, doc_id, view, block, root_id=root_id, org_id=org, link=True, repo_root=repo_root)
             plans._dispatch_approved_tasks(db, root_id)
         else:
             _attach(db, pid, root_id, view=view, block=block)
