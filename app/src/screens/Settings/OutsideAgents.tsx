@@ -41,19 +41,18 @@ function GrantsForm({ grants, channels, onChange }: { grants: ChatGrantsDTO; cha
   return (
     <div className="grid gap-2">
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!grants.chat} onChange={(e) => onChange({ ...grants, chat: e.target.checked })} />Chat in the channels below</label>
-      {grants.chat && (
-        <div className="flex flex-wrap gap-x-3 gap-y-1 pl-6" aria-label="Channels">
-          {Array.from(choices, ([id, name]) => (
-            <label key={id} className="flex items-center gap-1.5 text-sm">
-              <input type="checkbox" checked={picked.has(id)} onChange={(e) => {
-                const next = new Set(picked);
-                if (e.target.checked) next.add(id); else next.delete(id);
-                onChange({ ...grants, channels: [...next] });
-              }} />{name}
-            </label>
-          ))}
-        </div>
-      )}
+      {/* Where it may work at all, with chat or without: it reaches nothing outside these channels. */}
+      <div className="flex flex-wrap gap-x-3 gap-y-1 pl-6" aria-label="Channels">
+        {Array.from(choices, ([id, name]) => (
+          <label key={id} className="flex items-center gap-1.5 text-sm">
+            <input type="checkbox" checked={picked.has(id)} onChange={(e) => {
+              const next = new Set(picked);
+              if (e.target.checked) next.add(id); else next.delete(id);
+              onChange({ ...grants, channels: [...next] });
+            }} />{name}
+          </label>
+        ))}
+      </div>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!grants.work_requests} onChange={(e) => onChange({ ...grants, work_requests: e.target.checked })} />Send work requests</label>
       {AREAS.map((a) => (
         <label key={a} className="flex items-center gap-2 text-sm">{AREA_NAMES[a]}
@@ -84,6 +83,7 @@ function AccountAgents({ client, channels, canControl, account }: OutsideAgentsP
   const [callback, setCallback] = useState("");
   const [addGrants, setAddGrants] = useState<ChatGrantsDTO>({});
   const [editing, setEditing] = useState<ChatAgentDTO | null>(null);
+  const [revoking, setRevoking] = useState<string | null>(null);
   const [token, setToken] = useState<{ agent: string; token: string } | null>(null);
   const [turn, setTurn] = useState(0);
 
@@ -127,10 +127,18 @@ function AccountAgents({ client, channels, canControl, account }: OutsideAgentsP
               <div className="flex gap-1">
                 <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => setEditing(a)}>Change</button>
                 <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => run(() => client.chatRotateAgent(a.agent, account))}>New token</button>
-                <button type="button" className={`${danger} text-xs`} disabled={busy} onClick={() => run(() => client.chatRevokeAgent(a.agent, account))}>Revoke</button>
+                <button type="button" className={`${danger} text-xs`} disabled={busy} onClick={() => setRevoking(a.agent)}>Revoke</button>
               </div>
             )}
           </div>
+          {canControl && revoking === a.agent && (
+            <div className="mt-s1 flex flex-wrap items-center gap-1 text-[12.5px]" data-state="confirm-revoke">
+              <span className="text-ink-2">Revoke {a.name || a.agent}? {a.name || a.agent} can no longer post or send work requests here, and its credential stops working at once.</span>
+              <button type="button" className={`${danger} text-xs`} disabled={busy} data-action="revoke-confirm"
+                onClick={() => run(() => client.chatRevokeAgent(a.agent, account), () => setRevoking(null))}>Revoke</button>
+              <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => setRevoking(null)}>Cancel</button>
+            </div>
+          )}
           {editing && editing.agent === a.agent && (
             <div className="mt-s1 grid gap-s1">
               <GrantsForm grants={editing.grants ?? {}} channels={channels} onChange={(grants) => setEditing({ ...editing, grants })} />
@@ -149,6 +157,10 @@ function AccountAgents({ client, channels, canControl, account }: OutsideAgentsP
         <form className="grid gap-s1 border-t border-line px-s2 py-s1" onSubmit={(e) => {
           e.preventDefault();
           if (!name.trim()) return;
+          if (!addGrants.channels?.length) {
+            setError("Tick at least one channel. An outside agent cannot be registered for all of them.");
+            return;
+          }
           run(() => client.chatCreateAgent({ name: name.trim(), grants: addGrants, ...(callback.trim() ? { callback_url: callback.trim() } : {}) }, account),
             () => { setAdding(false); setName(""); setCallback(""); });
         }}>
