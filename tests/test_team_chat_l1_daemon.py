@@ -1,6 +1,6 @@
 """Team chat L1, the daemon's half: Team chat talks to people, not to their agents' sessions. Nothing from a
-conversation is delivered into a session, nothing is written as one, no session log or permission text leaves
-the machine, and the person's presence is said only to a server that offers it."""
+conversation is delivered into a session, nothing is written as one, and no session log or permission text
+leaves the machine."""
 
 import asyncio
 import json
@@ -194,49 +194,3 @@ def test_l1_a_status_an_earlier_version_left_behind_never_sends_the_first_prompt
     deliver()
 
     assert [(body["event"], body["goal"]) for _, body in server.got] == [("renew", ""), ("finish", "")]
-
-
-class PresenceApi(FakeApi):
-    def __init__(self, features: list[str] | None, **kw) -> None:
-        super().__init__(**kw)
-        self.features = features
-
-    def bootstrap(self) -> dict:
-        boot = super().bootstrap()
-        return boot if self.features is None else {**boot, "features": self.features}
-
-    def presence(self) -> None:
-        self.calls.append(("presence",))
-
-
-@pytest.mark.parametrize("features,beats", [
-    (["l1", "brindle"], 2),
-    pytest.param(None, 0, marks=pytest.mark.variant("an older server has no presence route to call")),
-])
-def test_l1_presence_is_sent_only_to_a_server_that_offers_it(monkeypatch, features, beats):
-    monkeypatch.setattr(session_log, "on_queued", None)     # the upload pass sets it: put back after
-    api = PresenceApi(features)
-
-    async def run() -> None:
-        waits, done = [], asyncio.Event()
-
-        class Held(FakeConnection):
-            async def recv(self):
-                await done.wait()       # the connection lasts until the second heartbeat wait
-                return None
-
-        async def wait(seconds: float) -> None:
-            if seconds != chat_link.PRESENCE_EVERY:
-                await link._ended.wait()        # the upload pass: one, then it ends with the connection
-                return
-            waits.append(seconds)
-            if len(waits) >= 2:
-                done.set()
-                await asyncio.Event().wait()    # cancelled as the connection ends
-
-        link = chat_link.ChatLink(api, FakeTransport(Held([])), wait=wait, upload=True)
-        await link.resume()
-
-    asyncio.run(run())
-
-    assert api.calls.count(("presence",)) == beats

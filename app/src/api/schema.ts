@@ -957,7 +957,6 @@ export interface ChatMemberDTO {
   kind?: "person" | "team";
   member?: boolean | null;
   name?: string | null;
-  presence?: string | null;
   size?: number | null;
   sub?: string | null;
 }
@@ -1132,8 +1131,7 @@ export interface ChatPrefsDTO {
 }
 /**
  * A row of the picker or of Members. ``member``: whether in the conversation named by
- * ``conv``; ``size``: how many people a team has (a team's ``sub`` is its id); ``ai``: @brindle;
- * ``presence``: ``active`` or ``away``, where the server says (never for a team).
+ * ``conv``; ``size``: how many people a team has (a team's ``sub`` is its id); ``ai``: @brindle.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatPrincipalDTO".
@@ -1144,7 +1142,6 @@ export interface ChatPrincipalDTO {
   kind?: "person" | "team";
   member?: boolean | null;
   name?: string | null;
-  presence?: string | null;
   size?: number | null;
   sub?: string | null;
 }

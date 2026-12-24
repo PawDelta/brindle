@@ -10,7 +10,6 @@ import { button } from "../../components/ui";
 import type { Route } from "../../routes";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
-import { PresenceDot } from "./people";
 
 export interface PersonCardProps {
   client: DaemonClient;
@@ -22,7 +21,6 @@ export interface PersonCardProps {
   role?: string;
   /* @brindle: an AI agent, in every channel, that isn't messaged directly. */
   ai?: boolean;
-  presence?: "active" | "away" | null;
   /* The name the card opened from: the card sits under it, and a click on it closes the card itself. */
   anchor: HTMLElement;
   onClose(): void;
@@ -30,7 +28,7 @@ export interface PersonCardProps {
 
 const WIDTH = 300;
 
-export function PersonCard({ client, navigate, sub, name, handle, role, ai, presence, anchor, onClose }: PersonCardProps): ReactElement {
+export function PersonCard({ client, navigate, sub, name, handle, role, ai, anchor, onClose }: PersonCardProps): ReactElement {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const [account] = useState(() => verifiedChatAccount(chat));
@@ -101,7 +99,7 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, pres
       <div className="flex items-center gap-2.5">
         <PersonAvatar name={name} sub={sub} kind={ai ? "brindle" : "person"} />
         <div className="min-w-0">
-          <b className="flex items-center gap-1.5 truncate font-semibold text-ink">{name}<PresenceDot presence={presence} /></b>
+          <b className="flex items-center gap-1.5 truncate font-semibold text-ink">{name}</b>
           <small className="block text-[12px] text-ink-2">
             {ai ? <><span className="font-mono">@brindle</span> · AI agent · a member of every channel</> : (
               <>

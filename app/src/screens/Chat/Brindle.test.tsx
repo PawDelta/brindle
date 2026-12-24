@@ -1,4 +1,4 @@
-/* @brindle and presence in Team chat: the AI badge, an answer's sources, what a server without them
+/* @brindle in Team chat: the AI badge, an answer's sources, what a server without them
    hides, and a work request @brindle passed on. */
 
 import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -84,15 +84,12 @@ it.each([
   expect(result.current!.people.some((p) => p.ai)).toBe(offered);
 });
 
-it.each([[["l1", "brindle"], ["active"]], [["brindle"], []]])("presence shows on people alone, and only with %j", async (features, shown) => {
+it("@brindle's name in Members opens its card, which offers no direct message", async () => {
   const members = { repos: async () => [], chatPeople: async () => ({ people: [] }),
-    chatMembers: async () => ({ members: PEOPLE.map((p) => ({ ...p, presence: "active" as const })) }) } as unknown as DaemonClient;
-  render(<Members client={members} conv={channel} onClose={vi.fn()} />, { wrapper: within_(chatStore(features)) });
+    chatMembers: async () => ({ members: PEOPLE }) } as unknown as DaemonClient;
+  render(<Members client={members} conv={channel} onClose={vi.fn()} />, { wrapper: within_(chatStore(["brindle"])) });
   await screen.findByRole("list", { name: "Members" });
-  expect([...document.querySelectorAll<HTMLElement>("[data-presence]")].map((dot) => dot.dataset.presence)).toEqual(shown);
   const ai = document.querySelector<HTMLElement>('[data-kind="ai"]')!;
-  expect(ai.querySelector("[data-presence]")).toBeNull();
-  // Its name opens its card, which offers no direct message.
   fireEvent.click(within(ai).getByRole("button", { name: "brindle" }));
   expect(within(screen.getByTestId("person-card")).queryByRole("button")).toBeNull();
 });

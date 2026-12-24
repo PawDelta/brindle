@@ -25,16 +25,6 @@ export function AiBadge() {
   );
 }
 
-/* A person's presence, "active" or "away"; nothing from a server that doesn't say. */
-export function PresenceDot({ presence }: { presence?: "active" | "away" | null }) {
-  const shown = useChatFeature("l1");
-  if (!shown || !presence) return null;
-  return (
-    <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${presence === "active" ? "bg-pass" : "bg-line"}`}
-      role="img" aria-label={presence === "active" ? "Active" : "Away"} title={presence === "active" ? "Active" : "Away"} data-presence={presence} />
-  );
-}
-
 /* How an earlier message addressed a session: its owner's handle and its tag ("maya.cache"). Nothing sends
    these any more; a "passed to" line on an old message still names the session so. */
 export function sessionHandle(owner: string, tag?: string | null, session?: string): string {

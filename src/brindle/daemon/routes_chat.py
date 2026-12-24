@@ -551,8 +551,7 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
 def _members(link: Any, sub: str, conv: str) -> dict:
     rows = _server(link.directory, sub, conv, "members").get("members") or []
     return {"members": [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
-                                      member=not m.get("former"), ai=bool(m.get("ai")),
-                                      presence=m.get("presence")).to_json()
+                                      member=not m.get("former"), ai=bool(m.get("ai"))).to_json()
                         for m in rows if isinstance(m, dict)]}
 
 
@@ -622,7 +621,7 @@ def chat_people(db: DB, params: Params, body: Body) -> dict:
     q = params.get("q")
     got = _server(link.api.people, q, conv) if q else _server(link.directory, sub, conv, "people")
     people = [ChatPrincipalDTO(kind="person", sub=p.get("sub"), handle=p.get("handle"), name=p.get("name"),
-                               member=p.get("member"), ai=bool(p.get("ai")), presence=p.get("presence")).to_json()
+                               member=p.get("member"), ai=bool(p.get("ai"))).to_json()
               for p in got.get("people") or [] if isinstance(p, dict)]
     teams = [ChatPrincipalDTO(kind="team", sub=t["id"], name=t.get("name"),
                               size=t["members"] if isinstance(t.get("members"), int) else None).to_json()

@@ -222,7 +222,6 @@ export interface ChatPrincipalDTO {
   member?: boolean;
   size?: number;          // a team's people
   ai?: boolean;           // @brindle
-  presence?: "active" | "away" | null;       // people only; null: not known (an older server)
 }
 
 export type ChatMemberDTO = ChatPrincipalDTO;

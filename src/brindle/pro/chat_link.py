@@ -230,9 +230,6 @@ class ChatApi:
     def bootstrap(self) -> dict:
         return self._call("GET", "")
 
-    def presence(self) -> None:
-        self._call("PUT", "/presence", {})
-
     def register_device(self) -> None:
         """The device record's public key: the install's Ed25519 key, the one the device id is made from."""
         import base64
@@ -727,7 +724,6 @@ RECHECK = 300.0             # seconds before a refused, switched-off or signed-o
 AT_ONCE = 4                 # conversations catching up at once (section 5.3)
 DAY = 86400.0               # the retention sweep runs at start and once a day
 UPLOAD_EVERY = 10.0         # seconds between the session uploader's passes (s2; renewals are every 60)
-PRESENCE_EVERY = 60.0       # seconds between presence heartbeats; the server forgets a person after 180
 _REMOVED = object()         # a fetched page says the person left the conversation
 SIGNIN = "signin"           # chat_person: the sign-in generation the cache was read under (signin_key)
 
@@ -1013,7 +1009,6 @@ class ChatLink:
             await self.drain_outbox(wait=False)     # a conversation waiting out chat_busy holds up no event
             if self._upload:
                 self._spawn(self.upload_sessions())
-                self._spawn(self.keep_presence())
             quiet = getattr(conn, "quiet", None)
             while True:
                 try:
@@ -1968,21 +1963,6 @@ class ChatLink:
                     continue
                 return
             if not await self._busy_wait(result["busy"]):
-                return
-
-    # L1: the person's presence
-    async def keep_presence(self) -> None:
-        """While this connection lasts and the server offers it (``l1`` in the bootstrap's features): say
-        every ``PRESENCE_EVERY`` seconds that the person is here. A person's only, never a session's."""
-        while True:
-            try:
-                if "l1" in (await self._db(chat_cache.person, self.org, "features") or []):
-                    await self._server(self.api.presence)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - the next beat says it again
-                log.debug("brindle: the presence heartbeat failed", exc_info=True)
-            if not await self._busy_wait(PRESENCE_EVERY):
                 return
 
     # s2: the local sessions (section 5.11)

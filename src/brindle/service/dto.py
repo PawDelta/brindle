@@ -2146,8 +2146,7 @@ class ChatSlackLinkDTO(_DTO):
 
 class ChatPrincipalDTO(_DTO):
     """A row of the picker or of Members. ``member``: whether in the conversation named by
-    ``conv``; ``size``: how many people a team has (a team's ``sub`` is its id); ``ai``: @brindle;
-    ``presence``: ``active`` or ``away``, where the server says (never for a team)."""
+    ``conv``; ``size``: how many people a team has (a team's ``sub`` is its id); ``ai``: @brindle."""
     kind: Literal["person", "team"] = "person"
     sub: str | None = None
     handle: str | None = None
@@ -2155,7 +2154,6 @@ class ChatPrincipalDTO(_DTO):
     member: bool | None = None
     size: int | None = None
     ai: bool = False
-    presence: str | None = None
 
 
 class ChatMemberDTO(ChatPrincipalDTO):

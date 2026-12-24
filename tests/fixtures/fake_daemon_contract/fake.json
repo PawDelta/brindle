@@ -77,8 +77,7 @@
       "name": "Me",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      },
      {
       "kind": "person",
@@ -87,8 +86,7 @@
       "name": "Maya",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      },
      {
       "kind": "person",
@@ -97,8 +95,7 @@
       "name": "Jon",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      }
     ]
    }
@@ -385,8 +382,7 @@
       "name": "Me",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      },
      {
       "kind": "person",
@@ -395,8 +391,7 @@
       "name": "Maya",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      }
     ]
    }
@@ -790,8 +785,7 @@
       "name": "Me",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      },
      {
       "kind": "person",
@@ -800,8 +794,7 @@
       "name": "Maya",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      },
      {
       "kind": "person",
@@ -810,8 +803,7 @@
       "name": "Jon",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      },
      {
       "kind": "team",
@@ -820,8 +812,7 @@
       "name": "Contract team",
       "member": null,
       "size": 1,
-      "ai": false,
-      "presence": null
+      "ai": false
      }
     ]
    }
@@ -1056,8 +1047,7 @@
       "name": "Me",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      },
      {
       "kind": "person",
@@ -1066,8 +1056,7 @@
       "name": "Jon",
       "member": true,
       "size": null,
-      "ai": false,
-      "presence": null
+      "ai": false
      }
     ]
    }

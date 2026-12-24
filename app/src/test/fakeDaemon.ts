@@ -286,7 +286,7 @@ const chatByOut = (by: object) => filled({ kind: "person", sub: null, device: nu
 const chatPartyOut = (party: object | undefined) =>
   filled({ kind: "person", sub: null, agent: null, session: null, handle: null, name: null }, party ?? {});
 const chatPrincipalOut = (p: ChatPrincipalDTO) =>
-  filled({ kind: "person", sub: null, handle: null, name: null, member: null, size: null, ai: false, presence: null }, p);
+  filled({ kind: "person", sub: null, handle: null, name: null, member: null, size: null, ai: false }, p);
 const chatPendingOut = (p: ChatPendingDTO) => filled({ root: null, text: "", state: "waiting", code: null, at: null }, p);
 const chatGrantsOut = (g: ChatGrantsDTO | undefined) =>
   filled({ channels: [], chat: false, work_requests: false, library: "none", rules: "none", learnings: "none" }, g ?? {});

@@ -4295,18 +4295,6 @@
           "default": null,
           "title": "Name"
         },
-        "presence": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Presence"
-        },
         "size": {
           "anyOf": [
             {
@@ -6116,7 +6104,7 @@
       "type": "object"
     },
     "ChatPrincipalDTO": {
-      "description": "A row of the picker or of Members. ``member``: whether in the conversation named by\n``conv``; ``size``: how many people a team has (a team's ``sub`` is its id); ``ai``: @brindle;\n``presence``: ``active`` or ``away``, where the server says (never for a team).",
+      "description": "A row of the picker or of Members. ``member``: whether in the conversation named by\n``conv``; ``size``: how many people a team has (a team's ``sub`` is its id); ``ai``: @brindle.",
       "properties": {
         "ai": {
           "default": false,
@@ -6167,18 +6155,6 @@
           ],
           "default": null,
           "title": "Name"
-        },
-        "presence": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Presence"
         },
         "size": {
           "anyOf": [

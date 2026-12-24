@@ -118,7 +118,7 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
         <PersonCard client={client} navigate={navigate} sub="brindle" name="brindle" handle="brindle" anchor={card} onClose={() => setCard(null)} ai />
       ) : (
         <PersonCard client={client} navigate={navigate} sub={by!.sub!} name={name} handle={handle} anchor={card} onClose={() => setCard(null)}
-          presence={person?.presence} role={by!.sub === me ? "you" : people?.channel && person?.member ? `member of # ${people.channel}` : undefined} />
+          role={by!.sub === me ? "you" : people?.channel && person?.member ? `member of # ${people.channel}` : undefined} />
       ))}
       {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}
       {message.at && <time className="font-mono text-[11.5px] text-ink-3" dateTime={new Date(message.at * 1000).toISOString()}>{when(message.at)}</time>}

@@ -15,7 +15,7 @@ import type { ChatConvDTO, ChatMemberDTO, Who } from "../../store/chat";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
-import { AiBadge, PresenceDot, useChatFeature } from "./people";
+import { AiBadge, useChatFeature } from "./people";
 import { PersonCard } from "./PersonCard";
 import type { Route } from "../../routes";
 
@@ -52,7 +52,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
   const store = useStore();
   const channel = conv.type === "channel";
   // The person card open from a name, and the name it sits under.
-  const [card, setCard] = useState<{ sub: string; name: string; handle?: string; presence?: ChatMemberDTO["presence"]; ai?: boolean; at: HTMLElement } | null>(null);
+  const [card, setCard] = useState<{ sub: string; name: string; handle?: string; ai?: boolean; at: HTMLElement } | null>(null);
   const named = (who: Omit<NonNullable<typeof card>, "at">) => (
     <button type="button" className="truncate text-left hover:underline" aria-haspopup="dialog" aria-expanded={card?.sub === who.sub}
       onClick={(e) => { const at = e.currentTarget; setCard((open) => (open?.sub === who.sub ? null : { ...who, at })); }}>{who.name}</button>
@@ -162,8 +162,8 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
                 <li key={`${kind}:${m.sub ?? name}`} data-kind={KNOWN.has(kind) ? kind : "other"} className="flex items-center gap-2.5 rounded-md px-1 py-1">
                   <PersonAvatar name={name} sub={m.sub} kind="person" />
                   <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13.5px] text-ink">{kind === "person" && m.sub
-                    ? named({ sub: m.sub, name, handle: m.handle ?? undefined, presence: m.presence })
-                    : <span className="truncate">{name}</span>}<PresenceDot presence={m.presence} /></span>
+                    ? named({ sub: m.sub, name, handle: m.handle ?? undefined })
+                    : <span className="truncate">{name}</span>}</span>
                   {!KNOWN.has(kind) && <span className="text-xs text-ink-3">{kind}</span>}
                   {kind === "team" && <span className="text-xs text-ink-3">team</span>}
                   {m.sub && KNOWN.has(kind) && (
@@ -178,7 +178,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
         {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
       </div>
       {active && card && <PersonCard key={card.sub} client={client} navigate={(route) => { onClose(); navigate?.(route); }}
-        sub={card.sub} name={card.name} handle={card.handle} presence={card.presence} ai={card.ai} anchor={card.at} onClose={() => setCard(null)}
+        sub={card.sub} name={card.name} handle={card.handle} ai={card.ai} anchor={card.at} onClose={() => setCard(null)}
         role={card.sub === account.sub ? "you" : channel && conv.name ? `member of # ${conv.name}` : undefined} />}
     </Sheet>
   );
