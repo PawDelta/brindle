@@ -45,6 +45,7 @@ def test_reject_unsupported_or_ambiguous_header(extra):
         import_markdown(f"---\nname: demo\ndescription: Demo\nrole: Reviews\n{extra}\n---\nRead.")
 
 
+@pytest.mark.variant("A credential in the body, not the frontmatter, must not reach the draft or its export")
 def test_credentials_in_body_do_not_travel_with_draft():
     draft = import_markdown("---\nname: demo\ndescription: Demo\nextends: developer\n---\n"
                             "Authorization: Bearer sample1234567890\nSummarize the report.")
