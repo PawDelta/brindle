@@ -4,7 +4,7 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from brindle import cli, agents, autopilot, cull, history, mcp_server, pidctl, sessions, workspaces
+from brindle import cli, agents, autopilot, config, cull, history, mcp_server, pidctl, sessions, workspaces
 from brindle.cli import app
 from brindle.db import Agent, Workspace
 from brindle.usage import Usage
@@ -73,10 +73,7 @@ def test_history_survives_session_pruning(db, repo, tmp_path):
                     transcript_path=str(transcript))
     history.record(db, ws.repo_root, "worker_result", agent_id="w1", branch="feature",
                    profile="developer", task="task", result="done")
-    for i in range(3):
-        add(db, root_ws, f"new{i}", status="paused", since=100 + i)  # push "boss" past KEEP
-
-    dropped = sessions.enforce(db, root_ws.repo_root, now=200)
+    dropped = sessions.enforce(db, root_ws.repo_root, now=8 * 86_400)
 
     assert dropped == 1
     assert db.get_agent("boss") is None and db.get_agent("w1") is None
@@ -122,6 +119,7 @@ def test_records_stay_when_they_cant_be_archived(db, repo, tmp_path):
 
 def test_dropping_a_scratch_session_archives_its_finished_chat(db, tmp_path, monkeypatch):
     # A done chat isn't a paused session, so it went with the workspace unkept.
+    config.set_user("paused_session_retention", "forever")
     (tmp_path / "s").mkdir()
     ws = _row(db, tmp_path, tmp_path / "s", kind="main")
     add(db, ws, "boss", status="done")

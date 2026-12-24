@@ -383,7 +383,8 @@ class WarmToken:
                     # Never together with a rotation: one write per refresh.
                     cur = self._renew_entitlement(auth.Client(base, self.transport), cur)
             except auth.AuthError as e:
-                e.warm_signin = signin
+                # A revoked refresh can replace the marker under this lock as it signs out.
+                e.warm_signin = self._read_marker() if e.revoked else signin
                 raise
             return base, cur, signin, rotated
 

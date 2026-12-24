@@ -1,6 +1,7 @@
 """App relaunch: a daemon start brings its sessions back side by side, and
 their launches share one model check and preflight per provider and identity."""
 import dataclasses
+import os
 import threading
 import time
 from collections import Counter
@@ -97,7 +98,9 @@ def test_recovery_overlaps_sessions_and_checks_each_identity_once(db, repo, tmp_
                                watch_pane=False)
 
     monkeypatch.setattr(agents, "resume", resume)
+    before = dict(os.environ)
     assert sorted(lifecycle.resume_after_start()) == ["other", "recent", "viewed"]     # keyed: refused
+    assert dict(os.environ) == before
     # Model: home-a's supervisors, its developer, home-b, the gateway. Preflight: one per home.
     assert checks == {"model": 4, "preflight": 2}
     # Each consent names its own launch: its profile, and the session whose stored key it gets.
