@@ -821,10 +821,11 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
 
     if unknown == "doesn't answer":
         monkeypatch.setattr(active_ping, "_folder_settings", settings)
+        # Short only where the read hangs: a broken file read on a slow runner must not time out too.
+        monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
     else:
         (hung / ".brindle").mkdir(exist_ok=True)
         (hung / ".brindle" / "config.local.json").write_text('{"airgap": fal')
-    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
     _next_day(usage)
     try:
         usage.app.post(ROUTE + "/send")

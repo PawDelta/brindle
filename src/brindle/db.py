@@ -3258,6 +3258,9 @@ class DB:
         thread_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_threads)")}
         if "author_name" not in thread_cols:
             self.conn.execute("ALTER TABLE plan_threads ADD COLUMN author_name TEXT")
+        if "written_name" not in thread_cols:
+            # The name the Library wrote on the thread; author_name is the member lookup's.
+            self.conn.execute("ALTER TABLE plan_threads ADD COLUMN written_name TEXT")
         if "resolved_by" not in thread_cols:
             self.conn.execute("ALTER TABLE plan_threads ADD COLUMN resolved_by TEXT")
         if "resolved_by_name" not in thread_cols:

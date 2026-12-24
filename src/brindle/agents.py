@@ -445,14 +445,18 @@ _reading_environment: ContextVar[dict | None] = ContextVar("reading_launch_envir
 
 
 @contextmanager
-def reading_launch_environment():
+def reading_launch_environment(*, join: bool = False):
     """Read provider/model readiness without preparing a worker's git identity.
 
     Settings diagnostics and routing inspect the launch credentials, but do
     not need the author/committer fallback that runs git for every profile.
     Candidates in the same tmux session also share its inherited environment
-    for this read; a later request or real launch reads it again.
+    for this read; a later request or real launch reads it again. With
+    ``join``, a read already open is kept.
     """
+    if join and _reading_environment.get() is not None:
+        yield
+        return
     token = _reading_environment.set({})
     try:
         yield
@@ -1768,7 +1772,7 @@ def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | 
     home = provider_homes.decide(profile.provider)
     candidate = Agent("preflight", ws.id, profile.name, profile.provider, parent_id, mode,
                       "starting", "", None, time.time(), config_home=home)
-    with provider_homes.using(profile.provider, home), reading_launch_environment():
+    with provider_homes.using(profile.provider, home), reading_launch_environment(join=True):
         resolved = _with_default_model(profile, ws, candidate, m)
         if profile.provider == "claude" and resolved.model in CLAUDE_FLOATING_ALIASES:
             return _claude_launch_model(resolved, ws, agent=candidate, m=m)
