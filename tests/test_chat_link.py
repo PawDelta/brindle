@@ -585,7 +585,11 @@ def test_person_wake_during_failed_fetch(failures, replace):
         assert not replacement.closed and not link._dropped
 
 
-@pytest.mark.parametrize("read, args", [("reread", (1,)), ("reread_reply", (1, 2)), ("reread_conv", ())])
+@pytest.mark.parametrize("read, args", [
+    pytest.param("reread", (1,), marks=pytest.mark.variant("an edited message: its own except path")),
+    ("reread_reply", (1, 2)),
+    pytest.param("reread_conv", (), marks=pytest.mark.variant("the conversation's row: its own except path")),
+])
 def test_a_read_owed_again_that_fails_for_the_moment_reconnects_a_live_link(read, args):
     """Nothing else retries it while the socket stays up: the old text stayed until some later event."""
     class DownApi(FakeApi):
