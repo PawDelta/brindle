@@ -54,6 +54,7 @@ def only(monkeypatch, installed: str) -> None:
     monkeypatch.setattr(agents, "model_problem", lambda name, ws, **kw: None)   # provisioning: not under test
 
 
+@pytest.mark.variant("Coverage can't tell one tmux read per route from one per candidate; this counts them")
 def test_a_route_reads_the_window_environment_once_and_the_next_route_again(db, repo, boss, monkeypatch):
     only(monkeypatch, "claude")
     monkeypatch.setattr(agents, "model_problem", MODEL_PROBLEM)
