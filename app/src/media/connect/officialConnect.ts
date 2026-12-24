@@ -57,7 +57,8 @@ function end(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   show(phase, { account });
 }
 
-/* Ends an attempt wherever it is. One the person moved on from leaves the login on screen as it is. */
+/* Ends an attempt wherever it is. One the person moved on from only updates the account lists:
+   what the screen says about the newer login, waiting or finished, stays. */
 function settle(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   if (pending !== attempt && !earlier.includes(attempt)) return;
   if (attempt.finishing) {
@@ -68,8 +69,7 @@ function settle(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
   }
   if (pending === attempt) return end(attempt, phase, account);
   earlier = earlier.filter((a) => a !== attempt);
-  if (pending) show(snapshot.phase);
-  else show(phase, { target: attempt.target, account });
+  show(snapshot.phase);
 }
 
 /* A list asked for at `revision` has answered: from here on it says what is connected, on every later visit too, so

@@ -41,7 +41,7 @@ import "./palette.css";
 
 /* What the engine holds for a view, read when the view opens, again when `key` changes and on `again`. `data` is null
    until it answers; `failed` says it could not. `stale` says a later read failed, so `data` is the last one that worked. */
-function useLoaded<T>(load: (() => Promise<T>) | null, key = 0, client?: DaemonClient): { data: T | null; failed: boolean; stale: boolean; again(): void } {
+function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0, client?: DaemonClient): { data: T | null; failed: boolean; stale: boolean; again(): void } {
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
   const [tries, setTries] = useState(0);
@@ -348,9 +348,11 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
   const [fresh, setFresh] = useState<{ client: DaemonClient; revision: number; accounts: MediaAccount[] }>();
   const [reconnect, setReconnect] = useState<Extract<TodayIssue, { kind: "account" }>>();
   const readAccounts = client ? () => client.mediaAccounts() : null;
-  const accountsLoad = useLoaded(readAccounts, connect.revision, client);
+  // Read again after a login, and on each visit to a page that offers one: an account can be disconnected meanwhile.
+  const accountsKey = `${connect.revision}:${view === "accounts" || view === "setup" ? `${view}:${visit}` : ""}`;
+  const accountsLoad = useLoaded(readAccounts, accountsKey, client);
   const officialLoad = useLoaded(client ? async () => ({ ...await client.mediaOfficialAccounts(), revision: connect.revision }) : null,
-    connect.revision, client);
+    accountsKey, client);
   const engineAccounts = fresh && fresh.client === client && fresh.revision === connect.revision ? fresh.accounts : accountsLoad.data?.accounts;
   const accounts = useMemo(() => {
     if (!engineAccounts) return client ? null : ACCOUNTS;

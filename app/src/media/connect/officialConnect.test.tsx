@@ -4,7 +4,7 @@ import { DaemonClient } from "../../api/client";
 import { DeepLinkInbox, useDeepLinks } from "../../lib/deeplink";
 import { AccountsView } from "../AccountsView";
 import type { MediaAccount } from "../types";
-import { officialConnectSessionChanged, startOfficialConnect, useOfficialConnect } from "./officialConnect";
+import { handleMediaConnectLink, officialConnectSessionChanged, startOfficialConnect, useOfficialConnect } from "./officialConnect";
 
 vi.mock("../../api/open", () => ({ openExternal: async () => {} }));
 
@@ -50,6 +50,35 @@ it("ignores a callback with another flow's state", async () => {
   expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("cancelled");
+});
+
+it.each(["error=access_denied", "code=accepted"])("keeps a newer login's result when an earlier one comes back late with %s", async (answer) => {
+  const states: string[] = [];
+  const client = new DaemonClient({ baseUrl: "http://daemon.invalid", token: "test", fetch: async (url, init) => {
+    if (String(url).includes("/finish")) {
+      const second = JSON.parse(String(init?.body)).state === states[1];
+      return Response.json({ account: { account_id: second ? "second" : "other", platform: "bluesky", handle: second ? "@second" : "@other", status: "connected" } });
+    }
+    states.push(String(states.length).repeat(43));
+    return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state: states.at(-1), session: "session" });
+  } });
+  render(<Connect client={client} />);
+  const state = () => screen.queryByRole("status")?.getAttribute("data-connect-state");
+  for (const account of [/First account/, /Second account/]) {
+    fireEvent.click(screen.getByRole("button", { name: account }));
+    fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+    await waitFor(() => expect(state()).toBe("waiting"));
+  }
+  act(() => { handleMediaConnectLink(`brindle://media/connect?state=${states[1]}&code=accepted`); });
+  await waitFor(() => expect(state()).toBe("connected"));
+
+  const settled = vi.spyOn(client, "finishMediaConnect");
+  await act(async () => {
+    handleMediaConnectLink(`brindle://media/connect?state=${states[0]}&${answer}`);
+    await Promise.all(settled.mock.results.map((r) => r.value));
+  });
+  expect(screen.getByRole("region", { name: /details/ }).textContent).toContain("@second");
+  expect(state()).toBe("connected");
 });
 
 it("selects the account returned by the server when its handle differs", async () => {

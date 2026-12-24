@@ -8,7 +8,6 @@ import { FakeDaemon } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
 import { MEDIA_KEY } from "./enabled";
 import { handleMediaConnectLink } from "./connect/officialConnect";
-import type { Route } from "../routes";
 import { automationData, automationOffer as OFFER } from "../test/mediaOutreach";
 
 vi.mock("../components/PtyTerminal", () => import("../test/panes"));
@@ -113,17 +112,17 @@ it("drops a finished login's status once the account needs signing in again", as
     daemon.mediaOfficial = [account];
     return Response.json({ account });
   };
-  const route: Route = { screen: "media", view: "accounts", item: "own" };
-  show(route, daemon);
+  show({ screen: "media", view: "accounts", item: "own" }, daemon);
   const details = async () => within(await screen.findByRole("region", { name: "@own details" }));
   fireEvent.click(await (await details()).findByRole("button", { name: /Continue with Bluesky/ }));
   await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting"));
   act(() => { handleMediaConnectLink(`brindle://media/connect?state=${state}&code=accepted`); });
   await waitFor(() => expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("connected"));
 
-  cleanup();
+  // the network ends the sign-in while another page is open: coming back shows it
+  fireEvent.click(screen.getByRole("button", { name: /^Calendar/ }));
   daemon.mediaOfficial = [{ account_id: "server", platform: "bluesky", handle: "@own", status: "needs_reconnect" }];
-  show(route, daemon);
+  fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
   await (await details()).findByRole("button", { name: /Continue with Bluesky/ });
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
