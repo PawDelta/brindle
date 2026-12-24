@@ -476,6 +476,8 @@ def trees(db, repo_root: str, now: float | None = None, *, sizes: bool = True,
           only: str | None = None) -> list[Tree]:
     """``repo_root``'s linked worktrees on a branch (not the pool's), classified;
     ``only``: just the one at that path. ``sizes``: measure them (slow)."""
+    from brindle import sessions
+
     now = time.time() if now is None else now
     days = retention().stale_branch_days
     default = git.default_branch(repo_root)
@@ -519,10 +521,11 @@ def trees(db, repo_root: str, now: float | None = None, *, sizes: bool = True,
             dirty = bool(git.dirty_files(path))
         except git.GitError:
             dirty = True
-        paused = any(a.status == "paused" for w in here for a in db.list_agents(w.id))
+        resumable = any(a.status == "paused" or sessions.subject_to_retention(a)
+                        for w in here for a in db.list_agents(w.id))
         if cwds is False:
             cwds = _cwds(live_check_ignore(repo_root))
-        t = Tree(path, repo_root, branch, sha, state, last, dirty, paused or live_in(db, path, cwds),
+        t = Tree(path, repo_root, branch, sha, state, last, dirty, resumable or live_in(db, path, cwds),
                  bool(here) or _owned(repo_root, path), workspace_id=here[0].id if here else None)
         if sizes:
             t.size = size_of(path)
@@ -568,7 +571,7 @@ def remove_tree(db, path: str, *, states: tuple[str, ...] = (MERGED, ABANDONED),
     at the tip that was judged (``drop_branch``): one that got a commit
     meanwhile (in teardown, say) is kept, with ``archived`` None and
     ``branch_kept`` saying why. What was removed, as for the route."""
-    from brindle import workspaces
+    from brindle import sessions, workspaces
 
     try:
         root = git.main_repo_root(path)
@@ -585,7 +588,8 @@ def remove_tree(db, path: str, *, states: tuple[str, ...] = (MERGED, ABANDONED),
     for ws in db.find_workspaces(root):
         if os.path.realpath(ws.path) == os.path.realpath(path):
             try:
-                workspaces.remove(db, ws, delete_branch=False, stop=())   # judged from ``trees``: stop nothing
+                workspaces.remove(db, ws, delete_branch=False, stop=(),
+                                  guard=lambda: sessions.worktree_retention_guard(db, ws.id))
             except workspaces.WorkspaceError as e:
                 raise CantClean(f"kept {path}: {e}") from e
     if os.path.isdir(path):

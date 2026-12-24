@@ -761,7 +761,6 @@ def continue_cmd(
 @app.command("sessions")
 def sessions_cmd() -> None:
     """List paused sessions in this repo, with the disk their worktrees use."""
-    from brindle import sessions
     from brindle.service import sessions as svc
 
     db = DB()
@@ -772,7 +771,6 @@ def sessions_cmd() -> None:
         return
     for p in found:
         typer.echo(f"{svc.describe(p.session)}  ({p.disk / 1e6:.0f} MB in worktrees)")
-    typer.echo(f"Keeps the newest {sessions.KEEP} for up to {sessions.MAX_AGE_DAYS} days. `brindle prune` cleans up now.")
 
 
 @app.command()
@@ -795,8 +793,8 @@ def rename(
 def prune() -> None:
     """Clean up now: old paused sessions, merged worktrees and leftover tmux sessions.
 
-    Drops paused sessions beyond the newest few or older than a week, and old
-    scratch sessions with nothing left to transfer. Removes the worktrees of
+    Drops paused sessions past the retention setting and old scratch sessions
+    with nothing left to transfer. Removes the worktrees of
     finished workers whose branch is already merged, brindle tmux sessions that
     only hold idle shells and no running agent, leftover brindle tmux servers,
     stale locks and empty worktree folders. A removed worktree's branch goes

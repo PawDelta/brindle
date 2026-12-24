@@ -784,6 +784,7 @@ def get_user_settings(db: DB, request: Request) -> Any:
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
             "definition_review": config.definition_review_setting(),
+            "paused_session_retention": config.paused_session_retention(),
             **provider_updates.setting_fields()}
 
 
@@ -828,9 +829,11 @@ def get_permission_plan(db: DB, request: Request) -> Any:
 def get_debug(db: DB, request: Request) -> Any:
     """``{enabled, staff}`` for debug logs (only a brindle staff account may turn them on).
     ``?fresh=1`` asks the backend now instead of the cached answer (the app does,
-    right before a staff-only update), and says not staff when it can't be asked."""
+    right before a staff-only update), and says not staff when it can't be asked.
+    The desktop can report its version here for upload metadata at startup."""
     from brindle import debuglog
 
+    debuglog.note_app_version(request.query_params.get("app_version"))
     return debuglog.checked(fresh=request.query_params.get("fresh") == "1")
 
 

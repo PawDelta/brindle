@@ -754,6 +754,23 @@ def user_settings() -> dict:
     return data
 
 
+PAUSED_SESSION_RETENTION = ("7", "30", "forever")
+
+
+def paused_session_retention() -> str:
+    """Read the saved choice. Only a missing file or key gets the default."""
+    path = user_config_path()
+    try:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return "forever" if path.is_symlink() else "7"
+        value = _read_json(path, text).get("paused_session_retention", "7")
+    except (OSError, ValueError, RecursionError):
+        return "forever"
+    return value if value in PAUSED_SESSION_RETENTION else "forever"
+
+
 def check_utilization() -> float:
     """Fraction of the host's logical CPU capacity available to checks."""
     try:

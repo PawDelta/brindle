@@ -4240,6 +4240,19 @@ class DB:
                                      "LEFT JOIN agent_roles r ON r.agent_id=a.id ORDER BY a.created_at")
         return [_load(Agent, r) for r in rows]
 
+    def pane_claims(self, server: str | None, pane_ids: set[str]) -> dict[str, str]:
+        """Most recent recorded claim on each requested pane of this tmux server."""
+        ids, claims = list(pane_ids), {}
+        for at in range(0, len(ids), 500):
+            chunk = ids[at:at + 500]
+            rows = self.conn.execute(
+                "SELECT tmux_window, id FROM agents WHERE NULLIF(tmux_server, '') IS ? "
+                f"AND tmux_window IN ({','.join('?' * len(chunk))}) ORDER BY created_at",
+                (server, *chunk),
+            )
+            claims.update((row["tmux_window"], row["id"]) for row in rows)
+        return claims
+
     def children(self, parent_id: str) -> list[Agent]:
         rows = self.conn.execute(
             "SELECT a.*, r.agent FROM agents a LEFT JOIN agent_roles r ON r.agent_id=a.id "
@@ -7695,7 +7708,8 @@ class DB:
             bus.publish(self, "task.cancelled", repo_root=repo_root, task_id=task_id,
                         reason="its session was closed or removed")
 
-    def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
+    def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None,
+                   *, unreported_worker: bool = False) -> list[Task]:
         clauses, args = [], []
         if repo_root:
             clauses.append(_same_path("repo_root"))
@@ -7711,6 +7725,8 @@ class DB:
             args.extend(states)
             if "interrupted" not in states:
                 clauses.append("i.task_id IS NULL")
+        if unreported_worker:
+            clauses.append("EXISTS (SELECT 1 FROM agents a WHERE a.id=t.agent_id AND a.result IS NULL)")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self.conn.execute(f"{_TASK_ROWS} {where} ORDER BY created_at", args)
         return [_load_task(r) for r in rows]

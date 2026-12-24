@@ -1991,7 +1991,8 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
     """``visuals`` ("on" or "off", offers only), ``claude_permission_mode`` ("default" or "auto"),
     ``opencode_permission_mode`` ("ask", "auto" or "autonomous"), ``quota_switch``
     ("ask" or "auto"), ``definition_review`` ("on" or "off": whether a saved agent's
-    instructions go to Claude Haiku for review) and/or ``login_shell_env``
+    instructions go to Claude Haiku for review), ``paused_session_retention``
+    ("7", "30" or "forever") and/or ``login_shell_env``
     ("on" or "off": the login shell's proxy and certificate settings for launched CLIs;
     "off" applies to the next launch, "on" from the next daemon start) into
     ~/.brindle/config.json; its other keys are kept."""
@@ -2000,6 +2001,7 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
 
     allowed = {"visuals": ("on", "off"), "visuals_enabled": ("on", "off"), "login_shell_env": ("on", "off"),
                "quota_switch": ("ask", "auto"), "definition_review": ("on", "off"),
+               "paused_session_retention": config.PAUSED_SESSION_RETENTION,
                "claude_permission_mode": PERMISSION_MODES,
                "opencode_permission_mode": config.OPENCODE_PERMISSION_MODES,
                provider_updates.SETTING: provider_updates.MODES}
@@ -2027,6 +2029,7 @@ def patch_user_settings(db: DB, params: dict, body: Body) -> Any:
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
             "definition_review": config.definition_review_setting(),
+            "paused_session_retention": config.paused_session_retention(),
             **provider_updates.setting_fields()}
 
 

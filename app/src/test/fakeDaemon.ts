@@ -2103,11 +2103,16 @@ export class FakeDaemon {
     }
     const review = body.definition_review;
     if (review !== undefined && review !== "on" && review !== "off") return error("invalid", "definition_review must be on or off", 400);
-    const unknown = Object.keys(body).filter((k) => k !== "claude_permission_mode" && k !== "opencode_permission_mode" && k !== "definition_review");
+    const retention = body.paused_session_retention;
+    if (retention !== undefined && retention !== "7" && retention !== "30" && retention !== "forever") {
+      return error("invalid", "invalid paused_session_retention", 400);
+    }
+    const unknown = Object.keys(body).filter((k) => !["claude_permission_mode", "opencode_permission_mode", "definition_review", "paused_session_retention"].includes(k));
     if (unknown.length > 0) return error("invalid", `unknown setting(s): ${unknown.sort().join(", ")}`, 400);
     if (review !== undefined) this.data.userSettings = { ...this.data.userSettings, definition_review: review };
     if (mode !== undefined) this.data.userSettings = { ...this.data.userSettings, claude_permission_mode: mode };
     if (opencode !== undefined) this.data.userSettings = { ...this.data.userSettings, opencode_permission_mode: opencode };
+    if (retention !== undefined) this.data.userSettings = { ...this.data.userSettings, paused_session_retention: retention };
     return json(this.data.userSettings);
   }
 

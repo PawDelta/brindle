@@ -26,6 +26,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
@@ -2194,8 +2195,10 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         from brindle import codemap, repos
 
         with _launch_step("profile_repo_guidance_s"):
-            repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
-            map_guidance = codemap.guidance(ws)
+            with _launch_step("profile_graph_lookup_s"):
+                graph = codemap.graph_path(ws)
+            repo_map = _shared_supervisor_map(graph) if autopilot_on or agent.profile == "supervisor" else None
+            map_guidance = codemap.guidance_at(graph)
         with _launch_step("profile_session_guidance_s"):
             # Pane liveness and running tasks can change as each session comes back.
             attached = repos.guidance(db, agent.id)
@@ -3137,23 +3140,32 @@ def _shared_profile_key_names() -> set[str]:
         return set()
 
 
-def _shared_supervisor_map(ws: Workspace) -> str | None:
-    """``codemap.supervisor_map(ws)``, one render at a time within
-    shared_launch_checks per workspace (what decides which graph it reads):
-    codemap caches a finished render only, so a launch reaching it while
-    the warm-up renders waits for that render rather than start another."""
+def _shared_supervisor_map(graph: Path | None) -> str | None:
+    """Share a render of the same graph across recovery workspaces.
+
+    Each launch resolves the graph using its current checkout and settings.
+    Recheck the file's revision after a warm-up or an earlier launch rendered it.
+    """
     from brindle import codemap
 
-    return _shared(lambda: ("supervisor_map", ws.repo_root, ws.base_branch, ws.path),
-                   lambda: codemap.supervisor_map(ws))
+    if graph is None:
+        return None
+    shared = _shared_checks.get()
+    if shared is None:
+        return codemap.supervisor_map_at(graph)
+
+    def render():
+        stamp = codemap.graph_revision(graph)
+        summary = codemap.supervisor_map_at(graph)
+        return summary, lambda: summary is not None and stamp is not None and stamp == codemap.graph_revision(graph)
+
+    return shared.get(("supervisor_map", graph), render, span="profile_supervisor_map")
 
 
 def _shared_guidance_repo_key(repo_root: str) -> str:
     shared = _shared_checks.get()
     if shared is None:
         return knowledge.repo_key(repo_root)
-
-    from pathlib import Path
 
     from brindle.pro.orgkey import GIT_TIMEOUT
     from brindle.status_cache import config_entries
@@ -3185,7 +3197,7 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     launch tries again. Its threads, unjoined: each keeps the brindle home
     this call was made in (config.pin_home), so one still running once the
     environment has moved on (a later test's BRINDLE_HOME) never writes there."""
-    from brindle import config, provider_homes
+    from brindle import codemap, config, provider_homes
 
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
     routes: set[tuple[str, str, str | None]] = set()
@@ -3202,7 +3214,7 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     steps: list[tuple[str, Callable[[], object]]] = []
     for repo_root, chats in repos.items():
         steps.append((repo_root, lambda r=repo_root: _shared_managed(r)))
-        steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(ws)) for ws in chats]
+        steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(codemap.graph_path(ws))) for ws in chats]
 
     def warm_routing(repo_root, provider, home):
         _refresh_launch_signins()
@@ -5001,7 +5013,7 @@ def own_panes(agent: Agent) -> tmux.PaneSnapshot:
     return tmux.list_panes(server=server_of(agent))
 
 
-def pane_owners(db: DB, panes: dict[str, bool] | None = None) -> dict[str, str]:
+def pane_owners(db: DB, panes: dict[str, bool] | None = None, *, only: set[str] | None = None) -> dict[str, str]:
     """Which agent each recorded pane id belongs to. tmux reuses pane ids once
     its server restarts (a reboot, `tmux kill-server`), so an old agent's
     stored pane can now belong to a newer agent: only the newest agent
@@ -5015,13 +5027,18 @@ def pane_owners(db: DB, panes: dict[str, bool] | None = None) -> dict[str, str]:
     ``tmux.list_panes()`` snapshot, which already carries the tags; without
     one, this fetches its own. Only agents on the snapshot's tmux server are
     listed (see same_server): another server hands out the same pane ids,
-    and its agents are no claim on this one's panes."""
+    and its agents are no claim on this one's panes. With ``only``, look up
+    just those ids that have no authoritative tmux tag."""
     if panes is None or not isinstance(panes, tmux.PaneSnapshot):
         panes = tmux.list_panes()
-    owners = {a.tmux_window: a.id for a in db.list_agents()
-              if a.tmux_window and same_server(a, panes)}  # oldest first
+    if only is None:
+        owners = {a.tmux_window: a.id for a in db.list_agents()
+                  if a.tmux_window and same_server(a, panes)}  # oldest first
+    else:
+        owners = db.pane_claims(panes.server, only - panes.tags.keys())
     for pane, found in panes.tags.items():
-        owners[pane] = found.get(AGENT_TAG, "")  # a sidebar is no agent's pane
+        if only is None or pane in only:
+            owners[pane] = found.get(AGENT_TAG, "")  # a sidebar is no agent's pane
     return owners
 
 
