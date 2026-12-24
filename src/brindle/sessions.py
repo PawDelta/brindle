@@ -804,9 +804,8 @@ def _exclusive_worktrees(db: DB, members: list[Agent], *,
 
 
 def _pending_worktree(db: DB, members: list[Agent]) -> bool:
-    """Keep the rows that still make a worktree eligible for the sweep."""
-    return any(git.dirty_files(ws.path) or not workspaces._merged_into_base(ws, db)
-               for ws in _exclusive_worktrees(db, members))
+    """Keep the rows until the branch-preserving sweep removes the worktree."""
+    return next(_exclusive_worktrees(db, members), None) is not None
 
 
 def _forget(db: DB, s: Session, *, keep_worktrees: bool = False) -> bool | None:

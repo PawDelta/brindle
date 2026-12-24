@@ -140,6 +140,8 @@ def test_retention_of_paused_sessions_during_the_hourly_sweep(db, repo, process_
 @pytest.mark.parametrize("state", [
     pytest.param("closed", marks=pytest.mark.variant("A closed session must go even when paused ones are kept forever")),
     pytest.param("fresh", marks=pytest.mark.variant("A fresh unmerged worktree must still be reclaimable after it becomes quiet")),
+    pytest.param("fresh-merged", marks=pytest.mark.variant(
+        "A fresh merged worktree needs its closed chat's rows to keep the next disk sweep from deleting the branch")),
     pytest.param("shared", marks=pytest.mark.variant("A closed chat's rows go while another paused chat keeps their dirty worktree")),
     pytest.param("paused", marks=pytest.mark.variant("A chat the person left paused stays under the same setting")),
     pytest.param("reopened", marks=pytest.mark.variant("Reopening while the patch is saved cancels removal")),
@@ -151,7 +153,9 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
     git.run(["add", "changes.txt"], path)
     git.run(["commit", "-qm", "Unmerged change"], path)
     tip = git.out(["rev-parse", "HEAD"], path)
-    if state != "fresh":
+    if state == "fresh-merged":
+        git.run(["merge", "-q", "--no-edit", ws.branch], repo)
+    elif state != "fresh":
         (path / "changes.txt").write_text("uncommitted work\n")
     now = time.time()
     _agent(db, ws.id, id="chat", mode="interactive", status="paused", result=None)
@@ -199,14 +203,19 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
         assert (path / "changes.txt").read_text() == "uncommitted work\n"
         assert worker_note.read_text() == "unsaved worker changes\n" and not _patches()
         del process_scan[4242]
-    elif state == "fresh":
+    elif state in ("fresh", "fresh-merged"):
         worktree_cleanup.sweep(db, now)
         assert db.get_agent("chat") is not None and path.is_dir()
+        assert git.out(["rev-parse", ws.branch], repo) == tip
+
+    if state == "fresh":
         process_scan[4242] = os.path.realpath(path)
         monkeypatch.setattr(sessions.pool, "fill_in_background", lambda *_: None)
         assert sessions.enforce(db, ws.repo_root, now) == 0
         assert db.get_agent("chat") is not None and path.is_dir()
         del process_scan[4242]
+    elif state == "fresh-merged":
+        disk.sweep_merged(db, now + LATER, defer_closed=True)
 
     worktree_cleanup.sweep(db, now + LATER)
 
@@ -218,8 +227,9 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
         assert len(patches) == 2
         assert any("+uncommitted work" in patch for patch in patches)
         assert any("+unsaved worker changes" in patch for patch in patches)
-    elif state == "fresh":
+    elif state in ("fresh", "fresh-merged"):
         assert not path.exists() and db.get_agent("chat") is None and not _patches()
+        assert db.get_workspace(ws.id) is None
     elif state == "shared":
         assert db.get_agent("chat") is None and db.get_agent("other") is not None
         archive = db.goal_archive_for(ws.repo_root, ws.branch)
