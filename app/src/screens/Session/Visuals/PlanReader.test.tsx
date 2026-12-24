@@ -244,7 +244,7 @@ it("keeps an approved plan board live from recorded worker events and drops stal
   await act(async () => reads.shift()!(approved));
   expect(within(board()).getByTestId("task-schema").textContent).toContain("a_schema");
   expect(within(board()).getByTestId("task-ui").textContent).toContain("in review");
-  expect(within(board()).getByTestId("task-schema").querySelector("[data-test-state]")?.className).toContain("text-fail");
+  expect(within(board()).getByTestId("task-schema").querySelector<HTMLElement>("[data-test-state]")?.dataset.testState).toBe("failing");
   expect(screen.getByTestId("plan-board-progress").textContent).toContain("1 of 3 green");
   await act(async () => older({ ...plan, state: "approved" }));
   // The verdict's own reply is older than what the events brought: it changes nothing, and the

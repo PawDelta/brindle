@@ -337,7 +337,7 @@ body {
    four steps light one after another as the scrubber crosses them. Still
    (reduced motion), the first step stays lit. */
 @keyframes replay-step {
-  0%, 22% { border-color: var(--branch); background: color-mix(in srgb, var(--branch) 8%, transparent); }
+  0%, 22% { border-color: var(--line-strong); background: var(--here); }
   25%, 100% { border-color: var(--line); background: transparent; }
 }
 @keyframes replay-scrub {
@@ -351,7 +351,7 @@ body {
 .replay-scrub i { animation: replay-scrub 8s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
   .replay-step, .replay-scrub i { animation: none; }
-  .replay-step:first-child { border-color: var(--branch); }
+  .replay-step:first-child { border-color: var(--line-strong); background: var(--here); }
 }
 
 /* A pane is drawn at its own size, never reflowed to the view's
@@ -425,7 +425,7 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .side-nb[data-pulse], .inbox-new { animation: none; }
 }
-/* The sidebar's goal summary: the active step's stage colour (GoalPanel's st-<stage>), a thin bar, the activity line, short steps. */
+/* The session tree's stage colour and the goal summary's activity and short steps. */
 .st-working { --st: var(--group-1); }
 .st-resuming { --st: var(--branch); }
 .st-waiting { --st: var(--sap); }
@@ -434,24 +434,14 @@ body {
 .st-merging, .st-done { --st: var(--pass); }
 .side-dot[class*="st-"] { background: var(--st); }
 .stage-word { color: var(--st); }
-.side-bar { display: flex; height: 3px; margin: 0 2px; border-radius: 2px; background: var(--line); overflow: hidden; }
-.side-bar .d { background: var(--pass); }
-.side-bar .n { background: var(--st); }
 .side-act.st-checks { color: var(--st); }
 .side-act { padding: 0 2px; font-family: var(--sans); font-size: 11.5px; color: var(--ink-3); }
 .side-ms { display: flex; flex-direction: column; gap: 1px; }
 .side-ms .m { display: flex; align-items: center; gap: 7px; padding: 2px 6px; border-radius: var(--r); font-size: 12px; color: var(--ink-2); }
-.side-ms .m .i { width: 10px; flex: none; text-align: center; font-size: 10px; color: var(--ink-3); }
 .side-ms .m[data-state="done"] { color: var(--ink-3); }
-.side-ms .m[data-state="done"] .i { color: var(--pass); }
 .side-ms .m[data-state="pending"] { color: var(--ink-3); }
-.side-ms .m[data-state="pending"] .tag { color: var(--ink-3); }
 .side-ms .m[data-active] { color: var(--ink); font-weight: 500; }
-.side-ms .m[data-active] .i { color: var(--st, var(--ink)); }
-/* Several milestones may be active at once (a live worker each): every one reads in its stage's colour. */
-.side-ms .m[data-active][class*="st-"] .t { color: var(--st); }
 .side-ms .m .t { flex: 1; min-width: 0; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.side-ms .m .tag { flex: none; font-family: var(--mono); font-size: 10px; font-weight: 400; color: var(--st); }
 /* A goal's phase folds over those rows (GoalPanel's PhaseFoldList): one line per phase, a green count once done. */
 .ms-folds { display: flex; flex-direction: column; gap: 1px; }
 .ms-folds .ms-kids { padding-left: 18px; }
@@ -469,10 +459,6 @@ body {
 .ms-fold.ms-done .i { color: var(--pass); }
 .ms-fold[data-st="done"] .n, .ms-fold[data-st="todo"] .n { color: var(--ink-3); font-weight: 400; }
 .ms-fold[data-st="done"] .k { color: var(--pass); }
-.ms-fold .bar-s { display: flex; gap: 2px; width: 72px; height: 4px; flex: none; margin: 0 8px; }
-.ms-fold .bar-s i { flex: 1; border-radius: 1px; background: var(--line-strong); }
-.ms-fold .bar-s i[data-s="passed"] { background: var(--pass); }
-.ms-fold .bar-s i[data-s="running"] { background: var(--branch); }
 @media (prefers-reduced-motion: reduce) { .ms-fold .chev { transition: none; } }
 /* The small button is the Tinted secondary (.btn-secondary) at the small size. */
 .side-btn { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: var(--r); font: 500 12px/1 var(--sans); letter-spacing: -0.005em; border: 1px solid var(--line-strong); background: transparent; color: var(--ink); white-space: nowrap; cursor: pointer; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
