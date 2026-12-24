@@ -114,6 +114,18 @@ def test_upgrade_migrates_locked_list_and_preserves_reviewer_pin(brindle_home, t
     assert not cascade.workers(load_repo_config(tmp_path), str(tmp_path), "medium", availability=available).order
 
 
+@pytest.mark.variant("every model of a locked list runs before one that was never on it")
+def test_upgrade_keeps_a_locked_lists_later_backups(brindle_home, tmp_path):
+    names = ["dev.claude-opus", "developer", "dev.claude-sonnet", "dev.claude-haiku"]
+    directory = tmp_path / ".brindle"
+    directory.mkdir()
+    (directory / "config.json").write_text(json.dumps({"routing": {"medium": names}, "routing_locked": {"medium": True}}))
+    cfg = load_repo_config(tmp_path)
+    order = cascade.workers(cfg, str(tmp_path), "medium",
+                            availability=lambda n: "busy" if n in names[:2] else None).order
+    assert order[:2] == names[2:] and len(order) > 2
+
+
 @pytest.mark.variant("removed and over-ceiling pins must be skipped with a reason rather than silently dropped")
 def test_removed_and_over_ceiling_worker_pins_have_skip_reasons(brindle_home, tmp_path):
     pins = ["removed-pin", "dev.claude-opus"]
@@ -126,7 +138,7 @@ def test_removed_and_over_ceiling_worker_pins_have_skip_reasons(brindle_home, tm
 def test_invalid_scoped_rule_rejected_at_load(brindle_home, tmp_path):
     directory = tmp_path / ".brindle"
     directory.mkdir()
-    for rule in ({"avoid": None}, {"always": ["dev.gpt"]}):
+    for rule in ({"avoid": None}, {"always": ["dev.gpt"]}, {"always": "dev.gpt", "then": ["developer"]}):
         (directory / "config.json").write_text(json.dumps({"routing_rules": {"heavy": rule}}))
         with pytest.raises(ValueError):
             load_repo_config(tmp_path)

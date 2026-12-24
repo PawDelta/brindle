@@ -315,9 +315,11 @@ export function AgentDrawer({ client, repo, agent, onClose, onSaved }: AgentDraw
 
   const exported = async (download: boolean) => {
     setError(null);
+    const mine = download ? 0 : ++reads.current;
     try {
       const { markdown: text } = await client.exportDefinition(repo, { ...draft, name });
-      if (!download) return setMarkdown(text);
+      // Text pasted or a file chosen since stays.
+      if (!download) return void (mine === reads.current && setMarkdown(text));
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
       link.download = `${name}.md`;

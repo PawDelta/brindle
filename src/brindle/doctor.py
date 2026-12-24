@@ -1025,7 +1025,8 @@ def agent_findings(db: DB, repo: str, *, user_only: bool = False,
     def signature(finding):
         return json.dumps(finding.model_dump(exclude={"acknowledged", "alternatives"}), sort_keys=True)
 
-    with profiles.reading(), agents.reading_launch_environment(), license.reading(), keystore.reading():
+    # The Agents page asks on every load, so this reads no stored key (keystore.no_prompts).
+    with profiles.reading(), agents.reading_launch_environment(), license.reading(), keystore.no_prompts():
         cfg = config.load_repo_config(repo, user_only=user_only)
         findings = _agent_preference_issues(cfg, repo, workspace, user_only=user_only)
     current = {signature(finding): finding for finding in findings}
@@ -1096,7 +1097,7 @@ def _agent_preference_issues(cfg, repo, workspace, *, user_only):
         if cfg.routing_rules is False:
             return pool
         rule = rules.get("reviewer", {})
-        pool.extend(profiles.existing_profiles([rule.get("always"), rule.get("if_busy")], library))
+        pool.extend(profiles.existing_profiles(routing_rules.preferences(rule), library))
         for name in sorted(set(profiles.profile_names(library)).difference(preferred, pool)):
             try:
                 if profiles.base_role(name, library) == "reviewer" and profiles.kind_of(name, library) != "agent":

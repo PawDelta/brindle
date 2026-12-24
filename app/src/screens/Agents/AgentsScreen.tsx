@@ -179,8 +179,16 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
     const names = [...running, pick.rule.always, pick.rule.if_busy, ...offered].filter((x): x is string => !!x);
     return [...new Set(names)].map(info).filter((c) => c.ok && !unavailable.has(c.id));
   };
+  /* An engine from before rules sends no picks, only the order saved for each size. A locked one is what a rule is now. */
+  const savedPick = (size: string): RoutingPickDTO | undefined => {
+    const saved = full?.kinds?.[size];
+    if (!saved?.model) return undefined;
+    const [next, ...then] = saved.fallbacks ?? [];
+    const rule: RoutingRule = saved.locked ? { always: saved.model, ...(next ? { if_busy: next, then } : {}) } : {};
+    return { pick: saved.model, fallback: next ?? null, rule, skipped: [], source: saved.locked ? "rule" : "table" };
+  };
   const modelRows: ModelRow[] = TASKS.flatMap((t) => {
-    const pick = full?.sizes?.[t.key];
+    const pick = full && (full.sizes ? full.sizes[t.key] : savedPick(t.key));
     return pick ? [{ size: t.key, pick, choices: choicesFor(t.key, pick), pins: pinsFor(t.key, agents) }] : [];
   });
   /* With one provider that can run, there is no backup elsewhere to warn about. */
@@ -209,7 +217,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
     setSaveError(null);
     setToast(null);
     try {
-      const { previous } = await client.putRoutingRule(repo, size, rule, "user", base);
+      const { previous, was } = await client.putRoutingRule(repo, size, rule, "user", base);
       setOutcome(null);
       // The reload can take seconds: the time to Undo starts once the row shows the new rule.
       await load();
@@ -218,7 +226,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
         undo: () => void write(async () => {
           // Refused over a newer change: either way the row then shows what is saved.
           try {
-            await client.putRoutingRule(repo, size, previous ?? null, "user", rule);
+            await client.putRoutingRule(repo, size, previous ?? null, "user", rule, was);
             setToast(null);
           } finally {
             await load();
@@ -243,8 +251,8 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
       const size = f.sizes[0];
       // An empty rule, not null: a null only drops this scope's override.
       const next: RoutingRule = choose.kind === "auto" ? {} : { always: choose.model };
-      const { previous } = await client.putRoutingRule(root, size, next, "user", full?.sizes?.[size]?.rule);
-      return async () => void (await client.putRoutingRule(root, size, previous ?? null, "user", next));
+      const { previous, was } = await client.putRoutingRule(root, size, next, "user", full?.sizes?.[size]?.rule);
+      return async () => void (await client.putRoutingRule(root, size, previous ?? null, "user", next, was));
     }
     const agent = f.agent;
     const pinned = routing?.agents?.[agent]?.models ?? {};
@@ -468,10 +476,12 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
       )}
       {full && !full.sizes && (
         <p className={`${notice} mb-s1 text-sm`} data-testid="models-unavailable">
-          This Brindle engine can’t list the models here. Update the engine to see them.
+          {modelRows.length > 0
+            ? "This Brindle engine is older than the app, so these are its saved models. Update the engine to change them here."
+            : "This Brindle engine can’t list the models here. Update the engine to see them."}
         </p>
       )}
-      {modelRows.length > 0 && <ModelsTable rows={modelRows} info={info} frozen={frozen} singleProvider={singleProvider} onSave={saveRule} feedback={(size) => under((at) => !at.agent && at.size === size)} />}
+      {modelRows.length > 0 && <ModelsTable rows={modelRows} info={info} frozen={frozen || !full?.sizes} singleProvider={singleProvider} onSave={saveRule} feedback={(size) => under((at) => !at.agent && at.size === size)} />}
 
       {routing && (
         <section className={`${card} mt-1 pt-3.5`} aria-labelledby="agents-title">

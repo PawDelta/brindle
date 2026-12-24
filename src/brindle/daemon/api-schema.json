@@ -18857,6 +18857,13 @@
             "if_busy": {
               "title": "If Busy",
               "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
             }
           },
           "title": "RoutingRule",
@@ -19623,6 +19630,13 @@
             "if_busy": {
               "title": "If Busy",
               "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
             }
           },
           "title": "RoutingRule",
@@ -20182,6 +20196,13 @@
             "if_busy": {
               "title": "If Busy",
               "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
             }
           },
           "title": "RoutingRule",
@@ -20280,6 +20301,13 @@
             "if_busy": {
               "title": "If Busy",
               "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
             }
           },
           "title": "RoutingRule",
@@ -20747,6 +20775,13 @@
             "if_busy": {
               "title": "If Busy",
               "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
             }
           },
           "title": "RoutingRule",
@@ -20763,6 +20798,22 @@
               "type": "null"
             }
           ]
+        },
+        "was": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "unset"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Was"
         }
       },
       "required": [

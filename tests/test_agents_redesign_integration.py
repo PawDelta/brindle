@@ -134,9 +134,9 @@ class Journey:
         self.call("GET", "/v1/profiles")
         return self.call("GET", ROUTING), self.call("GET", DOCTOR)["findings"]
 
-    def put_rule(self, size, rule, base):
+    def put_rule(self, size, rule, base, **more):
         return self.call("PUT", f"/v1/routing/rules/{size}",
-                         {"repo": "demo", "scope": "user", "rule": rule, "base": base})
+                         {"repo": "demo", "scope": "user", "rule": rule, "base": base, **more})
 
     def register_scanner(self):
         """Name the fake scanner in the settings the last ``load`` wrote, and register it as that plugin."""
@@ -244,7 +244,7 @@ def test_j2_rule_changes_the_pick_and_undo_restores_it(record):
         assert before["sizes"]["medium"]["pick"] != "dev.claude-opus"
         assert picks(after)["medium"] == ("dev.claude-opus", "rule")
         assert after["sizes"]["medium"]["fallback"] == "dev.gpt-sol"
-        j.put_rule("medium", saved["previous"], rule)
+        j.put_rule("medium", saved["previous"], rule, restore=saved["was"])
         assert j.page_load()[0] == before
         assert j.page_load()[0] == before   # a reload of the app
 

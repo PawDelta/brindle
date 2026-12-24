@@ -2101,7 +2101,9 @@ def dismiss_routing_migration(db: DB, params: dict, body: Body) -> Any:
 def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
     """Set one scoped rule, or drop that scope's override with a null rule.
     ``base``: the rule in effect for this scope when the caller made the change
-    ({} for none); if it has changed since, nothing is written (409)."""
+    ({} for none); if it has changed since, nothing is written (409).
+    ``restore``: for Undo, the ``was`` the save answered: once no rule is left in
+    this scope, its setting is off or unset again, as it was before that save."""
     from brindle import config, keystore, profiles
     from brindle.pro import license
     from brindle.service.dto import RoutingRuleUpdateDTO
@@ -2116,6 +2118,9 @@ def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("invalid", "rule is required")
     rule = _get(body, "rule", dict)
     base = _get(body, "base", dict)
+    restore = _get(body, "restore")
+    if restore not in (None, "off", "unset"):
+        raise ServiceError("invalid", "restore must be off or unset")
     workspace = db.workspace_by_path(repo)
     if workspace:
         repo = workspace.repo_root
@@ -2134,26 +2139,29 @@ def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
         except ValueError as exc:
             raise ServiceError("invalid", str(exc)) from None
 
-    previous = None
+    previous = was = None
 
     def save(value):
-        nonlocal previous
+        nonlocal previous, was
         if base is not None:
             # Read under the writer lock, as the rows the caller saw were computed.
             current = config.load_repo_config(repo, **layers).routing_rules
             if (current.get(size, {}) if current else {}) != base:
                 raise ServiceError("conflict", "This rule has changed since, so nothing was saved. Open it again to see the newer one.", 409)
+        was = "off" if value is False else "unset" if value is None else None
         rules = dict(value) if isinstance(value, dict) else {}
         previous = rules.get(size)
         if rule is None:
             if size not in rules:
                 return config.KEEP_SETTING
             del rules[size]
+            if restore and not rules:
+                return False if restore == "off" else config.DROP_SETTING
             return rules
         return {**rules, size: rule}
 
     updates[scope]("routing_rules", save)
-    return RoutingRuleUpdateDTO(previous=previous).to_json()
+    return RoutingRuleUpdateDTO(previous=previous, was=was).to_json()
 
 
 def put_debug(db: DB, params: dict, body: Body) -> Any:

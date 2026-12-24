@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { BASE_URL, FakeDaemon, TOKEN, type DaemonData, type RoutingProfile } from "../../test/fakeDaemon";
@@ -204,6 +204,26 @@ describe("agent drawer", () => {
     expect(instructions().value).toBe("Summarize.");
     expect([...screen.getByTestId("diff").querySelectorAll("[data-diff]")].map((d) => d.getAttribute("data-diff"))).toEqual(["name", "description", "role", "instructions"]);
     expect(button("Create").disabled).toBe(false);
+  });
+
+  it("an export that arrives late leaves text pasted since alone", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    let exported: Promise<Response> | undefined;
+    open("careful-dev", {}, (fetch) => (input, init) => (String(input).includes("/export") ? (exported = held.then(() => fetch(input, init))) : fetch(input, init)));
+    const markdown = (await screen.findByRole("textbox", { name: "Agent definition in Markdown", hidden: true })) as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole("button", { name: "Export text", hidden: true }));
+    await waitFor(() => expect(exported).toBeTruthy());
+    fireEvent.change(markdown, { target: { value: "pasted" } });
+    await act(async () => {
+      answer();
+      await exported;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(markdown.value).toBe("pasted");
+    fireEvent.click(screen.getByRole("button", { name: "Discard pending import", hidden: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Export text", hidden: true }));
+    await waitFor(() => expect(markdown.value).toContain(INSTRUCTIONS));
   });
 
   it.each([false, true])("a warning says what to correct and keeps the draft, overridable: %s", async (overridable) => {

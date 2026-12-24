@@ -1521,6 +1521,9 @@ class RoutingPlanDTO(_DTO):
 
 class RoutingRuleUpdateDTO(_DTO):
     previous: RoutingRule | None
+    # What this scope's routing_rules held when it wasn't a set of rules: turned
+    # off, or not set. Undo sends it back as ``restore``.
+    was: Literal["off", "unset"] | None = None
 
 
 class SessionTokenSavingDTO(_DTO):

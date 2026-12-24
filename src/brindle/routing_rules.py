@@ -8,6 +8,7 @@ from typing_extensions import TypedDict
 class RoutingRule(TypedDict, total=False):
     always: str
     if_busy: str
+    then: list[str]     # further backups, in order: what a longer ordered list held
     avoid: list[str]
 
 
@@ -17,11 +18,11 @@ def check_structure(size: str, rule: RoutingRule) -> None:
 
     if size not in (*WEIGHTS, "reviewer"):
         raise ValueError(f"Unknown routing size {size!r}")
-    if not isinstance(rule, dict) or set(rule) - {"always", "if_busy", "avoid"}:
+    if not isinstance(rule, dict) or set(rule) - {"always", "if_busy", "then", "avoid"}:
         raise ValueError("Unknown routing preference")
     if "avoid" in rule:
         avoided = rule["avoid"]
-        if "always" in rule or "if_busy" in rule:
+        if set(rule) != {"avoid"}:
             raise ValueError("Choose either Always use or Avoid")
         if not isinstance(avoided, list) or not all(isinstance(n, str) and n for n in avoided):
             raise ValueError("Avoid requires a list of profiles")
@@ -30,6 +31,9 @@ def check_structure(size: str, rule: RoutingRule) -> None:
             raise ValueError(f"{key} requires a profile name")
     if "if_busy" in rule and ("always" not in rule or rule["if_busy"] == rule["always"]):
         raise ValueError("A backup requires a different preferred model")
+    if "then" in rule and ("if_busy" not in rule or not isinstance(rule["then"], list)
+                           or not all(isinstance(n, str) and n for n in rule["then"])):
+        raise ValueError("Further backups require a backup and a list of profiles")
 
 
 def validate_rule(size: str, rule: RoutingRule, pool: Sequence[str], *, pins: Sequence[str]) -> None:
@@ -48,7 +52,7 @@ def validate_rule(size: str, rule: RoutingRule, pool: Sequence[str], *, pins: Se
 
 def preferences(rule: RoutingRule, pins: Sequence[str] = ()) -> list[str]:
     """Explicit choices in precedence order; the caller checks their eligibility."""
-    return list(dict.fromkeys(n for n in (*pins, rule.get("always"), rule.get("if_busy")) if n))
+    return list(dict.fromkeys(n for n in (*pins, rule.get("always"), rule.get("if_busy"), *rule.get("then", [])) if n))
 
 
 def apply_rule(size: str, rule: RoutingRule, pool: Sequence[str], *, pins: Sequence[str] = ()) -> list[str]:
