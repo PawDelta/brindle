@@ -168,7 +168,7 @@ export function PrivacyNotice({ client, openUrl, covered = false }: { client: Da
   if (!notice || notice.client !== client) {
     if (migrationError?.client !== client) return null;
     return (
-      <div role="alert" data-state={migrationError.state} className="px-s3 py-s1 text-xs text-sap">
+      <div role="alert" data-state={migrationError.state} className="px-s3 py-s1 text-xs text-fail">
         {migrationError.state === "engine-upgrade-required" ? (
           <>Update the brindle engine to save your privacy choice. If you installed it with uv, run <code>{UPGRADE_COMMAND}</code>.
             Then quit the app, run <code>brindle daemon stop</code> in the terminal where brindle runs, and reopen the app.</>

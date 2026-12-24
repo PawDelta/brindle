@@ -255,7 +255,7 @@ export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; 
       className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-2">
       <Face sub={owner.name || owner.id} />
       <span>Owner: <b className="font-semibold text-ink">{nameOf(owner, viewer)}</b></span>
-      {owner.member === false && <span className="text-sap">(no longer in the organization)</span>}
+      {owner.member === false && <span className="text-ink-2">(no longer in the organization)</span>}
       {ownership.assigned && <span>· assigned by {nameOf(ownership.assigned.by, viewer)}</span>}
       {since && <span className="text-ink-3">· since {since}</span>}
     </span>
@@ -412,7 +412,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
     <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-field="ownership-actions" data-state={state} data-busy={busy ?? undefined}>
       {refused && (
         <span role="status" data-state="refused" data-code={refused.code} data-signed-out={refused.signedOut || undefined} data-workers={refused.workers.length ? refused.workers.join(" ") : undefined}
-          data-push={pushFailed(refused) ? "failed" : undefined} className="basis-full text-sap">
+          data-push={pushFailed(refused) ? "failed" : undefined} className="basis-full text-fail">
           {refusalText(refused)}
           {refused.signedOut && client.accountLogin && store && <OwnershipSignIn signIn={() => client.accountLogin!(false)} />}
           {/* The holder of a running build may release or assign it once its workers stop: offered from the refusal itself. */}
@@ -440,7 +440,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
           )}
           {stopped.trashed.length > 0 && (
             <>
-              <span data-field="work-trashed" data-workers={stopped.trashed.join(" ")} className="text-sap">Uncommitted edits couldn't be committed and went to the trash: {named(stopped.trashed)}.</span>
+              <span data-field="work-trashed" data-workers={stopped.trashed.join(" ")} className="text-fail">Uncommitted edits couldn't be committed and went to the trash: {named(stopped.trashed)}.</span>
               {/* brindle keeps trashed worktrees: the CLI puts one back by its entry, named here where the daemon said it. */}
               {restorable.map((id) => (
                 <span key={id} data-field="trash-restore-command" data-worker={id} className="text-ink-3">
@@ -455,7 +455,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
             </>
           )}
           {stopped.left.length > 0 && (
-            <span data-field="worktrees-left" className="text-sap">
+            <span data-field="worktrees-left" className="text-fail">
               Worktrees left in place, as something was still in them:
               {stopped.left.map((path) => <code key={path} data-path={path} className="ml-1 break-all">{path}</code>)}
             </span>
@@ -471,7 +471,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
       {can.assign && form === "assign" && (
         <span className="flex basis-full flex-wrap items-center gap-1.5" data-field="assign-picker">
           {people === "failed" ? (
-            <span role="status" data-state="people-failed" className="text-sap">
+            <span role="status" data-state="people-failed" className="text-fail">
               Couldn't load your teammates.
               <button type="button" data-action="people-reload" className={`${quiet} ml-1`} onClick={loadPeople}>Try again</button>
             </span>

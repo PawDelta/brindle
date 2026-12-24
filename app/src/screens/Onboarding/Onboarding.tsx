@@ -31,7 +31,7 @@ import { ProgressCard } from "../../components/ProgressCard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import { ApiKeyPaste, CLOUD_NAME, CloudSetup, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, type Lock, type Method } from "../../components/ProviderConnect";
 import { useProviderSignIn } from "../../components/ProviderSignIn";
-import { alert, button, card, field, mainTone, mono, quiet } from "../../components/ui";
+import { notice, button, card, field, mainTone, mono, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import { useSessions } from "../../store/sessions";
 import { useJob } from "../Branch/useJob";
@@ -55,14 +55,14 @@ export interface OnboardingProps {
 type Step = "loading" | "signin" | "connect" | "install" | "provider-signin" | "ready" | "permissions" | "project";
 
 const big = `inline-flex items-center gap-1 rounded-md border px-s2 py-s1 ${mainTone}`;
-const link = "text-branch underline-offset-2 hover:underline";
+const link = "text-ink underline-offset-2 hover:underline";
 const fine = "text-xs text-ink-3";
 
 /* The provider's mark: its initial on its own colour (tokens only). */
-const MARKS: Record<string, string> = { claude: "bg-sap text-on-sap", codex: "bg-ink text-canvas", opencode: "bg-ink-3 text-canvas", antigravity: "bg-branch text-on-branch" };
+const MARKS: Record<string, string> = { claude: "bg-ink-2 text-canvas", codex: "bg-ink text-canvas", opencode: "bg-ink-3 text-canvas", antigravity: "bg-ink-2 text-canvas" };
 function Mark({ provider, name, small = false }: { provider: string; name: string; small?: boolean }) {
   return (
-    <span aria-hidden className={`inline-grid shrink-0 place-items-center rounded-md font-semibold ${small ? "size-4 text-[9px]" : "size-7 text-xs"} ${MARKS[provider] ?? "bg-branch text-on-branch"}`}>
+    <span aria-hidden className={`inline-grid shrink-0 place-items-center rounded-md font-semibold ${small ? "size-4 text-[9px]" : "size-7 text-xs"} ${MARKS[provider] ?? "bg-ink-2 text-canvas"}`}>
       {small ? "" : name[0]}
     </span>
   );
@@ -153,7 +153,7 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
         )}
       </div>
       {failed && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           The sign-in didn't finish: {plain(job?.error ?? "")}
         </p>
       )}
@@ -202,7 +202,7 @@ function ProviderCard({ client, row, picked, installed, method, connection, open
   const busy = lock.busy;
   return (
     <section
-      className={`${card} flex flex-col gap-s2 p-s2 ${picked ? "border-branch" : found ? "border-pass" : ""}`}
+      className={`${card} flex flex-col gap-s2 p-s2 ${picked ? "border-pass bg-here" : found ? "border-pass" : ""}`}
       aria-label={f.name}
       data-testid={`onb-card-${row.provider}`}
       data-picked={picked}
@@ -262,7 +262,7 @@ function ProviderCard({ client, row, picked, installed, method, connection, open
           )}
           <MethodChoice provider={row.provider} name={f.name} value={method} cloud={cloud} disabled={busy} onChange={onMethod} />
           {error && (
-            <p className={alert} role="alert">
+            <p className={notice} role="alert">
               Couldn't save how {f.name} connects: {error}
             </p>
           )}
@@ -447,7 +447,7 @@ function ProviderSignInStep({ row, rest, already, check, openUrl, onLater, probl
       </div>
       {problem ||
         (phase.kind === "failed" && (
-          <p className={alert} role="alert">
+          <p className={notice} role="alert">
             {plain(phase.message)}
           </p>
         ))}
@@ -614,22 +614,22 @@ function PresetCard({ copy, on, disabled, buttonRef, onPick, onKey }: { copy: Pr
       disabled={disabled}
       tabIndex={on ? 0 : -1}
       data-testid={`onb-preset-${copy.preset}`}
-      className={`${card} flex flex-col items-stretch gap-s1 p-s2 text-left aria-checked:border-branch aria-checked:bg-branch-soft`}
+      className={`${card} flex flex-col items-stretch gap-s1 p-s2 text-left aria-checked:border-pass aria-checked:bg-here`}
       onClick={onPick}
       onKeyDown={onKey}
     >
       <span className="flex items-center gap-s1">
-        <span aria-hidden className={`size-[18px] shrink-0 rounded-full border-2 ${on ? "border-branch bg-branch shadow-[inset_0_0_0_4px_var(--surface)]" : "border-line-strong"}`} />
+        <span aria-hidden className={`size-[18px] shrink-0 rounded-full border-2 ${on ? "border-pass bg-pass shadow-[inset_0_0_0_4px_var(--surface)]" : "border-line-strong"}`} />
         <span className="text-base font-semibold">{copy.name}</span>
-        {copy.preset === "autonomous" && <span className="ml-auto rounded-sm bg-branch-soft px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-branch">RECOMMENDED</span>}
+        {copy.preset === "autonomous" && <span className="ml-auto rounded-sm bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-ink">RECOMMENDED</span>}
       </span>
       <span className="text-[13px] text-ink-2">{copy.who}</span>
       <span className="grid gap-1 border-t border-line pt-s1 text-[13px]">
         {(
           [
             ["Runs on its own", copy.runs, "text-pass"],
-            ["Asks you", copy.asks, "text-branch"],
-            ["Blocked", copy.blocked, "text-sap"],
+            ["Asks you", copy.asks, "text-ink"],
+            ["Blocked", copy.blocked, "text-fail"],
           ] as const
         ).map(([k, v, tone]) => (
           <span key={k} className="grid grid-cols-[96px_1fr] gap-s1">
@@ -642,7 +642,7 @@ function PresetCard({ copy, on, disabled, buttonRef, onPick, onKey }: { copy: Pr
         Interruptions
         <span aria-hidden className="flex gap-[3px]">
           {[1, 2, 3, 4].map((n) => (
-            <i key={n} className={`h-1.5 w-3.5 rounded-sm ${n <= copy.bars ? "bg-sap" : "bg-line-strong"}`} />
+            <i key={n} className={`h-1.5 w-3.5 rounded-sm ${n <= copy.bars ? "bg-fail" : "bg-line-strong"}`} />
           ))}
         </span>
         {copy.often}
@@ -717,11 +717,11 @@ export function Permissions({ client, onNext }: { client: DaemonClient; onNext()
         ))}
       </div>
       <p className="flex items-start gap-s1 rounded-md bg-canvas-2 px-s2 py-s1 text-[13px] text-ink-2" data-testid="onb-preset-note">
-        <span aria-hidden className="text-branch">◇</span>
+        <span aria-hidden className="text-ink">◇</span>
         {copy.note}
       </p>
       {error && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           Couldn't apply {copy.name}: {error}
         </p>
       )}
@@ -811,7 +811,7 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
     }
   }, [client, loadConnections]);
   const refreshProblem = refreshError && (
-    <div className={`${alert} flex flex-wrap items-center gap-s2`} role="alert" data-testid="onb-refresh-failed">
+    <div className={`${notice} flex flex-wrap items-center gap-s2`} role="alert" data-testid="onb-refresh-failed">
       <span className="min-w-0 flex-1">Couldn't read your providers again: {refreshError}</span>
       <button type="button" className={button} onClick={() => void reload().catch(() => undefined)}>
         Retry

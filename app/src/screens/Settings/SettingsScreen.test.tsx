@@ -451,11 +451,11 @@ describe("settings screen", () => {
 
     // API key: its last four, verified.
     await waitFor(() => expect(within(claude).getByTestId("provider-method").textContent).toContain("WXYZ"));
-    await waitFor(() => expect(health("claude").getAttribute("data-tone")).toBe("pass"));
+    await waitFor(() => expect(health("claude").getAttribute("data-state")).toBe("done"));
     // Test: Anthropic refuses it now: the fail tone, naming the one agent its credentials stopped.
     daemon.rejectedKeys.add("ANTHROPIC_API_KEY");
     fireEvent.click(within(claude).getByRole("button", { name: "Test" }));
-    await waitFor(() => expect(health("claude").getAttribute("data-tone")).toBe("fail"));
+    await waitFor(() => expect(health("claude").getAttribute("data-state")).toBe("failed"));
     expect(health("claude").getAttribute("data-stopped")).toBe("1");
     expect(health("claude").textContent).toContain("fix-login");
     // Replace: one editor at a time, so opening it closes Change method.
@@ -476,7 +476,7 @@ describe("settings screen", () => {
     daemon.holdKeys = false;
     daemon.releaseKeys();
     await waitFor(() => expect(within(screen.getByTestId("provider-claude")).getByTestId("provider-method").textContent).toContain("k7Qa"));
-    expect(health("claude").getAttribute("data-tone")).toBe("pass");
+    expect(health("claude").getAttribute("data-state")).toBe("done");
     expect(screen.queryByDisplayValue("sk-ant-api03-new-k7Qa")).toBeNull();
     // Remove: the key and the method go; the row is on auto.
     fireEvent.click(within(claude).getByRole("button", { name: "Remove" }));
@@ -506,11 +506,11 @@ describe("settings screen", () => {
     // Your cloud: the route and its settings, the login near its end, and Renew login runs it again.
     const opencode = screen.getByTestId("provider-opencode");
     expect(within(opencode).getByTestId("provider-method").textContent).toContain("my-project");
-    expect(health("opencode").getAttribute("data-tone")).toBe("sap");
+    expect(health("opencode").getAttribute("data-state")).toBe("waiting");
     fireEvent.click(within(opencode).getByRole("button", { name: "Renew login" }));
     await waitFor(() => expect(daemon.cloudSignIns).toEqual(["opencode"]));
     daemon.completeCloudSignIn();
-    await waitFor(() => expect(health("opencode").getAttribute("data-tone")).toBe("pass"));
+    await waitFor(() => expect(health("opencode").getAttribute("data-state")).toBe("done"));
 
     // A key the shell has and brindle doesn't: offered, and imported on request.
     fireEvent.click(within(await screen.findByTestId("key-import-GEMINI_API_KEY")).getByRole("button", { name: "Import" }));

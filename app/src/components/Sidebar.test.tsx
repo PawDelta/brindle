@@ -572,7 +572,7 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: "Inbox" })).toBe(inbox);
   });
 
-  it("shows the session's change counts and toggles the diff in the chat's place", async () => {
+  it("shows the session's change counts and toggles changes in the chat's place", async () => {
     sidebarChanges.shown = true;
     onTestFinished(() => {
       sidebarChanges.shown = false;

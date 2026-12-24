@@ -12,7 +12,7 @@ export interface PersonAvatarProps {
   size?: "sm" | "md";
   kind?: "person" | "supervisor" | "agent" | "slack" | "brindle";
   /* Team chat's look: a neutral circle with the initials in ink, 28px in a message and 20px in a list.
-     The signed-in person (`you`) is green, a supervisor lilac, an outside agent hollow and dashed. */
+     The signed-in person (`you`) is green, a supervisor has a tinted square, and an outside agent is hollow and dashed. */
   quiet?: boolean;
   you?: boolean;
 }
@@ -36,7 +36,7 @@ export function subInitials(sub: string): string {
   return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toUpperCase();
 }
 
-const TONES = ["--group-1", "--group-2", "--group-4", "--group-7", "--group-8", "--group-6", "--group-5", "--group-9"];
+const TONES = ["--group-1", "--group-2", "--avatar-cream", "--avatar-taupe", "--group-8", "--group-6", "--group-5", "--group-9"];
 
 /* Everyone keeps one colour, from their id (or name): the CSS variable to paint them in. */
 export function personTone(key: string): string {
@@ -53,7 +53,7 @@ export function PersonAvatar({ name, sub, size = "md", kind = "person", quiet = 
   const shape = kind === "person" || kind === "slack" ? "rounded-full" : "rounded-[5px]";
   if (quiet) {
     const tone = kind === "agent" ? "border border-dashed border-ink-3 font-mono font-medium text-ink-3"
-      : kind === "supervisor" ? "bg-[color-mix(in_srgb,var(--branch)_12%,transparent)] font-mono font-medium text-branch"
+      : kind === "supervisor" ? "bg-[color-mix(in_srgb,var(--avatar-taupe)_12%,transparent)] font-mono font-medium text-[color:var(--avatar-taupe)]"
       : you ? "bg-pass-soft font-semibold text-pass"
       : "bg-surface-2 font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--line)]";
     return (
