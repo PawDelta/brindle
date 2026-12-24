@@ -240,6 +240,7 @@ def test_j2_rule_changes_the_pick_and_undo_restores_it(record):
         assert j.page_load()[0] == before   # a reload of the app
 
 
+@pytest.mark.variant("The person's journey J3 over the real daemon; unit tests cover its lines piecemeal")
 def test_j3_avoid_cannot_remove_the_last_model_or_a_pin(record):
     with record("J3") as j:
         j.load("plan-pro")

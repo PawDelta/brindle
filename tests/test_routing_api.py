@@ -83,6 +83,7 @@ def test_avoid_refuses_to_leave_no_model(routing_client, tmp_path):
     assert "at least one eligible model" in response.json()["error"]["message"]
 
 
+@pytest.mark.variant("A shared rule's save and Undo ignore local and personal rules: same lines, other config layers")
 def test_shared_rule_edit_and_undo_ignore_local_preferences(routing_client, tmp_path):
     repo = str(tmp_path)
     path = "/v1/routing/rules/medium"
