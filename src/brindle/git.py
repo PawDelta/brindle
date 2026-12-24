@@ -408,14 +408,16 @@ def fetch_refused(root: str | Path) -> bool:
 # -- repo discovery --------------------------------------------------------
 
 
-def main_repo_root(path: str | Path) -> str:
+def main_repo_root(path: str | Path, *, timeout: int | float | None = None) -> str:
     """The main checkout's root, even when ``path`` is inside a linked worktree."""
-    common = out(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
+    args = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    common = out(args, path) if timeout is None else run(args, path, timeout=timeout).stdout.strip()
     common_path = Path(common)
     if common_path.name == ".git":
         return _native(str(common_path.parent))
     # Bare repo or unusual layout: fall back to the current toplevel.
-    return toplevel(path)
+    return toplevel(path) if timeout is None else _native(
+        run(["rev-parse", "--show-toplevel"], path, timeout=timeout).stdout.strip())
 
 
 def toplevel(path: str | Path) -> str:
