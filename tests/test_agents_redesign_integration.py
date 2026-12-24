@@ -315,7 +315,6 @@ def test_j6_work_moves_to_make_a_limit_last(record, db):
 
 
 @pytest.mark.variant("a session opt-out must survive pause and resume, leave other sessions saving, and expire at reset")
-@pytest.mark.slow("five real routing picks over the daemon; each availability check reads tmux, ~300 reads in all")
 def test_j7_token_saving_is_off_for_one_session_until_the_reset(record, db, repo, monkeypatch):
     path, other = "/v1/sessions/session/token-saving", "/v1/sessions/other/token-saving"
 
