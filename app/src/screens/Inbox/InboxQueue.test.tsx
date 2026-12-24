@@ -673,7 +673,7 @@ describe("the Inbox queue", () => {
     act(() => store.dispatch({ type: "chat_state", state: on ? state : { on: false, why_off: "chat_off", org: "o_acme" } }));
     const unsent = await screen.findByTestId("chat-row");
     expect(unsent.dataset.state).toBe("unsent");
-    fireEvent.click(within(unsent).getByTestId("unsent-copy"));
+    await act(async () => fireEvent.click(within(unsent).getByTestId("unsent-copy")));
     expect(clipboard).toBe("kept words");
     fireEvent.click(await within(unsent).findByRole("button", { name: "Discard" }));
     await waitFor(() => expect(daemon.data.chat!.pending).toHaveLength(0));
