@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
+import { libraryChangeCount } from "../../store/libraryReader";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { FakeDaemon } from "../../test/fakeDaemon";
@@ -72,6 +73,49 @@ it("an outside request's session is stopped after a confirm, from its page and f
   fireEvent.click(row.querySelector<HTMLButtonElement>("[data-action=request-stop-confirm]")!);
   await waitFor(() => expect(chatAct).toHaveBeenCalledWith("wr_live", { action: "stop", expect: "working" }, expect.anything()));
   await waitFor(() => expect(screen.queryByTestId("session-restricted")).toBeNull());
+});
+
+/* The sidebar's read of the open requests, from a daemon whose reads can fail, with the bus to read again. */
+function sidebar(read: (role: string) => Promise<ChatRequestDTO[]>) {
+  const store = createAppStore();
+  const link = (to: "offline" | "live") => act(() => {
+    store.dispatch({ type: "chat_state", state: { on: true, link: to, org: "o_acme", me: { sub: "u_me" }, conversations: [] } });
+  });
+  link("offline");
+  const listeners = new Set<(e: { kind: string; payload: Record<string, unknown> }) => void>();
+  const client = {
+    chatRequests: async ({ role }: { role: string }) => ({ requests: await read(role), more: false }),
+    onBus: (l: (e: { kind: string; payload: Record<string, unknown> }) => void) => { listeners.add(l); return () => void listeners.delete(l); },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={store}><OutsideSessions client={client}><OutsideRow root="s_1" /></OutsideSessions></StoreContext.Provider>);
+  const changed = () => act(async () => { for (const l of [...listeners]) l({ kind: "chat.changed", payload: { org: "o_acme", what: "request" } }); });
+  return { link, changed };
+}
+
+it("the restricted tag comes back once the chat link is live, whatever became of the other role's read", async () => {
+  const working: ChatRequestDTO = { ...waiting, state: "working", session: "s_1", actions: ["stop"] };
+  let up = false;
+  const t = sidebar(async (role) => {
+    if (!up || role === "sender") throw new Error("library_offline");
+    return [working];
+  });
+  await act(async () => undefined);
+  expect(screen.queryByTestId("session-restricted")).toBeNull();
+  up = true;
+  t.link("live");
+  expect(await screen.findByTestId("session-restricted")).not.toBeNull();
+});
+
+it("a request about a plan leaving the open list has the Library read its owner again", async () => {
+  let sent: ChatRequestDTO[] = [{ ...waiting, request: "wr_take", about: { plan: "doc_tokenizer" }, mine: "sender", actions: ["delete"] }];
+  const t = sidebar(async (role) => (role === "sender" ? sent : []));
+  await act(async () => undefined);
+  const before = libraryChangeCount();
+  await t.changed();                 // still open: nothing moved
+  expect(libraryChangeCount()).toBe(before);
+  sent = [];                         // a teammate accepted it
+  await t.changed();
+  await waitFor(() => expect(libraryChangeCount()).toBe(before + 1));
 });
 
 /* A daemon serving one request as the server now has it, and the bus that says when it changed. */

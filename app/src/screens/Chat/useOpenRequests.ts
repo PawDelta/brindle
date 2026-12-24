@@ -22,7 +22,9 @@ export function useOpenRequests(client: RequestsClient | null | undefined, roles
     const account = store && verifiedChatAccount(store.getState().chat);
     return account ? JSON.stringify(account) : null;
   });
-  const [read, setRead] = useState<{ access: string; requests: ChatRequestDTO[] } | null>(null);
+  // A read that failed offline is made again once the link is live.
+  const link = useSyncExternalStore(store ? store.subscribe : () => () => undefined, () => store?.getState().chat.link);
+  const [read, setRead] = useState<{ access: string; byRole: Partial<Record<RequestRole, ChatRequestDTO[]>>; requests: ChatRequestDTO[] } | null>(null);
   const [turn, setTurn] = useState(0);
 
   useEffect(() => {
@@ -31,20 +33,29 @@ export function useOpenRequests(client: RequestsClient | null | undefined, roles
     let live = true;
     const fresh = () => live && chatAccountFresh(store.getState().chat, account);
     void (async () => {
-      const all: ChatRequestDTO[] = [];
+      const got: Partial<Record<RequestRole, ChatRequestDTO[]>> = {};
       for (const role of roles) {
+        const all: ChatRequestDTO[] = [];
         let cursor: string | undefined;
-        for (let page = 0; page < PAGES && fresh(); page++) {
-          const got = await client.chatRequests!({ role, open: true, ...(cursor ? { cursor } : {}) }, account);
-          all.push(...got.requests);
-          if (!got.more || !got.cursor) break;
-          cursor = got.cursor;
+        try {
+          for (let page = 0; page < PAGES && fresh(); page++) {
+            const answer = await client.chatRequests!({ role, open: true, ...(cursor ? { cursor } : {}) }, account);
+            all.push(...answer.requests);
+            if (!answer.more || !answer.cursor) break;
+            cursor = answer.cursor;
+          }
+          got[role] = all;
+        } catch {
+          // What was last read of this role stays.
         }
       }
-      if (fresh()) setRead({ access, requests: all });
-    })().catch(() => undefined);      // what was last read stays
+      if (fresh()) setRead((was) => {
+        const byRole = { ...(was?.access === access ? was.byRole : {}), ...got };
+        return { access, byRole, requests: roles.flatMap((role) => byRole[role] ?? []) };
+      });
+    })();
     return () => { live = false; };
-  }, [client, access, store, roles, turn]);
+  }, [client, access, store, roles, turn, link]);
 
   useEffect(() => {
     if (!client?.onBus || !access) return;
