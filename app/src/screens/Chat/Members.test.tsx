@@ -148,6 +148,18 @@ describe("who_is_listed", () => {
     expect(navigate).toHaveBeenCalledWith({ screen: "inbox" });
   });
 
+  it("asks before leaving a private channel, and a leave that fails says so and can be tried again", async () => {
+    const { navigate, remove } = await open({ conv: "c", type: "channel", name: "search", visibility: "private" });
+    remove.mockRejectedValueOnce(new Error("unreachable"));
+    const confirm = () => document.querySelector<HTMLButtonElement>('[data-action="leave-confirm"]');
+    await act(async () => { fireEvent.click(leave()!); });
+    expect(remove).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(confirm()!); });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(confirm()!.disabled).toBe(false);
+  });
+
   it("lists a person who left under Former, with nothing to do to them, and messages a current one", async () => {
     const { navigate, list } = await open({ conv: "c", type: "channel", name: "search" });
     const former = screen.getByRole("list", { name: "Former" });

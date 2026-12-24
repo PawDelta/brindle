@@ -4046,6 +4046,18 @@
           "default": null,
           "title": "Session"
         },
+        "thread_seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread Seq"
+        },
         "via": {
           "anyOf": [
             {
@@ -6508,11 +6520,19 @@
       "type": "object"
     },
     "ChatRepoDTO": {
-      "description": "A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the\nserver's own rule (UC-70's suggested channel is one per address, however many checkouts share it).",
+      "description": "A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the\nserver's own rule (UC-70's suggested channel is one per address, however many checkouts share it).\nNone: it has none.",
       "properties": {
         "address": {
-          "title": "Address",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Address"
         },
         "repo_root": {
           "title": "Repo Root",
@@ -6520,8 +6540,7 @@
         }
       },
       "required": [
-        "repo_root",
-        "address"
+        "repo_root"
       ],
       "title": "ChatRepoDTO",
       "type": "object"
@@ -9634,6 +9653,18 @@
               ],
               "default": null,
               "title": "Session"
+            },
+            "thread_seq": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Thread Seq"
             },
             "via": {
               "anyOf": [

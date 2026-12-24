@@ -229,10 +229,11 @@ export interface ChatMemberDTO extends ChatPrincipalDTO {
   presence?: "active" | "away" | null;      // null or missing: not known (an older server, a former member)
 }
 
-/* A checkout on this machine and its chat address (host/owner/name), from GET /chat/repos (UC-70). */
+/* A checkout on this machine and its chat address (host/owner/name; null: it has none), from GET
+   /chat/repos (UC-70). */
 export interface ChatRepoDTO {
   repo_root: string;
-  address: string;
+  address: string | null;
 }
 
 /* The search bar's filters (UC-15), as `GET /v1/chat/search` takes them: the channel, the sender's

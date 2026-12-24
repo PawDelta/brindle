@@ -640,11 +640,24 @@ def chat_people(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_repos(db: DB, params: Params, body: Body) -> dict:
-    """This machine's checkouts that have a chat address, each with it (UC-70): asked by the sidebar
-    while chat is on, never by the project list, so no git runs on that path."""
+    """This machine's checkouts, each with its chat address, None where it has none (UC-70): asked by the
+    sidebar while chat is on, never by the project list, so no git runs on that path. One git can't read
+    is left out: nothing is known of it."""
+    from brindle import git
+
     _expected_account(db, params)
-    rows = [(root, chat_cache.repo_address(root)) for root in db.repo_activity()]
-    return {"repos": [ChatRepoDTO(repo_root=root, address=address).to_json() for root, address in rows if address]}
+
+    def read(root: str) -> str | None:
+        try:
+            return chat_cache.read_address(root)
+        except git.GitBusy:
+            raise
+        except git.GitError:
+            return None
+
+    rows = [(root, read(root)) for root in db.repo_activity()]
+    return {"repos": [ChatRepoDTO(repo_root=root, address=address or None).to_json()
+                      for root, address in rows if address is not None]}
 
 
 def chat_search(db: DB, params: Params, body: Body) -> dict:

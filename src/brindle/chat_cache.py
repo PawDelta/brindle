@@ -50,6 +50,11 @@ def device_id(home: Path | None = None, *, create: bool = True) -> str:
 def repo_address(repo_root: str) -> str | None:
     """The origin remote as ``host/owner/name`` in lower case, or None: a repository with no remote,
     or one whose address the server would not accept, has no address and sends nothing to chat."""
+    return read_address(repo_root) or None
+
+
+def read_address(repo_root: str) -> str | None:
+    """``repo_address``, telling "it has none" (``""``) from "git couldn't say" (None)."""
     from brindle import git
     from brindle.pro.orgkey import normalize_remote
 
@@ -57,8 +62,12 @@ def repo_address(repo_root: str) -> str | None:
         proc = git.run(["remote", "get-url", "origin"], repo_root, check=False)
     except OSError:
         return None
-    address = (normalize_remote(proc.stdout.strip()) or "").lower() if proc.returncode == 0 else ""
-    return address if address and len(address) <= ADDRESS_MAX and ADDRESS.match(address) else None
+    if proc.returncode == 2:    # git's "No such remote"
+        return ""
+    if proc.returncode != 0:
+        return None
+    address = (normalize_remote(proc.stdout.strip()) or "").lower()
+    return address if address and len(address) <= ADDRESS_MAX and ADDRESS.match(address) else ""
 
 
 # -- the folder of a conversation's files ------------------------------------------------------------

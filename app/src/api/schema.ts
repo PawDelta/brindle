@@ -887,6 +887,7 @@ export interface ChatInboxDTO {
   sender_kind?: string | null;
   seq?: number | null;
   session?: string | null;
+  thread_seq?: number | null;
   via?: string | null;
   waiting?: boolean;
 }
@@ -1205,12 +1206,13 @@ export interface ChatReadDTO {
 /**
  * A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the
  * server's own rule (UC-70's suggested channel is one per address, however many checkouts share it).
+ * None: it has none.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatRepoDTO".
  */
 export interface ChatRepoDTO {
-  address: string;
+  address?: string | null;
   repo_root: string;
 }
 /**

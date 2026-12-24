@@ -123,6 +123,27 @@ it.each<[string, string, Route[]]>([
   expect(routes).toEqual(expected);
 });
 
+it.each<[string, ChatState, Route[]]>([
+  ["opens once the account is verified, the newest only", SIGNED_IN, [{ screen: "chat", conv: "c_general", at: 4 }]],
+  ["is dropped when chat turns out to be off", { ...initialChat, whyOff: "disabled" }, []],
+])("a chat link that came while chat was still connecting %s", async (_what, next, expected) => {
+  const routes: Route[] = [];
+  const { inbox } = shell([]);
+  let chat: ChatState = { ...initialChat, on: true, org: "o_acme", link: "connecting" };
+  let changed = () => {};
+  const become = (state: ChatState) => act(() => { chat = state; changed(); });
+  function Waiting() {
+    useDeepLinks(inbox, (r) => routes.push(r), () => null, () => chat, (cb) => { changed = cb; return () => {}; });
+    return null;
+  }
+  await act(async () => { render(createElement(Waiting)); });
+  act(() => { inbox.push("brindle://chat/o_acme/c_general?seq=3"); inbox.push("brindle://chat/o_acme/c_general?seq=4"); });
+  expect(routes).toEqual([]);
+  become(next);
+  become(SIGNED_IN);
+  expect(routes).toEqual(expected);
+});
+
 it("a link waiting at start opens once, though React runs the effect twice", async () => {
   const routes: Route[] = [];
   const { inbox, waiting } = shell([`brindle://plan/b/${TOKEN}`]);

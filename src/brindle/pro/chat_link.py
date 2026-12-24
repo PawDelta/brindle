@@ -771,6 +771,7 @@ class ChatLink:
         self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
         self.created: set[str] = set()              # locally created before their first member event
+        self._listed: dict[str, int] = {}           # each one's head when first listed here: history up to it
         self._gen = 0                               # moves on when the whole cache is deleted
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
@@ -1021,7 +1022,7 @@ class ChatLink:
             if self._upload:
                 self._spawn(self.upload_sessions())
             self._follow_presence()
-            quiet =getattr(conn, "quiet", None)
+            quiet = getattr(conn, "quiet", None)
             while True:
                 try:
                     async with asyncio.timeout(quiet):
@@ -1099,6 +1100,9 @@ class ChatLink:
             for conv in (self.members | self.created.intersection(gone)) - members:
                 self._moved_on(conv)
             self.members = members
+            for row in boot.get("conversations") or []:
+                if isinstance(row, dict) and row.get("conv") in members:
+                    self._listed.setdefault(row["conv"], int(row.get("head") or 0))
             self.created.difference_update(members)
             conn = self._conn
             detached = [sub for conv in gone for sub in self._detach(conv)]
@@ -1154,6 +1158,7 @@ class ChatLink:
         self._follow_presence()
         self.members.clear()
         self.created.clear()
+        self._listed.clear()
         self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
@@ -1323,6 +1328,7 @@ class ChatLink:
         self.members.discard(conv)
         self.created.discard(conv)
         self._refused.discard(conv)     # joining again subscribes again
+        self._listed.pop(conv, None)
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
 
@@ -1702,11 +1708,11 @@ class ChatLink:
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
             self._publish(db, "message", conv=conv, seq=row.get("have"))
-            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. A first read
-            # (``have`` 0) is history.
-            for e in new if have else ():
+            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. What the log held
+            # when this link first listed the conversation is history, however many pages it takes to read.
+            for e in new:
                 by = e.get("by") if isinstance(e.get("by"), dict) else {}
-                if by.get("sub") == self.me.get("sub") or e.get("deleted"):
+                if e["seq"] <= self._listed.get(conv, 0) or by.get("sub") == self.me.get("sub") or e.get("deleted"):
                     continue
                 if e.get("t") == "thread" and e.get("here") is True and isinstance(e.get("thread_seq"), int):
                     self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"),

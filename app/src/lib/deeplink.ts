@@ -20,7 +20,7 @@
    as for its web page. A link is only ever parsed: nothing in it is run, fetched or followed. A
    malformed link to a supported destination opens the "couldn't open this link" page. */
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { Route } from "../routes";
 import type { ChatState } from "../store/chat";
 import { verifiedChatAccount } from "../store/chatAccount";
@@ -220,20 +220,36 @@ export class DeepLinkInbox {
 }
 
 /* Open every link the app is given, now and as they come: one from a cold start or from before a
-   sign-in waits until this runs. */
-export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Route) => void, current: () => Route | null, chat: () => ChatState) {
-  const latest = useRef({ navigate, current, chat });
-  latest.current = { navigate, current, chat };
+   sign-in waits until this runs. A chat link also waits until the account is verified (`changes` hears
+   the chat state change): the newest one, checked then as it would be now. */
+export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Route) => void, current: () => Route | null, chat: () => ChatState,
+  changes: (changed: () => void) => () => void = () => () => {}) {
+  const latest = useRef({ navigate, current, chat, changes });
+  latest.current = { navigate, current, chat, changes };
+  const held = useRef<string | null>(null);
+  const openHeld = useCallback(() => {
+    const raw = held.current;
+    if (raw === null) return;
+    const state = latest.current.chat();
+    // Still starting or reconnecting. Chat off, or not on this server, drops it below.
+    if (!verifiedChatAccount(state) && !state.whyOff && state.link !== "unavailable") return;
+    held.current = null;
+    const to = chatRoute(raw, state);
+    if (to) latest.current.navigate(to);
+  }, []);
+  useEffect(() => latest.current.changes(openHeld), [openHeld]);
   useEffect(() => inbox?.attach((raw) => {
     if (handleMediaConnectLink(raw)) return;
     if (raw.startsWith(CHAT_PREFIX)) {
-      const to = chatRoute(raw, latest.current.chat());
-      if (to) latest.current.navigate(to);
+      held.current = raw;
+      openHeld();
       return;
     }
     // `brindle app` on Linux uses a bare URL to bring the app forward. Session visual links
     // belong to the session's chat. Only destinations handled here get a page of their own.
     if (!/^brindle:\/\/(?:plan|doc|org|inbox)(?:[/?#]|$)/.test(raw)) return;
+    // Asked for since: a chat link still waiting must not take the screen from it later.
+    held.current = null;
     latest.current.navigate(deepLinkRoute(raw, latest.current.current()));
-  }), [inbox]);
+  }), [inbox, openHeld]);
 }

@@ -903,9 +903,10 @@ def test_c1_the_picker_offers_the_organizations_teams_beside_its_people(monkeypa
     assert [(r["kind"], r["sub"], r.get("size")) for r in rows] == [("person", "usr_maya", None), ("team", "t_search", 3)]
 
 
-def test_c1_each_checkout_is_listed_with_its_chat_address_and_one_without_a_remote_is_left_out(db, tmp_path, monkeypatch):
+def test_c1_each_checkout_is_listed_with_its_chat_address_and_an_unread_one_is_left_out(db, tmp_path, monkeypatch):
     """UC-70's suggestion is per root Git address: two checkouts of one repository, cloned by https and by
-    ssh, answer the same address; a checkout with no remote has none and is not listed."""
+    ssh, answer the same address; a checkout with no remote has none, and says so; one git can't read (not a
+    repository, or gone) is not known to have none and is not listed."""
     import subprocess
 
     from brindle.db import Workspace
@@ -918,12 +919,17 @@ def test_c1_each_checkout_is_listed_with_its_chat_address_and_one_without_a_remo
         if remote:
             subprocess.run(["git", "remote", "add", "origin", remote], cwd=root, check=True)
         db.add_workspace(Workspace(name, str(root), name, "main", "main", None, str(root), None, "", 0))
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / ".git").write_text("not a repository")
+    for name in ("broken", "gone"):
+        root = str(tmp_path / name)
+        db.add_workspace(Workspace(name, root, name, "main", "main", None, root, None, "", 0))
     signed_in(monkeypatch, FakeApi(convs={"c_general": []}))
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
     got = client.get("/v1/chat/repos").json()["repos"]
     assert sorted((Path(r["repo_root"]).name, r["address"]) for r in got) == [
-        ("https", "github.com/acme/search"), ("ssh", "github.com/acme/search")]
+        ("https", "github.com/acme/search"), ("local", None), ("ssh", "github.com/acme/search")]
 
 
 class MarksApi(FakeApi):

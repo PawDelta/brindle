@@ -31,6 +31,8 @@ export interface MembersProps {
   onGroup?(conv: ChatConvDTO): void;
   /* Where a person card's Message goes. */
   navigate?(route: Route): void;
+  /* Whether this conversation is still the screen shown: a leave answered after moving on stays put. */
+  stillShown?(): boolean;
 }
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -51,7 +53,7 @@ function useSourceRow(client: DaemonClient, conv: string) {
   };
 }
 
-export function Members({ client, conv, onClose, onGroup, navigate }: MembersProps): ReactElement {
+export function Members({ client, conv, onClose, onGroup, navigate, stillShown }: MembersProps): ReactElement {
   const store = useStore();
   const channel = conv.type === "channel";
   const company = !!conv.company;
@@ -77,6 +79,8 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
   const [adding, setAdding] = useState<Who[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // A private channel is left in two steps: coming back takes an invite.
+  const [asking, setAsking] = useState(false);
   useEffect(() => {
     if (!account || !chatAccountFresh(store.getState().chat, account)) return;
     let live = true;
@@ -143,7 +147,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
     client.chatRemoveMember(conv.conv, account.sub, account).then(() => {
       const now = store.getState().chat;
       // A sheet closed by hand, with the channel still listed, doesn't take the screen.
-      if (!chatAccountFresh(now, account) || (!row() && now.convs[conv.conv])) return;
+      if (!chatAccountFresh(now, account) || (!row() && now.convs[conv.conv]) || stillShown?.() === false) return;
       onClose();
       navigate?.({ screen: "inbox" });
     }, (e: unknown) => {
@@ -168,8 +172,13 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
               </button>
             )}</div>
           )}
-          {channel && <div><button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} data-action="leave" onClick={leave}>Leave # {conv.name ?? conv.conv}</button></div>}
-          {channel && conv.visibility === "private" && <p className="text-[12.5px] text-ink-3" data-testid="leave-private">This channel is private: once you leave, you need an invite to come back.</p>}
+          {channel && (asking ? (
+            <div className="flex flex-wrap items-center gap-1 text-[12.5px]" data-state="confirm-leave">
+              <span className="text-ink-2">Leave # {conv.name ?? conv.conv}? It is private: you need an invite to come back.</span>
+              <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} data-action="leave-confirm" onClick={leave}>Leave</button>
+              <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => setAsking(false)}>Stay</button>
+            </div>
+          ) : <div><button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} data-action="leave" onClick={conv.visibility === "private" ? () => setAsking(true) : leave}>Leave # {conv.name ?? conv.conv}</button></div>)}
         </section>}
         {active && channel && !company && brindle && <p className="text-[12.5px] text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
         {active && (error ?? dm.error) && <p role="alert" className="text-[12.5px] text-sap">{error ?? dm.error}</p>}

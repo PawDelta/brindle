@@ -59,7 +59,7 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("suggested-channel").dataset.address).toBe(address);
   });
 
-  it.each([[false, 1], [true, 0]])("tags a session no channel holds, the company channel aside (addresses refused: %s)", async (refused, tagged) => {
+  it.each([["read", 1], ["refused", 0], ["this one unread", 0]])("tags a session no channel holds, the company channel aside (addresses: %s)", async (answer, tagged) => {
     const address = "github.com/team/proj";
     const company = { conv: "c_all", type: "channel", name: "everyone", company: true, links: [{ address }] };
     const state = { on: true, org: "team", me: { sub: "me" }, conversations: [company] };
@@ -68,7 +68,8 @@ describe("Sidebar", () => {
       undefined, (daemon) => async (input, init) => {
         if (String(input).includes("/chat/repos")) {
           asked++;
-          if (refused) return new Response("{}", { status: 500 });
+          if (answer === "refused") return new Response("{}", { status: 500 });
+          if (answer === "this one unread") return new Response(JSON.stringify({ repos: [] }), { headers: { "Content-Type": "application/json" } });
         }
         return daemon.fetch(input, init);
       });

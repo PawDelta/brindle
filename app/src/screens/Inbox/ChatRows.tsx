@@ -41,9 +41,12 @@ export function routeOf(item: InboxItemDTO): Route | null {
     case "chat_direct":
       return { screen: "chat", conv: c.conv };
     case "chat_thread_reply":
-      return c.root ? { screen: "chat", conv: c.conv, thread: c.root } : { screen: "chat", conv: c.conv };
-    default:
-      return { screen: "chat", conv: c.conv, ...(c.root ? { thread: c.root } : {}), ...(c.seq ? { at: c.seq } : {}) };
+      return c.root ? { screen: "chat", conv: c.conv, thread: c.root, ...(c.thread_seq ? { at: c.thread_seq } : {}) } : { screen: "chat", conv: c.conv };
+    default: {
+      // In a thread, `at` counts replies; the row's `seq` is the channel's.
+      const at = c.root ? c.thread_seq : c.seq;
+      return { screen: "chat", conv: c.conv, ...(c.root ? { thread: c.root } : {}), ...(at ? { at } : {}) };
+    }
   }
 }
 

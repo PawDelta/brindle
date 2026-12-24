@@ -49,6 +49,14 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
 
   const unavailable = useAppState((s) => s.chat.link === "unavailable");
 
+  // This conversation is on screen until this unmounts (it is keyed by it), with or without its row: a channel
+  // being left can leave the cache before the reply.
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
+
   if (!row) {
     const state = unavailable ? "unavailable" : chat ? "missing" : whyOff ? "off" : "loading";
     return (
@@ -59,7 +67,7 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
   }
   return (
     <div ref={setHost} className={`flex min-h-0 min-w-0 flex-1 ${folded ? "flex-col" : "flex-row"}`} data-testid="channel-view" data-state="open">
-      <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
+      <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} stillShown={() => shown.current} />
     </div>
   );
 }
@@ -104,7 +112,7 @@ function Replies({ conv, root, count, at, onOpen }: { conv: string; root: number
   return <ReplyBox count={count} last={known ?? (at ? { seq: 0, at } : undefined)} onOpen={onOpen} />;
 }
 
-function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
+function Open({ client, row, thread, at, navigate, folded, stillShown }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean; stillShown(): boolean }) {
   const store = useStore();
   const conv = row.conv;
   const brindle = useChatFeature("brindle");
@@ -256,7 +264,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
         </div>
       </section>
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
-      {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate}
+      {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate} stillShown={stillShown}
         onGroup={(made) => {
           if (!current()) return;
           setMembers(false);

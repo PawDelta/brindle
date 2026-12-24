@@ -4,6 +4,7 @@
 
 import { useEffect, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import type { ChatRepoDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 
@@ -24,19 +25,19 @@ export function useRepoChannels(client: DaemonClient | null, roots: readonly str
   const unavailable = useAppState((s) => s.chat.link === "unavailable");
   const convs = useAppState((s) => s.chat.convs);
   const listed = roots.join("\n");
-  // An answer for an earlier list stays shown until the next one arrives; it says nothing of a new checkout.
+  // An answer for an earlier list stays shown until the next one arrives; it says nothing of a new checkout,
+  // nor of one whose address couldn't be read (left out of the answer). `roots` are those it does speak of.
   const [read, setRead] = useState<{ account: string; roots: string[]; addresses: Record<string, string> } | null>(null);
   useEffect(() => {
     if (!client || !account) return;
     const who = JSON.parse(account) as ChatAccount;
     let current = true;
-    const keep = (addresses: Record<string, string> | null) => {
+    const keep = (repos: ChatRepoDTO[] | null) => {
       if (!current || !chatAccountFresh(store.getState().chat, who)) return;
-      setRead(addresses && { account, roots: listed.split("\n"), addresses });
+      setRead(repos && { account, roots: repos.map((r) => r.repo_root),
+        addresses: Object.fromEntries(repos.flatMap((r) => (r.address ? [[r.repo_root, r.address]] : []))) });
     };
-    client.chatRepos(who).then(
-      (got) => keep(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))),
-      () => keep(null));
+    client.chatRepos(who).then((got) => keep(got.repos), () => keep(null));
     return () => { current = false; };
   }, [client, account, listed, store]);
   const mine = read && read.account === account ? read : null;

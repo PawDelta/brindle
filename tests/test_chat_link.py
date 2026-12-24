@@ -940,11 +940,12 @@ def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_poi
 
     conv, here = "c_general", [{"here": True}]
     by = message(conv, 0, "")["by"]
-    api = FakeApi(convs={conv: [message(conv, 1, "history", to=here)]})
+    api = FakeApi(convs={conv: [message(conv, 1, "history", to=here)], "c_new": []})
     db = DB()
     link = ChatLink(api, FakeTransport(), clock=FakeClock())
     asyncio.run(link.refresh())
     asyncio.run(link.catch_up(conv))
+    asyncio.run(link._since_joined("c_new"))                # a new channel: its log is still empty
 
     def announced():
         return [{k: v for k, v in e["payload"].items() if k not in ("org", "what", "conv", "at")}
@@ -954,6 +955,8 @@ def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_poi
         return {"t": "thread", "seq": seq, "at": seq, "by": by, "root": 1, "thread_seq": reply, **extra}
 
     assert announced() == []                                # what was there at the first read is history
+    api.log["c_new"] += [message("c_new", 1, "welcome", to=here)]
+    asyncio.run(link._since_joined("c_new"))
     api.log[conv] += [message(conv, 2, "ship it", to=here),
                       message(conv, 3, "my own", to=here, by={"kind": "person", "sub": "usr_me"}),
                       message(conv, 4, "the word @here alone"),
@@ -961,7 +964,7 @@ def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_poi
                       pointer(6, 2)]                        # a server that doesn't say
     asyncio.run(link._since_joined(conv))
     asyncio.run(link._since_joined(conv))                   # read again: nothing new to say
-    assert announced() == [{"seq": 2}, {"seq": 5, "root": 1, "reply": 1}]
+    assert announced() == [{"seq": 1}, {"seq": 2}, {"seq": 5, "root": 1, "reply": 1}]
 
     api.thread = lambda conv_, root, after=0, limit=50: {
         "replies": [{**message(conv, s, f"reply {s}", to=here), "root": 1} for s in (1, 2)], "more": False}

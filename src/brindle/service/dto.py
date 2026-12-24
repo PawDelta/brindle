@@ -323,6 +323,7 @@ class ChatInboxDTO(_DTO):
     conv_name: str | None = None
     seq: int | None = None
     root: int | None = None
+    thread_seq: int | None = None  # a thread's row: the reply it is about (``seq`` is the channel's)
     sender: ChatSenderDTO | None = None
     sender_kind: str | None = None
     count: int = 1
@@ -2166,9 +2167,10 @@ class ChatMemberDTO(ChatPrincipalDTO):
 
 class ChatRepoDTO(_DTO):
     """A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the
-    server's own rule (UC-70's suggested channel is one per address, however many checkouts share it)."""
+    server's own rule (UC-70's suggested channel is one per address, however many checkouts share it).
+    None: it has none."""
     repo_root: str
-    address: str
+    address: str | None = None
 
 
 class ChatHitDTO(_DTO):

@@ -117,7 +117,7 @@ function PrivateNote({ link }: { link: "linked" | "none" | null }) {
 const supervisorPlaceholder = (link: "linked" | "none" | null) =>
   link === "none" ? "Message this session" : "Message your supervisor · what you write here is an instruction";
 
-export function SessionScreen({ client, root, repo, launched, refresh,store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
+export function SessionScreen({ client, root, repo, launched, refresh, store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
   const workspaces = useAppState((s) => s.workspaces);
   const inbox = useAppState((s) => s.inbox);
   const alive = useAppState((s) => s.alive);
@@ -251,6 +251,9 @@ export function SessionScreen({ client, root, repo, launched, refresh,store, age
   const practice = usePractice(client, repo, root, tree?.children.length ?? 0);
   const repoChannels = useRepoChannels(client, [repo]);
   const channelLink = practice ? null : repoChannels.linkOf(repo);
+  // Without Team chat the box says what it always did.
+  const chatOn = useAppState((s) => s.chat.on);
+  const supervisorSays = chatOn ? supervisorPlaceholder(channelLink) : undefined;
   // Opening a session the engine hasn't brought back yet asks it to do this one next; no answer matters.
   const comingBack = pendingHere;
   useEffect(() => {
@@ -468,7 +471,7 @@ export function SessionScreen({ client, root, repo, launched, refresh,store, age
                 onFilesConsumed={() => setDropped(undefined)}
                 onChanged={refresh}
                 recipient={shownName}
-                placeholder={roleOf(nativeAgent, root) === "supervisor" ? supervisorPlaceholder(channelLink) : undefined}
+                placeholder={roleOf(nativeAgent, root) === "supervisor" ? supervisorSays : undefined}
                 agent={shownName}
                 asking={nativeAgent.status === "waiting"}
                 onStop={() => client.stopAgent(nativeAgent.id)}
@@ -489,7 +492,7 @@ export function SessionScreen({ client, root, repo, launched, refresh,store, age
                 onFilesConsumed={() => setDropped(undefined)}
                 onChanged={refresh}
                 recipient={roleOf(chatAgent, root) === "supervisor" ? "brindle" : agentName(workspaces, chatAgent.id)}
-                placeholder={roleOf(chatAgent, root) === "supervisor" ? supervisorPlaceholder(channelLink) : undefined}
+                placeholder={roleOf(chatAgent, root) === "supervisor" ? supervisorSays : undefined}
                 dropping={dropping}
                 typing={typing}
               />

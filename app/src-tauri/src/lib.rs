@@ -212,6 +212,12 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// A click on a notification the plugin showed (macOS, Linux), which only the page hears.
+#[tauri::command]
+fn show_window(app: AppHandle) {
+    show_main_window(&app);
+}
+
 /// The app's build-time context (tauri.conf.json, the embedded front end, the
 /// capabilities). Generated once here: the visual probe suite builds its own
 /// app from it, and a second `generate_context!` would embed the Info.plist twice.
@@ -250,6 +256,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         set_inbox_count,
         open_url,
         notifications::notification_show,
+        show_window,
         oauth::oauth_listen,
         oauth::oauth_wait,
         oauth::oauth_cancel,

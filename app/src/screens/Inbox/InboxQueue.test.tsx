@@ -9,6 +9,7 @@ import type { AppStore } from "../../store/store";
 import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, question, root, worker } from "../../test/fixtures";
+import { routeOf } from "./ChatRows";
 import { InboxScreen } from "./InboxScreen";
 import { watchInbox } from "./notify";
 import { resetTriage } from "./queue";
@@ -594,7 +595,7 @@ describe("the Inbox queue", () => {
     const items = [
       chat("chat_mention", "chat:c_general:4"),
       chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null }),
-      chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2 }),
+      chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2, thread_seq: 3 }),
       chat("chat_answer", "chat:c_general:6", { seq: 6 }),
       chat("chat_told", "chat:c_general:7", { seq: 7 }),
       chat("chat_question", "chat:c_general:8", { seq: 8, waiting: true }, "needs_you"),
@@ -618,7 +619,9 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-go"));
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
     expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
-      { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2 }]);
+      { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2, at: 3 }]);
+    // `at` in a thread counts replies: an older server's row, with no reply number, opens the thread alone.
+    expect(routeOf(chat("chat_mention", "k", { root: 2 }))).toEqual({ screen: "chat", conv: "c_general", thread: 2 });
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"], expected_sub: "u_me" }));
 
     // One line until Show; the filter by who it is from, remembered.

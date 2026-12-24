@@ -325,6 +325,19 @@ describe("Chat draft_isolation", () => {
     expect((await client.chatRules()).rules).toEqual([]);
   });
 
+  it("Undo leaves a rule whose scope someone else changed since it was added", async () => {
+    const { store, chat, client } = sender();
+    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
+    const [card] = await suggested(client, store);
+    fireEvent.click((within(card).getAllByRole("radio") as HTMLInputElement[]).find((r) => r.value === "org")!);
+    await press(card, "Add as a team rule");
+    const [rule] = (await client.chatRules()).rules;
+    await client.chatPutRule(rule.name, { text: rule.text, scope: { kind: "repos", repos: ["github.com/acme/api"] } });
+    await press(card, "Undo");
+    await waitFor(() => expect(within(card).getByRole("alert")).toBeTruthy());
+    expect((await client.chatRules()).rules).toHaveLength(1);
+  });
+
   it("a failed undo keeps the rule added, and Not now's undo lets Add send the add", async () => {
     const { store, chat, daemon, client } = sender();
     client.chatDeleteRule = async () => { throw new Error("library unavailable"); };
@@ -392,6 +405,26 @@ describe("Chat draft_isolation", () => {
     const picker = screen.getByRole("combobox", { name: "Library document to link" });
     expect(within(picker).queryByRole("option", { name: "Private B" })).toBeNull();
     expect((picker as HTMLSelectElement).disabled).toBe(true);
+  });
+
+  it("a leave answered after you opened another channel leaves you there", async () => {
+    const store = createAppStore();
+    const both = ["c_general", "c_other"].map((conv) => ({ conv, type: "channel", name: conv.slice(2), head: 0 }));
+    const state = (conversations: typeof both): ChatStateDTO => ({ on: true, org: "org_a", me: { sub: "usr_me" }, conversations });
+    store.dispatch({ type: "chat_state", state: state(both) });
+    const left = deferred<{ members: [] }>();
+    const client = { ...fakeChat([]).client, chatMembers: async () => ({ members: [] }), repos: async () => [],
+      chatRemoveMember: () => left.promise } as unknown as DaemonClient;
+    const navigate = vi.fn();
+    const channel = (conv: string) => <StoreContext.Provider value={store}><ChannelView client={client} conv={conv} navigate={navigate} /></StoreContext.Provider>;
+    const view = render(channel("c_general"));
+    fireEvent.click(await screen.findByRole("button", { name: "Members" }));
+    fireEvent.click(document.querySelector('[data-action="leave"]')!);
+    view.rerender(channel("c_other"));
+    act(() => store.dispatch({ type: "chat_state", state: state(both.slice(1)) }));   // the leave reaches the cache first
+    expect(store.getState().chat.convs.c_general).toBeUndefined();
+    await act(async () => { left.done({ members: [] }); await left.promise; });
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("draft_isolation a daemon switch before the UI prevents staging files and posting text", async () => {
@@ -816,7 +849,7 @@ const PEOPLE: ChatPrincipalDTO[] = [
   { kind: "team", sub: "t_search", name: "Search", size: 1 },      // Ana's team
 ];
 const CLONE = "/home/u/work/proj-copy";          // a second checkout of REPO's address
-const channelRow =(conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
+const channelRow = (conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
   ({ conv, type: "channel", name: conv.slice(2), visibility: "open", state: "active", head: 0, read_seq: 0, version: 1, links: [], ...fields });
 
 /** The sidebar and the conversation it opens, over the fake daemon (its chat routes as routes_chat.py answers). */

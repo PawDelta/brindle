@@ -7,7 +7,7 @@
    decision); a written file and an agent's rejected proposal have none. */
 
 import { useState, type ReactElement } from "react";
-import type { DaemonClient, TeamRuleScopeKind } from "../../api/client";
+import type { DaemonClient, TeamRuleScope, TeamRuleScopeKind } from "../../api/client";
 import type { Route } from "../../routes";
 import { button, field, main, quiet } from "../../components/ui";
 import type { ChatPostDTO } from "../../store/chat";
@@ -21,8 +21,9 @@ export interface RuleSuggestionProps {
   navigate?(route: Route): void;
 }
 
-/* `rule` is the team rule this card added, for Undo. */
-type Added = { kind: "added"; committed?: string | null; rule?: { name: string; text: string }; undoing?: boolean; error?: string };
+/* `rule` is the team rule this card added, as written, for Undo. One suggestion posted in two channels writes
+   one rule (the server names it by the suggestion), so Undo on either card removes it. */
+type Added = { kind: "added"; committed?: string | null; rule?: { name: string; text: string; scope: TeamRuleScope }; undoing?: boolean; error?: string };
 type State = { kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "failed"; error: string };
 
 const SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
@@ -59,10 +60,16 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
     if (!id || state.kind === "busy" || !fresh()) return;
     setState({ kind: "busy" });
     const body = proposal ? { action, conv } : action === "add" ? { action, scope, text: text.trim(), conv } : { action, conv };
-    client.chatDecide(id, body, requireAccount()).then(
-      (got) => {
+    const account = requireAccount();
+    client.chatDecide(id, body, account).then(
+      async (got) => {
         const name = proposal ? null : got.rule?.name;
-        if (fresh()) setState(action === "add" ? { kind: "added", committed: got.committed, rule: typeof name === "string" ? { name, text: text.trim() } : undefined } : { kind: "not_now" });
+        // The answer names the rule only: what it covers is read now. Unread, there is no Undo.
+        const scope = typeof name === "string"
+          ? await client.chatRules(account, { fresh: true }).then((r) => r.rules.find((x) => x.name === name)?.scope, () => undefined)
+          : undefined;
+        const added = typeof name === "string" && scope ? { name, text: text.trim(), scope } : undefined;
+        if (fresh()) setState(action === "add" ? { kind: "added", committed: got.committed, rule: added } : { kind: "not_now" });
       },
       (e: unknown) => fresh() && setState({ kind: "failed", error: said(e) }),
     );
@@ -75,7 +82,9 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
       const account = requireAccount();
       const latest = await client.chatRules(account, { fresh: true });
       const now = latest.rules.find((r) => r.name === added.rule.name);
-      if (now && now.text !== added.rule.text) throw new Error("The rule has been changed since. Remove it under Team rules.");
+      if (now && (now.text !== added.rule.text || JSON.stringify(now.scope) !== JSON.stringify(added.rule.scope))) {
+        throw new Error("The rule has been changed since. Remove it under Team rules.");
+      }
       if (now && fresh()) await client.chatDeleteRule(now.name, account, latest.version);
       if (fresh()) setState({ kind: "open" });
     } catch (e) {

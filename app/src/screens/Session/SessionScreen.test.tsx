@@ -269,13 +269,20 @@ const surface = () => screen.getByTestId("provider-surface");
 const title = () => screen.getByTestId("surface-title").textContent;
 
 describe("SessionScreen", () => {
-  it("says the conversation is private in a repository a channel links, on a server with @brindle", async () => {
-    const { store } = mount({});
+  it("says the conversation is private in a repository a channel links, on a server with @brindle, and that it is in no channel until then", async () => {
+    const chat = { state: { on: true, org: "o_acme", link: "live" as const, me: { sub: "u_me" }, features: ["brindle"], conversations: [] },
+      messages: {}, threads: {}, pending: [], members: {}, people: [] };
+    const { store } = mount({}, { chat });
     await screen.findByTestId("chat-area");
     expect(screen.queryByTestId("session-private")).toBeNull();
-    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", link: "live", me: { sub: "u_me" }, features: ["brindle"],
+    act(() => store.dispatch({ type: "chat_state", state: chat.state }));
+    expect(await screen.findByTestId("session-no-channel")).toBeTruthy();
+    expect(screen.getByTestId("no-channel")).toBeTruthy();
+    act(() => store.dispatch({ type: "chat_state", state: { ...chat.state,
       conversations: [{ conv: "c_general", type: "channel", name: "general", links: [{ address: "github.com/acme/proj", repo_root: REPO }] }] } }));
     expect(await screen.findByTestId("session-private")).toBeTruthy();
+    expect(screen.queryByTestId("session-no-channel")).toBeNull();
+    expect(screen.queryByTestId("no-channel")).toBeNull();
   });
 
   it("labels the session header with the agent role and model display", async () => {

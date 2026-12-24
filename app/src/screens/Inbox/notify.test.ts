@@ -88,7 +88,7 @@ it("a live @here notifies once, its Inbox row not again, and a click opens the m
     sendNotification: ({ body, extra }) => sent.push({ body, url: extra?.url }),
     registerActionTypes: async () => {},
     onAction: async (cb) => { tap = (url) => cb({ actionId: "tap", notification: { extra: { url } } }); },
-  }, async () => { throw new Error("not a web page"); }, null, (link) => opened.push(link));
+  }, async () => { throw new Error("not a web page"); }, null, (link) => opened.push(link), () => opened.push("window forward"));
   const stop = watchInbox(store, { notify: sink.notify, count: () => {} }, READER);
   const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
   snapshot();
@@ -103,13 +103,66 @@ it("a live @here notifies once, its Inbox row not again, and a click opens the m
   expect(sent.map((s) => s.url)).toEqual(["brindle://chat/o_acme/c_general?seq=4", "brindle://chat/o_acme/c_general?seq=2&root=7"]);
   expect(sent[0].body).toContain("@maya");
   tap(sent[1].url);
-  expect(opened).toEqual([sent[1].url]);
+  expect(opened).toEqual(["window forward", sent[1].url]);
+  stop();
+});
+
+it("an @here whose message can't be read still notifies, once", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: signedIn() });
+  const notify = vi.fn();
+  const fail = async () => { throw new Error("unreachable"); };
+  const stop = watchInbox(store, { notify, count: () => {} }, { chatMessages: fail, chatThread: fail, chatPeople: fail });
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  snapshot();
+  store.dispatch(heardHere(1, { seq: 4 }));
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+  snapshot({ kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+    chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 } });
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify.mock.calls[0][2]).toBe("brindle://chat/o_acme/c_general?seq=4");
+  stop();
+});
+
+it("a thread mention's notification opens the reply itself", () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: signedIn() });
+  const notify = vi.fn();
+  const stop = watchInbox(store, { notify, count: () => {} });
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  snapshot();
+  snapshot({ kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:9",
+    chat: { key: "chat:c_general:9", org: "o_acme", conv: "c_general", seq: 9, root: 7, thread_seq: 3 } });
+  expect(notify.mock.calls[0]?.[2]).toBe("brindle://chat/o_acme/c_general?seq=3&root=7");
   stop();
 });
 
 it.each([
+  ["still unread", 3, 1],
+  ["read meanwhile", 4, 0],
+])("an @here that arrives during a pause is raised when it ends: %s", async (_case, read, times) => {
+  vi.useFakeTimers();
+  try {
+    const until = Date.now() / 1000 + 60;
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: signedIn({ pause_until: until }, { read_seq: 3 }) });
+    const notify = vi.fn();
+    const stop = watchInbox(store, { notify, count: () => {} }, READER);
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [] });
+    store.dispatch(heardHere(1, { seq: 4 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notify).not.toHaveBeenCalled();
+    store.dispatch({ type: "chat_state", state: signedIn({ pause_until: until }, { read_seq: read }) });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(notify).toHaveBeenCalledTimes(times);
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
   ["a muted channel", signedIn({}, { muted: true }), 1],
-  ["notifications paused", signedIn({ pause_until: Date.now() / 1000 + 3600 }), 1],
   ["the level nothing", signedIn({ notify: "nothing" }), 1],
   ["a message from before the app started", signedIn(), -60],
 ])("an @here does not notify: %s", async (_why, state, at) => {

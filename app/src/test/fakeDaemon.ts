@@ -4247,10 +4247,7 @@ export class FakeDaemon {
         .map((p) => chatPrincipalOut(p.kind === "team" ? p : { ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
     }
     if (path === "/chat/repos" && method === "GET") {
-      return json({ repos: (this.data.repos ?? []).flatMap((r) => {
-        const address = chatAddress(chat, r.repo_root);
-        return address ? [{ repo_root: r.repo_root, address }] : [];
-      }) });
+      return json({ repos: (this.data.repos ?? []).map((r) => ({ repo_root: r.repo_root, address: chatAddress(chat, r.repo_root) })) });
     }
     if (path === "/chat/search" && method === "GET") {
       // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15).

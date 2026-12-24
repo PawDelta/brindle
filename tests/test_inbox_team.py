@@ -646,13 +646,14 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
         _chat_item("chat:c_general:5", "question", waiting=False, seq=5),   # answered: news, not waiting
         # A row naming no organization is never taken to be the current one's.
         _chat_item("chat:c_other:1", "mention", org=None),
-        _chat_item("chat:c_general:6", "told", seq=6, via="brindle"),     # what @brindle passed on
+        _chat_item("chat:c_general:6", "told", seq=6, via="brindle", root=2, thread_seq=3),   # what @brindle passed on, in a thread
     ]
     lifecycle._poll_review_queue()
 
     rows = {i["item_key"]: i for i in _inbox(daemon) if i.get("chat")}
     assert sorted(rows) == ["chat-perm:s_1:p_2", "chat-req:r_9", "chat:c_general:4", "chat:c_general:5", "chat:c_general:6"]
     assert rows["chat:c_general:6"]["chat"]["via"] == "brindle"
+    assert rows["chat:c_general:6"]["chat"]["thread_seq"] == 3
     mention = rows["chat:c_general:4"]
     assert (mention["kind"], mention["inbox_group"], mention["read"], mention["excerpt"]) == (
         "chat_mention", "from_team", False, "@david can you look?")

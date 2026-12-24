@@ -126,10 +126,11 @@ def _chat_row(r: dict) -> dict | None:
     if r["kind"] == "permission" and parts[0] == "chat-perm" and len(parts) == 3:
         session, perm = session or parts[1], perm or parts[2]
     sender = r.get("from") if isinstance(r.get("from"), dict) else {}
-    seq, root = r.get("seq"), r.get("root")
+    seq, root, reply = r.get("seq"), r.get("root"), r.get("thread_seq")
     chat = ChatInboxDTO(
         key=key, org=org, conv=conv, conv_name=_text(r.get("conv_name")),
         seq=seq if _int(seq, -1) >= 0 else None, root=root if _int(root) > 0 else None,
+        thread_seq=reply if _int(reply) > 0 else None,
         sender=ChatSenderDTO(kind=_text(sender.get("kind")) or "person", sub=_text(sender.get("sub")),
                              handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
