@@ -112,7 +112,8 @@ export interface ChatMention {
 }
 
 export interface ChatNotice {
-  type: "not_member";
+  /* `owner_not_member` is only on messages kept from when a session could be mentioned: it offers nothing. */
+  type: "not_member" | "owner_not_member";
   sub?: string;
   handle?: string;
   offer?: "add";
