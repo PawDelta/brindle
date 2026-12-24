@@ -25,8 +25,8 @@ export interface RuleSuggestionProps {
   inbox?: { decided(): void; state?: RuleState; keep?(state: RuleState): void };
 }
 
-/* `rule` is the team rule this card added, as written, for Undo. One suggestion posted in two channels writes
-   one rule (the server names it by the suggestion), so Undo on either card removes it. */
+/* `rule` is the team rule this card added, as written, for Undo. Each channel's Add writes a rule of its own
+   (the server's answer names it), so Undo removes only this card's. */
 type Added = { kind: "added"; committed?: string | null; rule?: { name: string; text: string; scope: TeamRuleScope }; undoing?: boolean; error?: string };
 /* `decided`: someone had already decided it, so nothing of this person's was taken. */
 export type RuleState = { kind: "open" } | { kind: "busy" } | Added | { kind: "not_now" } | { kind: "decided" } | { kind: "failed"; error: string };
@@ -72,7 +72,8 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   const agent = proposal ? rule.proposed_by || byAgent || "an outside agent" : byAgent;
   const id = proposal ?? rule.suggestion;
   const decide = (action: "add" | "not_now") => {
-    if (!id || state.kind === "busy" || !fresh()) return;
+    if (!id || state.kind === "busy") return;                     // the buttons are disabled for both
+    if (!fresh()) return setState({ kind: "failed", error: "The Team chat account changed." });
     setState({ kind: "busy" });
     const first = proposal || changing.current ? {} : { expect_undecided: true };
     const body = { ...(proposal ? { action, conv } : action === "add" ? { action, scope, ...(inbox ? {} : { text: text.trim() }), conv } : { action, conv }), ...first };
@@ -99,7 +100,8 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   };
   // Removes the rule only as this card added it, checked against the server's current list.
   const undo = async (added: Added & { rule: NonNullable<Added["rule"]> }) => {
-    if (added.undoing || !fresh()) return;
+    if (added.undoing) return;
+    if (!fresh()) return setState({ ...added, error: "The Team chat account changed." });
     setState({ ...added, undoing: true, error: undefined });
     try {
       const account = requireAccount();

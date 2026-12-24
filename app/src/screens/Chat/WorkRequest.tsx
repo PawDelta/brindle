@@ -4,7 +4,7 @@
    under the restricted preset, whose first message is brindle's own (spec.md 5.12). */
 
 import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
+import { DaemonError, type DaemonClient } from "../../api/client";
 import { CHAT_CHANGED } from "../../api/events";
 import { ReasonForm } from "../../components/ReasonForm";
 import { main, quiet, field, alert, notice } from "../../components/ui";
@@ -33,6 +33,12 @@ export function senderName(by?: ChatBy | null): string {
   if (by.kind === "agent") return by.name || agent || "An outside agent";
   return by.handle ? `@${by.handle}` : by.name || "Someone";
 }
+
+export const SENT_WHEN_IT_CAN = "The server can't be reached; your answer is sent when it can.";
+
+/* An answer queued offline that the server then refused. A Stop is sent as the assignee's `fail`. */
+export const refusedSays = (request: ChatRequestDTO) =>
+  `The server refused your ${request.refused_action === "fail" ? "stop" : request.refused_action}${request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.`;
 
 /* What accepting a request to take a plan does: only a person's own request moves the plan. */
 export function AcceptPlanNote({ request }: { request: ChatRequestDTO }): ReactElement {
@@ -75,7 +81,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   const [queued, setQueued] = useState<ChatRequestDTO | null>(null);
   useEffect(() => { if (!repo && repos[0]) setRepo(repos[0]); }, [repos, repo]);
   const state = request.state ?? "submitted";
-  const pending = state === "submitted" && (!!request.pending_decision || queued === request);
+  const pending = queued === request || (state === "submitted" && !!request.pending_decision);
   const actions = pending ? [] : request.actions ?? [];
   /* A request @brindle passed on: it goes to the person named, and only they can answer it, since their
      session would run the work. */
@@ -115,7 +121,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   const act = (body: { action: "accept" | "reject" | "delete" | "stop"; expect?: "working"; reason?: string; repo?: string }) => {
     const current = generation.current;
     const fresh = () => current === generation.current && (!store || (account && chatAccountFresh(store.getState().chat, account)));
-    if (!fresh()) return;
+    if (!fresh()) return setError("The Team chat account changed.");
     setBusy(true);
     setError(null);
     const result = account ? client.chatAct(request.request, body, account) : client.chatAct(request.request, body);
@@ -175,11 +181,11 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
           ))}
         </ol>
       )}
-      {request.session && <p className={notice} data-testid="request-session">A session on this machine works on it.</p>}
-      {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
+      {request.session && state === "working" && <p className={notice} data-testid="request-session">A session on this machine works on it.</p>}
+      {pending && <p className={notice} data-state="pending">{SENT_WHEN_IT_CAN}</p>}
       {!pending && request.refused_action && (
         <p className={alert} role="alert" data-state="refused" data-code={request.refused_code ?? undefined}>
-          The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.
+          {refusedSays(request)}
         </p>
       )}
       {error && <p className={alert} role="alert">{error}</p>}
@@ -274,7 +280,12 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     const result = account ? client.chatRequest(request, account) : client.chatRequest(request);
     result.then(
       (r) => { if (fresh()) { setRead({ key, turn, dto: r }); setError(null); } },
-      (e: unknown) => { if (fresh()) { setRead(null); setError({ key, message: e instanceof Error ? e.message : String(e) }); } },
+      (e: unknown) => {
+        if (!fresh()) return;
+        // Offline, what was read stays (a queued Stop says so on it); any refusal drops it.
+        if (!(e instanceof DaemonError && (e.code === "library_offline" || e.code === "library_slow"))) setRead(null);
+        setError({ key, message: e instanceof Error ? e.message : String(e) });
+      },
     );
     return () => { live = false; };
   }, [client, request, turn, access, key, store]);

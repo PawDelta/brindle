@@ -7,7 +7,7 @@
    arrived when it ends. */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
-import type { DaemonClient } from "../../api/client";
+import { DaemonError, type DaemonClient } from "../../api/client";
 import { h2, quiet } from "../../components/ui";
 import { chatConvs, type ChatFollowedThread, type ChatMeDTO, type ChatState } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
@@ -115,9 +115,13 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
   /* Every followed thread, quiet ones too. Null until read, and on a server without the list (404): the
      threads with a reply in the Inbox are shown instead. */
   const [followed, setFollowed] = useState<ChatFollowedThread[] | null>(null);
+  const [unread, setUnread] = useState<string | null>(null);
   useEffect(() => {
-    client.chatThreads(account).then((got) => { if (currentAccount()) setFollowed(got.threads); }, () => undefined);
-  }, [client]);
+    client.chatThreads(account).then((got) => { if (currentAccount()) { setFollowed(got.threads); setUnread(null); } },
+      (e: unknown) => {
+        if (currentAccount()) setUnread(e instanceof DaemonError && e.status === 404 ? null : e instanceof Error ? e.message : String(e));
+      });
+  }, [client, chat.link]);
   const unfollow = (key: string, conv: string, root: number) =>
     act(`follow:${key}`, () => client.chatPrefs(conv, { follow: { root, on: false } }, account), () => {
       setUnfollowed((now) => [...now, key]);
@@ -193,7 +197,8 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
         )}
       </Part>
       <Part id="notify-threads" title="Threads you follow" blurb="You follow a thread you posted in or were mentioned in.">
-        {threads.length === 0 ? <p className="py-1 text-sm text-ink-3">{followed ? "You follow no threads." : "No followed thread has new replies."}</p> : (
+        {unread && <p role="alert" className="py-1 text-sm text-sap">{unread}</p>}
+        {threads.length === 0 ? !unread && <p className="py-1 text-sm text-ink-3">{followed ? "You follow no threads." : "No followed thread has new replies."}</p> : (
           <ul className="grid gap-0.5 py-1">
             {threads.map((t) => (
               <li key={t.key} className="flex items-center gap-2 text-sm" data-key={t.key}>

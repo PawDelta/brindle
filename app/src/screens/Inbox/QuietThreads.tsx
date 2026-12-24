@@ -2,11 +2,11 @@
    unfollowed. A server without the list (404) adds nothing. */
 
 import { useEffect, useState, type ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
+import { DaemonError, type DaemonClient } from "../../api/client";
 import { alert, quiet } from "../../components/ui";
 import type { ChatFollowedThread } from "../../store/chat";
 import { chatAccountFresh, type ChatAccount } from "../../store/chatAccount";
-import { useStore } from "../../store/useStore";
+import { useAppState, useStore } from "../../store/useStore";
 
 const key = (conv: string, root: number) => `${conv}:${root}`;
 
@@ -18,18 +18,24 @@ export function QuietThreads({ client, account, shown, heading, open }: {
   const store = useStore();
   const [threads, setThreads] = useState<ChatFollowedThread[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [unread, setUnread] = useState<string | null>(null);
+  const link = useAppState((s) => s.chat.link);
   const fresh = () => chatAccountFresh(store.getState().chat, account);
-  // Read again when the rows above change: a thread gained or lost a reply, or was unfollowed there.
+  // Read again when the rows above change (a thread gained or lost a reply, or was unfollowed there),
+  // and when the chat link comes back.
   useEffect(() => {
     let live = true;
     if (typeof client.chatThreads !== "function") return;
-    client.chatThreads(account).then((got) => { if (live && fresh()) setThreads(got.threads ?? []); }, () => undefined);
+    client.chatThreads(account).then((got) => { if (live && fresh()) { setThreads(got.threads ?? []); setUnread(null); } },
+      (e: unknown) => {
+        if (live && fresh()) setUnread(e instanceof DaemonError && e.status === 404 ? null : e instanceof Error ? e.message : String(e));
+      });
     return () => { live = false; };
-  }, [client, shown]);
+  }, [client, shown, link]);
 
   const above = new Set(shown.split(" "));
   const rows = threads.filter((t) => !above.has(key(t.conv, t.root)));
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && !unread) return null;
   const unfollow = (t: ChatFollowedThread) => {
     if (!fresh()) return;
     setError(null);
@@ -41,7 +47,7 @@ export function QuietThreads({ client, account, shown, heading, open }: {
   return (
     <div role="group" aria-label="Threads you follow" data-testid="inbox-quiet-threads">
       {heading && <h3 className="iq-sec-h text-[12.5px]">Threads you follow</h3>}
-      {error && <p className={alert} role="alert">{error}</p>}
+      {(error ?? unread) && <p className={alert} role="alert">{error ?? unread}</p>}
       {rows.map((t) => (
         <div key={key(t.conv, t.root)} className="flex items-center gap-2 px-[10px] py-1 text-[13px]" data-key={key(t.conv, t.root)}>
           <span className="min-w-0 flex-1 truncate text-ink">

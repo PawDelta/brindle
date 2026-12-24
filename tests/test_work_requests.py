@@ -891,14 +891,23 @@ def test_stop_with_no_connection_pauses_the_outside_session_and_queues_the_fail(
     def offline(*args, **kwargs):
         raise auth.TransportError("this Mac looks offline", network="offline")
 
-    monkeypatch.setattr(api, "request", offline)
-    monkeypatch.setattr(api, "outbox_send", offline)
-    stopped = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "request", offline)
+        patch.setattr(api, "outbox_send", offline)
+        stopped = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
 
     assert stopped.status_code == 202, stopped.text
     assert db.get_agent(root).status == "paused" and session_log.request_of(db, root)["stopped"]
     queued = plan_outbox.chat_row(db, api.sub, f"{api.org}/", "act-stop-req_1")
     assert queued["state"] == "waiting"
+
+    def refused(*args, **kwargs):
+        raise chat_link.ChatError(403, "forbidden")
+
+    monkeypatch.setattr(api, "act", refused)      # refused when it is sent: it didn't happen, so it is offered again
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    shown = client.get("/v1/chat/requests/req_1").json()
+    assert (shown["refused_action"], shown["actions"]) == ("fail", ["stop"])
 
 
 @pytest.mark.parametrize("tool,args", [

@@ -536,7 +536,8 @@ def chat_open_channels(db: DB, params: Params, body: Body) -> dict:
     """The open channels the person is not in, to join one."""
     _org, _sub, link = _expected_account(db, params)
     got = _server(link.api.open_convs)
-    return {"conversations": [_conv_dto(None, c) for c in got.get("conversations") or []]}
+    return {"conversations": [_conv_dto(None, c) for c in got.get("conversations") or []
+                              if c.get("state") != "archived"]}      # nothing to join: it takes no posts
 
 
 def chat_threads(db: DB, params: Params, body: Body) -> dict:
@@ -1688,16 +1689,19 @@ def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
     # The server's Who may do what: the assignee accepts or rejects a waiting request, its sender deletes it.
     actions: list[str] = []
     decision = _pending_decision(db, org, sub, view) if assignee else None
+    refused = plan_outbox.refused_act(db, sub, f"{org}/{view.get('conv') or ''}", view.get("request"))
+    if refused and refused["body"].get("expect") not in (None, view.get("state")):
+        refused = None      # the request has moved on since: that refusal says nothing about it now
+    # A queued stop (``fail``) the server then refused didn't happen: Stop is offered again.
+    stopped = (session is not None and (session_log.request_of(db, session) or {}).get("stopped")
+               and not (refused and refused["body"].get("action") == "fail"))
     if assignee and waiting and session is None and not decision:
         actions = ["accept", "reject"]
     elif mine == "sender" and waiting:
         actions = ["delete"]
     elif (assignee and view.get("state") == "working" and (view.get("from") or {}).get("kind") == "agent"
-          and session is not None and not (session_log.request_of(db, session) or {}).get("stopped")):
+          and session is not None and not stopped):
         actions = ["stop"]      # the session is on this machine, to stop it here
-    refused = plan_outbox.refused_act(db, sub, f"{org}/{view.get('conv') or ''}", view.get("request"))
-    if refused and refused["body"].get("expect") not in (None, view.get("state")):
-        refused = None      # the request has moved on since: that refusal says nothing about it now
     return ChatRequestDTO.model_validate({**view, "mine": mine, "actions": actions, "session": session,
                                          "pending_decision": decision,
                                          "refused_action": str(refused["body"].get("action")) if refused else None,

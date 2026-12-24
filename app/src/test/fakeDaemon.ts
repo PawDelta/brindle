@@ -4403,7 +4403,7 @@ export class FakeDaemon {
       if (request) request.state = action === "add" ? "accepted" : "rejected";
       const text = String(body.text ?? "") || (proposal ?? suggestion)!.text || "";
       const rule = action === "add" && !inRepo && (proposal ? proposal.area === "rules" : true)
-        ? putRule(`team/${id.toLowerCase()}`, text, { kind: "org" }) : null;
+        ? putRule(`team/${id}-${where}`.toLowerCase(), text, { kind: "org" }) : null;     // one per channel's Add
       const library = proposal?.area === "library" && action === "add" ? (proposal.title || "Proposal").slice(0, 120) : null;
       return json({ decided: proposal ? (action === "add" ? "accepted" : "rejected") : action === "add" ? "added" : "not_now",
         rule, committed: root ? `${root}/.brindle/rules/learned.md` : null, library, publication: library ? "queued" : null });

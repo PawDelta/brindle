@@ -4,27 +4,31 @@
 import { useContext, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { ReasonForm } from "../../components/ReasonForm";
-import { alert, main, quiet } from "../../components/ui";
+import { alert, main, notice, quiet } from "../../components/ui";
 import type { ChatRequestDTO } from "../../store/chat";
 import { verifiedChatAccount } from "../../store/chatAccount";
 import { libraryChanged } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { personName, usePerson } from "../Chat/people";
-import { AcceptPlanNote } from "../Chat/WorkRequest";
+import { AcceptPlanNote, refusedSays, SENT_WHEN_IT_CAN } from "../Chat/WorkRequest";
 import { changedAgo } from "./libraryStages";
 
 export type PlanRequestClient = Pick<DaemonClient, "chatAct">;
 
-/* The requests on plan `doc` that can be answered or withdrawn here. What @brindle passed on is work. */
+/* The requests on plan `doc` that can be answered or withdrawn here, or whose answer is still to be
+   sent. What @brindle passed on is work. */
 export const planRequests = (requests: ChatRequestDTO[], doc: string) => requests.filter((r) =>
   r.about?.plan === doc && (r as ChatRequestDTO & { via?: string }).via !== "brindle" &&
-  !!r.actions?.some((a) => a === "accept" || a === "delete"));
+  (!!r.pending_decision || !!r.actions?.some((a) => a === "accept" || a === "delete")));
 
 export function PlanRequest({ request, client, onDone }: { request: ChatRequestDTO; client: PlanRequestClient; onDone(): void }): ReactElement {
   const store = useContext(StoreContext);
   const [rejecting, setRejecting] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // The answer given on this row: it stays busy until a later read replaces the row.
+  const [acted, setActed] = useState<{ row: ChatRequestDTO; queued: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busy = acted?.row === request;
+  const queued = !!request.pending_decision || (busy && acted.queued);
   const mine = !!request.actions?.includes("delete");
   const other = usePerson(mine ? request.to?.sub : request.from?.sub);
   const name = personName(other)?.split(" ")[0] || (mine ? "a teammate" : request.from?.handle || "A teammate");
@@ -32,15 +36,18 @@ export function PlanRequest({ request, client, onDone }: { request: ChatRequestD
 
   const act = (body: { action: "accept" | "reject" | "delete"; reason?: string }) => {
     const account = store && verifiedChatAccount(store.getState().chat);
-    if (!account) return;
-    setBusy(true);
+    if (!account) return setError("The Team chat account changed.");
+    setActed({ row: request, queued: false });
     setError(null);
-    client.chatAct(request.request, body, account).then(() => {
+    client.chatAct(request.request, body, account).then((sent) => {
+      setActed({ row: request, queued: !!sent.pending });
       // The plan may have a new owner: the board and the plan read it again.
       if (body.action === "accept") libraryChanged();
       onDone();
-    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false));
+    }, (e: unknown) => {
+      setActed(null);
+      setError(e instanceof Error ? e.message : String(e));
+    });
   };
 
   return (
@@ -48,7 +55,8 @@ export function PlanRequest({ request, client, onDone }: { request: ChatRequestD
       <span className="basis-full">
         {mine ? `You asked ${name} to take this · waiting` : `${name} asked you to take this · ${/\d[mhd]$/.test(age) ? `${age} ago` : age}`} · it does not expire
       </span>
-      {mine ? (
+      {queued && <p className={notice} data-state="pending">{SENT_WHEN_IT_CAN}</p>}
+      {request.pending_decision ? null : mine ? (
         <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} data-action="request-delete"
           onClick={() => act({ action: "delete" })}>Delete the request</button>
       ) : rejecting ? (
@@ -62,8 +70,7 @@ export function PlanRequest({ request, client, onDone }: { request: ChatRequestD
           <AcceptPlanNote request={request} />
         </>
       )}
-      {/* An answer queued offline that the server then refused. */}
-      {request.refused_action && <p className={alert} role="alert">The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.</p>}
+      {request.refused_action && <p className={alert} role="alert">{refusedSays(request)}</p>}
       {error && <p className={alert} role="alert">{error}</p>}
     </div>
   );
