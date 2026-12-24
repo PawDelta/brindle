@@ -795,6 +795,7 @@ class ChatLink:
         self._delivery: dict = {}
         self.me: dict = {}
         self.off: str | None = None                 # the bootstrap's code while Team chat is off
+        self.unavailable = False                    # the server has no Team chat (a 404): not off
         self.live = False                           # connected and subscribed
         self._connected = False                     # connected since the last backoff
         self._dropped = False                       # this link closed the connection: the backoff keeps growing
@@ -1050,6 +1051,12 @@ class ChatLink:
             # Repeating a shutdown for an old refusal would invalidate a newer reactivation.
             if (self._gen != gen or request < self._bootstrap_accepted) and e.code in OFF:
                 return
+            # A server that doesn't serve Team chat (yet) is said, not left looking like a connect in
+            # progress. The next bootstrap it answers clears it.
+            if (e.status == 404 and e.code not in OFF and not self.unavailable
+                    and self._gen == gen and request >= self._bootstrap_accepted):
+                self.unavailable = True
+                await self._db(self._publish, "state")
             raise
         me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
         if self.expected_sub and me.get("sub") != self.expected_sub:
@@ -1064,6 +1071,7 @@ class ChatLink:
             self._bootstrap_accepted = request
             # Set before the save publishes `state`; a switch-off after this moves the generation.
             self.off = None
+            self.unavailable = False
             self.me = me
             self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
             got = await self._db(self._save, boot, *base, gen)
@@ -1383,6 +1391,12 @@ class ChatLink:
             self._dropped = True
             await _shut(conn)
 
+    async def _read_owed(self, conn: live_docs.Connection | None, conv: str, error: Exception) -> None:
+        """A read owed again that failed for the moment: nothing else retries it while the link stays up,
+        so reconnect (with backoff), which reads what is owed."""
+        if self._transient_read(error) and conv in self.members:
+            await self._reconnect(conn)
+
     async def _since_joined(self, conv: str) -> None:
         """A conversation joined while connected: the bootstrap that listed it was read before its
         subscription was confirmed, and a message posted in between reached no socket here. One read
@@ -1542,15 +1556,18 @@ class ChatLink:
         epoch = self._epoch_of(conv) if epoch is None else epoch
         settles = [target for root, target in await self._db(chat_cache.pending_rereads, self.org, conv)
                    if root == chat_cache.CONV_REREAD]
+        conn = self._conn
         try:
             got = (await self._server(self.api.conversation, conv)).get("conversation") or {}
         except ChatError as e:
             if e.code == "not_a_member" or e.status == 404:
                 raise
             log.debug("brindle: reading conversation %s again was refused: %s", conv, e)
+            await self._read_owed(conn, conv, e)
             return False
-        except Exception:  # noqa: BLE001 - the cached row stays; the next conv event reads it again
+        except Exception as e:  # noqa: BLE001 - the cached row stays; the reconnect reads it again
             log.debug("brindle: reading conversation %s again failed", conv, exc_info=True)
+            await self._read_owed(conn, conv, e)
             return False
 
         def put(db: DB) -> bool:
@@ -1574,6 +1591,7 @@ class ChatLink:
         cached text as it was. Whether the read is settled: the server answered (the pending read is
         dropped), not that the cache changed."""
         epoch = self._epoch_of(conv) if epoch is None else epoch
+        conn = self._conn
         try:
             page = await self._server(self.api.around, conv, seq, 0)
         except ChatError as e:
@@ -1581,9 +1599,11 @@ class ChatLink:
             if e.code == "not_a_member":
                 raise
             log.debug("brindle: reading %s:%s again was refused: %s", conv, seq, e)
+            await self._read_owed(conn, conv, e)
             return False
-        except Exception:  # noqa: BLE001 - the cached text stays; the next edit reads it again
+        except Exception as e:  # noqa: BLE001 - the cached text stays; the reconnect reads it again
             log.debug("brindle: reading %s:%s again failed", conv, seq, exc_info=True)
+            await self._read_owed(conn, conv, e)
             return False
         found = [m for m in page.get("messages") or [] if isinstance(m, dict) and m.get("seq") == seq]
 
@@ -1619,6 +1639,7 @@ class ChatLink:
             settled = await self._db(settle)
             if settled is not None:
                 return settled
+        conn = self._conn
         try:
             page = await self._server(self.api.thread, conv, root, seq - 1, 1)
         except ChatError as e:
@@ -1626,9 +1647,11 @@ class ChatLink:
             if e.code == "not_a_member":
                 raise
             log.debug("brindle: reading %s:%s/%s again was refused: %s", conv, root, seq, e)
+            await self._read_owed(conn, conv, e)
             return False
-        except Exception:  # noqa: BLE001 - the cached reply stays; the next edit reads it again
+        except Exception as e:  # noqa: BLE001 - the cached reply stays; the reconnect reads it again
             log.debug("brindle: reading %s:%s/%s again failed", conv, root, seq, exc_info=True)
+            await self._read_owed(conn, conv, e)
             return False
         found = [r for r in page.get("replies") or [] if isinstance(r, dict) and r.get("seq") == seq]
 
@@ -1669,12 +1692,13 @@ class ChatLink:
         return got
 
     def _conversation_removed(self, db: DB, conv: str) -> None:
-        from brindle import inbox_team
+        from brindle import bus, inbox_team
 
         sub = self.expected_sub or self.me.get("sub")
         if sub:
             inbox_team.forget_conv(db, sub, self.org, conv)
         self._publish(db, "conv", conv=conv, removed=True)
+        bus.publish(db, inbox_team.CHANGED)     # what was never sent there is now listed in the Inbox
 
     async def drop(self, conv: str) -> None:
         """The person left or was removed: nothing more is fetched for the conversation, and its cache

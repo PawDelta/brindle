@@ -410,9 +410,15 @@ def test_team_rules_cache_is_for_viewing_only(monkeypatch):
     monkeypatch.setattr(org_profiles, "fetch_library", offline)
     monkeypatch.setattr(org_profiles, "load_cached", lambda org: org_profiles.Library(org, 7))
     db = DB()
-    assert routes_chat.chat_rules(db, {}, {})["version"] == 7
+    shown = routes_chat.chat_rules(db, {}, {})
+    assert (shown["version"], shown["stale"]) == (7, True)
     with pytest.raises(ServiceError) as raised:
         routes_chat.chat_rules(db, {"fresh": "1"}, {})
+    assert raised.value.http_status == 502
+    # With no copy here, an empty list would read as a team with no rules.
+    monkeypatch.setattr(org_profiles, "load_cached", lambda org: None)
+    with pytest.raises(ServiceError) as raised:
+        routes_chat.chat_rules(db, {}, {})
     assert raised.value.http_status == 502
 
 

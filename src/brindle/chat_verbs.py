@@ -600,6 +600,9 @@ def _queue(ctx: _Ctx, row: dict, key: str, tail: str, payload: dict, kind: str) 
     conv = row["conv"]
     with conversation_write(ctx.db, ctx.sub, ctx.link, conv, row["live"]):
         _check_authority(ctx, conv)
+        if tail.startswith("/act/"):
+            # In the write's transaction: an act turned away leaves the earlier refusal to be seen.
+            plan_outbox.discard_refused_acts(ctx.db, ctx.sub, f"{ctx.org}/{conv}", tail.removeprefix("/act/"))
         plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
     ctx.link.wake(conv)
 
@@ -747,6 +750,8 @@ def _send_request(ctx: _Ctx, args: Args) -> str:
 
 
 def _request_status(ctx: _Ctx, args: Args) -> str:
+    from brindle import plan_outbox
+
     memberships = ctx.link.write_memberships()
     ident = str(args.get("id") or "").removeprefix("request:")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ident):
@@ -756,8 +761,18 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
     if ctx.linked is not None and req.get("conv") != ctx.linked:
         raise VerbError(LINKED_ONLY + ": that request is not in it")   # a missing channel is not this one
     action = args.get("action")
+    made = _request_mark(ctx)
+    conv = req.get("conv") if isinstance(req.get("conv"), str) else (made or {}).get("conv")
+    if not conv:
+        from brindle.pro import session_log
+
+        conv = (session_log.row(ctx.db, ctx.root_id) or {}).get("conv")
     if not action:
         lines = [f"request:{ident} {req.get('kind') or ''} {req.get('state') or ''}: {req.get('title') or ''}"]
+        refused = plan_outbox.refused_act(ctx.db, ctx.sub, f"{ctx.org}/{conv}", ident) if conv else None
+        if refused:
+            lines.append(f"your owner's {refused['body'].get('action')} on this request was refused by the server "
+                         f"({refused['code']}): it did not happen")
         if req.get("open_question"):
             for entry in reversed(req.get("exchange") or []):
                 if entry.get("type") == "question":
@@ -768,7 +783,6 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         raise VerbError("action is question, answer, complete, fail or reject; a supervisor never accepts")
     concerns = {req.get("session"), (req.get("as") or {}).get("session") if isinstance(req.get("as"), dict) else None,
                 (req.get("from") or {}).get("session") if isinstance(req.get("from"), dict) else None}
-    made = _request_mark(ctx)
     # The server's request names no session for an accepted agent request: the lead that accepted it is
     # bound by the local mark (this request, this owner and organization, this channel).
     to = req.get("to") if isinstance(req.get("to"), dict) else {}
@@ -781,14 +795,9 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         raise VerbError("this session doesn't work on that request")
     field = {"question": "text", "answer": "text", "complete": "summary", "fail": "reason", "reject": "reason"}[action]
     body = {"action": action, "expect": req.get("state"), field: str(args.get(field) or args.get("text") or "")}
-    conv = req.get("conv") if isinstance(req.get("conv"), str) else (made or {}).get("conv")
-    if not conv:
-        from brindle.pro import session_log
-
-        conv = (session_log.row(ctx.db, ctx.root_id) or {}).get("conv")
     if not conv:
         raise VerbError("that request's channel isn't known here")
-    _queue(ctx, {"conv": conv, "live": lambda: memberships(conv)},
+    _queue(ctx,{"conv": conv, "live": lambda: memberships(conv)},
            uuid.uuid4().hex, f"/act/{ident}", body, "request")
     return f"{action} on request:{ident} queued as your owner's."
 

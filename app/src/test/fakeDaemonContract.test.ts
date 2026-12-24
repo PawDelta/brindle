@@ -95,7 +95,7 @@ it("outside agent reads and changes reject a different member of the same organi
   await expect(client.chatRevokeAgent(id, other)).rejects.toMatchObject(denied);
 });
 
-it("only refused edits and deletes return on the page with their original target", async () => {
+it("waiting and refused edits and deletes return on the page with their original target", async () => {
   const daemon = seeded();
   const client = daemon.client();
   const conv = "c_general";
@@ -103,7 +103,7 @@ it("only refused edits and deletes return on the page with their original target
   const removal = await client.chatDelete(conv, 3);
   const ids = [edit.client_id, removal.client_id];
   const mutations = async () => (await client.chatMessages(conv)).pending?.filter(p => ids.includes(p.client_id));
-  expect(await mutations()).toEqual([]);
+  expect(await mutations()).toMatchObject([{ operation: "edit", seq: 3, state: "waiting" }, { operation: "delete", seq: 3, state: "waiting" }]);
   for (const row of daemon.data.chat!.pending) if (ids.includes(row.client_id)) row.state = "refused";
   expect(await mutations()).toMatchObject([{ operation: "edit", seq: 3 }, { operation: "delete", seq: 3 }]);
 });

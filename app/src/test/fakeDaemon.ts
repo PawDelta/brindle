@@ -293,7 +293,7 @@ const chatGrantsOut = (g: ChatGrantsDTO | undefined) =>
 const chatOrderOut = (o: ChatOrderDTO | undefined) =>
   filled({ columns: { drafting: [], in_review: [], approved: [] }, version: 0, changed_by: null, changed_at: null }, o ?? {});
 /* A team rule's scope as the org library keeps it: an org rule has no repositories. */
-const chatRulesOut = (r: TeamRulesDTO | undefined) => filled({ rules: [], version: 0, updated_by: null, updated_at: null }, {
+const chatRulesOut = (r: TeamRulesDTO | undefined) => filled({ rules: [], version: 0, updated_by: null, updated_at: null, stale: false }, {
   ...r, rules: (r?.rules ?? []).map((rule) => ({ ...rule, scope: { ...rule.scope, repos: rule.scope.repos ?? [] } })) });
 /* Settings the org has not changed, as the server's chat settings start. */
 const CHAT_SETTINGS = { team_chat: true, transcripts: false, slack: false, outside_agents: false, agent_work_requests: false,
@@ -4154,7 +4154,8 @@ export class FakeDaemon {
     const assignee = !!me && r.to?.sub === me;
     const mine = assignee ? "assignee" : !!me && r.from?.sub === me ? "sender" : null;
     return filled({ kind: "work", state: "submitted", conv: "", seq: 0, title: "", text: "", about: {}, created_at: null,
-      waited: 0, open_question: false, version: null, via: null, preset: null, pending_decision: null, session: null }, {
+      waited: 0, open_question: false, version: null, via: null, preset: null, pending_decision: null, refused_action: null, refused_code: null,
+      session: null }, {
       ...r, from: chatPartyOut(r.from), to: chatPartyOut(r.to), allow: { write_files: false, ...r.allow },
       exchange: (r.exchange ?? []).map((e) => filled({ at: null, type: "", text: "" }, { ...e, by: chatPartyOut(e.by) })),
       mine, actions: (r.state ?? "submitted") !== "submitted" ? [] : assignee ? (r.session ? [] : ["accept", "reject"]) : mine === "sender" ? ["delete"] : [] });
@@ -4192,8 +4193,7 @@ export class FakeDaemon {
       const shown = query.after !== undefined ? window.slice(0, limit) : window.slice(-limit);
       const floor = convs.find((c) => c.conv === conv)?.floor ?? 0;
       return { messages: shown.map((m) => chatPostOut(m, me)), more: (shown[0]?.seq ?? Infinity) > (rows[0]?.seq ?? Infinity),
-        pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root &&
-          (!p.operation || p.operation === "post" || p.operation === "request" || p.state === "refused")).map(chatPendingOut),
+        pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root).map(chatPendingOut),
         have: head, head, floor, stale: false };
     };
     const acknowledgement = ({ operation, seq, ...row }: ChatPendingDTO) => json(chatPendingOut(row), 202);

@@ -84,6 +84,17 @@ it.each([
   expect(result.current!.people.some((p) => p.ai)).toBe(offered);
 });
 
+it("the @here count follows a member added while the channel is open", async () => {
+  let members = [...PEOPLE];
+  const people = { chatPeople: async () => ({ people: members }) } as unknown as DaemonClient;
+  const { result, rerender } = renderHook((row: ChatConvDTO) => useMentionPeople(people, row),
+    { initialProps: channel, wrapper: within_(chatStore([])) });
+  await waitFor(() => expect(result.current?.notified).toBe(1));
+  members = [...members, { kind: "person", sub: "u_jon", handle: "jon", member: true }];
+  rerender({ ...channel, head: (channel.head ?? 0) + 1 });    // the member event in the channel's log
+  await waitFor(() => expect(result.current?.notified).toBe(2));
+});
+
 it("@brindle's name in Members opens its card, which offers no direct message", async () => {
   const members = { repos: async () => [], chatPeople: async () => ({ people: [] }),
     chatMembers: async () => ({ members: PEOPLE }) } as unknown as DaemonClient;

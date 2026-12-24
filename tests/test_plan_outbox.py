@@ -431,6 +431,16 @@ def test_f3_a_chat_send_goes_through_the_plan_outbox(db):
     assert len(sent) == 1
 
 
+def test_a_row_no_one_can_name_the_failure_of_is_warned_about_without_its_text(db, caplog):
+    def unknown(tail, body):
+        raise ValueError(f"cannot encode {body['text']!r}")
+
+    with pytest.raises(ValueError):
+        plan_outbox.deliver_chat(db, "usr_me", "org_a/c_general", unknown, item=("k1", "/messages", {"text": "private words"}))
+    warned = [r for r in caplog.records if r.levelname == "WARNING" and r.name == plan_outbox.log.name]
+    assert len(warned) == 1 and "private words" not in warned[0].getMessage() and not warned[0].exc_info
+
+
 @pytest.mark.variant("a waiting chat row beside a plan row: drain_pending without its kind filter hands the chat doc over")
 def test_f3_the_plan_sync_pass_leaves_chat_rows_alone(db, monkeypatch):
     db.conn.execute("INSERT INTO plan_outbox(owner, doc, client_id, tail, payload) "

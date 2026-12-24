@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager, nullcontext
@@ -432,6 +433,26 @@ def _chat_row(row):
             "state": row["state"], "code": row["code"], "body": json.loads(row["payload"])}
 
 
+def unsent_removed(db, owner):
+    """This account's refused messages, edits and work requests in conversations it can no longer open:
+    :func:`refuse_chat` keeps them to copy or discard, and no conversation is left to list them."""
+    rows = db.conn.execute(
+        "SELECT * FROM plan_outbox o WHERE owner=? AND state='refused' AND kind IN ('chat','request') "
+        f"AND {_PENDING} AND NOT EXISTS(SELECT 1 FROM chat_convs c WHERE c.org||'/'||c.conv=o.doc) ORDER BY seq",
+        (owner,)).fetchall()
+    return [row for row in map(_chat_row, rows) if unsent_text(row) is not None]
+
+
+def unsent_text(row):
+    """The words of a chat row the person wrote, or None for any other row (a delete, a mute, an act)."""
+    body = row["body"]
+    if row["kind"] == "request" and row["tail"] == "/requests":
+        return "\n\n".join(str(body[k]) for k in ("title", "text") if body.get(k))
+    if row["kind"] == "chat" and re.fullmatch(r"/messages(/[1-9][0-9]*)?", row["tail"]) and not body.get("delete"):
+        return str(body.get("text") or "")
+    return None
+
+
 def chat_notices(db, owner, doc, client_ids):
     """The notices the server answered to each sent message of ``client_ids`` that had any (card c2)."""
     if not client_ids:
@@ -448,6 +469,28 @@ def discard_chat(db, owner, doc, client_id):
     """The person discards a refused row: it is never sent. Whether one was removed."""
     return db.conn.execute("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
                            "AND state='refused'", (owner, doc, client_id)).rowcount > 0
+
+
+_ACT_TAIL = re.compile(r"/requests/([^/]+)/act|/act/([^/]+)")
+
+
+def _act_tails(request):
+    """The outbox tails of an act on a work request: the person's answer, and an agent's act."""
+    return (f"/requests/{request}/act", f"/act/{request}")
+
+
+def refused_act(db, owner, doc, request):
+    """The latest of this account's acts on ``request`` that the server refused, or None."""
+    return _chat_row(db.conn.execute(
+        "SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='refused' "
+        "AND tail IN (?,?) ORDER BY seq DESC LIMIT 1", (owner, doc, *_act_tails(request))).fetchone())
+
+
+def discard_refused_acts(db, owner, doc, request):
+    """A new act on ``request`` replaces the refused ones, whose fixed keys would otherwise keep it
+    from being queued. A row still waiting is never touched."""
+    db.conn.execute("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='refused' "
+                    "AND tail IN (?,?)", (owner, doc, *_act_tails(request)))
 
 
 def _refused_files(db, owner, doc, client_id):
@@ -660,12 +703,20 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 if code is None:
                     if network_error(exc) or isinstance(getattr(exc, "status", None), int):
                         break
+                    # This row stays at the head of its conversation's queue. The type alone: an
+                    # exception's text can quote the message or a token.
+                    log.warning("brindle: a Team chat %s row couldn't be sent (%s); the rows after it wait",
+                                row["kind"], type(exc).__name__)
                     raise
                 if code == "chat_busy":
                     busy = BUSY_WAIT
                     break
                 conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "
                              "AND state='waiting'", (code, row["seq"], row["client_id"]))
+                if row["kind"] == "request" and (act := _ACT_TAIL.fullmatch(row["tail"])):
+                    # The server has no event for an act it refused: an open card reads it again from this.
+                    org, _, conv = doc.partition("/")
+                    bus.publish(db, "chat.changed", org=org, what="request", request=act[1] or act[2], conv=conv)
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
                 continue

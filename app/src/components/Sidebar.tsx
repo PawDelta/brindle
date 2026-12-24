@@ -757,6 +757,7 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const client = useContext(DaemonContext);
   const store = useStore();
   const on = useAppState((s) => s.chat.on);
+  const unavailable = useAppState((s) => s.chat.link === "unavailable");
   const gen = useAppState((s) => s.chat.gen);
   const org = useAppState((s) => s.chat.org);
   const sub = useAppState((s) => s.chat.me?.sub);
@@ -786,8 +787,9 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
       () => { if (current && currentAccount()) setAddresses({}); });
     return () => { current = false; };
   }, [client, on, roots, org, sub, currentAccount]);
-  if (!on) return null;
   const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
+  // A server with no Team chat: only what this machine already holds is listed, and nothing can be made.
+  if (!on || (unavailable && rows.length === 0)) return null;
   const channels = rows.filter((r) => r.type === "channel");
   const direct = rows.filter((r) => r.type !== "channel" && r.type !== "session");
   // A channel links addresses: any checkout of a linked address is linked, and an address is suggested once.
@@ -821,20 +823,24 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const heading = (label: string, add: string, onAdd: () => void) => (
     <div className="side-h flex shrink-0 items-center">
       {label}
-      {client && org && sub && <button type="button" className="ml-auto inline-flex size-5 items-center justify-center rounded-sm text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
+      {client && org && sub && !unavailable && <button type="button" className="ml-auto inline-flex size-5 items-center justify-center rounded-sm text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
     </div>
   );
   return (
     <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
-      {heading("Channels", "Create a channel", () => setCreating({ direct: false }))}
-      <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
-      {unlinked?.address && client && (
+      {(!unavailable || channels.length > 0) && <>
+        {heading("Channels", "Create a channel", () => setCreating({ direct: false }))}
+        <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
+      </>}
+      {unlinked?.address && client && !unavailable && (
         <SuggestedChannel address={unlinked.address} name={channelName(unlinked.name)}
           onCreate={() => setCreating({ direct: false, suggested: { name: channelName(unlinked.name), repo: unlinked.repo_root, address: unlinked.address! } })}
           onDismiss={() => dismiss(unlinked.address!)} />
       )}
-      {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
-      <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
+      {(!unavailable || direct.length > 0) && <>
+        {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
+        <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
+      </>}
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" />
       {creating && client && org && sub && (
         <CreateChannel client={client} account={{ org, sub }} currentAccount={currentAccount}

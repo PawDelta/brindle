@@ -197,6 +197,18 @@
      "null"
     ]
    },
+   "refused_action": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "refused_code": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
    "request": {
     "optional": false,
     "types": [

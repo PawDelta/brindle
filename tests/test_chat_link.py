@@ -585,6 +585,30 @@ def test_person_wake_during_failed_fetch(failures, replace):
         assert not replacement.closed and not link._dropped
 
 
+@pytest.mark.parametrize("read, args", [
+    pytest.param("reread", (1,), marks=pytest.mark.variant("an edited message: its own except path")),
+    ("reread_reply", (1, 2)),
+    pytest.param("reread_conv", (), marks=pytest.mark.variant("the conversation's row: its own except path")),
+])
+def test_a_read_owed_again_that_fails_for_the_moment_reconnects_a_live_link(read, args):
+    """Nothing else retries it while the socket stays up: the old text stayed until some later event."""
+    class DownApi(FakeApi):
+        def around(self, *a, **kw):
+            raise OSError("unreachable")
+
+        thread = conversation = around
+
+    db = DB()
+    reply = {**message("c_general", 2, "reply"), "id": "c_general:1:2", "root": 1}
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "root")], head=1)
+    chat_cache.apply_thread(db, ORG, "c_general", 1, {"replies": [reply]})
+    link = ChatLink(DownApi(convs={"c_general": []}), FakeTransport(), clock=FakeClock())
+    link.members.add("c_general")
+    link._conn = conn = FakeConnection([])
+    assert asyncio.run(getattr(link, read)("c_general", *args)) is False
+    assert conn.closed and link._dropped        # the run loop connects again, its backoff still growing
+
+
 def test_f3_edit_recovery_a_failed_reread_is_made_up_after_a_restart_and_reconnect():
     """The page that holds an edit moves ``have`` past it before the message is read again: a read that
     failed was never made up, and the old text stayed in the cache (and its search) for good."""
@@ -2043,8 +2067,12 @@ class NoChatApi(FakeApi):
         raise ChatError(404, "http_404")
 
 
-def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_the_cache_is_kept():
+def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_the_cache_is_kept(monkeypatch):
+    from brindle.daemon import routes_chat
+
     api = NoChatApi(convs={"c_general": []})
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
+    seen: list = []
     db = DB()
     chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "kept")], head=1)
     waits: list[float] = []
@@ -2055,15 +2083,23 @@ def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_t
             link._stopping = True
 
     link = ChatLink(api, FakeTransport(), clock=FakeClock(), wait=wait)
+    monkeypatch.setattr(chat_link, "_active", link)
 
     async def scenario() -> None:
         await link.run()
+        seen.append(routes_chat.chat_state(db, {}, {}))
+        api.__class__ = FakeApi         # the server starts serving Team chat
+        await link.refresh()
+        seen.append(routes_chat.chat_state(db, {}, {}))
         await link.stop()
 
     asyncio.run(scenario())
     assert waits == [RECHECK, RECHECK]
-    assert api.calls == [("bootstrap",), ("bootstrap",)]
+    assert api.calls[:2] == [("bootstrap",), ("bootstrap",)]
     assert cached(db, "c_general") == [1] and link.off is None
+    # Said as its own state rather than "connecting", and gone once the server answers.
+    assert (seen[0]["on"], seen[0]["link"]) == (True, "unavailable")
+    assert seen[1]["link"] != "unavailable"
 
 
 class Rechecks:

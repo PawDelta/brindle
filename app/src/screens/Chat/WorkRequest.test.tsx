@@ -80,6 +80,10 @@ it("pending_decision blocks both answers across remount and clears when settled"
   render(<WorkRequestPage client={client} request={waiting.request} navigate={() => undefined} />);
   await screen.findByTestId("work-request");
   checkPending();
+  // Refused when it was sent later: the buttons come back with the reason.
+  await change({ ...waiting, refused_action: "accept", refused_code: "forbidden" });
+  await waitFor(() => expect(screen.getByTestId("work-request").querySelector('[data-state="refused"][data-code="forbidden"]')).toBeTruthy());
+  expect(screen.getByRole("button", { name: "Accept" })).toBeTruthy();
   await change({ ...waiting, state: "working", actions: [] });
   await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("working"));
   expect(screen.getByTestId("work-request").querySelector('[data-state="pending"]')).toBeNull();

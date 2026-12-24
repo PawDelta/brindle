@@ -2321,6 +2321,30 @@
               "default": null,
               "title": "Preset"
             },
+            "refused_action": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Action"
+            },
+            "refused_code": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Code"
+            },
             "request": {
               "title": "Request",
               "type": "string"
@@ -6707,6 +6731,30 @@
           "default": null,
           "title": "Preset"
         },
+        "refused_action": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused Action"
+        },
+        "refused_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused Code"
+        },
         "request": {
           "title": "Request",
           "type": "string"
@@ -7004,6 +7052,30 @@
               ],
               "default": null,
               "title": "Preset"
+            },
+            "refused_action": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Action"
+            },
+            "refused_code": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Code"
             },
             "request": {
               "title": "Request",
@@ -7968,7 +8040,7 @@
           "type": "object"
         }
       },
-      "description": "``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's\n``chat_off`` or ``entitlement_required``.",
+      "description": "``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's\n``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat.",
       "properties": {
         "conversations": {
           "default": [],
@@ -7991,7 +8063,8 @@
           "enum": [
             "live",
             "connecting",
-            "offline"
+            "offline",
+            "unavailable"
           ],
           "title": "Link",
           "type": "string"
@@ -8114,7 +8187,7 @@
           "type": "object"
         }
       },
-      "description": "The org's team rules, with who last changed the library and when (the server keeps no author\nper rule).",
+      "description": "The org's team rules, with who last changed the library and when (the server keeps no author\nper rule). ``stale``: the library couldn't be fetched, so this is the copy kept on this machine.",
       "properties": {
         "rules": {
           "default": [],
@@ -8123,6 +8196,11 @@
           },
           "title": "Rules",
           "type": "array"
+        },
+        "stale": {
+          "default": false,
+          "title": "Stale",
+          "type": "boolean"
         },
         "updated_at": {
           "anyOf": [

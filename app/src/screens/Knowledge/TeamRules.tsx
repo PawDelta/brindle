@@ -108,7 +108,11 @@ export function TeamRules(props: TeamRulesProps): ReactElement {
   const store = useContext(StoreContext);
   const chat = useSyncExternalStore(store?.subscribe ?? none, () => store?.getState().chat ?? null);
   const account = chat && verifiedChatAccount(chat);
-  if (!account) return <p className="text-sm text-ink-2">Sign in to Team chat to see team rules.</p>;
+  if (!account) {
+    return <p className="text-sm text-ink-2" data-state={chat?.link === "unavailable" ? "unavailable" : "signed-out"}>
+      {chat?.link === "unavailable" ? "Team chat isn't available on this server yet." : "Sign in to Team chat to see team rules."}
+    </p>;
+  }
   // Discard the editor and Undo even when a reset returns to the same person.
   return <AccountRules key={JSON.stringify([account.org, account.sub, account.gen])} {...props} account={account} />;
 }
@@ -227,6 +231,12 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
         {canEdit && editing === null && <button type="button" className={main} disabled={busy || load.state !== "loaded"} onClick={() => { pendingAdd.current = undefined; setEditing(""); }}>Add a rule</button>}
       </header>
       <p className="text-xs text-ink-3">Guidance every supervisor on the team follows where it applies. A rule never fails a branch; checks stay in each repository's rule packs.</p>
+      {load.state === "loaded" && load.got.stale && (
+        <p role="status" className={`${notice} flex items-center gap-s1`} data-state="stale">
+          The Library couldn't be reached: this is the copy kept on this machine, and may be out of date.
+          <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button>
+        </p>
+      )}
       {/* The server keeps who changed the org library last, not who wrote each rule. */}
       {load.state === "loaded" && load.got.updated_by && (
         <p className="text-xs text-ink-3" data-testid="team-rules-changed">Last changed by {load.got.updated_by}.</p>

@@ -19,6 +19,8 @@
      "via": null,
      "preset": null,
      "pending_decision": null,
+     "refused_action": null,
+     "refused_code": null,
      "session": null,
      "request": "wr_1",
      "from": {
@@ -268,7 +270,8 @@
     ],
     "version": 3,
     "updated_by": "u_me",
-    "updated_at": 1765238500
+    "updated_at": 1765238500,
+    "stale": false
    }
   }
  ],
@@ -969,7 +972,8 @@
     ],
     "version": 1,
     "updated_by": "u_me",
-    "updated_at": 1765238500
+    "updated_at": 1765238500,
+    "stale": false
    }
   },
   {
@@ -998,7 +1002,8 @@
     ],
     "version": 2,
     "updated_by": "u_me",
-    "updated_at": 1765238500
+    "updated_at": 1765238500,
+    "stale": false
    }
   }
  ],
@@ -1095,6 +1100,8 @@
     "via": null,
     "preset": null,
     "pending_decision": null,
+    "refused_action": null,
+    "refused_code": null,
     "session": null,
     "request": "wr_1",
     "from": {
@@ -1146,6 +1153,8 @@
       "via": null,
       "preset": null,
       "pending_decision": null,
+      "refused_action": null,
+      "refused_code": null,
       "session": null,
       "request": "wr_1",
       "from": {
@@ -1191,6 +1200,8 @@
       "via": null,
       "preset": null,
       "pending_decision": null,
+      "refused_action": null,
+      "refused_code": null,
       "session": null,
       "request": "wr_2",
       "from": {
@@ -1288,7 +1299,8 @@
     ],
     "version": 2,
     "updated_by": "u_me",
-    "updated_at": 1765238500
+    "updated_at": 1765238500,
+    "stale": false
    }
   }
  ],

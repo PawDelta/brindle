@@ -381,11 +381,18 @@ export function useChatMentions({ scope, value, onText, box }: {
     : elsewhere ? "direct" : q ? "nobody" : null;
 
   useLayoutEffect(() => {
+    // An emptied box (a send) has no "@" left to keep closed.
+    if (!value) closed.current = null;
     if (caret.current === null || !box.current) return;
     box.current.setSelectionRange(caret.current, caret.current);
     caret.current = null;
   }, [value, box]);
 
+  // The "@" being typed stays plain text: the keyup that follows must not open the list again.
+  const shut = () => {
+    closed.current = { start: token!.start, end: token!.start + 1 + token!.query.length };
+    setToken(null);
+  };
   const pick = (row: PickRow) => {
     if (!token) return;
     const rest = value.slice(token.start + 1 + token.query.length).replace(/^[\w.-]+/, "");
@@ -399,13 +406,9 @@ export function useChatMentions({ scope, value, onText, box }: {
   const onKeyDown = (e: KeyboardEvent) => {
     if (!open && !none) return false;
     const handled = () => { e.preventDefault(); e.stopPropagation(); return true; };
-    if (e.key === "Escape") {
-      closed.current = { start: token!.start, end: token!.start + 1 + token!.query.length };
-      setToken(null);
-      return handled();
-    }
+    if (e.key === "Escape") { shut(); return handled(); }
     // With nothing chosen, Enter is the box's own: the text goes as typed, and the list with it.
-    if (e.key === "Enter" && chosen < 0) setToken(null);
+    if (e.key === "Enter" && chosen < 0) shut();
     if (!open) return false;
     if (e.key === "ArrowDown") { setActive((chosen + 1) % rows.length); return handled(); }
     if (e.key === "ArrowUp") { setActive((chosen - 1 + rows.length) % rows.length); return handled(); }

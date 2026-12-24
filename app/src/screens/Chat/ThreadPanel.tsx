@@ -12,7 +12,7 @@ import { chatDraftKey, chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { RailShell } from "../Session/Visuals/ReviewRail";
-import { useReadMarker } from "./ChannelView";
+import { LinkNotice, useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { useChatFeature } from "./people";
@@ -52,6 +52,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
           <CloseIcon size={13} />
         </button>
       </div>
+      <LinkNotice conv={conv} />
       {w?.unconfirmed && (
         <p role="status" data-state="stale" className="shrink-0 border-b border-line bg-surface-2 px-4 py-1.5 text-[12.5px] text-ink-2">
           These replies may be out of date: the server couldn't be asked just now.

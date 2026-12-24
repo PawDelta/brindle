@@ -38,8 +38,10 @@ const rank = (item: InboxItemDTO) => {
 
 /* ---- Team chat rows (card c2; docs/design/team-chat/spec.md 5.9) ---- */
 
-/* The Inbox kinds a Team chat row has (inbox_team.CHAT_KINDS); a chat permission keeps `permission`. */
-export const CHAT_KINDS = ["chat_mention", "chat_direct", "chat_thread_reply", "chat_question", "chat_answer", "chat_told", "chat_work_request"];
+/* The Inbox kinds a Team chat row has (inbox_team.CHAT_KINDS, and the daemon's own `chat_unsent`); a chat
+   permission keeps `permission`. */
+export const CHAT_KINDS = ["chat_mention", "chat_direct", "chat_thread_reply", "chat_question", "chat_answer", "chat_told", "chat_work_request",
+  "chat_unsent"];
 export const isChat = (item: InboxItemDTO) => !!item.chat;
 
 /* What the person set for Team chat: their default level (ChatMeDTO.notify), the conversations they muted,
