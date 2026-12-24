@@ -5,7 +5,7 @@
    is idle and quiet for ``disk.FRESH``, it can go if its branch is merged or
    its workers are all closed. A workspace used only by closed sessions can
    go as soon as it is idle. Its local branch is archived and deleted if merged
-   and its reflog shows commits made on the branch.
+   and its reflog shows it advanced from its starting commit.
 2. ``git worktree prune`` forgets worktrees whose folder is gone.
 3. A worktree an agent made by hand (``git worktree add``) in its Claude
    Code session's scratchpad goes once that session has ended. So does a
@@ -237,18 +237,18 @@ def _workspace_changed(db, judged: _Judged, now: float, saved: str | None = None
     return None
 
 
-def _branch_has_own_commits(ws, tip: str) -> bool:
-    """Whether the reflog shows commits made since this branch was created."""
+def _branch_advanced(ws, tip: str) -> bool:
+    """Whether the reflog shows the branch moved from where the workspace started."""
     reflog = git.run(["log", "-g", "--format=%H%x09%gs", f"refs/heads/{ws.branch}"],
                      ws.repo_root, check=False)
-    if reflog.returncode or not (entries := reflog.stdout.splitlines()):
+    if reflog.returncode:
         return False
-    start, _, action = entries[-1].partition("\t")
-    # Expiry may leave entries newer than the creation entry.
-    if not action.startswith("branch: Created from ") or start == tip:
-        return False
-    # Claiming a pooled worktree or syncing with its base can also move the tip.
-    return any(entry.partition("\t")[2].startswith(("commit:", "commit (")) for entry in entries[:-1])
+    for entry in reflog.stdout.splitlines():
+        start, _, action = entry.partition("\t")
+        # A pool claim resets the placeholder to the base before renaming it.
+        if action.startswith(("branch: Created from ", "Branch: renamed ")):
+            return start != tip
+    return False
 
 
 def sweep_workspaces(db, now: float) -> list[str]:
@@ -286,7 +286,7 @@ def sweep_workspaces(db, now: float) -> list[str]:
                 if (judged.delete_branch and db.get_workspace(ws.id) is None
                         and not repos.is_session_branch(db, ws.repo_root, ws.branch)):
                     try:
-                        if _branch_has_own_commits(ws, judged.tip):
+                        if _branch_advanced(ws, judged.tip):
                             disk.drop_branch(ws.repo_root, ws.branch, judged.tip)
                             branch_note = f"merged branch {ws.branch} archived and deleted"
                     except git.GitError as e:

@@ -188,8 +188,8 @@ Paused sessions expire after 7 days by default. In Settings → General, use
 **Keep paused sessions** to choose 30 days or keep them until you remove them.
 Their branches stay. The next hourly cleanup removes closed sessions and their idle,
 exclusive worktrees. It saves uncommitted changes as patches and archives and
-deletes merged local branches when their reflog shows commits made on the branch.
-For CLI installations, set
+deletes merged local branches when their reflog shows they advanced from their
+starting commit. For CLI installations, set
 `paused_session_retention` to `"7"`, `"30"`, or `"forever"` in
 `~/.brindle/config.json`. `BRINDLE_SESSION_DAYS` overrides the paused-session age limit.
 

@@ -146,6 +146,8 @@ def test_retention_of_paused_sessions_during_the_hourly_sweep(db, repo, process_
         "A just-closed unmerged checkout is removed with its changes saved and its branch kept")),
     pytest.param("closed-merged", marks=pytest.mark.variant(
         "A just-closed merged checkout and branch are removed in the same pass")),
+    pytest.param("worker-merged", marks=pytest.mark.variant(
+        "A closed session's branch can contain only work fast-forwarded from a worker")),
     pytest.param("branch-moved", marks=pytest.mark.variant(
         "A commit made after checkout removal must survive the attempted branch deletion")),
     pytest.param("shared", marks=pytest.mark.variant("A closed chat's rows go while another paused chat keeps their dirty worktree")),
@@ -155,11 +157,18 @@ def test_retention_of_paused_sessions_during_the_hourly_sweep(db, repo, process_
 def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan, monkeypatch, state):
     ws = workspaces.create(db, str(repo), "session").workspace
     path = Path(ws.path)
-    (path / "changes.txt").write_text("unmerged work\n")
-    git.run(["add", "changes.txt"], path)
-    git.run(["commit", "-qm", "Unmerged change"], path)
+    commit_path = path
+    if state == "worker-merged":
+        worker = workspaces.create(db, str(repo), "worker", base=ws.branch).workspace
+        commit_path = Path(worker.path)
+    (commit_path / "changes.txt").write_text("unmerged work\n")
+    git.run(["add", "changes.txt"], commit_path)
+    git.run(["commit", "-qm", "Unmerged change"], commit_path)
+    if state == "worker-merged":
+        git.run(["merge", "-q", "--ff-only", worker.branch], path)
     tip = git.out(["rev-parse", "HEAD"], path)
-    if state in ("closed", "closed-merged", "branch-moved"):
+    merged = state in ("closed", "closed-merged", "worker-merged", "branch-moved")
+    if merged:
         git.run(["merge", "-q", "--no-edit", ws.branch], repo)
     else:
         (path / "changes.txt").write_text("uncommitted work\n")
@@ -224,9 +233,9 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
 
     worktree_cleanup.sweep(db, now + LATER if state == "closed" else now)
 
-    if state in ("closed", "closed-unmerged", "closed-merged", "branch-moved"):
+    if merged or state == "closed-unmerged":
         assert not path.exists() and db.get_agent("chat") is None and db.get_workspace(ws.id) is None
-    if state in ("closed", "closed-merged"):
+    if merged and state != "branch-moved":
         assert not git.branch_exists(str(repo), ws.branch)
         assert git.out(["rev-parse", f"{disk.ARCHIVE_REF}{ws.branch}"], repo) == tip
         if state == "closed-merged":
@@ -244,7 +253,7 @@ def test_closing_a_session_lets_the_hourly_sweep_clear_it(db, repo, process_scan
     elif state == "closed-unmerged":
         [patch] = _patches()
         assert "+uncommitted work" in patch.read_text()
-    elif state in ("closed-merged", "branch-moved"):
+    elif merged:
         assert not _patches()
         if state == "branch-moved":
             assert not git.ok(["show-ref", "--verify", f"{disk.ARCHIVE_REF}{ws.branch}"], repo)
