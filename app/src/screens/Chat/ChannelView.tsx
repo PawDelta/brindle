@@ -110,7 +110,6 @@ function Open({ client, row, thread, at, navigate, folded, onLeft }: {
 }) {
   const store = useStore();
   const conv = row.conv;
-  const brindle = useChatFeature("brindle");
   const { fresh, requireAccount } = useAccountGuard(conv);
   const current = () => fresh() ? store.getState().chat.convs[conv] : undefined;
   const me = useAppState((s) => s.chat.me?.sub ?? "");
@@ -122,6 +121,11 @@ function Open({ client, row, thread, at, navigate, folded, onLeft }: {
   const send = useChatSend(client, conv, undefined, () => linked?.id ?? null);
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
+  // Keep the boundary from this opening even after looking at the end marks it read.
+  const [openingUnread] = useState(() => {
+    const after = row.read_seq ?? 0;
+    return row.type === "channel" && (row.unread ?? ((row.head ?? 0) > after)) ? { after, through: row.head } : undefined;
+  });
   // The Library board opened from the sidebar shows this channel's order (UC-46): the last channel opened.
   useEffect(() => {
     if (row.type === "channel") saveLastConv(conv);
@@ -279,6 +283,7 @@ function Open({ client, row, thread, at, navigate, folded, onLeft }: {
           gaps={w?.gaps}
           onNewer={hold.newer}
           readSeq={row.read_seq ?? 0}
+          openingUnread={openingUnread}
           onEnd={markRead}
           watermark={w?.watermark}
           at={scrollTarget}
@@ -298,7 +303,7 @@ function Open({ client, row, thread, at, navigate, folded, onLeft }: {
         />
         <div className="w-full max-w-[824px] shrink-0 px-8 pb-5 pt-2">
           <Composer compact="message" value={text} onText={setText} onSend={send}
-            placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}${brindle && row.type === "channel" ? " · type @ for a person or @brindle" : ""}`}
+            placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}`}
             draftKey={draftKey} busy={row.state === "archived"} people={people}
             addSlot={(visible, onClose) => <LibraryLink client={client} conv={conv} visible={visible} onClose={onClose} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>

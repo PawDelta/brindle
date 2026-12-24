@@ -43,7 +43,7 @@ import type {
 } from "../store/chat";
 import type { ChatSessionDTO } from "../store/chat";   // s3
 import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
-import type { ChatAttachmentDTO } from "./schema";                                // l2
+import type { ChatAttachmentDTO, ChatLibraryReviewDTO } from "./schema";           // l2
 import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
 /* r2: a team rule in the org library, and where it applies. */
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
@@ -2438,7 +2438,8 @@ export class DaemonClient {
 
   /* A Library document as a chat message shows it: title and kind, its stage, and whether this person may open it. */
   chatLibraryLinks(doc: string, account?: ChatAccount) {
-    return this.get<{ links: ChatLibraryLinkDTO[] }>(`/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
+    return this.get<{ links: ChatLibraryLinkDTO[]; review?: ChatLibraryReviewDTO | null }>(
+      `/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
   }
 
   /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the

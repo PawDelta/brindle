@@ -97,6 +97,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const showVia = shown && !inboxShowsBrindle;
   const canAccept = actions.includes("accept") && !rejecting && (!passed || mine);
   const canDelete = actions.includes("delete");
+  const waitingForYou = compact && state === "submitted" && (mine || actions.includes("accept"));
+  const open = waitingForYou ? undefined : onOpen;
+  const title = request.title || "A work request";
 
   /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
   const generation = useRef(0);
@@ -132,7 +135,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   return (
     <article className={compact ? "grid gap-[3px]" : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
       <header className="grid gap-[3px]">
-        {(showSender || showVia || showState) && (
+        {!waitingForYou && (showSender || showVia || showState) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-3">
             {(showSender || showVia) && <span>
               {showSender && <><b className="font-semibold text-ink-2">{sender}</b> {plan ? "asks you to take a plan" : "asks for work"}</>}
@@ -141,7 +144,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
             {showState && <span className={pill} data-request-state={state}>{STATES[state] ?? state}</span>}
           </div>
         )}
-        <h3 className="break-words text-sm font-semibold text-ink">{request.title || "A work request"}</h3>
+        <h3 className="break-words text-sm font-semibold text-ink">{waitingForYou && onOpen
+          ? <button type="button" className="max-w-full break-words text-left hover:underline" onClick={onOpen}>{title}</button>
+          : title}</h3>
         {target && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}
       </header>
       {request.text && (
@@ -178,7 +183,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         </p>
       )}
       {error && <p className={alert} role="alert">{error}</p>}
-      {status && state === "submitted" && (
+      {!waitingForYou && status && state === "submitted" && (
         <p className="flex gap-1 text-xs text-ink-2" data-state="waiting-for"><span aria-hidden="true" className="text-ink-3">↳</span>
           <span>Waiting for {to}, whose session would run the work · it does not expire</span></p>
       )}
@@ -189,7 +194,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         </p>
       )}
       {decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
-      {(canAccept || canDelete || onOpen) && (
+      {(canAccept || canDelete || open) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {canAccept && (
             <>
@@ -206,8 +211,8 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
           {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
           {canDelete && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} data-action="request-delete"
             onClick={() => act({ action: "delete" })}>Delete the request</button>}
-          {onOpen && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={onOpen}>Open</button>}
-          {canAccept && showVia && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
+          {open && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={open}>Open</button>}
+          {canAccept && showVia && !waitingForYou && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
       )}
       {rejecting && actions.includes("reject") && (!passed || mine) && (
@@ -308,10 +313,7 @@ export function WorkRequestCard({ client, request, title, navigate }: { client: 
       {got.request
         ? <WorkRequest compact request={got.request} client={client} repos={got.repos} onDone={got.reload} onOpen={open}
             onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />
-        : <>
-            <p className="text-sm font-semibold text-ink">{title}</p>
-            <button type="button" className={`${quiet} mt-2.5 px-[9px] text-xs`} onClick={open}>Open</button>
-          </>}
+        : <button type="button" className="max-w-full break-words text-left text-sm font-semibold text-ink hover:underline" onClick={open}>{title || "A work request"}</button>}
     </div>
   );
 }

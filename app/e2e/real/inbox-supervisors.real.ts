@@ -567,7 +567,7 @@ step(4, "UC-44 [a2a] the member's clarifying question and planner-bot's answer s
   const question = `Which version: 2.4 or 3.0? ${tag()}`;
   await drive("request-act", { who: "member", request, action: "question", text: question });
   const member = await toConv("member", conv);
-  await messageRow(member, title).getByRole("button", { name: "Open" }).click();
+  await messageRow(member, title).getByRole("button", { name: title, exact: true }).click();
   const shown = member.getByTestId("work-request-page");
   await expect(shown.getByTestId("request-open-question")).toBeVisible();
   await expect(shown.getByTestId("request-exchange").locator('[data-exchange="question"]')).toContainText(question);
@@ -582,7 +582,7 @@ step(4, "UC-44 [a2a] the member's clarifying question and planner-bot's answer s
   await expect.soft(shown.getByTestId("request-exchange").locator('[data-exchange="answer"]')).toContainText(answer);
   await reopen("member");
   await toConv("member", conv);
-  await messageRow(member, title).getByRole("button", { name: "Open" }).click();
+  await messageRow(member, title).getByRole("button", { name: title, exact: true }).click();
   await expect(shown.getByTestId("request-exchange").locator('[data-exchange="answer"]')).toContainText(answer);
   await expect(shown.getByTestId("request-open-question")).toHaveCount(0);
 });

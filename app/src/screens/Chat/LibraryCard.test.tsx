@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
@@ -103,6 +103,36 @@ describe("l2 Library in chat", () => {
     expect(chatLibraryLinks).toHaveBeenCalledTimes(3);
     await act(async () => resolveOld({ links: [{ doc: "doc_plan", stage: "in-review" }] }));
     expect(stages()).toEqual(["approved", "approved", "drafting"]);
+  });
+
+  it("shows current approvals and opens review for the reader whose approval is missing", async () => {
+    const store = chatStore();
+    const navigate = vi.fn();
+    const conv = { conv: "c_general", type: "channel" };
+    const state = { on: true, org: "team", me: { sub: ME }, conversations: [conv] };
+    store.dispatch({ type: "chat_state", state });
+    const signOffs = [{ sub: "u_maya", rev: 2 }, { sub: "u_jon", rev: 2 }, { sub: ME, rev: 1 }];
+    const review = { rev: 2, reviewers: [ME, "u_maya", "u_jon"].map((sub) => ({ sub, required: true })), sign_offs: signOffs };
+    const daemon = new FakeDaemon({
+      libraryDocs: [{ doc_id: "doc_plan", kind: "plan", title: "Billing plan", design: review }],
+      chat: { state, messages: { c_general: [message] }, threads: {}, pending: [], members: {}, people: [] },
+    });
+    const client = daemon.client();
+    render(<StoreContext.Provider value={store}>
+      <MessageRow message={message} me={ME} client={client} navigate={navigate} />
+    </StoreContext.Provider>);
+    const card = within(screen.getByTestId("chat-library-card"));
+    fireEvent.click(await card.findByRole("button", { name: "Review" }));
+    expect(card.getByText(/2 of 3 approvals/)).toBeTruthy();
+    expect(navigate).toHaveBeenCalledWith({ screen: "shared-design", doc: "doc_plan", title: "Billing plan" });
+
+    signOffs[2] = { sub: ME, rev: 2 };
+    await act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id: 1, ts: 1, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
+    await card.findByText(/3 of 3 approvals/);
+    expect(card.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
   it("l2 a member without access sees only the linked document's title", async () => {

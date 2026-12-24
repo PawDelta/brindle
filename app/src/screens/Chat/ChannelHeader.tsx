@@ -92,7 +92,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useDismiss(menu, () => setMenu(false), menuArea);
-  const sub = [conv.topic, linksLine(conv)].filter(Boolean).join(" · ");
+  const repos = linksLine(conv);
   const title = <>{channel && <span className="mr-1 font-mono text-ink-3">#</span>}{convTitle(conv)}</>;
   const closeEditor = () => {
     setEdit(null);
@@ -132,7 +132,8 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, o
             {conv.visibility === "private" && <span className="ml-2 shrink-0 text-xs font-normal text-ink-3" data-visibility="private" title="Only its members can read this channel">private</span>}
             {conv.state === "archived" && <span className="ml-2 shrink-0 text-xs font-normal text-ink-3">archived</span>}
           </h1>
-          {menu && <div className={`${panel} absolute left-0 top-full z-20 mt-2 grid w-max p-1 shadow-lg`}>
+          {menu && <div className={`${panel} absolute left-0 top-full z-20 mt-2 grid w-max max-w-xs p-1 shadow-lg`}>
+            {repos && <p className="px-2 py-1 text-xs text-ink-3 [overflow-wrap:anywhere]">{repos}</p>}
             {onEdit && <>
               <button type="button" className={`${quiet} justify-start`} disabled={conv.version == null} onClick={() => startEdit("name")}>Rename</button>
               <button type="button" className={`${quiet} justify-start`} disabled={conv.version == null} onClick={() => startEdit("topic")}>Edit description</button>
@@ -145,7 +146,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, o
             }}>Leave channel</button>}
           </div>}
         </div>
-        {sub && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={sub}>{sub}</p>}
+        {conv.topic && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={conv.topic}>{conv.topic}</p>}
         <nav className="ml-auto flex shrink-0 items-center gap-2 min-[420px]:gap-5" aria-label="Conversation">
           <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : memberCountLabel(count)}</button>
           <button type="button" className={action} onClick={() => onSearch("")}>Search</button>

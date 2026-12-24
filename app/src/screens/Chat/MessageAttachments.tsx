@@ -7,6 +7,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
+import type { ChatLibraryReviewDTO } from "../../api/schema";
 import type { Route } from "../../routes";
 import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -89,19 +90,22 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
   const store = useContext(StoreContext);
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const generation = useLibraryDocChanges(doc);
-  const [details, setDetails] = useState<ChatLibraryLinkDTO>();
-  const link = { ...shown, ...details };
+  const [details, setDetails] = useState<{ link: ChatLibraryLinkDTO; generation: number; review?: ChatLibraryReviewDTO | null }>();
+  const link = { ...shown, ...details?.link };
   useEffect(() => {
     let live = true;
-    setDetails((previous) => previous?.access === false ? previous : undefined);
+    setDetails((previous) => previous?.link.access === false ? previous : undefined);
     if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
-      if (live && chatAccountFresh(store.getState().chat, account)) setDetails(got.links.find((l) => l.doc === doc) ?? { doc, access: false });
+      if (!live || !chatAccountFresh(store.getState().chat, account)) return;
+      const link = got.links.find((l) => l.doc === doc);
+      setDetails({ link: link ?? { doc, access: false }, generation, review: link?.access ? got.review : undefined });
     }, () => undefined);
     return () => { live = false; };
   }, [client, doc, generation, store, account]);
   return (
-    <LibraryCard link={link} onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
+    <LibraryCard link={link} me={account?.sub} review={details?.generation === generation ? details.review : undefined}
+      onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
 }
 

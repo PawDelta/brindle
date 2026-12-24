@@ -64,6 +64,40 @@ describe("Chat", () => {
     expect(reads.at(-1)).toBe("c_general:1");                         // read after the newest, not reloaded
   });
 
+  it("keeps the newest message in view as a card grows unless the reader scrolled up", async () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private resize: () => void) {}
+      observe(target: Element) { observed.set(target, this.resize); }
+      unobserve(target: Element) { observed.delete(target); }
+      disconnect() { for (const [el, cb] of observed) if (cb === this.resize) observed.delete(el); }
+    });
+    try {
+      const { client } = fakeChat([message(1, "last message")]);
+      render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
+      await screen.findByText("last message");
+      const log = screen.getByRole("log", { name: "Messages" });
+      let height = 300;
+      Object.defineProperty(log, "scrollHeight", { get: () => height });
+      log.scrollTop = height;
+      fireEvent.scroll(log);
+      const resize = () => act(() => {
+        for (const [el, callback] of observed) if (log.contains(el)) callback();
+      });
+      height = 500;
+      resize();
+      expect(log.scrollTop).toBe(500);
+
+      fireEvent.scroll(log, { target: { scrollTop: 475 } });
+      height = 700;
+      resize();
+      expect(log.scrollTop).toBe(475);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows the sender once per consecutive run, even when two senders share a name", async () => {
     const maya = { kind: "person", sub: "u_maya", name: "Maya" } as const;
     const other = { ...maya, sub: "u_other" };
@@ -981,6 +1015,33 @@ describe("Chat screens", () => {
     expect(groups()).toBeNull();
   });
 
+  it("marks the opening unread boundary in the channel while its read marker advances", async () => {
+    const conv = "c_search";
+    const { daemon, store } = chatApp([channelRow(conv, { head: 3, read_seq: 1 }), channelRow("c_other")]);
+    daemon.data.chat!.messages[conv] = [message(1, "already read"), message(2, "first unread", { replies: 1 }), message(3, "later unread")];
+    daemon.data.chat!.threads[threadKey(conv, 2)] = [message(1, "thread reply", { root: 2 })];
+    fireEvent.click(await sidebarRow(conv));
+    const firstUnread = (await screen.findByText("first unread")).closest("[data-testid=message-row]")!;
+    const divider = screen.getByRole("separator", { name: "New" });
+    expect(divider.closest("[data-message-entry]")).toBe(firstUnread.closest("[data-message-entry]"));
+    expect(divider.compareDocumentPosition(firstUnread) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(firstUnread.querySelector("[data-avatar]")).toBeTruthy();
+
+    act(() => {
+      const row = store.getState().chat.convs[conv];
+      store.dispatch({ type: "chat_conv", conv, row: { ...row, read_seq: 3, unread: false } });
+    });
+    expect(screen.getByRole("separator", { name: "New" })).toBe(divider);
+    fireEvent.click(within(firstUnread as HTMLElement).getByTestId("reply-box"));
+    const thread = within(await screen.findByTestId("thread-panel"));
+    expect(thread.queryByRole("separator", { name: "New" })).toBeNull();
+
+    fireEvent.click(await sidebarRow("c_other"));
+    fireEvent.click(await sidebarRow(conv));
+    await screen.findByText("first unread");
+    expect(screen.queryByRole("separator", { name: "New" })).toBeNull();
+  });
+
   it("rename keeps the displayed version across a chat_state refresh until confirmed", async () => {
     const conv = "c_search";
     const { daemon, store } = chatApp([channelRow(conv)]);
@@ -1110,7 +1171,7 @@ describe("Chat screens", () => {
   });
 
   it("shows linked repositories and roster in the channel header and lets the signed-in person leave", async () => {
-    const { daemon, store } = chatApp([channelRow("c_search", { name: "search", links: [
+    const { daemon, store } = chatApp([channelRow("c_search", { name: "search", topic: "Index and ranking", links: [
       { address: "github.com/acme-search/search" }, { address: "github.com/acme-search/search-ui" }] })]);
     daemon.data.chat!.members.c_search = [
       { kind: "person", sub: "u_me", handle: "me", member: true },
@@ -1122,8 +1183,13 @@ describe("Chat screens", () => {
     act(() => store.dispatch({ type: "chat_state", state: daemon.data.chat!.state }));
     fireEvent.click(await sidebarRow("c_search"));
     const header = await screen.findByTestId("channel-header");
-    expect(header.textContent).toContain("github.com/acme-search · search, search-ui");
     const actions = within(header);
+    expect(actions.getByText("Index and ranking")).toBeTruthy();
+    const links = "github.com/acme-search · search, search-ui";
+    expect(actions.queryByText(links)).toBeNull();
+    fireEvent.click(actions.getByRole("button", { name: /#.*search/ }));
+    expect(actions.getByText(links)).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
     const roster = await actions.findByRole("button", { name: /^2\b.*members$/i });
     fireEvent.click(roster);
     const sheet = within(await screen.findByTestId("members"));
@@ -1338,7 +1404,8 @@ describe("Chat screens", () => {
     }
     expect(store.getState().chat.convs.c_proj).toMatchObject({ version: 2, ...activity });
     expect(created()).toEqual([{ type: "channel", name: "proj", visibility: "open", members: [] }]);
-    expect(header.textContent).toContain("github.com/acme · proj");
+    fireEvent.click(within(header).getByRole("button", { name: "#proj" }));
+    expect(within(header).getByText("github.com/acme · proj")).toBeTruthy();
     const writes = daemon.requests.filter((r) => (r.method === "POST" && r.path === "/chat/conversations") || r.path.endsWith("/links"));
     expect(writes.map((r) => r.query)).toEqual(Array(2).fill({ expected_org: "o_acme", expected_sub: "u_me" }));
     expect(screen.queryByTestId("suggested-channel")).toBeNull();     // its address has a channel now, the copy's too

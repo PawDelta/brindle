@@ -256,7 +256,7 @@ export function signOffRows(design?: DesignReview | null): { sub: string; role: 
 
 /* A row's sign-offs: each reviewer once (signed on the revision on screen or not), and how many of
    the required ones have signed. Null for a design with no reviewers. */
-export function signOffs(design?: DesignReview | null): { people: { sub: string; signed: boolean; required: boolean }[]; signed: number; required: number } | null {
+export function signOffs(design?: Pick<DesignReview, "rev" | "reviewers" | "sign_offs"> | null): { people: { sub: string; signed: boolean; required: boolean }[]; signed: number; required: number } | null {
   const reviewers = design?.reviewers ?? [];
   if (!design || reviewers.length === 0) return null;
   const signedNow = (sub: string) => (design.sign_offs ?? []).some((s) => s.sub === sub && (s.rev === undefined || s.rev === design.rev));
