@@ -709,13 +709,17 @@ def for_agent(db: DB, agent_id: str) -> Autopilot | None:
 
 
 def saving_cycles(forecasts: Iterable[quota.Forecast]) -> set[tuple[str, str, float]]:
-    """The quota windows forecast to run short: what turning saving off for a
-    session covers, and so whether there is anything to turn off."""
+    """The account windows holding token saving's gate (``saves_tokens``) open:
+    what turning saving off for a session covers, and so whether there is
+    anything to turn off."""
+    from brindle import provider_health
+
+    now = time.time()
     return {(forecast.provider, window.scope, window.resets_at)
             for forecast in forecasts if forecast.state == "shortfall"
             for window in forecast.windows
-            if window.exhausts_at is not None and window.resets_at is not None
-            and window.reason != "overage_available"}
+            if quota.account_scope(window.scope) and window.reason != "overage_available"
+            and provider_health.window_closing(window.used, window.resets_at, now)}
 
 
 def set_session_token_saving(db: DB, agent_id: str, enabled: bool,

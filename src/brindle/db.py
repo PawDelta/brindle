@@ -4094,15 +4094,16 @@ class DB:
                           "updated_at=excluded.updated_at", (root_id, json.dumps(weights), time.time()))
 
     def session_token_saving(self, root_id: str, *, now: float | None = None) -> bool:
-        """Whether new assignments should save tokens for this session."""
+        """Whether new assignments should save tokens for this session. Off lasts
+        until every limit it covers has reset."""
         now = time.time() if now is None else now
         reset, = self.conn.execute(
-            "SELECT MIN(resets_at) FROM session_token_saving_overrides WHERE root_id=?", (root_id,),
+            "SELECT MAX(resets_at) FROM session_token_saving_overrides WHERE root_id=?", (root_id,),
         ).fetchone()
         return reset is None or reset <= now
 
     def set_session_token_saving(self, root_id: str, cycles: Iterable[tuple[str, str, float]] = ()) -> None:
-        """Record the provider, scope and reset of each affected shortfall window. Empty enables saving."""
+        """Record the provider, scope and reset of each window at its limit. Empty enables saving."""
         now = time.time()
         cycles = tuple(cycles)
         with self.tx() as c:

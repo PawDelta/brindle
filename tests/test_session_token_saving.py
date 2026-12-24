@@ -5,12 +5,13 @@ import pytest
 
 from brindle import (agents, autopilot, budget, cascade, keystore, learning, model_catalog, plans, provider_health,
                      quota, subscription_usage, workspaces)
-from brindle.daemon.routes_actions import session_token_saving
+from brindle.daemon.routes_actions import put_session_token_saving, session_token_saving
 from brindle.db import Agent
 from brindle.service import sessions
 
 NORMAL = "dev.claude-sonnet"
 SAVING = "dev.gpt"
+REAL_FORECAST = quota.forecast
 
 
 @pytest.fixture
@@ -173,9 +174,30 @@ def test_new_cycle_expires_off_choice(db, routing):
                                          ("claude", "five hour", original_reset)])
     db.set_session_token_saving("first", [("claude", "five hour", original_reset + 60)])
     assert pick() == NORMAL
-    now[0] = original_reset
-    reset[0] += 3600
+    reset[0] += 7200
+    now[0] = original_reset + 60  # a replaced choice would end here
+    assert pick() == NORMAL
+    now[0] = original_reset + 3600
     assert pick() == SAVING
+
+
+@pytest.mark.parametrize("five_hour", [
+    pytest.param(40, id="only-the-week-at-its-limit"),
+    pytest.param(98, id="both-at-their-limits", marks=pytest.mark.variant(
+        "the earlier of two limits resetting must not end the choice while the later one still holds")),
+])
+def test_off_choice_lasts_until_the_limit_that_turned_saving_on_resets(db, routing, monkeypatch, five_hour):
+    _, now, _, _ = routing
+    five_reset, week_reset = now[0] + 4 * 3600, now[0] + 3 * 86400
+    monkeypatch.setattr(quota, "forecast", REAL_FORECAST)  # both windows are forecast to run short
+    monkeypatch.setattr(quota, "get", lambda provider, **kwargs: quota.Quota(provider, [
+        quota.Window(five_hour, five_reset, 300), quota.Window(98, week_reset, 10080),
+    ], updated_at=now[0]) if provider == "claude" else None)
+    assert put_session_token_saving(db, {"root": "first"}, {"enabled": False})["enabled"] is False
+    now[0] = five_reset
+    assert db.session_token_saving("first") is False
+    now[0] = week_reset
+    assert db.session_token_saving("first") is True
 
 
 @pytest.mark.variant("an override set for one root must apply to its worker without spilling to another root")

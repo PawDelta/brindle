@@ -165,6 +165,12 @@ def forecast(quota: Quota, *, model: str | None = None, now: float | None = None
     return Forecast(q.provider, model, state, windows, governing, min(expiries, default=None))
 
 
+def account_scope(scope: str) -> bool:
+    """Whether a forecast window's ``scope`` (``forecast`` names it) is the
+    account's own window, not a cap on one model."""
+    return scope.split()[0] in ("plan", "overage")
+
+
 def _project_window(w: Window, scope: str, updated_at: float, now: float) -> WindowForecast:
     observed = updated_at if w.observed_at is None else w.observed_at
     reset = _number(w.resets_at)
