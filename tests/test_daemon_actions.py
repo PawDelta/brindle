@@ -3877,15 +3877,14 @@ def test_a_new_session_runs_on_a_usable_cli_or_starts_nothing(db, world, tmp_pat
     assert choice == {"usable": usable, "default": usable[0] if usable else None}
 
 
-def test_supervisor_and_reviewer_choices_and_ordered_fallbacks_are_used(db, repo, world, monkeypatch):
-    from brindle import providers, tmux
+def test_supervisor_and_reviewer_choices_and_ordered_fallbacks_are_used(db, repo, world, monkeypatch,
+                                                                        pane_env_without_probes):
+    from brindle import providers
     from brindle.daemon import routes_read
     from brindle.profiles import load_profile
     from brindle.service import sessions as svc
 
-    # No tmux server to ask what a pane would inherit (what tmux.inherited_env returns
-    # without one), and no branch tidying (a fetch) before each start.
-    monkeypatch.setattr(tmux, "inherited_env", lambda session: dict(os.environ))
+    # No branch tidying (a fetch) before each start.
     monkeypatch.setattr(svc, "tidy_branch", lambda db_, ws: (ws, []))
     before = config._read_json(config.scope_paths(str(repo))["local"])
     code, reply = _send("PUT", "/v1/routing", {"repo": str(repo), "scope": "local", "kinds": {

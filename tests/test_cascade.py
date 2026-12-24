@@ -54,7 +54,8 @@ def only(monkeypatch, installed: str) -> None:
 
 @pytest.mark.variant("each provider alone must staff every role: a role with no cross-provider fallback "
                      "only shows in the full provider-by-role grid")
-def test_every_role_finds_a_profile_on_the_one_installed_provider(db, repo, boss, monkeypatch):
+def test_every_role_finds_a_profile_on_the_one_installed_provider(db, repo, boss, monkeypatch,
+                                                                 pane_env_without_probes):
     # The owner's supervisor runs on Claude; with Claude gone the supervisor
     # takes another provider's built-in profile.
     config(repo, supervisor_profile="supervisor")
