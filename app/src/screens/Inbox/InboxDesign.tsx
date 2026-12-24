@@ -9,12 +9,13 @@ import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 
 type Resolution = { kind: "ready"; repo?: string } | { kind: "unavailable"; message: string } | { kind: "failed"; error: string };
 
-export function InboxDesign({ client, docId, title, repo, sessionRoot, backLabel = "Inbox", onBack, onOpenAccount, refresh }: {
+export function InboxDesign({ client, docId, title, repo, sessionRoot, fromWorkRequest, backLabel = "Inbox", onBack, onOpenAccount, refresh }: {
   client: DaemonClient;
   docId: string;
   title?: string;
   repo?: string;
   sessionRoot?: string;
+  fromWorkRequest?: boolean;
   backLabel?: string;
   onBack(): void;
   onOpenAccount?(): void;
@@ -43,7 +44,7 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, backLabel
       const repo = folder ? placedFolders((await client.libraryFolders()).scopes).find((entry) => entry.key === folder)?.repo ?? undefined : undefined;
       return !repo && sessionError ? { kind: "failed", error: sessionError } : { kind: "ready", repo };
     }, (error): Resolution => {
-      const unavailable = sharedPlanUnavailable(error);
+      const unavailable = fromWorkRequest && sharedPlanUnavailable(error);
       return unavailable ? { kind: "unavailable", message: unavailable } : { kind: "failed", error: message(error) };
     });
     resolving.then(
@@ -51,10 +52,10 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, backLabel
       (error) => { if (live) setResolved({ client, docId, result: { kind: "failed", error: message(error) } }); },
     );
     return () => { live = false; };
-  }, [client, docId, linkedRepo, ready, sessionError, waitingForSession, orgVersion]);
+  }, [client, docId, linkedRepo, ready, sessionError, waitingForSession, orgVersion, fromWorkRequest]);
 
   if (result?.kind === "ready") {
-    return <LibraryDesign client={client} docId={docId} title={title} repo={result.repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar />;
+    return <LibraryDesign client={client} docId={docId} title={title} repo={result.repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} fromWorkRequest={fromWorkRequest} hideSidebar />;
   }
   const error = result?.kind === "failed" ? result.error : null;
   const unavailable = result?.kind === "unavailable" ? result.message : null;

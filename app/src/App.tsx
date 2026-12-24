@@ -229,7 +229,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         />
       );
     case "shared-design":
-      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
+      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} fromWorkRequest={!!route.workRequest} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "doc-link":
       return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":

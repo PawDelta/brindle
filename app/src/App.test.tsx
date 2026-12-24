@@ -64,9 +64,12 @@ describe("App", () => {
     const request = { request: "wr_1", title: "Read the implementation plan", state: "submitted", kind: "work" as const,
       from: { kind: "person" as const, sub: "u_maya" }, to: { sub: "u_me" }, about: { plan: "doc_plan" } };
     const state = { on: true, link: "live" as const, org: "org_a", me: { sub: "u_me" }, conversations: [] };
-    const daemon = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } });
+    const daemon = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] },
+      libraryDocs: status === 404 ? [{ doc_id: "doc_plan", title: "Implementation plan" }] : [] });
     const { client, store, sync } = connectDaemon(daemon);
-    vi.spyOn(client, "doc").mockRejectedValue(new DaemonError(code, "Library read refused", status));
+    const refused = new DaemonError(code, "Library read refused", status);
+    if (status === 404) vi.spyOn(client, "sharedDesign").mockRejectedValue(refused);
+    else vi.spyOn(client, "doc").mockRejectedValue(refused);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "chat-request", request: request.request }} />);
 
     const card = await screen.findByTestId("work-request");

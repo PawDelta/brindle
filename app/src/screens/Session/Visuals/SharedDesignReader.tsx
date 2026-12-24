@@ -70,7 +70,7 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   };
 }
 
-export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, work, actions }: {
+export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, fromWorkRequest, work, actions }: {
   /* The design through its host's server (readerClient.ts). */
   client: DesignReaderClient;
   /* The design's work items, when it was opened from the Library. */
@@ -86,6 +86,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   backLabel?: string | ((doc: SharedDesign | null) => string);
   /* Use the full page width when the route hides the app sidebar. */
   hideSidebar?: boolean;
+  fromWorkRequest?: boolean;
   /* The host's own toolbar actions, after the reader's (the website's Export). */
   actions?: ReactNode | ((doc: SharedDesign) => ReactNode);
 }) {
@@ -142,7 +143,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
     </>
   );
   const heading = title ?? shown?.title ?? "Plan";
-  const unavailable = failure?.source === source ? sharedPlanUnavailable(failure.error) : null;
+  const unavailable = fromWorkRequest && failure?.source === source ? sharedPlanUnavailable(failure.error) : null;
   return (
     <ReaderClientContext.Provider value={client}>
     <OwnName.Provider value={(shown?.me && shown.teammate_names?.[shown.me] !== "A teammate" && shown.teammate_names?.[shown.me]) || ""}>
