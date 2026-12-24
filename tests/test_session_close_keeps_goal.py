@@ -53,6 +53,7 @@ def _session_with_goal(db, repo, *, on_main: bool = False, commit: bool = True):
     pytest.param("sweep", marks=pytest.mark.variant("the hourly sweep is the close path that lost session 18's goal")),
     pytest.param("kill", marks=pytest.mark.variant("killing a supervisor is a separate close path that must archive too")),
     pytest.param("sweep-no-commits", marks=pytest.mark.variant("a branch with no commits of its own must still be told apart on reopen")),
+    pytest.param("sweep-claimed", marks=pytest.mark.variant("rebinding a pooled worktree can advance the branch before the session commits")),
     pytest.param("reflog-expired", marks=pytest.mark.variant("keep a merged branch and restore its goal when the reflog is gone")),
     pytest.param("main", marks=pytest.mark.variant("the hourly pass clears a closed chat in the person's checkout without changing their work")),
     "config-locked",
@@ -67,7 +68,13 @@ def test_a_closed_sessions_goal_comes_back_when_its_branch_is_reopened(db, repo,
     config locked) keeps the session for a later one."""
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
     monkeypatch.setattr(pool, "fill_in_background", lambda *_: None)
-    ws = _session_with_goal(db, repo, on_main=case == "main", commit=case != "sweep-no-commits")
+    if case == "sweep-claimed":
+        entry = pool.fill_one(db, str(repo))
+        assert entry is not None
+        git.run(["commit", "-q", "--allow-empty", "-m", "Advance the base"], repo)
+    ws = _session_with_goal(db, repo, on_main=case == "main", commit=case not in ("sweep-no-commits", "sweep-claimed"))
+    if case == "sweep-claimed":
+        assert ws.path == entry.path and git.head(ws.path) == git.head(str(repo)) != entry.base_sha
     agents.pause(db, "c497329d", stop_procs=False, stop_local_models=False)
     service.close_session(db, "c497329d")
     if case == "reflog-expired":

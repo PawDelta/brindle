@@ -8,7 +8,7 @@ setting applies to chats they left paused.
 
 The hourly worktree sweep saves uncommitted changes before removing a closed
 session's worktree. It archives and deletes local branches with merged work
-when their reflog shows they advanced from their starting commit.
+when their reflog shows commits made on the branch.
 """
 
 from __future__ import annotations
