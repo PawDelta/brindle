@@ -29,7 +29,7 @@ import { usePtyViews, type PtyViews, type PtyViewTarget } from "../api/ptyView";
 import { providerLabel } from "../api/providers";
 import { LoadingButton } from "./LoadingButton";
 import { PtyTerminal } from "./PtyTerminal";
-import { alert, button, field, quiet } from "./ui";
+import { notice, button, field, quiet } from "./ui";
 
 export interface ProviderSignInProps {
   provider: string;
@@ -356,11 +356,11 @@ export function ProviderSignIn({ provider, loginContext, check, onDone, autoStar
   return (
     <div className="flex w-full flex-col gap-s1 rounded-md bg-canvas-2 px-s2 py-s1 text-sm" role="status" aria-label={`Sign in to ${name}`} data-testid="sign-in-flow" data-phase={phase.kind}>
       <div className="flex flex-wrap items-center gap-s1">
-        {busy && <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-branch border-t-transparent" aria-hidden />}
+        {busy && <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-ink border-t-transparent" aria-hidden />}
         {phase.kind === "waiting" && <span>Finish signing in to {name} in your browser…</span>}
         {phase.kind === "checking" && <span>Confirming your sign-in…</span>}
         {phase.kind === "done" && <span className="font-medium text-pass">Signed in to {name} ✓</span>}
-        {phase.kind === "failed" && <span className="font-medium text-sap">Couldn't sign in to {name}</span>}
+        {phase.kind === "failed" && <span className="font-medium text-fail">Couldn't sign in to {name}</span>}
         {phase.kind === "choose" && <span>{phase.question}</span>}
         {phase.kind === "code" && <span>{phase.prompt}</span>}
         <span className="flex-1" />
@@ -422,7 +422,7 @@ export function ProviderSignIn({ provider, loginContext, check, onDone, autoStar
         </form>
       )}
       {phase.kind === "failed" && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           {phase.message}{" "}
           <button type="button" className={button} onClick={() => void begin(true)}>
             Try again

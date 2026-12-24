@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { AnalysisDoc, DaemonClient, DesignVersion, DocScope, WorkItemLink } from "../../api/client";
 import { plain } from "../../api/wording";
 import { personTone, subInitials } from "../../components/PersonAvatar";
+import { StateMark, stateAppearance } from "../../components/StateMark";
 import { pill, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
@@ -37,7 +38,7 @@ export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: 
     <button type="button" className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs`} disabled={busy} onClick={() => void change()}>
       {doc.archived ? "Unarchive" : "Archive"}
     </button>
-    {error && <span role="alert" className="text-xs text-sap">{error}</span>}
+    {error && <span role="alert" className="text-xs text-fail">{error}</span>}
   </>;
 }
 
@@ -53,18 +54,13 @@ export function scopeLabel(scope?: DocScope, named?: DocScope[]): string {
 export function StagePill({ stage, need, record }: { stage: DesignStage; need: "review" | "changes" | null; record?: DesignRecord | null }) {
   if (need) return <span className={`${pill} whitespace-nowrap text-sap`} data-stage="needs-you">{need === "review" ? "Needs your approval" : "Changes requested"}</span>;
   const progress = taskProgress(record);
-  switch (stage) {
-    case "building":
-      return <span className={`${pill} whitespace-nowrap text-pass`} data-stage={stage}>Building{progress ? ` · ${progress.merged} of ${progress.total} green` : ""}</span>;
-    case "approved":
-      return <span className={`${pill} whitespace-nowrap text-pass`} data-stage={stage}>Ready to build</span>;
-    case "shipped":
-      return <span className={`${pill} text-ink-2`} data-stage={stage}>Shipped</span>;
-    case "in-review":
-      return <span className={`${pill} pill-hollow text-ink-2`} data-stage={stage}>In review</span>;
-    default:
-      return <span className={`${pill} pill-hollow text-ink-3`} data-stage={stage}>Drafting</span>;
-  }
+  const { mark, fraction, wordClass } = stateAppearance(stage, progress ? progress.merged / progress.total : undefined);
+  const label = { building: "Building", approved: "Ready to build", shipped: "Shipped", "in-review": "In review", drafting: "Drafting" }[stage];
+  const hollow = stage === "drafting" || stage === "in-review";
+  return <span className={`${pill} inline-flex items-center gap-1 whitespace-nowrap ${hollow ? "pill-hollow" : ""} ${wordClass}`} data-stage={stage}>
+    <StateMark mark={mark} fraction={fraction} />
+    {label}{stage === "building" && progress ? ` · ${progress.merged} of ${progress.total} green` : ""}
+  </span>;
 }
 
 /* Which version of its plan the row is at: "Version N", or "Draft" before the first. When the list
@@ -98,11 +94,11 @@ export function ArchivedVersions({ versions, onOpen }: { versions: DesignVersion
 /* The linked work item's key and state; nothing until the design has one. */
 export function WorkItem({ item }: { item?: WorkItemLink | null }) {
   if (!item?.key) return null;
-  const dot = item.tone === "done" ? "bg-pass" : item.tone === "active" ? "bg-[var(--group-1)]" : "bg-ink-3";
+  const { mark, fraction, wordClass } = stateAppearance(item.tone === "active" ? "working" : item.tone ?? "");
   return (
     <span className="inline-flex items-center gap-[5px] whitespace-nowrap rounded-[3px] border border-line px-1.5 font-mono text-[11px] leading-[17px] text-ink-2" title={item.title ?? undefined} data-work-item={item.key}>
-      <i className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
-      {item.state ? `${item.key} · ${item.state}` : item.key}
+      <StateMark mark={mark} fraction={fraction} className="size-1.5!" />
+      <span>{item.key}{item.state && <> · <span className={wordClass}>{item.state}</span></>}</span>
     </span>
   );
 }
@@ -111,8 +107,8 @@ export function WorkItem({ item }: { item?: WorkItemLink | null }) {
 const tone = personTone;
 const initials = subInitials;
 
-export function Face({ sub, ring }: { sub: string; ring?: "done" | "wait" }) {
-  const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : ring === "wait" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--sap)" : "0 0 0 1.5px var(--canvas)";
+export function Face({ sub, ring }: { sub: string; ring?: "done" }) {
+  const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : "0 0 0 1.5px var(--canvas)";
   return (
     <span className="inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas" style={{ background: `var(${tone(sub)})`, boxShadow: shadow }} title={sub}>
       {initials(sub)}

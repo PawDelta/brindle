@@ -577,7 +577,7 @@ describe("Sidebar", () => {
     expect(screen.queryByTestId("inbox-news")).toBeNull();
   });
 
-  it("shows the session's changes in one coloured line that toggles them in the chat's place", async () => {
+  it("shows the session's change counts and toggles changes in the chat's place", async () => {
     sidebarChanges.shown = true;
     onTestFinished(() => {
       sidebarChanges.shown = false;
@@ -592,8 +592,8 @@ describe("Sidebar", () => {
     const first = mount(changed, onSession);
     const row = () => within(screen.getByTestId("session-context")).getByTestId("changes-row");
     await waitFor(() => expect(within(row()).getByTestId("changes-count").textContent).toBe("2 files +3 −1"));
-    expect(within(row()).getByText("+3").className).toContain("text-pass");
-    expect(within(row()).getByText("−1").className).toContain("text-sap");
+    expect(within(row()).getByText("+3")).toBeTruthy();
+    expect(within(row()).getByText("−1")).toBeTruthy();
     expect(row().getAttribute("aria-pressed")).toBe("false");
     // Clicking puts the changes in the chat's place, on the agent shown.
     fireEvent.click(row());

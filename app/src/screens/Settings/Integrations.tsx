@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ChatSlackState, DaemonClient, TrackerIntegrations, TrackerName, TrackerSettings } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import { plain } from "../../api/wording";
-import { alert, button, card, danger, field, h2, label, notice, quiet } from "../../components/ui";
+import { button, card, danger, field, h2, label, notice, quiet } from "../../components/ui";
 import type { ChatConvDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
@@ -234,7 +234,7 @@ function AccountSlack({ client, open = openExternal, admin, account }: SlackProp
       )}
       {waiting && <div><button type="button" className={quiet} disabled={busy} onClick={() => void run(async () => { await load(); if (fresh()) setWaiting(false); return null; })}>Check again</button></div>}
       {said && <p role="status" className={notice}>{said}</p>}
-      {error && <p role="alert" className={alert}>{error}</p>}
+      {error && <p role="alert" className={notice}>{error}</p>}
     </div>
   );
 }
@@ -340,7 +340,7 @@ function AccountIntegrations({ client, open = openExternal, account }: Integrati
                 {c.configured && <button type="button" className={button} disabled={busy} onClick={() => void open(state!.connect_url)}>{c.connected ? "Reconnect…" : `Connect ${NAMES[t]}…`}</button>}
               </span>
             </div>
-            {c.last_error && <span className="text-xs text-sap">{`${NAMES[t]} refused brindle's connection (${c.last_error.error}). Reconnect it.`}</span>}
+            {c.last_error && <span className="text-xs text-fail">{`${NAMES[t]} refused brindle's connection (${c.last_error.error}). Reconnect it.`}</span>}
           </div>
         );
       })}
@@ -399,7 +399,7 @@ function AccountIntegrations({ client, open = openExternal, account }: Integrati
       )}
       {hasSlack(client) && <SlackCard client={client} open={open} admin />}
       {said && <p role="status" className={notice}>{said}</p>}
-      {error && <p role="alert" className={alert}>{error}</p>}
+      {error && <p role="alert" className={notice}>{error}</p>}
     </section>
   );
 }

@@ -124,7 +124,7 @@ export function ReconnectOverlay({ phase, focusBefore, onRetry }: {
         aria-describedby="reconnecting-why"
       >
         <div className="flex items-center gap-s1">
-          <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-branch border-t-transparent" aria-hidden />
+          <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-ink border-t-transparent" aria-hidden />
           <h2 id="reconnecting-title" className="text-base font-semibold">Reconnecting to brindle…</h2>
         </div>
         {phase === "shown" ? (

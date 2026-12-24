@@ -16,7 +16,7 @@ import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
-import { alert, button, card, h2, label, notice, pill, quiet } from "../../components/ui";
+import { button, card, h2, label, notice, pill, quiet } from "../../components/ui";
 import { ChevronDownIcon, SearchIcon, ShareIcon } from "../../components/icons";
 import { ExportMenu, type ExportClient } from "./ExportMenu";
 import { Markdown } from "./Markdown";
@@ -332,7 +332,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             Export
             <ChevronDownIcon size={14} className={`text-ink-3 transition-transform duration-150 ${menu === "export" ? "rotate-180" : ""}`} />
           </button>
-          <button type="button" className={`${quiet} text-sap`} disabled={!doc || busy} onClick={() => setMenu(menu === "delete" ? null : "delete")}>
+          <button type="button" className={`${quiet} text-ink`} disabled={!doc || busy} onClick={() => setMenu(menu === "delete" ? null : "delete")}>
             Delete
           </button>
         </div>}
@@ -353,7 +353,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
       )}
       {menu === "export" && <ExportMenu client={client} id={id} title={doc?.title} repo={repo} pickFolder={pickFolder} onSaid={setSaid} />}
       {menu === "delete" && (
-        <div role="alert" className={`${alert} flex flex-wrap items-center justify-between gap-s1`}>
+        <div role="alert" className={`${notice} flex flex-wrap items-center justify-between gap-s1`}>
           <span>{stranded ?? "Delete this plan from the library? Briefs stop using it. This can't be undone."}</span>
           <button type="button" className={button} disabled={busy} data-state={stranded ? "shared-plan" : undefined} onClick={() => void remove()}>
             {stranded ? "Stop sharing and delete" : "Delete for good"}
@@ -366,7 +366,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
         </p>
       )}
       {error && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not open the plan: {error}</span>
           <button type="button" className={button} onClick={reload}>
             Try again
@@ -403,7 +403,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
               {doc.threads.map((t) => <div key={t.id}><b><RecordAuthor author={t.author} /></b><p>{t.text}</p>{t.replies.map((r, i) => <p key={i} className="pl-s2 text-ink-2">{r.text}</p>)}</div>)}
             </section>}
             {doc.summary && (
-              <div className={`${card} flex flex-col gap-1 border-branch/40 px-s2 py-s1`}>
+              <div className={`${card} flex flex-col gap-1 border-line-strong px-s2 py-s1`}>
                 <span className="flex items-center justify-between">
                   <span className={label}>At a glance</span>
                   <span className="font-mono text-[10.5px] uppercase text-ink-3">Generated</span>
@@ -424,7 +424,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             {(doc.open_questions?.length ?? 0) > 0 && (
               <div className={`${card} flex flex-col gap-1 px-s2 py-s1`}>
                 <span className={label}>{doc.open_questions!.length === 1 ? "Open question" : "Open questions"}</span>
-                <ul className="flex list-disc flex-col gap-0.5 pl-s2 text-sap">
+                <ul className="flex list-disc flex-col gap-0.5 pl-s2 text-ink">
                   {doc.open_questions!.map((q, i) => (
                     <li key={i}>{q}</li>
                   ))}
@@ -471,9 +471,9 @@ const NO_FOLDERS: FolderGroup[] = [];
 function ChipSelect({ name, value, options, onChange }: { name: string; value: string; options: [string, string][]; onChange(value: string): void }) {
   const shown = options.find(([id]) => id === value)?.[1];
   return (
-    <span className={`relative inline-flex items-center gap-[5px] rounded-full border px-[9px] py-0.5 text-xs focus-within:outline-2 focus-within:outline-branch ${value ? "border-transparent bg-branch-soft text-branch" : "border-line text-ink-2 hover:bg-surface-2"}`}>
+    <span className={`relative inline-flex items-center gap-[5px] rounded-full border px-[9px] py-0.5 text-xs focus-within:outline-2 focus-within:outline-ink ${value ? "border-transparent bg-here text-ink" : "border-line text-ink-2 hover:bg-surface-2"}`}>
       <span className="max-w-[14rem] truncate">{shown ?? name}</span>
-      <ChevronDownIcon size={14} className={value ? "text-branch" : "text-ink-3"} />
+      <ChevronDownIcon size={14} className={value ? "text-ink" : "text-ink-3"} />
       <select aria-label={name} value={value} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 cursor-pointer appearance-none opacity-0">
         <option value="">{value ? `Any ${name.toLowerCase()}` : name}</option>
         {options.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
@@ -487,7 +487,7 @@ function Seg<T extends string>({ name, value, options, onChange }: { name: strin
   return (
     <span role="group" aria-label={name} className="inline-flex overflow-hidden rounded border border-line-strong text-xs">
       {options.map(([id, text]) => (
-        <button key={id || "all"} type="button" aria-pressed={value === id} className={`px-2.5 py-0.5 ${value === id ? "bg-branch-soft font-medium text-branch" : "text-ink-3 hover:text-ink"}`} onClick={() => onChange(id)}>
+        <button key={id || "all"} type="button" aria-pressed={value === id} className={`px-2.5 py-0.5 ${value === id ? "bg-here font-medium text-ink" : "text-ink-3 hover:text-ink"}`} onClick={() => onChange(id)}>
           {text}
         </button>
       ))}
@@ -766,11 +766,11 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const boardShown = layout === "board" && (shown.length > 0 || (!!boardChannelOf && listing.state === "loaded" && !loadingBoardScope));
 
   return (
-    <section className={`flex min-h-0 flex-1 flex-col ${boardShown ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
+    <section className={`ink-controls flex min-h-0 flex-1 flex-col ${boardShown ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
       {(session || onBack) && (
         <div className="flex flex-wrap items-center gap-s1 px-8 pt-s2" data-testid="session-filter">
           {session && (
-            <span className={`${pill} inline-flex items-center gap-1 bg-branch-soft text-branch`}>
+            <span className={`${pill} inline-flex items-center gap-1 bg-here text-ink`}>
               Session {session}
               <button type="button" className="rounded-sm hover:text-ink" aria-label="Clear session filter" onClick={() => setSession(undefined)}>
                 ×
@@ -823,7 +823,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         </div>
       )}
       {listing.state === "failed" && (
-        <div role="alert" className={`${alert} mx-8 flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} mx-8 flex items-center justify-between gap-s2`}>
           <span>Could not load the library: {listing.error}</span>
           <button type="button" className={button} onClick={reload}>
             Try again

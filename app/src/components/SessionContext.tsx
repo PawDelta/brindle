@@ -138,7 +138,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
         onOpenDocs={() => navigate({ screen: "knowledge", view: "docs", session: root, from: { root, repo } })}
       />
       {renameError && (
-        <p role="alert" className="shrink-0 text-[11px] text-sap">
+        <p role="alert" className="shrink-0 text-[11px] text-fail">
           {renameError}
         </p>
       )}
@@ -186,7 +186,7 @@ function ChangesRow({ client, root, store, open, onOpen }: { client: DaemonClien
             <span className="text-ink-3">
               {files.length} {files.length === 1 ? "file" : "files"}
             </span>{" "}
-            <span className="text-pass">+{added}</span> <span className="text-sap">−{removed}</span>
+            <span className="text-pass">+{added}</span> <span className="text-fail">−{removed}</span>
           </span>
         )}
         <span className="flex-1" />
@@ -272,13 +272,13 @@ function ChatPrivacy({ client, root, account }: { client: DaemonClient; root: st
         <span role="status">The uploaded log is deleted as soon as the server answers.</span>
       )}
       {logDelete === "unconfirmed" && (
-        <span role="alert" className="text-sap">
+        <span role="alert" className="text-fail">
           The uploaded log may not be deleted yet.
           <button type="button" className="ml-1 underline" disabled={privState.kind === "busy"} onClick={() => switchPrivate(true)}>Delete again</button>
         </span>
       )}
       {privState.kind === "error" && (
-        <span role="alert" className="text-sap">{privState.text}</span>
+        <span role="alert" className="text-fail">{privState.text}</span>
       )}
     </div>
   );

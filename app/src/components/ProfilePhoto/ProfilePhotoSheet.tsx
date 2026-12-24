@@ -8,7 +8,7 @@ import { button as mediaButton, main as mediaMain } from "../../media/parts";
 import { plain } from "../../api/wording";
 import { LoadingButton } from "../LoadingButton";
 import { Sheet } from "../Sheet";
-import { alert, danger, main, quiet } from "../ui";
+import { notice, danger, main, quiet } from "../ui";
 import { MAX_ZOOM, MIN_ZOOM, VIEW, clampZoom, cropRect, frame, scaleOf, type Framing } from "./crop";
 import { ACCEPTED, MAX_PICK_BYTES, loadPhoto, renderPhoto, type Picked } from "./image";
 import { photoStoreOf, useProfilePhoto } from "./store";
@@ -136,7 +136,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
           aria-label="Crop"
           tabIndex={picked ? 0 : -1}
           data-testid="photo-crop"
-          className={`relative touch-none select-none overflow-hidden rounded-full bg-surface-2 outline-offset-4 ${picked ? "cursor-grab active:cursor-grabbing" : ""} ${over ? "ring-2 ring-branch" : "ring-1 ring-line-strong"}`}
+          className={`relative touch-none select-none overflow-hidden rounded-full bg-surface-2 outline-offset-4 ${picked ? "cursor-grab active:cursor-grabbing" : ""} ${over ? "ring-2 ring-ink" : "ring-1 ring-line-strong"}`}
           style={{ width: VIEW, height: VIEW }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -170,7 +170,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
             step={0.01}
             value={framing.zoom}
             onChange={(e) => move({ zoom: Number(e.target.value) })}
-            className="w-[min(240px,100%)] accent-[var(--branch)]"
+            className="w-[min(240px,100%)] accent-[var(--pass)]"
           />
         )}
         <input
@@ -188,7 +188,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
           {picked ? "Choose another" : "Choose image"}
         </button>
         {problem && (
-          <p role="alert" className={alert}>
+          <p role="alert" className={notice}>
             {problem}
           </p>
         )}

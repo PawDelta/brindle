@@ -113,6 +113,7 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   const columns = () => Object.fromEntries([...all.querySelectorAll("section[data-column]")].map((s) => [s.getAttribute("data-column"), [...s.querySelectorAll("[data-doc]")].map((c) => c.getAttribute("data-doc"))]));
   await waitFor(() => expect(columns().building).toEqual(["coedit"]));
   expect(columns()).toEqual({ drafting: ["release"], "in-review": ["cloud", "outbox"], approved: [], building: ["coedit"], shipped: [] });
+  expect(within(screen.getByRole("region", { name: "Building" })).getByRole("img", { name: "1 of 2 tasks merged" })).toBeTruthy();
   expect(all.querySelector('[data-doc="cloud"]')!.getAttribute("data-needs-you")).toBe("review");
 });
 

@@ -8,11 +8,11 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { DaemonError, type DaemonClient, type GithubConnect, type GithubConnection } from "../api/client";
 import { openExternal, type OpenUrl } from "../api/open";
 import { plain } from "../api/wording";
-import { alert, button, card, field, main, quiet } from "./ui";
+import { notice, button, card, field, main, quiet } from "./ui";
 
 export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new";
 
-const link = "text-branch underline-offset-2 hover:underline";
+const link = "text-ink underline-offset-2 hover:underline";
 
 /* What each refusal means to the person, in plain words. */
 function describe(e: unknown): string {
@@ -162,7 +162,7 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
         </form>
       )}
       {gh.error && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           {gh.error}
         </p>
       )}

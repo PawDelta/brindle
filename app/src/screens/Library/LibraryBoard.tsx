@@ -11,6 +11,7 @@ import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/clie
 import { sharedOrder } from "../../api/libraryReads";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
+import { StateMark, stateAppearance } from "../../components/StateMark";
 import { useChatFeature } from "../Chat/people";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
@@ -19,22 +20,7 @@ import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
-const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-/* The plan's tasks as a bar: green once merged, violet while in review. */
-function TaskBar({ record }: { record?: DesignRecord | null }) {
-  const p = taskProgress(record);
-  // A plan built elsewhere has only its builder's counts: merged first, then the rest.
-  const local = (record?.tasks ?? []).filter((t) => t.state !== "cancelled");
-  const tasks = local.length || !p ? local.map((t) => ({ id: t.id, state: t.state }))
-    : Array.from({ length: p.total }, (_, i) => ({ id: String(i), state: i < p.merged ? "merged" : "queued" }));
-  return (
-    <span className="flex flex-1 gap-0.5" title={p ? `${plural(p.total, "task")}: ${p.merged} merged, ${p.review} in review` : undefined}>
-      {tasks.map((t) => <i key={t.id} className={`h-[3px] flex-1 rounded-[1px] ${t.state === "merged" ? "bg-pass" : t.state === "in review" ? "bg-branch" : "bg-line-strong"}`} />)}
-    </span>
-  );
-}
 
 /* The card's middle line: what moves the design on from where it is. */
 function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; record?: DesignRecord | null }) {
@@ -48,9 +34,10 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
   );
   const p = taskProgress(record);
   if ((stage === "building" || stage === "shipped") && p) {
+    const { mark, fraction } = stateAppearance(p.merged >= p.total ? "done" : "building", p.merged / p.total);
     return (
-      <span className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-3">
-        <TaskBar record={record} />
+      <span className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-3" title={`${plural(p.total, "task")}: ${p.merged} merged, ${p.review} in review`}>
+        <StateMark mark={mark} fraction={fraction} label={`${p.merged} of ${p.total} tasks merged`} />
         <span>{stage === "shipped" ? "merged" : `${p.merged} of ${p.total} green`}</span>
       </span>
     );
@@ -83,7 +70,7 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
 /* The article draws the card; the button that opens the plan lies over its border (-m-px), so its
    click target and focus ring are the card's own. A footer's controls sit outside that button. */
 export function Card({ doc, record, queue, folder, onOpen, footer, owner, mine = false }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; folder?: { label: string; private: boolean }; onOpen(): void; footer?: ReactNode;
-  /* Who owns a shared plan (PlanOwnership.OwnerLine); `mine` outlines the card of the viewer's own. */
+  /* Who owns a shared plan (PlanOwnership.OwnerLine) and whether it belongs to the viewer. */
   owner?: ReactNode; mine?: boolean }) {
   const stage = stageOf(doc.id, queue, record);
   const need = needsYou(doc.id, queue);
@@ -91,7 +78,7 @@ export function Card({ doc, record, queue, folder, onOpen, footer, owner, mine =
   const decide = openItems(doc, record).decide;
   const briefs = doc.used_in_briefs ?? 0;
   return (
-    <article data-mine={mine || undefined} className={`flex flex-col rounded-md border bg-canvas-2 transition-[border-color,transform] duration-[120ms] hover:-translate-y-px hover:border-ink-3 ${need ? "border-[color-mix(in_srgb,var(--sap)_55%,transparent)]" : mine ? "border-branch" : "border-line-strong"}`}>
+    <article data-mine={mine || undefined} className={`flex flex-col rounded-md border bg-canvas-2 transition-[border-color,transform] duration-[120ms] hover:-translate-y-px hover:border-ink-3 ${need ? "border-[color-mix(in_srgb,var(--sap)_55%,transparent)]" : "border-line-strong"}`}>
       <button
         type="button"
         data-doc={doc.id}
@@ -424,6 +411,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
             return index;
           });
           const proposals = column.id === "drafting" && proposing ? proposed.list : [];
+          const { mark, fraction, wordClass } = stateAppearance(column.id);
           const drop = (index: number) => (e: DragEvent) => {
             e.preventDefault();
             const from = dragging;
@@ -439,8 +427,8 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
             <section key={column.id} aria-label={column.label} data-column={column.id} onDragOver={(e) => e.preventDefault()} onDrop={drop(ids.length)}
               className="flex min-w-0 flex-col gap-2.5 border-r border-line px-3 pb-5 pt-3.5 last:border-r-0">
               <h5 className="mx-0.5 mb-0.5 flex items-center gap-[7px] text-[11px] font-medium uppercase tracking-[0.07em] text-ink-3">
-                <i className="h-2 w-2 rounded-full" style={{ background: DOT[column.id] }} />
-                {column.label}
+                <StateMark mark={mark} fraction={fraction} className="size-2!" />
+                <span className={wordClass}>{column.label}</span>
                 <small className="ml-auto font-mono text-[11px] tracking-normal">{cards.length + proposals.length}</small>
               </h5>
               {proposing && proposals.map((p) => <ProposalCard key={p.proposal} proposal={p} client={proposing.client} />)}
@@ -457,7 +445,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
                 const shown = withFooter(parts(d), column.id === "building" ? builtBy(d) : null, arrows);
                 return (
                   <div key={d.id} draggable={!!arrows} data-card={d.id} data-focused={focus === d.id || undefined}
-                    className="rounded-md data-[focused]:outline data-[focused]:outline-2 data-[focused]:outline-offset-2 data-[focused]:outline-branch"
+                    className="rounded-md data-[focused]:outline data-[focused]:outline-2 data-[focused]:outline-offset-2 data-[focused]:outline-ink"
                     onDragStart={() => { if (arrows) setDragging({ id: d.id, column: column.id }); }} onDragEnd={() => setDragging(null)}
                     onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.stopPropagation(); drop(index)(e); }}>
                     <Card doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={() => onOpen(d.id)} {...shown} />

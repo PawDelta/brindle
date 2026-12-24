@@ -8,7 +8,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncE
 import type { DaemonClient, TeamRuleDTO, TeamRulesDTO, TeamRuleScope } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { plain } from "../../api/wording";
-import { alert, button, card, field, h2, main, notice, quiet } from "../../components/ui";
+import { button, card, field, h2, main, notice, quiet } from "../../components/ui";
 import { chatConvs } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { StoreContext, useStore } from "../../store/useStore";
@@ -75,9 +75,9 @@ function RuleForm({ rule, repos, busy, onSave, onCancel, onKeep, deleted }: {
   const toggle = (r: string) => setPicked((now) => (now.includes(r) ? now.filter((x) => x !== r) : [...now, r]));
   return (
     <form aria-label={rule ? `Edit ${rule.name}` : "Add a team rule"} onSubmit={submit} className={`${card} flex flex-col gap-s1 border-pass/55 px-s2 py-s2`} data-testid="team-rule-form">
-      {deleted && <p role="alert" className={alert}>This rule was deleted. Copy anything you want to keep before discarding your draft.</p>}
+      {deleted && <p role="alert" className={notice}>This rule was deleted. Copy anything you want to keep before discarding your draft.</p>}
       {rule && onKeep && (
-        <div role="alert" className={alert}>
+        <div role="alert" className={notice}>
           <p>This rule changed. Review the latest version before replacing it with your draft.</p>
           <p className="whitespace-pre-wrap">{rule.text}</p>
           <p>Applies to {scopeWords(rule.scope).join(", ")}</p>
@@ -248,8 +248,8 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
           <button type="button" className={quiet} disabled={busy || changed || load.state !== "loaded"} onClick={() => void change(undo.run, null, { undoing: undo })}>Undo</button>
         </p>
       )}
-      {error && !changed && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button></div>}
-      {load.state === "failed" && <div role="alert" className={alert}>Team rules couldn't be loaded: {load.error} <button type="button" className={button} onClick={read}>Try again</button></div>}
+      {error && !changed && <div role="alert" className={notice}>{error} <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button></div>}
+      {load.state === "failed" && <div role="alert" className={notice}>Team rules couldn't be loaded: {load.error} <button type="button" className={button} onClick={read}>Try again</button></div>}
       {load.state === "loaded" && rules.length === 0 && editing === null && <p className="text-sm text-ink-2">No team rules yet. Add one here, or from a rule suggestion in a channel.</p>}
       {rows.length > 0 && (
         <ul className="grid gap-s2 lg:grid-cols-2">
