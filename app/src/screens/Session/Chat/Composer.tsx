@@ -349,8 +349,8 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   const documents = files.filter((f) => !f.image);
   const pictures = files.filter((f) => f.image);
   const hasChips = above || files.length > 0 || pastes.length > 0 || (compact && linked);
-  // Cap both scrolling areas so a long draft leaves room for the chips and their controls.
-  const compactChipsHeight = "min(52px, 20vh)";
+  // Chips keep their natural height up to half the composer limit, with the rest available to the draft.
+  const compactChipsHeight = "20vh";
   const compactDraftHeight = hasChips ? `calc(40vh - 12px - ${compactChipsHeight})` : "calc(40vh - 12px)";
   const draft = (
     <textarea
