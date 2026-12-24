@@ -91,7 +91,7 @@ describe("visuals", () => {
       id: "v_bfc81230923b", session: "a89ea94c", by: "a89ea94c", kind: "visual", rev: 1,
       title: "Two questions", question: "New model versions: who switches routing over?",
       answer: null, answered_in_chat: false, kept: false, unread: false, created_at: 1795453531.8060968,
-      answer_agent_id: "a89ea94c", accepts_files: true, holding: 0, inline_html: inlineHtml,
+      answer_agent_id: "a89ea94c", accepts_files: true, holding: 0,
       choices: [
         { id: "bumps", question: "New model versions: who switches routing over?", options: [
           { id: "me", label: "You do it, as a small task each time", detail: null },
@@ -103,15 +103,16 @@ describe("visuals", () => {
         ] },
       ],
     };
-    return openInlineChoices(row, onBack);
+    return openInlineChoices(row, inlineHtml, onBack);
   }
 
-  async function openInlineChoices(row: VisualDTO, onBack = () => {}) {
-    const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async () =>
-      new Response(JSON.stringify([{ ...row, options: null }])) });
+  async function openInlineChoices(row: VisualDTO, html = dockChoicesHtml, onBack = () => {}) {
+    const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async (url) =>
+      String(url).endsWith(`/visuals/${row.id}/r/${row.rev}`) ? new Response(html)
+        : new Response(JSON.stringify([{ ...row, options: null }])) });
     const [visual] = await client.visuals(row.session);
     render(<VisualReader client={client} visual={visual} onBack={onBack} onAnswered={() => {}} />);
-    const frame = screen.getByTitle(row.title) as HTMLIFrameElement;
+    const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
     const doc = frame.contentDocument!;
     doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
     // jsdom does not enforce iframe sandbox flags. Older WebKit suppresses even the
@@ -126,7 +127,7 @@ describe("visuals", () => {
   }
 
   const dockChoices: VisualDTO = {
-    ...visual, options: undefined, inline_html: dockChoicesHtml, choices: [
+    ...visual, options: undefined, choices: [
       { id: "dock", question: "After today's update, how many brindle icons are in your Dock?",
         options: [{ id: "one", label: "One" }, { id: "two", label: "Two" }] },
       { id: "astra", question: "Move the last October profile (developer-codex-heavy, GPT‑6 Astra) aside?",
@@ -237,16 +238,26 @@ describe("visuals", () => {
 
   it("selects two inline groups and sends one combined answer", async () => {
     const sent: unknown[] = [];
+    const pages: string[] = [];
     const row = { ...visual, options: undefined, choices: [
       { id: "sharing", question: "Access?", options: visual.options! },
       { id: "layout", question: "Layout?", options: visual.options! },
-    ], inline_html: '<fieldset data-choice="sharing"><button data-option="A">Tag</button><button data-option="B">Gate</button></fieldset><fieldset data-choice="layout"><button data-option="A">Tag</button><button data-option="B"><svg viewBox="0 0 100 60"><rect width="100" height="60" fill="#8055c7" /></svg><span class="preview-detail">A preview of the layout</span></button></fieldset><script>parent.postMessage({type:"choice",option:"B"})</script>' };
+    ] };
+    const html = '<fieldset data-choice="sharing"><button data-option="A">Tag</button><button data-option="B">Gate</button></fieldset><fieldset data-choice="layout"><button data-option="A">Tag</button><button data-option="B"><svg viewBox="0 0 100 60"><rect width="100" height="60" fill="#8055c7" /></svg><span class="preview-detail">A preview of the layout</span></button></fieldset><script>parent.postMessage({type:"choice",option:"B"})</script>';
     const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async (url, init) => {
+      if (String(url).endsWith(`/visuals/${row.id}/r/${row.rev}`)) {
+        pages.push(String(url));
+        return new Response(html);
+      }
       if (String(url).endsWith("/answer")) sent.push(JSON.parse(init!.body as string));
       return new Response(JSON.stringify({ ...row, answer: { option: null, picks: { sharing: "A", layout: "B" }, at: now } }));
     } });
-    render(<VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />);
-    const frame = screen.getByTitle(row.title) as HTMLIFrameElement;
+    const reader = (visual: VisualDTO | null) => <VisualReader client={client} visual={visual} onBack={() => {}} onAnswered={() => {}} />;
+    const view = render(reader(null));
+    expect(pages).toHaveLength(0);
+    view.rerender(reader(row));
+    expect(within(screen.getByTestId("visual-sandbox")).getByRole("status")).toBeTruthy();
+    const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
     // jsdom doesn't load srcdoc: install the same inert document, then run the host's load handler.
     frame.contentDocument!.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
     fireEvent.load(frame);
@@ -255,6 +266,9 @@ describe("visuals", () => {
     expect((screen.getByTestId("visual-send") as HTMLButtonElement).disabled).toBe(true);
     // A disabled Send says which group still needs a pick.
     expect(screen.getByTestId("visual-unpicked").dataset).toMatchObject({ state: "needs-picks", missing: "layout" });
+    view.rerender(reader({ ...row, unread: false, choices: structuredClone(row.choices) }));
+    expect(screen.getByTestId("visual-unpicked").dataset.missing).toBe("layout");
+    expect(pages).toHaveLength(1);
     const richOption = frame.contentDocument!.querySelector('[data-choice="layout"] [data-option="B"]')!;
     const preview = richOption.querySelector("svg rect");
     expect(preview).not.toBeNull();
@@ -265,6 +279,35 @@ describe("visuals", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Add a note" }), { target: { value: "Keep it simple" } });
     fireEvent.click(screen.getByTestId("visual-send"));
     await waitFor(() => expect(sent).toEqual([{ rev: 2, picks: { sharing: "A", layout: "B" }, note: "Keep it simple" }]));
+  });
+
+  it.each(["revision", "visual"])("drops a page response from a previous %s", async (changed) => {
+    const row = { ...dockChoices, unread: false };
+    const next = changed === "revision" ? { ...row, rev: row.rev + 1 } : { ...row, id: "v_next" };
+    let finishOld!: (response: Response) => void;
+    const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async (url) =>
+      String(url).endsWith(`/visuals/${row.id}/r/${row.rev}`)
+        ? new Promise<Response>(resolve => { finishOld = resolve; })
+        : new Response('<p id="current-page">Current</p>') });
+    const reader = (visual: VisualDTO) => <VisualReader client={client} visual={visual} onBack={() => {}} onAnswered={() => {}} />;
+    const view = render(reader(row));
+    view.rerender(reader(next));
+    expect((await screen.findByTitle<HTMLIFrameElement>(next.title)).srcdoc).toContain('id="current-page"');
+    await act(async () => { finishOld(new Response('<p id="old-page">Old</p>')); });
+    expect(screen.getByTitle<HTMLIFrameElement>(next.title).srcdoc).toContain('id="current-page"');
+  });
+
+  it("can load the same choice revision again after a page error", async () => {
+    const row = { ...dockChoices, unread: false };
+    let available = false;
+    const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async () =>
+      available ? new Response(dockChoicesHtml) : new Response(null, { status: 404 }) });
+    render(<VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />);
+    await screen.findByRole("alert");
+    available = true;
+    fireEvent.click(within(screen.getByTestId("visual-sandbox")).getByRole("button", { name: "Try again" }));
+    const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
+    expect(frame.srcdoc).toContain('data-choice="dock"');
   });
   it("refreshes context after direct messages without replaying a superseded submission", async () => {
     vi.useFakeTimers();
@@ -1522,8 +1565,9 @@ describe("visuals", () => {
     let rows: VisualDTO[] = [{ ...visual, unread: false }];
     let hold = false;
     const held: (() => void)[] = [];
-    const fake: VisualsClient = {
+    const fake: VisualsClient & Pick<DaemonClient, "visualPage"> = {
       dismissVisual: async () => visual,
+      visualPage: vi.fn(),
       visuals: () => {
         const asked = rows;
         return new Promise((ok) => (hold ? held.push(() => ok(asked)) : ok(asked)));
@@ -1745,8 +1789,9 @@ describe("visuals", () => {
     const reads: ((p: Plan) => void)[] = [];
     const replies: ((p: Plan) => void)[] = [];
     const sent: PlanVerdict[] = [];
-    const fake: VisualsClient & PlansClient & Pick<PlanDocClient, "confirmPlan"> = {
+    const fake: VisualsClient & PlansClient & Pick<DaemonClient, "visualPage"> & Pick<PlanDocClient, "confirmPlan"> = {
       visuals: async () => [], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => ({}),
+      visualPage: vi.fn(),
       plan: () => new Promise<Plan>((ok) => { reads.push(ok); }),
       decidePlan: (_id, verdict) => { sent.push(verdict); return new Promise<Plan>((ok) => { replies.push(ok); }); },
       approvePlanVersion: () => new Promise((ok) => { replies.push((p) => ok(versionReply(p))); }),
@@ -1813,8 +1858,9 @@ describe("visuals", () => {
     const sent: PlanVerdict[] = [];
     const anchors: unknown[] = [];
     let current = plan;
-    const fake: VisualsClient & PlansClient & Pick<PlanDocClient, "commentPlan" | "confirmPlan"> = {
+    const fake: VisualsClient & PlansClient & Pick<DaemonClient, "visualPage"> & Pick<PlanDocClient, "commentPlan" | "confirmPlan"> = {
       visuals: async () => [], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => ({}),
+      visualPage: vi.fn(),
       plan: async () => current,
       decidePlan: async (_id, verdict) => { sent.push(verdict); return { ...current, state: "redirected" }; },
       confirmPlan: async (_id, _rev, decision, option) => (current = { ...current,

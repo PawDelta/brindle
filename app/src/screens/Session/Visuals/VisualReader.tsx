@@ -8,7 +8,7 @@
    from the bar's Send, a real click on host chrome, with an option id or the person's own
    text. Messages from any other visual, or an older revision, are dropped. */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { DaemonError, type DaemonClient, type VisualDTO } from "../../../api/client";
 import { isTauri } from "@tauri-apps/api/core";
 import { clipboardAttachments, listenForDrops, type Attachment } from "../../../api/attachments";
@@ -133,7 +133,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
   repo?: string;
   /* The engine marked this revision read. */
   onRead?(id: string, rev: number): void;
-  client: VisualsClient & Partial<ExportClient> & Partial<PlansClient> & Partial<PlanDocClient> & Partial<Pick<DaemonClient, "attach">>;
+  client: VisualsClient & Pick<DaemonClient, "visualPage"> & Partial<ExportClient> & Partial<PlansClient> & Partial<PlanDocClient> & Partial<Pick<DaemonClient, "attach">>;
   /* The visual opened; null when the session has no such visual (gone, or a link to another session's). */
   visual: VisualDTO | null;
   /* The session's visuals aren't read yet. */
@@ -156,6 +156,25 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
     }
   };
   const source: VisualSource | null = visual ? { kind: "session", id: visual.id, rev: visual.rev } : null;
+  const choiceVisual = visual?.choices?.length ? visual : null;
+  const choiceId = choiceVisual?.id;
+  const choiceRev = choiceVisual?.rev;
+  const [attempt, setAttempt] = useState(0);
+  // A list or action reply can replace the row without changing the page on screen.
+  const pageRequest = useMemo(() => choiceId !== undefined && choiceRev !== undefined
+    ? { client, id: choiceId, rev: choiceRev, attempt } : null, [client, choiceId, choiceRev, attempt]);
+  const [page, setPage] = useState<{ request: typeof pageRequest; html: string | null }>();
+  const html = page?.request === pageRequest ? page.html : undefined;
+  useEffect(() => {
+    if (!pageRequest) return;
+    let live = true;
+    const { client, id, rev } = pageRequest;
+    void client.visualPage(id, rev).then(
+      html => { if (live) setPage({ request: pageRequest, html }); },
+      () => { if (live) setPage({ request: pageRequest, html: null }); },
+    );
+    return () => { live = false; };
+  }, [pageRequest]);
   if (visual?.kind === "plan" && client.plan && client.decidePlan) {
     // A plan is brindle's own page, rendered here from its markdown: no frame.
     return <PlanReader client={client as VisualsClient & PlansClient & PlanDocClient & Partial<ExportClient> & Partial<Pick<DaemonClient, "attach">>} visual={visual} repo={repo} onBack={onBack} asking={asking} onChanged={onAnswered} />;
@@ -170,9 +189,18 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
       asking={asking}
       onChoice={(option) => { if (options.some((o) => o.id === option)) choose(option); }}
       Frame={Frame}
-      inline={visual?.choices?.length ? (zoom, snapshotRequest, onSnapshot) => <InlineChoices key={key} visual={visual} zoom={zoom} snapshotRequest={snapshotRequest} onSnapshot={onSnapshot} onBack={onBack} picks={visual.answer?.picks ?? picks} onPick={(group, option) => setGroupPicks(current => ({ key, picks: { ...(current.key === key ? current.picks : {}), [group]: option } }))} /> : undefined}
+      inline={choiceVisual ? (zoom, snapshotRequest, onSnapshot) => {
+        if (html === undefined) return <p role="status" className="p-s3 text-sm text-ink-3">Loading page…</p>;
+        if (html === null) return <div className="flex items-center gap-2 p-s3 text-sm text-ink-3">
+          <p role="alert">Couldn't load this page.</p>
+          <button type="button" className={button} onClick={() => setAttempt(current => current + 1)}>Try again</button>
+        </div>;
+        return <InlineChoices key={key} visual={choiceVisual} html={html} zoom={zoom} snapshotRequest={snapshotRequest}
+          onSnapshot={onSnapshot} onBack={onBack} picks={choiceVisual.answer?.picks ?? picks}
+          onPick={(group, option) => setGroupPicks(current => ({ key, picks: { ...(current.key === key ? current.picks : {}), [group]: option } }))} />;
+      } : undefined}
       repo={repo}
-      exportClient={client.exportVisual && client.exportDoc && client.docPolicy && client.docExportConfig ? client as ExportClient : undefined}
+      exportClient={(!choiceVisual || typeof html === "string") && client.exportVisual && client.exportDoc && client.docPolicy && client.docExportConfig ? client as ExportClient : undefined}
       actions={
         visual && <KeepButton client={client} visual={visual} onKept={onAnswered} />
       }

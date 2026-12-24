@@ -518,14 +518,15 @@ describe("SessionScreen", () => {
   });
 
   it.each(["reader", "inline iframe"])("keeps Escape from the PTY when closing a visual from the %s", async (origin) => {
-    const { daemon, term } = mount({ sup1: live });
+    const { daemon, term } = mount({ sup1: live }, {}, daemon => (input, init) =>
+      String(input).endsWith("/visuals/v_escape/r/1") ? Promise.resolve(new Response("<p>Release choices</p>"))
+        : daemon.fetch(input, init));
     await waitFor(() => expect(term().written).toBe(drawnLive));
     const [view] = daemon.viewers("sup1");
     daemon.visualRows.push({
       id: "v_escape", session: "sup1", title: "Release choices", by: "supervisor", kind: "visual",
       rev: 1, answer: null, kept: false, unread: true, created_at: 1,
       ...(origin === "inline iframe" ? {
-        inline_html: "<p>Release choices</p>",
         choices: [{ id: "release", question: "When?", options: [{ id: "today", label: "Today" }] }],
       } : {}),
     });
