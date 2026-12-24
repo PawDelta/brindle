@@ -154,7 +154,7 @@ it("a chat link still waiting is dropped once the person goes somewhere else", a
   localStorage.setItem(ONBOARDED_KEY, "1");
   try {
     renderApp(createElement(App, { client, store, refresh: sync.refresh, deepLinks: inbox, initialRoute: { screen: "inbox" }, openUrl: vi.fn(async () => {}) }));
-    await screen.findByRole("region", { name: "Inbox" });
+    await screen.findByRole("region", { name: "Inbox" }, { timeout: 4000 });
     await act(async () => { queued.push("brindle://chat/o_acme/c_general"); arrived(); });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /New session/ })));
     await act(async () => store.dispatch({ type: "chat_state", state: { ...connecting, link: "live", me: { sub: "u_me", handle: "me" },
@@ -213,18 +213,20 @@ it("signs in, offers the named org, and opens the Library reader after an explic
   localStorage.setItem(ONBOARDED_KEY, "1");
   try {
     renderApp(createElement(App, { client, store, refresh: sync.refresh, deepLinks: inbox, openUrl }));
-    await screen.findByTestId("signin-gate");
+    // A whole app beside every other test file can take longer than the default wait.
+    const slow = { timeout: 4000 };
+    await screen.findByTestId("signin-gate", {}, slow);
     expect(waiting).toHaveLength(1);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" })));
     expect(openUrl).toHaveBeenCalled();
     await act(async () => daemon.completeLogin());
 
-    const prompt = await screen.findByTestId("org-switch-prompt");
+    const prompt = await screen.findByTestId("org-switch-prompt", {}, slow);
     expect(daemon.orgSwitches).toEqual([]);
     expect(daemon.orgLinkAsks).toEqual([]);
     expect(daemon.requests.some(({ path }) => path === `/library/designs/${doc}/plan`)).toBe(false);
     fireEvent.click(within(prompt).getByRole("button"));
-    expect(await screen.findByText("Workers run here.")).toBeTruthy();
+    expect(await screen.findByText("Workers run here.", {}, slow)).toBeTruthy();
     expect(screen.getByTestId("shared-design-reader")).toBeTruthy();
     expect(daemon.orgSwitches).toEqual(["org_acme"]);
   } finally {
