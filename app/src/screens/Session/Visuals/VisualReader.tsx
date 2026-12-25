@@ -8,7 +8,7 @@
    from the bar's Send, a real click on host chrome, with an option id or the person's own
    text. Messages from any other visual, or an older revision, are dropped. */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import { DaemonError, type DaemonClient, type VisualDTO } from "../../../api/client";
 import { isTauri } from "@tauri-apps/api/core";
 import { clipboardAttachments, listenForDrops, type Attachment } from "../../../api/attachments";
@@ -133,7 +133,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
   repo?: string;
   /* The engine marked this revision read. */
   onRead?(id: string, rev: number): void;
-  client: VisualsClient & Partial<ExportClient> & Partial<PlansClient> & Partial<PlanDocClient> & Partial<Pick<DaemonClient, "attach">>;
+  client: VisualsClient & Pick<DaemonClient, "visualPage"> & Partial<ExportClient> & Partial<PlansClient> & Partial<PlanDocClient> & Partial<Pick<DaemonClient, "attach">>;
   /* The visual opened; null when the session has no such visual (gone, or a link to another session's). */
   visual: VisualDTO | null;
   /* The session's visuals aren't read yet. */
@@ -144,18 +144,40 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
   onAnswered(visual: VisualDTO): void;
   Frame?: ComponentType<VisualFrameProps>;
 }) {
-  useMarkVisualRead(client, visual, onRead);
   const [picked, setPicked] = useState<{ key: string; option: string } | null>(null);
   const key = visual ? `${visual.id}:${visual.rev}` : "";
   const [groupPicks, setGroupPicks] = useState<{ key: string; picks: Record<string, string> }>({ key: "", picks: {} });
   const picks = groupPicks.key === key ? groupPicks.picks : {};
   const options = visual?.options ?? [];
+  const sendAnswer = useRef<(() => void) | null>(null);
   const choose = (option: string) => {
     if (visual && !visual.answer && !visual.answered_in_chat && (option === "" || options.some((o) => o.id === option))) {
       setPicked((current) => current?.key === key && current.option === option ? null : { key, option });
     }
   };
   const source: VisualSource | null = visual ? { kind: "session", id: visual.id, rev: visual.rev } : null;
+  const choiceVisual = visual?.choices?.length ? visual : null;
+  const choiceId = choiceVisual?.id;
+  const choiceRev = choiceVisual?.rev;
+  const [attempt, setAttempt] = useState(0);
+  // A list or action reply can replace the row without changing the page on screen.
+  const pageRequest = useMemo(() => choiceId !== undefined && choiceRev !== undefined
+    ? { client, id: choiceId, rev: choiceRev, attempt } : null, [client, choiceId, choiceRev, attempt]);
+  const [page, setPage] = useState<{ request: typeof pageRequest; html: string | null }>();
+  const html = page?.request === pageRequest ? page.html : undefined;
+  useEffect(() => {
+    if (!pageRequest) return;
+    let live = true;
+    const { client, id, rev } = pageRequest;
+    void client.visualPage(id, rev).then(
+      html => { if (live) setPage({ request: pageRequest, html }); },
+      () => { if (live) setPage({ request: pageRequest, html: null }); },
+    );
+    return () => { live = false; };
+  }, [pageRequest]);
+  // A choice page isn't read until its frame has loaded it.
+  const [loaded, setLoaded] = useState<typeof pageRequest>(null);
+  useMarkVisualRead(client, choiceVisual && loaded !== pageRequest ? null : visual, onRead);
   if (visual?.kind === "plan" && client.plan && client.decidePlan) {
     // A plan is brindle's own page, rendered here from its markdown: no frame.
     return <PlanReader client={client as VisualsClient & PlansClient & PlanDocClient & Partial<ExportClient> & Partial<Pick<DaemonClient, "attach">>} visual={visual} repo={repo} onBack={onBack} asking={asking} onChanged={onAnswered} />;
@@ -170,13 +192,22 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
       asking={asking}
       onChoice={(option) => { if (options.some((o) => o.id === option)) choose(option); }}
       Frame={Frame}
-      inline={visual?.choices?.length ? (zoom, snapshotRequest, onSnapshot) => <InlineChoices key={key} visual={visual} zoom={zoom} snapshotRequest={snapshotRequest} onSnapshot={onSnapshot} onBack={onBack} picks={visual.answer?.picks ?? picks} onPick={(group, option) => setGroupPicks(current => ({ key, picks: { ...(current.key === key ? current.picks : {}), [group]: option } }))} /> : undefined}
+      inline={choiceVisual ? (zoom, snapshotRequest, onSnapshot) => {
+        if (html === undefined) return <p role="status" className="p-s3 text-sm text-ink-3">Loading page…</p>;
+        if (html === null) return <div className="flex items-center gap-2 p-s3 text-sm text-ink-3">
+          <p role="alert">Couldn't load this page.</p>
+          <button type="button" className={button} onClick={() => setAttempt(current => current + 1)}>Try again</button>
+        </div>;
+        return <InlineChoices key={key} visual={choiceVisual} html={html} zoom={zoom} snapshotRequest={snapshotRequest}
+          onSnapshot={onSnapshot} onLoaded={() => setLoaded(pageRequest)} onBack={onBack} onSend={() => sendAnswer.current?.()} picks={choiceVisual.answer?.picks ?? picks}
+          onPick={(group, option) => setGroupPicks(current => ({ key, picks: { ...(current.key === key ? current.picks : {}), [group]: option } }))} />;
+      } : undefined}
       repo={repo}
-      exportClient={client.exportVisual && client.exportDoc && client.docPolicy && client.docExportConfig ? client as ExportClient : undefined}
+      exportClient={(!choiceVisual || typeof html === "string") && client.exportVisual && client.exportDoc && client.docPolicy && client.docExportConfig ? client as ExportClient : undefined}
       actions={
         visual && <KeepButton client={client} visual={visual} onKept={onAnswered} />
       }
-      footer={visual && (options.length > 0 || !!visual.choices?.length) && <AnswerBar key={key} client={client} visual={visual} picks={picks} picked={picked?.key === key ? picked.option : null} onPick={choose} onAnswered={(answered) => {
+      footer={visual && (options.length > 0 || !!visual.choices?.length) && <AnswerBar key={key} sendRef={sendAnswer} client={client} visual={visual} picks={picks} picked={picked?.key === key ? picked.option : null} onPick={choose} onAnswered={(answered) => {
         onAnswered(answered);
         onBack();
       }} />}
@@ -185,7 +216,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
 }
 
 /* The question, the options as host buttons, a note, and Send. Answered: what was picked. */
-function AnswerBar({ client, visual, picked, picks, onPick, onAnswered }: { client: VisualsClient & Partial<Pick<DaemonClient, "attach">>; visual: VisualDTO; picked: string | null; picks: Record<string, string>; onPick(option: string): void; onAnswered(v: VisualDTO): void }) {
+function AnswerBar({ sendRef, client, visual, picked, picks, onPick, onAnswered }: { sendRef: RefObject<(() => void) | null>; client: VisualsClient & Partial<Pick<DaemonClient, "attach">>; visual: VisualDTO; picked: string | null; picks: Record<string, string>; onPick(option: string): void; onAnswered(v: VisualDTO): void }) {
   const [note, setNote] = useState("");
   // Insert text immediately so later edits and pastes keep their normal order.
   // Tag only the inserted characters: a native file result removes its filename,
@@ -301,6 +332,11 @@ function AnswerBar({ client, visual, picked, picks, onPick, onAnswered }: { clie
       if (active.current) setSending(false);
     }
   };
+  // For Enter pressed inside the page, whose keys never reach this window.
+  useLayoutEffect(() => {
+    sendRef.current = visual.answer || visual.answered_in_chat ? null : () => void send();
+    return () => { sendRef.current = null; };
+  });
   useEffect(() => {
     if (visual.answer || visual.answered_in_chat) return;
     const keydown = (event: KeyboardEvent) => {

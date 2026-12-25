@@ -1,7 +1,8 @@
 /* The session header's way in: "Docs" with an icon. It opens the session's list: a plan that holds
    queued tasks pinned on top, then the open ones, newest first, and the decided ones folded under
    "Decided · N". Picking one opens it in the chat's place. The dot stays while a plan holds work,
-   and otherwise shows an unread doc. No docs (or an engine without them): no button. */
+   and otherwise shows an unread doc. No docs (or an engine without them): no button.
+   While the list is read, a session known to have docs (`expected`) has the button already. */
 
 import { useEffect, useRef, useState } from "react";
 import type { VisualDTO } from "../../../api/client";
@@ -12,7 +13,7 @@ import { formatAge } from "../../../store/overview";
 import { VisualAuthor } from "./chrome";
 import { decided } from "./useVisuals";
 
-export function VisualsButton({ visuals, onOpen }: { visuals: VisualDTO[] | null; onOpen(id: string): void }) {
+export function VisualsButton({ visuals: read, expected = false, failed = false, onRetry, onOpen }: { visuals: VisualDTO[] | null; expected?: boolean; failed?: boolean; onRetry?(): void; onOpen(id: string): void }) {
   const [open, setOpen] = useState(false);
   const [foldOpen, setFoldOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -33,7 +34,8 @@ export function VisualsButton({ visuals, onOpen }: { visuals: VisualDTO[] | null
       window.removeEventListener("keydown", esc);
     };
   }, [open]);
-  if (!visuals || visuals.length === 0) return null;
+  if (read ? read.length === 0 : !expected) return null;
+  const visuals = read ?? [];
   const holding = visuals.find((v) => v.kind === "plan" && (v.holding ?? 0) > 0) ?? null;
   const notification = holding ? "holding" : visuals.some((v) => v.unread) ? "unread" : undefined;
   const pending = visuals.filter((v) => !decided(v) && v !== holding);
@@ -51,9 +53,16 @@ export function VisualsButton({ visuals, onOpen }: { visuals: VisualDTO[] | null
         )}
       </button>
       {open && (
-        <div className={`${panel} absolute right-0 top-full z-20 mt-1 flex w-80 flex-col gap-px p-1`} role="group" aria-label="Docs" data-testid="visuals-panel" data-popover>
+        <div className={`${panel} absolute right-0 top-full z-20 mt-1 flex max-h-[60vh] w-80 flex-col gap-px overflow-y-auto overscroll-contain p-1`} role="group" aria-label="Docs" data-testid="visuals-panel" data-popover>
           {holding && <Holding v={holding} onPick={pick} />}
-          {pending.length === 0 && !holding && <p className="px-s1 py-1 text-xs text-ink-3">Nothing waits on you here.</p>}
+          {!read && !failed && <p role="status" className="px-s1 py-1 text-xs text-ink-3">Loading docs…</p>}
+          {!read && failed && (
+            <div className="flex items-center justify-between gap-s1 px-s1 py-1 text-xs text-ink-3">
+              <p role="alert">Couldn't load the docs.</p>
+              <button type="button" className={`${button} px-2 py-0.5 text-xs`} onClick={onRetry}>Try again</button>
+            </div>
+          )}
+          {read && pending.length === 0 && !holding && <p className="px-s1 py-1 text-xs text-ink-3">Nothing waits on you here.</p>}
           {pending.map((v) => (
             <Row key={v.id} v={v} onPick={pick} />
           ))}

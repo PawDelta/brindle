@@ -1350,6 +1350,7 @@ def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move,
     assert offered == [conv if how in ("shared", "during", "after", "refused") else None, conv if how == "shared" else None]
 
 
+@pytest.mark.variant("Work that moves on again during the switch left its second session public")
 def test_private_follows_work_that_moves_again_meanwhile(db, quota_move, monkeypatch):
     from brindle.pro import session_log
 

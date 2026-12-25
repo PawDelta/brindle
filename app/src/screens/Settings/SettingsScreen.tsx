@@ -114,6 +114,7 @@ import { button, card, field, h2, main, mono, notice, pill, quiet } from "../../
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { useProviders } from "../../store/providers";
 import { Notifications } from "./Notifications";
+import { chatServed } from "../../store/chatAccount";
 import { StoreContext, useAppState } from "../../store/useStore";
 import {
   SETTINGS,
@@ -1241,7 +1242,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   /* The tab a route asks for (or the one its section lives on); the person's clicks after that. */
   // Integrations is a part of General, not a tab.
   const wanted: SettingsTab = routedTab ?? (section === "integrations" ? "general" : section) ?? (routed ? "project" : "general");
-  const chat = useAppState((s) => s.chat.on);
+  const chat = useAppState((s) => chatServed(s.chat));
   const [requested, setTab] = useState<SettingsTab>(wanted);
   // Automation is Media's: with Media off its tab is not offered, and a route or history entry for it lands on General.
   const media = useMediaEnabled();

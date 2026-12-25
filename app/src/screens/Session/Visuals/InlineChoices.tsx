@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { VisualDTO } from "../../../api/client";
 import { currentAppTheme } from "../../../components/useAppTheme";
 import { computedSnapshot, forceScheme, inertSource, paintsOneScheme, type ColorScheme } from "./frame";
@@ -81,21 +81,29 @@ function resetOptionAppearance(button: HTMLButtonElement) {
 
 /* No page code runs in this frame. Only the parent app attaches listeners and owns picks.
    Never accept postMessage choices from the scripted native visual for these groups. */
-export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, onSnapshot, onBack }: {
+export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotRequest, onSnapshot, onLoaded, onBack, onSend }: {
   visual: VisualDTO;
+  html: string;
   picks: Record<string, string>;
   onPick(group: string, option: string): void;
   zoom: number;
   snapshotRequest: number;
   onSnapshot(html: string): void;
+  /* The page is on screen. */
+  onLoaded?(): void;
   onBack(): void;
+  /* Enter pressed in the page: the answer bar's Send, if the answer is complete. */
+  onSend(): void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const [frameLoaded, setFrameLoaded] = useState(false);
   const appliedScheme = useRef<{ doc: Document; scheme: ColorScheme; undo: () => void } | null>(null);
-  const current = useRef({ visual, picks, onPick, zoom });
-  current.current = { visual, picks, onPick, zoom };
-  const source = useMemo(() => {
-    const doc = new DOMParser().parseFromString(inertSource(visual.inline_html ?? "").source, "text/html");
+  const current = useRef({ visual, picks, onPick, zoom, onSend });
+  current.current = { visual, picks, onPick, zoom, onSend };
+  // The reader mounts one frame per revision. A fresh list row can update the controls
+  // without replacing the document the person is reading.
+  const [source] = useState(() => {
+    const doc = new DOMParser().parseFromString(inertSource(html).source, "text/html");
     // Keep the frame on this CSP-protected document. Links in an inline visual are inert.
     for (const link of doc.querySelectorAll("a, area, math, math *")) {
       link.removeAttribute("href");
@@ -184,7 +192,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     }
     if (!paintsOneScheme(doc)) doc.documentElement.style.setProperty("color-scheme", currentAppTheme(), "important");
     return `<!doctype html>${doc.documentElement.outerHTML}`;
-  }, [visual.inline_html, visual.choices]);
+  });
   const refresh = (loaded = false) => {
     const doc = frame.current?.contentDocument;
     if (!doc?.body || !doc.defaultView) return;
@@ -283,7 +291,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
   useEffect(() => {
     const element = frame.current;
     const doc = element?.contentDocument;
-    if (!snapshotRequest || !element || !doc) return;
+    if (!snapshotRequest || !frameLoaded || !element || !doc) return;
     const raw = doc.documentElement.outerHTML;
     let html = raw;
     // forceScheme also rewrites media attributes on the live stylesheets. Restore the
@@ -308,7 +316,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
       .catch(() => raw)
       .then(snapshot => { if (!disposed) onSnapshot(snapshot); });
     return () => { disposed = true; };
-  }, [snapshotRequest]);
+  }, [snapshotRequest, frameLoaded]);
   // Older WebKit blocks even the parent's listeners with the sandboxed scripts flag
   // (WebKit bug 98951). The sanitized srcdoc's CSP forbids all document scripts.
   return <iframe ref={frame} title={visual.title} className="min-h-0 w-full flex-1 border-0"
@@ -329,11 +337,23 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
       };
       doc.onsubmit = event => event.preventDefault();
       doc.onkeydown = event => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.defaultPrevented) return;
+        if (event.key === "Enter") {
+          if (event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+          // A focused control keeps its own Enter (an option not picked is picked); only a picked option sends.
+          const control = (event.target as Element | null)?.closest?.("button, summary, input, textarea, select, [contenteditable]");
+          if (control && control.getAttribute("aria-checked") !== "true") return;
+          event.preventDefault();
+          current.current.onSend();
+          return;
+        }
+        if (event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
         onBack();
       };
       refresh(true);
+      setFrameLoaded(true);
+      onLoaded?.();
     }} />;
 }
