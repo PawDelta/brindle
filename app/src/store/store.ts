@@ -19,8 +19,14 @@ import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 export const RECENT_EVENTS = 50;
 
 type InboxActionState =
-  | { decision: string; phase: "pending"; hide: boolean }
+  | { decision: string; phase: "pending"; hide: boolean; editor?: InboxItemDTO }
   | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed" | "read" };
+
+interface InboxDraftNotice {
+  owner: string | null;
+  text: string;
+  draft: string;
+}
 
 export interface AppState {
   connection: StreamState | "idle";
@@ -54,6 +60,7 @@ export interface AppState {
   inbox: InboxItemDTO[];
   /* Inbox decisions in flight or acknowledged since the last relevant read. */
   inboxActions: ReadonlyMap<string, InboxActionState>;
+  inboxDraftNotices: Record<string, InboxDraftNotice>;
   /* Past ids also suppress independently fetched permission groups. A live
      snapshot of the same id clears it when a session is continued. */
   pastWorkers: string[];
@@ -104,6 +111,7 @@ export type Action =
   | { type: "account"; account: AccountInfo; began?: number }
   | { type: "app_update"; status: AppUpdateStatus }
   | { type: "inbox_action"; key: string; entry: InboxActionState | null }
+  | { type: "inbox_draft_notice"; key: string; notice: InboxDraftNotice }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
   | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
@@ -131,6 +139,7 @@ export const initialState: AppState = {
   workspaces: [],
   inbox: [],
   inboxActions: new Map(),
+  inboxDraftNotices: {},
   pastWorkers: [],
   alive: {},
   liveness: 0,
@@ -253,6 +262,8 @@ function reduceApp(state: AppState, action: Action): AppState {
       else inboxActions.delete(action.key);
       return { ...state, inboxActions };
     }
+    case "inbox_draft_notice":
+      return { ...state, inboxDraftNotices: { ...state.inboxDraftNotices, [action.key]: action.notice } };
     case "connection":
       return { ...state, connection: action.state,
         connectionGeneration: state.connectionGeneration + Number(state.connection !== action.state),
