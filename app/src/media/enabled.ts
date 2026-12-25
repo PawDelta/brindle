@@ -1,74 +1,309 @@
 import { useSyncExternalStore } from "react";
-import type { DaemonClient } from "../api/client";
+import type { DaemonClient, MediaServerSession } from "../api/client";
 import { DaemonError } from "../api/errors";
-import { heldMediaStore, holdMediaStore, type StoreSession } from "./serverClient";
+import { heldMediaStore, holdMediaStore } from "./serverClient";
 
-/* The Media switch, as the app reads it. The engine owns it (Media's marker file, `brindle media on|off`,
-   GET and PUT /v1/media/switch); this file keeps the last value the engine reported, so the sidebar and
-   the screens draw at once and redraw when it flips. Off until the engine says otherwise. */
+/* Which store Media uses and whether it is on there. The daemon says both in one answer (/v1/media/server/session);
+   this file keeps the newest one whole, so the sidebar and the screens never pair a store with another one's switch.
+   The last value is kept across launches, with the name of its store. Off until the engine says otherwise. */
 export const MEDIA_KEY = "brindle.media.on";
+const STORE_KEY = "brindle.media.store";
 
+/* A press, with the store revision it was for. Before the daemon first named its store: the changes sent by then. */
+type Click = { on: boolean; failed?: boolean; revision?: number; changes?: number; failedChecks?: number };
+type Media = {
+  session?: MediaServerSession;
+  /* The daemon has said which store it uses. An older one's answer may name none: its writes go unnamed. */
+  known: boolean;
+  /* Why writes wait: the store is being changed, being asked for, or couldn't be told. */
+  held?: "changing" | "checking" | "unconfirmed";
+  reads: number;
+  writes: number;
+  revision: number;
+  /* The revision of the first store named, which the presses made before it are for. */
+  first?: number;
+  failedChecks: number;
+  /* Sign-ins and disconnects sent. */
+  changes: number;
+  /* The newest press of the switch, until it is applied. */
+  click?: Click;
+  clicks: Promise<unknown>;
+};
+
+const clients = new WeakMap<DaemonClient, Media>();
 const listeners = new Set<() => void>();
-const switchFailures = new WeakMap<DaemonClient, boolean>();
-const changingStores = new WeakSet<DaemonClient>();
+const sessionListeners = new Set<(client: DaemonClient, origin?: AbortSignal) => void>();
 
 /* Whether the engine offers Media to this person at all (staff only, for now). Not until it says so. */
 let offered = false;
 
-export function mediaEnabled(): boolean {
+function mediaOf(client: DaemonClient): Media {
+  let media = clients.get(client);
+  if (!media) {
+    media = { known: heldMediaStore(client) !== undefined, reads: 0, writes: 0, revision: 0, failedChecks: 0, changes: 0, clicks: Promise.resolve() };
+    clients.set(client, media);
+  }
+  return media;
+}
+
+/* Whether a press may still wait its turn: a failed check of the store ends it, and any queued behind an earlier write. */
+function isWaiting(media: Media, click: Click): boolean {
+  return !click.failed && click.failedChecks === media.failedChecks;
+}
+
+/* Whether a waiting press is still for the store in use. One made before the first answer is for the store that names,
+   unless a sign-in or disconnect came between. */
+function isCurrent(media: Media, click: Click): boolean {
+  if (!isWaiting(media, click)) return false;
+  if (click.revision === undefined && click.changes !== media.changes) return false;
+  return (click.revision ?? media.first ?? media.revision) === media.revision;
+}
+
+function saved(key: string): string | undefined {
   try {
-    return localStorage.getItem(MEDIA_KEY) === "1";
+    return localStorage.getItem(key) ?? undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-function remember(on: boolean, available = true): void {
-  offered = available;
+function save(key: string, value: string | undefined): void {
   try {
-    if (on) localStorage.setItem(MEDIA_KEY, "1");
-    else localStorage.removeItem(MEDIA_KEY);
+    if (value === undefined) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
   } catch {
     // No storage: Media stays off.
   }
-  publish();
 }
 
 function publish() {
   for (const listener of listeners) listener();
 }
 
-/* A write is the person's own act and its answer wins. A read that began while a write was pending, or that a
-   write overtook before it answered, is dropped: it may have seen the marker before the engine changed it. */
-let writing = 0;
-let writes = 0;
-let reads = 0;
-const intents = new WeakMap<DaemonClient, { on: boolean }>();
-const switchWrites = new WeakMap<DaemonClient, Promise<boolean>>();
-const confirmingSwitchWrites = new WeakSet<DaemonClient>();
-
-export function isConfirmingMediaSwitch(client: DaemonClient): boolean {
-  return confirmingSwitchWrites.has(client);
+export function mediaEnabled(): boolean {
+  return saved(MEDIA_KEY) === "1";
 }
 
-export function captureMediaSwitchIntent(client: DaemonClient) {
-  const before = intents.get(client);
-  // A sign-in carries an On preference. Turning a team off takes an explicit switch action.
-  const initial = switchWrites.has(client) ? before?.on : mediaEnabled() || undefined;
-  return () => {
-    const latest = intents.get(client);
-    return latest !== before ? latest?.on : initial;
+function remember(on: boolean): void {
+  save(MEDIA_KEY, on ? "1" : undefined);
+}
+
+/* Take one answer whole: its store, that store's switch, and that writes may go on. `moved`: the store is known to have
+   changed, named or not. `overtaken`: a switch write ended since the read began, so only another store's value is news. */
+function settle(client: DaemonClient, answer: MediaServerSession, { moved = false, overtaken = false, origin }: {
+  moved?: boolean; overtaken?: boolean; origin?: AbortSignal;
+} = {}): void {
+  const media = mediaOf(client);
+  const held = heldMediaStore(client);
+  // The value on show may be from another launch. One saved without its store's name (an older app's) is kept.
+  const shown = held ?? saved(STORE_KEY);
+  // An older daemon names no store, but a team connected or left is another one.
+  const left = moved || (!!media.session && media.session.connected !== answer.connected);
+  const another = left || (shown !== undefined && shown !== answer.store);
+  const renamed = left || held !== answer.store;
+  holdMediaStore(client, answer.store);
+  save(STORE_KEY, answer.store);
+  offered = true;
+  media.session = another || !overtaken ? answer : { ...answer, enabled: media.session?.enabled };
+  if (renamed) media.revision++;
+  if (!media.known) media.first = media.revision;
+  media.known = true;
+  media.held = undefined;
+  if (another || !overtaken) remember(answer.enabled ?? (!another && mediaEnabled()));
+  if (media.click?.failed && media.click.on === media.session.enabled) media.click = undefined;
+  if (renamed) for (const listener of sessionListeners) listener(client, origin);
+  publish();
+}
+
+async function readSession(client: DaemonClient): Promise<MediaServerSession> {
+  try {
+    return await client.mediaServerSession();
+  } catch (error) {
+    if (error instanceof DaemonError && error.code === "not_found") return { available: false, connected: false };
+    throw error;
+  }
+}
+
+/* The store and its switch. An older engine, which Windows may keep running, answers the switch apart: it counts only
+   if the store is still the same after it. One that doesn't name its store can't tell two teams apart. */
+async function complete(client: DaemonClient, session: MediaServerSession): Promise<MediaServerSession> {
+  if (session.enabled !== undefined) return session;
+  const own = await client.mediaSwitch().catch(() => undefined);
+  if (own && !own.available) throw new DaemonError("forbidden", "Encore isn't offered here.", 403);
+  const after = await readSession(client);
+  const same = after.store === session.store && after.connected === session.connected &&
+    (session.store !== undefined || !session.connected);
+  return { ...after, enabled: same && own?.available ? own.enabled : null };
+}
+
+function hold(client: DaemonClient, held: Media["held"]): void {
+  const media = mediaOf(client);
+  media.held = held;
+  if (held === "unconfirmed") {
+    media.failedChecks++;
+    if (media.click) media.click.failed = true;
+  }
+  publish();
+}
+
+/* Ask the daemon for its store and switch, and show the newest answer. Writes wait for the first one. An engine that
+   can't answer leaves what was last known; if writes are waiting, they stay blocked until one arrives. */
+export async function syncMediaStore(client: DaemonClient): Promise<void> {
+  const media = mediaOf(client);
+  if (media.held === "changing") return;      // the change's own answer is newer
+  if (!media.known && !media.held) hold(client, "checking");
+  const read = ++media.reads;
+  const writes = media.writes;
+  try {
+    const answer = await complete(client, await readSession(client));
+    if (read === media.reads) settle(client, answer, { overtaken: writes !== media.writes });
+  } catch (error) {
+    if (read !== media.reads) return;
+    if (error instanceof DaemonError && error.code === "forbidden") {
+      // Not offered here. The daemon refuses every Media write itself, and the next check asks again.
+      offered = media.known = false;
+      media.session = undefined;
+      remember(false);
+      hold(client, undefined);
+    } else if (media.held) {
+      hold(client, "unconfirmed");
+    }
+  }
+}
+
+/* A refusal proves the store the request named is stale, unless a newer answer has already replaced it. */
+export function recoverMediaStore(client: DaemonClient, routed: string): void {
+  const named = new URL(routed).searchParams.get("_media_store") ?? undefined;
+  if (named !== heldMediaStore(client) || mediaStoreChanging(client)) return;
+  hold(client, "checking");
+  void syncMediaStore(client);
+}
+
+/* Change the store: a sign-in (`signIn`) or a disconnect. Its answer, or a read after its failure, is the newest there
+   is. The daemon turns Encore on for the store a sign-in connects if the person has it on now (`enable`). */
+export async function changeMediaStore(
+  client: DaemonClient, send: (enable: boolean) => Promise<MediaServerSession>, signIn?: AbortSignal,
+) {
+  const media = mediaOf(client);
+  const held = heldMediaStore(client);
+  const { click } = media;
+  const enable = click && isCurrent(media, click) ? click.on : mediaEnabled();
+  let writes = media.writes;
+  media.reads++;
+  media.changes++;
+  hold(client, "changing");
+  let session: MediaServerSession;
+  let legacy: string | undefined;      // the store an older engine signed in to
+  let made: { store?: string } | undefined;      // the store this very change is known to have made
+  try {
+    const reply = await send(enable);
+    session = await complete(client, reply);
+    if (reply.enabled === undefined && reply.connected) legacy = reply.store;
+    made = { store: reply.saved ?? reply.store };
+  } catch (error) {
+    // The change may have gone through all the same. Only the store's name tells.
+    writes = media.writes;
+    try {
+      session = await complete(client, await readSession(client));
+    } catch {
+      hold(client, "unconfirmed");
+      throw error;
+    }
+    if (held === undefined || session.store === held) {
+      settle(client, session, { overtaken: writes !== media.writes });
+      throw error;
+    }
+  }
+  const stillOn = enable && (!media.click || media.click.failed || media.click.on);
+  // Also if its switch couldn't be read: the write names the store.
+  if (signIn && legacy && stillOn && session.store === legacy && !session.enabled) {
+    try {
+      const { enabled } = await client.setMediaSwitch(true, legacy);
+      session = { ...session, enabled };
+    } catch (error) {
+      // The store may be another one by now, or the switch saved even if its reply was lost.
+      const current = await readSession(client).then((answer) => complete(client, answer)).catch(() => undefined);
+      if (current) session = current;
+      else if (error instanceof DaemonError && error.code === "media_store_changing") {
+        hold(client, "unconfirmed");
+        throw error;
+      }
+    }
+  }
+  // Whoever signed in may not go on, such as to connect an account, on a team that replaced theirs.
+  const own = !!made && made.store === session.store;
+  const carried = media.click === click;
+  const wanted = carried ? enable : media.click?.on;
+  // An Off still waiting its turn isn't carried: it finds its store gone, and says so.
+  if (signIn && carried && (enable || click?.failed)) {
+    media.click = enable && !session.enabled ? { on: true, failed: true } : undefined;
+  }
+  settle(client, session, { moved: true, origin: signIn });
+  // A press sent before the change may have reached the same team after its switch was read.
+  if (writes !== media.writes) void syncMediaStore(client);
+  const switchState = !own ? undefined : !wanted ? "off" : session.enabled ? "on" : "failed";
+  return { session, switchState } as const;
+}
+
+/* Flip the switch of the store the person sees, in the order of their presses, and show what it answers. A press whose
+   store is gone by its turn is not sent.
+   Without a client (the demo) only the app's copy changes. */
+export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boolean> {
+  if (!client) {
+    remember(on);
+    publish();
+    return Promise.resolve(true);
+  }
+  const media = mediaOf(client);
+  const click: Click = {
+    on, failed: media.held === "unconfirmed",
+    revision: media.known ? media.revision : undefined,
+    changes: media.held === "changing" ? undefined : media.changes,
+    failedChecks: media.failedChecks,
   };
+  media.click = click;
+  const write = media.clicks.then(() => apply(client));
+  media.clicks = write;
+  return write;
+
+  async function apply(daemon: DaemonClient): Promise<boolean> {
+    while (isWaiting(media, click) && mediaStoreChanging(daemon)) {
+      await waitForMediaStoreChange(daemon, () => !isWaiting(media, click));
+    }
+    const { revision } = media;
+    let own: boolean | undefined;
+    if (isCurrent(media, click)) {
+      try {
+        const { enabled } = await daemon.setMediaSwitch(on);      // names the store on show: nothing ran in between
+        media.writes++;
+        if (revision === media.revision) own = enabled;
+        else await syncMediaStore(daemon);      // the same team may be connected anew
+      } catch (error) {
+        media.writes++;
+        // A refused store is read again as the refusal arrives (api/client.ts).
+        if (!(error instanceof DaemonError && error.code === "media_store_changing")) await syncMediaStore(daemon);
+      }
+    }
+    if (own !== undefined) {
+      if (media.session) media.session = { ...media.session, enabled: own };
+      remember(own);
+    }
+    // One that wasn't sent, or failed, may still find the switch as it asked.
+    const applied = own !== undefined ? own === on : isWaiting(media, click) && media.session?.enabled === on;
+    if (media.click === click) media.click = applied ? undefined : { on, failed: true };
+    publish();
+    return applied;
+  }
 }
 
 export function mediaStoreChanging(client: DaemonClient | null | undefined): boolean {
-  return !!client && changingStores.has(client);
+  return !!client && !!clients.get(client)?.held;
 }
 
-function waitUntil(done: () => boolean): Promise<void> {
+export function waitForMediaStoreChange(client: DaemonClient, stop = () => false): Promise<void> {
   return new Promise((resolve) => {
     const check = () => {
-      if (!done()) return;
+      if (mediaStoreChanging(client) && !stop()) return;
       listeners.delete(check);
       resolve();
     };
@@ -77,268 +312,13 @@ function waitUntil(done: () => boolean): Promise<void> {
   });
 }
 
-export function waitForMediaStoreChange(client: DaemonClient): Promise<void> {
-  return waitUntil(() => !mediaStoreChanging(client));
+export function mediaSessionRevision(client: DaemonClient | null | undefined): number {
+  return client ? clients.get(client)?.revision ?? 0 : 0;
 }
 
-export function waitForMediaStoreCheck(client: DaemonClient): Promise<void> {
-  return waitUntil(() => !mediaStoreChanging(client) || !!mediaStoreBlock(client));
-}
-
-export function useMediaStoreChanging(client: DaemonClient | null | undefined): boolean {
-  return useSyncExternalStore(subscribe, () => mediaStoreChanging(client));
-}
-
-/* A change that failed while the daemon couldn't say which store it left us with. The client stays among the changing
-   stores until an answer arrives. Each block is its own object, so a read begun before it can't lift it. */
-const unconfirmed = new WeakMap<DaemonClient, object>();
-
-export function mediaStoreBlock(client: DaemonClient | null | undefined): object | undefined {
-  return client ? unconfirmed.get(client) : undefined;
-}
-
-export function useMediaStoreUnconfirmed(client: DaemonClient | null | undefined): boolean {
-  return useSyncExternalStore(subscribe, () => !!mediaStoreBlock(client));
-}
-
-/* Whether this client's daemon has said which store it uses. A write sent before that would name none, so the client
-   counts among the changing stores while the first answer is out. An older daemon's answer names no store: it is
-   "known" too, and its writes go unnamed. */
-const identity = new WeakMap<DaemonClient, "asking" | "known">();
-
-export function firstMediaStoreCheck(client: DaemonClient): boolean {
-  return identity.get(client) === "asking";
-}
-
-/* Gate writes until the first answer, or until a refusal's stale store can be checked. */
-export function beginMediaStoreCheck(client: DaemonClient, refused = false): boolean {
-  if (mediaStoreChanging(client)) return false;
-  const first = !identity.has(client) && heldMediaStore(client) === undefined;
-  if (!first && !refused) return false;
-  if (first) identity.set(client, "asking");
-  changingStores.add(client);
-  publish();
-  return true;
-}
-
-/* The store can't be told: writes stay blocked until an answer arrives. */
-export function blockMediaStore(client: DaemonClient): void {
-  unconfirmed.set(client, {});
-  publish();
-}
-
-/* The daemon has the store this app holds, so waiting actions carry on. Not `known`: Media isn't offered here, and the
-   next check asks again. */
-export function resumeMediaStore(client: DaemonClient, known = true): void {
-  if (known) identity.set(client, "known");
-  else identity.delete(client);
-  unconfirmed.delete(client);
-  if (changingStores.delete(client)) publish();
-}
-
-/* A failed change may still have reached the daemon. Only its store's name tells. */
-async function changeStore(client: DaemonClient, change: () => Promise<StoreSession>): Promise<StoreSession> {
-  let session: StoreSession;
-  try {
-    session = await change();
-  } catch (error) {
-    try {
-      session = await client.mediaServerSession();
-    } catch {
-      unconfirmed.set(client, {});
-      throw error;
-    }
-    if (session.store === heldMediaStore(client)) throw error;
-  }
-  return session;
-}
-
-/* Hold background reads during a store change. An explicit switch action may have reached the old store,
-   so apply the latest intent to the new store before readers see it. */
-export async function withMediaSwitchWrite(client: DaemonClient, change: StoreSession | (() => Promise<StoreSession>), options: {
-  signal?: AbortSignal;
-  intent?: (result: StoreSession) => boolean | undefined;
-  onConfirmed: () => void;
-}) {
-  // A store check hands off its own gate. An explicit change must wait for that gate.
-  const explicit = typeof change === "function";
-  if (explicit) {
-    while (mediaStoreChanging(client) && !mediaStoreBlock(client)) await waitForMediaStoreCheck(client);
-    options.signal?.throwIfAborted();
-  }
-  const before = intents.get(client);
-  const held = heldMediaStore(client);
-  const block = mediaStoreBlock(client);
-  let started = !explicit;
-  let confirmed = false;
-  writing++;
-  writes++;
-  unconfirmed.delete(client);
-  changingStores.add(client);
-  try {
-    publish();
-    let result: StoreSession;
-    if (explicit) {
-      const initial: StoreSession | undefined = held === undefined
-        ? await client.mediaServerSession().catch(() => undefined)
-        : undefined;
-      options.signal?.throwIfAborted();
-      if (initial) holdMediaStore(client, initial.store);
-      identity.delete(client);
-      started = true;
-      result = await changeStore(client, change);
-    } else {
-      result = change;
-    }
-    holdMediaStore(client, result.store);
-    let intent: ReturnType<typeof intents.get>;
-    let on: boolean | undefined;
-    let applied: boolean;
-    let replacement: StoreSession | undefined;
-    do {
-      intent = intents.get(client);
-      if (explicit) on = intent !== before ? intent?.on : options.intent?.(result);
-      applied = await applyMediaSwitch(on, client, reconcile);
-    } while (!replacement && intent !== intents.get(client));
-    const switchState = replacement || on === undefined ? undefined : !applied ? "failed" : on ? "on" : "off";
-    confirmed = true;
-    options.onConfirmed();
-    return { result: replacement ?? result, switchState } as const;
-
-    async function reconcile(refusal: DaemonError) {
-      try {
-        // The switch GET follows the daemon's current store. Check its identity on both sides of the read.
-        // Stay in the switch queue so later writes name the verified store and publish in order.
-        const candidate: StoreSession = await client.mediaServerSession();
-        const current = await readMediaSwitch(client);
-        if (!current) throw refusal;
-        const latest: StoreSession = await client.mediaServerSession();
-        if (latest.store !== candidate.store) throw refusal;
-        replacement = latest;
-        holdMediaStore(client, latest.store);
-        switchFailures.delete(client);
-        remember(current.available === true && current.enabled, current.available === true);
-      } catch {
-        holdMediaStore(client, held);
-        unconfirmed.set(client, {});
-        throw refusal;
-      }
-    }
-  } finally {
-    writing--;
-    if (!started) {
-      if (block) unconfirmed.set(client, block);
-      else changingStores.delete(client);
-      publish();
-    } else {
-      // A change that failed can still have been the first to name the store. What was read before may be another's.
-      if (!confirmed && heldMediaStore(client) !== held) options.onConfirmed();
-      if (mediaStoreBlock(client)) publish();
-      else resumeMediaStore(client);
-    }
-  }
-}
-
-/* Ask the engine for its switch and show it. An engine that can't answer leaves what was last known. */
-export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
-  if (writing > 0 || mediaStoreBlock(client)) return;
-  const seen = writes;
-  const mine = ++reads;
-  const current = await readMediaSwitch(client);
-  // Only the newest read counts: an older one answering late may carry a value the engine has since left.
-  if (current && writing === 0 && writes === seen && mine === reads && !mediaStoreBlock(client)) {
-    remember(current.available === true && current.enabled, current.available === true);
-  }
-}
-
-/* Flip the switch in the engine, and show what it answers. Without a client (the demo) only the app's copy changes. */
-export async function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boolean> {
-  if (!client) {
-    writes++;
-    remember(on);
-    return true;
-  }
-  intents.set(client, { on });
-  // The client lets a switch write through during a store change, but this one couldn't name its store yet.
-  if (firstMediaStoreCheck(client)) await waitForMediaStoreChange(client);
-  return applyMediaSwitch(on, client);
-}
-
-async function applyMediaSwitch(on: boolean | undefined, client: DaemonClient, reconcile?: (error: DaemonError) => Promise<void>): Promise<boolean> {
-  const readFirst = !!reconcile;
-  writing++;
-  const mine = ++writes;
-  // Keep the engine writes ordered too. A newer Off must land after an already submitted On.
-  const previous = switchWrites.get(client);
-  const write = previous ? previous.then(apply, apply) : apply();
-  switchWrites.set(client, write);
-  try {
-    return await write;
-  } finally {
-    if (switchWrites.get(client) === write) switchWrites.delete(client);
-    writing--;
-  }
-
-  async function apply(): Promise<boolean> {
-    if (!readFirst && mediaStoreBlock(client)) {
-      if (on !== undefined && mine === writes) {
-        switchFailures.set(client, on);
-        publish();
-      }
-      return false;
-    }
-    // A store change needs the new store's state even if applying the person's intent fails.
-    if (readFirst && mine !== writes) return false;
-    let current = readFirst ? await readMediaSwitch(client) : undefined;
-    if (readFirst && mine !== writes) return false;
-    let applied = false;
-    if (on !== undefined) {
-      if (current?.available === true && current.enabled === on) {
-        applied = true;
-      } else {
-        if (readFirst) confirmingSwitchWrites.add(client);
-        try {
-          const { enabled } = await client.setMediaSwitch(on);
-          current = { enabled, available: true };
-          applied = enabled === on;
-        } catch (error) {
-          if (error instanceof DaemonError && error.status === 409 && error.code === "media_store_changing") {
-            if (reconcile) {
-              await reconcile(error);
-              return false;
-            }
-            // Refusal recovery owns the replacement switch read for a standalone write.
-          } else {
-            if (mine !== writes) return false;
-            current ??= await readMediaSwitch(client);
-          }
-        } finally {
-          if (readFirst) confirmingSwitchWrites.delete(client);
-        }
-      }
-    }
-    if (mine !== writes) return false;
-    if (on !== undefined) {
-      if (applied) switchFailures.delete(client);
-      else switchFailures.set(client, on);
-    }
-    if (current) remember(current.available === true && current.enabled, current.available === true);
-    else publish();
-    return applied;
-  }
-}
-
-async function readMediaSwitch(client: DaemonClient) {
-  try {
-    return await client.mediaSwitch();
-  } catch {
-    // Keep the last value when the engine can't report its switch.
-    return undefined;
-  }
-}
-
-export function useMediaSwitchFailure(client: DaemonClient | null | undefined) {
-  return useSyncExternalStore(subscribe, () => client ? switchFailures.get(client) : undefined);
+export function subscribeMediaSession(listener: (client: DaemonClient, origin?: AbortSignal) => void) {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
 }
 
 function subscribe(listener: () => void): () => void {
@@ -348,6 +328,31 @@ function subscribe(listener: () => void): () => void {
     listeners.delete(listener);
     window.removeEventListener("storage", listener);
   };
+}
+
+export function useMediaStoreChanging(client: DaemonClient | null | undefined): boolean {
+  return useSyncExternalStore(subscribe, () => mediaStoreChanging(client));
+}
+
+export function useMediaStoreUnconfirmed(client: DaemonClient | null | undefined): boolean {
+  return useSyncExternalStore(subscribe, () => !!client && clients.get(client)?.held === "unconfirmed");
+}
+
+export function useMediaSessionRevision(client: DaemonClient | null | undefined): number {
+  return useSyncExternalStore(subscribe, () => mediaSessionRevision(client));
+}
+
+/* The newest answer about the store, once there is one. */
+export function useMediaServerSession(client: DaemonClient): MediaServerSession | undefined {
+  return useSyncExternalStore(subscribe, () => clients.get(client)?.session);
+}
+
+/* What the person's last press asked for, if it couldn't be done. */
+export function useMediaSwitchFailure(client: DaemonClient | null | undefined): boolean | undefined {
+  return useSyncExternalStore(subscribe, () => {
+    const click = client ? clients.get(client)?.click : undefined;
+    return click?.failed ? click.on : undefined;
+  });
 }
 
 /* Whether to show anything of Media in Settings, where the switch itself lives. */
