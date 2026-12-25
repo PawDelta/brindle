@@ -385,6 +385,9 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "plan_approved":
         # One per plan, version and approver, whatever name the approver is shown under later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
+    if item.kind == inbox_team.WAITING_APPROVAL and (waiting := item.waiting_approval) is not None:
+        # A dismissal belongs to the version shown, even as approval progress changes.
+        return json.dumps([item.kind, item.root_id, waiting.plan, waiting.version])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
               "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
@@ -551,7 +554,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     visual_items, visual_questions = _visual_items(db, repo_root)
     # Waiting approvals: add this repo's rows for the resolved feed owner before grouping.
     # Keep the local plan id in waiting_approval.plan, the Library doc_id in item.doc,
-    # and the session root_id in item.root_id.
+    # the session root_id in item.root_id, and the plan title in item.detail.
     # Older desktops group these under From the team and can still show a fresh dot or toast.
     # Desktops with the shelf suppress both for this kind.
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)

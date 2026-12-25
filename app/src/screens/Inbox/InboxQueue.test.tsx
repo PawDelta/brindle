@@ -12,6 +12,7 @@ import { REPO, permission, permissionInTerminal, question, root, worker } from "
 import { WorkRequestCard } from "../Chat/WorkRequest";
 import { useChatSync } from "../Chat/useChat";
 import { InboxScreen } from "./InboxScreen";
+import { itemKey } from "./items";
 import { watchInbox } from "./notify";
 import { resetTriage } from "./queue";
 
@@ -70,6 +71,18 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it("keeps separate waiting plan identities within one session", () => {
+    const first: InboxItemDTO = {
+      kind: "waiting_approval", reason: "Approval requested", root_id: "sup1",
+      waiting_approval: { plan: "v_audit", version: 1, waiting_on: [{ sub: "ana" }], approved_by: [] },
+    };
+    const second = { ...first, waiting_approval: { ...first.waiting_approval!, plan: "v_pricing" } };
+    const revised = { ...first, waiting_approval: { ...first.waiting_approval!, version: 2 } };
+
+    expect(itemKey(first)).not.toBe(itemKey(second));
+    expect(itemKey(first)).toBe(itemKey(revised));
+  });
+
   it("opens the weekly digest under Media", async () => {
     const digest: InboxItemDTO = {
       kind: "media_digest", product: "media", inbox_group: "from_team", request_id: "2026-12-07",

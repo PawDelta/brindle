@@ -277,6 +277,8 @@ export const itemKey = (item: InboxItemDTO) => {
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
+  } else if (isWaitingApproval(item)) {
+    id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
   } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
