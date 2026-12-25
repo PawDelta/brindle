@@ -936,7 +936,11 @@ function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, sett
   const ship = () => {
     const plan = item.plan_id;
     if (!plan) return;
-    actions.send(item, () => client.shipPlan(plan, "shipped"), () => {
+    const marked = () => client.shipPlan(plan, "shipped", item.plan_version).catch((e: unknown) => {
+      void refresh();      // refused: the reminder may be about a version since replaced
+      throw e;
+    });
+    actions.send(item, marked, () => {
       settle({ what: "Marked shipped", text: title, where: "", back: false });
       libraryChanged();    // the plan's card moves too
       void refresh();

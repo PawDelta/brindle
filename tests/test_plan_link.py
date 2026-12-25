@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
@@ -172,6 +173,7 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     po.ship(db, pid, "shipped")
     po.link_session(db, pid, "other")
     assert plans.phase(db, pid) == "building" and not po.is_shipped(db, pid)
+    assert listed_phase() == ["building"]              # nor while it is built, with no Library copy to stand for it
 
     assign(monkeypatch, "other", pid, "schema")
     assert started == ["schema"]
@@ -290,6 +292,23 @@ def test_a_link_that_cannot_write_the_new_page_keeps_the_old_ones(db, session, b
     assert "Older." in visuals.page(db, pid, "1").read_text()
 
 
+def test_a_link_that_cannot_move_the_pages_moves_nothing_and_works_on_the_next_try(db, session, monkeypatch):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss)
+    rename = Path.rename
+
+    def held_open(self, target):
+        raise PermissionError("a page is open")
+
+    monkeypatch.setattr(Path, "rename", held_open)
+    refused("plan_pages", lambda: po.link_session(db, pid, "other"))
+    assert plans.get(db, pid)["root_id"] == boss.id and visuals.page(db, pid, "1").is_file()
+    monkeypatch.setattr(Path, "rename", rename)
+    po.link_session(db, pid, "other")
+    assert plans.get(db, pid)["root_id"] == "other" and visuals.page(db, pid, "1").is_file()
+
+
 @pytest.mark.variant("a ship applied here while the link waits for its reply: the reply must not undo it")
 def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, session, board, monkeypatch):
     boss, _ = session
@@ -311,15 +330,19 @@ def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, sessi
 @pytest.mark.parametrize("meanwhile, code, left", [
     pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
     pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
+    pytest.param("closed", po.NOT_FOUND, [("boss", 1)], id="the-session-closed"),
+    pytest.param("closed-importing", po.NOT_FOUND, [], id="the-session-closed-before-an-import"),
 ])
 def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, monkeypatch, meanwhile, code, left):
     boss, _ = session
     other = supervisor(db, boss, "other")
-    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile == "draft" else None
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in ("draft", "closed") else None
     real = po._server
 
     def while_claiming(*a, **kw):
-        if pid:
+        if meanwhile.startswith("closed"):
+            db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id='other'", (time.time(),))
+        elif pid:
             db.conn.execute("UPDATE plans SET rev=rev+1, state='open' WHERE id=?", (pid,))     # a draft opens
         else:
             written_plan(db, other)
@@ -375,6 +398,14 @@ def test_a_shared_plan_is_ready_to_ship_only_for_its_signed_in_owner(db, session
     assert [i.plan_id for i in ship_ready(db)] == [pid]
     signed_in["sub"] = "u_sam"
     assert ship_ready(db) == []
+
+
+@pytest.mark.variant("a version approved on the Library that this machine hasn't heard of")
+def test_a_shared_plan_is_not_shipped_from_a_reminder_about_an_older_version(db, session, board, monkeypatch):
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=session[0].id)
+    monkeypatch.setattr(po, "_read_design", lambda doc_id, **kw: {**VIEW, "rev": VIEW["rev"] + 1})
+    refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=1))
+    assert not [c for c in board.calls if c[0] == "POST"]
 
 
 @pytest.mark.variant("a link stopped after the claim must finish on the next try, telling its supervisor once")
@@ -536,9 +567,16 @@ def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, se
     merge("schema")
     assert [(i.merged, i.not_done) for i in ready()] == [(1, ["UI"])]
 
+    # A newer version approved since: the reminder's button no longer means it, and it isn't built.
+    db.conn.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at)"
+                    " VALUES (?,2,1,'approved','person',0,0)", (pid,))
+    refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=1))
+    assert ready() == [] and not po.is_shipped(db, pid)
+    db.conn.execute("DELETE FROM plan_versions WHERE plan_id=? AND version=2", (pid,))
+
     db.update_autopilot("boss", state="running")       # no reached goal: every card merged is enough
     assert ready() == []
     merge("ui")
     assert [(i.merged, i.not_done) for i in ready()] == [(2, [])]
-    po.ship(db, pid, "shipped")
+    po.ship(db, pid, "shipped", version=1)
     assert ready() == []

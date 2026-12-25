@@ -137,7 +137,7 @@ describe("the Inbox queue", () => {
 
   it("marks a ready plan shipped from its card", async () => {
     const ready: InboxItemDTO = { kind: "plan_ship_ready", reason: "ready to ship?", plan_id: "v_1", title: "Webhook retries",
-      merged: 5, total: 6, not_done: ["Server route"], agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
+      plan_version: 3, merged: 5, total: 6, not_done: ["Server route"], agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
     const { daemon } = mount([ready]);
     const card = await opened("plan_ship_ready");
     expect(card.querySelector<HTMLElement>("[data-total]")!.dataset).toMatchObject({ merged: "5", total: "6" });
@@ -146,7 +146,7 @@ describe("the Inbox queue", () => {
     fireEvent.click(card.querySelector('[data-action="ship"]')!);
 
     await waitFor(() => expect(row("plan_ship_ready")).toBeNull());
-    expect(posts(daemon, "/plans/v_1/ship").map((r) => r.body)).toEqual([{ to: "shipped" }]);
+    expect(posts(daemon, "/plans/v_1/ship").map((r) => r.body)).toEqual([{ to: "shipped", version: 3 }]);
   });
 
   it("holds a ship still out while its row is closed and reopened: no second send, no dismissal", async () => {

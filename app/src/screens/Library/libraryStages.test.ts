@@ -43,7 +43,7 @@ it("a plan marked shipped by hand is Shipped, shared or never shared", async () 
   const local = await loadRecords({ doc: async () => { throw new Error("a draft has no detail"); } }, [draft("local", "shipped"), draft("local-building", "building")]);
   const records = new Map<string, DesignRecord>([...local, ["shared", { design: { rev: 1, ready: true, ownership: marked } }]]);
 
-  expect(["shared", "local", "local-building"].map((id) => stageOf(id, docQueue([]), records.get(id)))).toEqual(["shipped", "shipped", "drafting"]);
+  expect(["shared", "local", "local-building"].map((id) => stageOf(id, docQueue([]), records.get(id)))).toEqual(["shipped", "shipped", "building"]);
 });
 
 it("approval clears decision and extracted question counts for a shared plan with differing picks", () => {

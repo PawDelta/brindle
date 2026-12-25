@@ -1621,21 +1621,22 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
     no Library, or isn't the one it was shared from) stays listed from here,
     ``draft.shared``, with the org it was shared under (``draft.org``) to
     switch back to, rather than vanishing from its author's Library.
-    ``draft.phase`` is plans.phase_of; a plan shipped from here that was never
-    shared stays listed with its session still there, as its Shipped row.
+    ``draft.phase`` is plans.phase_of; a plan building or shipped here that was
+    never shared stays listed with its session still there, as its Building or
+    Shipped row (a building one only while no saved Library copy is listed).
     For Archived, these are fallback rows for local plans. A scoped archive
     passes the document IDs that a fallback row must belong to."""
     from brindle import identity_lock, plans, visuals
 
     if not archived and not visuals.enabled():
         return []
-    shipped = ("(SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1)"
-               f"='{plans.V_SHIPPED}'")
+    latest = "(SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1)"
+    shipped = f"{latest}='{plans.V_SHIPPED}'"
     eligible = (
         "EXISTS (SELECT 1 FROM plan_archives pa WHERE pa.plan_id=p.id)" if archived else
         "(p.state IN ('writing', 'open', 'redirected') OR (p.state='closed' AND p.rev>0)"
         " OR (p.state='approved' AND (NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)"
-        f" OR (s.plan_id IS NULL AND {shipped}))))"
+        f" OR (s.plan_id IS NULL AND {latest} IN ('{plans.V_BUILDING}', '{plans.V_SHIPPED}')))))"
     )
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"

@@ -1597,7 +1597,7 @@ def plan_ship(db: DB, params: dict, body: dict) -> Any:
     from brindle import plan_ownership as po
     from brindle.service.dto import PlanShipReplyDTO
 
-    got = po.ship(db, params["id"], _get(body, "to", required=True))
+    got = po.ship(db, params["id"], _get(body, "to", required=True), version=_get(body, "version", int))
     return PlanShipReplyDTO.model_validate(got).to_json()
 
 
