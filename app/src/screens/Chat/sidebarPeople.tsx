@@ -33,14 +33,6 @@ export function privateTo(people?: ChatMemberDTO[]): string | null {
   return people?.length ? `private to the ${COUNTS[people.length - 1] ?? people.length + 1} of you` : null;
 }
 
-/* A thread's title: the first words of the message it answers, without @brindle or markdown marks. */
-export function threadTitle(text?: string): string {
-  const words = (text ?? "").replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/^\s*(?:#{1,6}|>|[-*+])\s+/gm, "")
-    .replace(/\*\*|~~|`|@brindle\b/gi, "").trim().split(/\s+/);
-  const title = words.slice(0, 5).join(" ").replace(/[.,:;?!]+$/, "");
-  return title && words.length > 5 ? `${title}…` : title;
-}
-
 export function convTitle(conv: ChatConvDTO, people?: ChatMemberDTO[]): string {
   const names = conv.type === "dm" && people?.map((p) => people.length === 1
     ? personName(p) : p.name?.trim().split(/\s+/)[0] || personName(p)).filter(Boolean).join(", ");
