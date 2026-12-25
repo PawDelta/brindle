@@ -122,7 +122,7 @@ export type Action =
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
   | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
-      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number }
+      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number; relatedAccount?: string }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
@@ -191,6 +191,15 @@ function localInboxItem(item: InboxItemDTO): boolean {
   return !item.chat && !accountKinds.has(item.kind);
 }
 
+export function inboxRelatedAccount({ account, chat, chatAccount }: AppState): string {
+  return JSON.stringify([chatAccount.generation, chat.gen, chat.me?.sub ?? chatAccount.sub ?? account?.email,
+    chat.org ?? chatAccount.org]);
+}
+
+function clearQuestionLinks(item: InboxItemDTO): InboxItemDTO {
+  return item.kind === "question" && item.related != null ? { ...item, related: undefined } : item;
+}
+
 // Work requests and permission prompts have their own access rules. Message excerpts
 // stay hidden after access is lost even when the daemon serves its last good feed.
 function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet<string>): boolean {
@@ -205,8 +214,13 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet
 }
 
 export function reduce(state: AppState, action: Action): AppState {
-  const next = reduceApp(state, action);
+  let next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
+  // Local questions survive an account switch, but their suggestions were read for the old account.
+  if ((chat !== state.chat || next.account !== state.account) &&
+      inboxRelatedAccount(state) !== inboxRelatedAccount({ ...next, chat })) {
+    next = { ...next, inbox: next.inbox.map(clearQuestionLinks) };
+  }
   // Connecting chat has no subject to compare, so verification can reveal a
   // different owner without bumping gen. Only keep a known matching feed.
   const verified = chat !== state.chat && !verifiedChatAccount(state.chat) && verifiedChatAccount(chat);
@@ -306,6 +320,9 @@ function reduceApp(state: AppState, action: Action): AppState {
           if (i.chat) return (currentChat || (i.kind === "chat_unsent" && currentAccount)) && visibleInChat(i, chat, state.deletedMessages);
           return currentAccount || localInboxItem(i);
         });
+        if (action.relatedAccount !== undefined && action.relatedAccount !== inboxRelatedAccount(state)) {
+          inbox = inbox.map(clearQuestionLinks);
+        }
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
