@@ -28,7 +28,7 @@
       "stage": {
        "optional": false,
        "types": [
-        "string"
+        "null"
        ]
       },
       "title": {
