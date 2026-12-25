@@ -224,7 +224,7 @@ export interface ChatPrincipalDTO {
   ai?: boolean;           // @brindle
 }
 
-export type ChatMemberDTO = ChatPrincipalDTO;
+export type ChatMemberDTO = ChatPrincipalDTO & { can_take_plan?: boolean };
 
 /* A checkout on this machine and its chat address (host/owner/name), from GET /chat/repos (UC-70). */
 export interface ChatRepoDTO {
@@ -297,6 +297,7 @@ export interface ChatRequestDTO {
   actions?: string[];
   session?: string | null;
   via?: string | null;                       // "brindle": it passed the request on
+  offer?: "plan" | null;
 }
 
 export type ChatGrantLevel = "none" | "read" | "propose";

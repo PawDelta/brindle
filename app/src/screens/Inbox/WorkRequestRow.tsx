@@ -40,6 +40,8 @@ export function WorkRequestRow({ row, client, navigate, open, onToggle, onRead, 
   const title = item.excerpt || "Work request";
   // @brindle passed it on, said only where the server offers it.
   const passed = useChatFeature("brindle") && chat.via === "brindle";
+  const plan = chat.offer === "plan" && !chat.via;
+  const asks = plan ? "offers a plan" : "asks for work";
   const isUnread = unread(row);
   const read = () => {
     const keys = teamKeys(row);
@@ -48,16 +50,17 @@ export function WorkRequestRow({ row, client, navigate, open, onToggle, onRead, 
   const channel = chat.seq || chat.conv_name ? routeOf(item) : null;
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={row.kind} data-key={row.key}
-      data-part={row.part} data-state="waiting" data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} asks for work`}>
+      data-part={row.part} data-state={plan && !chat.waiting ? "settled" : "waiting"} data-offer={plan ? "plan" : undefined}
+      data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} ${asks}`}>
       <div className="iq-r">
-        <span className="iq-u"><StateMark mark="waiting" label="Waiting on you" /></span>
+        <span className="iq-u">{!plan && <StateMark mark="waiting" label="Waiting on you" />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">
             <button type="button" className="block w-full text-left" aria-expanded={open}
               onClick={() => { onToggle(); if (!open && row.part !== "team") read(); }}>{title}</button>
           </div>
-          <div className="iq-m"><b>{who}</b> asks for work{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
+          <div className="iq-m"><b>{who}</b> {asks}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>

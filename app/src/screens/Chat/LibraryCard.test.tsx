@@ -154,7 +154,7 @@ describe("l2 Library in chat", () => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state });
     const daemon = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
-      members: { [conv]: [{ sub: "usr_jon", kind: "person" }, { sub: "usr_ana", kind: "person" }] } } });
+      members: { [conv]: [{ sub: "usr_jon", kind: "person", can_take_plan: true }, { sub: "usr_ana", kind: "person", can_take_plan: true }] } } });
     const client = daemon.client();
     const ask = client.chatAskTeammate.bind(client);
     vi.spyOn(client, "chatAskTeammate").mockImplementation(async (...args) => {
@@ -201,8 +201,10 @@ describe("l2 Library in chat", () => {
     let anaMember = true;
     const client = {
       chatMembers: async (channel: string) => ({ members: [
-        { kind: "person", sub: "usr_jon", name: "Jon", member: jonMember }, { kind: "person", sub: ME, name: "Me" },
-        { kind: "person", sub: "usr_ana", member: channel !== conv && anaMember },
+        { kind: "person", sub: "usr_jon", name: "Jon", member: jonMember, can_take_plan: true }, { kind: "person", sub: ME, name: "Me" },
+        { kind: "person", sub: "usr_ana", member: channel !== conv && anaMember, can_take_plan: true },
+        { kind: "person", sub: "usr_bea", can_take_plan: false },
+        { kind: "person", sub: "usr_hari" },
       ] }),
       chatAskTeammate: async (channel: string) => ({ client_id: "k", conv: channel, state: "waiting" }),
       chatSendAgain: async () => ({ client_id: "k", conv, state: "waiting", text: "" }),
@@ -257,7 +259,7 @@ describe("l2 Library in chat", () => {
     expect(send.disabled).toBe(true);
     fireEvent.change(who, { target: { value: "usr_jon" } });
     fireEvent.click(send);
-    expect((await screen.findByRole("status")).dataset.state).toBe("queued");
+    expect((await screen.findByText("Request queued. Check the conversation for updates.")).dataset.state).toBe("queued");
     const pending = store.getState().chat.open[conv]!.pending[0]!;
     expect(pending.operation).toBe("request");
     expect(pending.text).toContain("Billing plan");

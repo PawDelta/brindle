@@ -115,7 +115,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
       {open && openRecord ? <PlanDetail key={open.id} client={client} plan={open} record={openRecord} mine={mine}
         question={questions.get(open.id)} actions={actions} held={openWait === "review" ? undefined : stuckPlan(open, input)} me={me} wait={openWait}
         history={history.get(open.id)} means={means} nameOf={nameOf} onMessage={(conv) => message(conv, open)}
-        related={activePlans} building={stage(open) === "building"} onBack={() => setOpened(undefined)} onClose={onClose}
+        related={activePlans} building={stage(open) === "building"} approved={stage(open) === "approved"}
+        conversation={channel.conv} onBack={() => setOpened(undefined)} onClose={onClose}
         onSelect={openPlan} onOpen={() => navigate({ screen: "shared-design", doc: open.id, repo: open.plan_repo, title: open.title })} /> : <>
         <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-6">
           {folded && <button type="button" className={railIconButton} aria-label="Back to conversation" onClick={onClose} autoFocus><ArrowLeftIcon size={16} /></button>}

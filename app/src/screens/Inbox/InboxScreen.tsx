@@ -18,7 +18,7 @@
    brindle X" once. On the whole Inbox, a quiet line (StorageNudge.tsx)
    when brindle could give back over 5 GB of disk, to Settings › Storage. */
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { AppUpdates } from "../../api/tauri";
@@ -32,6 +32,9 @@ import { useAppState } from "../../store/useStore";
 import type { Route } from "../../routes";
 import { appUpdateItem } from "../../store/appUpdates";
 import { AppUpdateCard } from "./AppUpdateItem";
+import { RequestPlanPanel } from "../Chat/PlanDetail";
+import { verifiedChatAccount } from "../../store/chatAccount";
+import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { InboxQueue, type QueueContext } from "./InboxQueue";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { StorageNudge } from "./StorageNudge";
@@ -64,6 +67,11 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   // The app's own item belongs to no session: shown on the whole Inbox only.
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;
   const inbox = useAppState((s) => s.inbox);
+  const chat = useAppState((s) => s.chat);
+  const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
+  const account = JSON.stringify(verifiedChatAccount(chat));
+  const requestPlan = openedPlan?.account === account && chat.convs[openedPlan.conv] ? openedPlan.route : undefined;
+  const { folded } = useRailWidth(960, "window");
   const workspaces = useAppState((s) => s.workspaces);
   const pastWorkers = useAppState((s) => s.pastWorkers);
   const synced = useAppState((s) => s.synced);
@@ -145,7 +153,16 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     },
     goTo: (item) => (sessionOf(item) && onOpen ? () => goTo(item) : undefined),
     review: (item) => (sessionOf(item) && onOpen ? () => goTo(item, { kind: "review" }) : undefined),
-    onNavigate,
+    onNavigate: (route) => {
+      if (route.screen === "shared-design" && route.workRequest) {
+        const conv = inbox.find((item) => item.chat?.request === route.workRequest)?.chat?.conv;
+        if (conv && chat.convs[conv]) {
+          setOpenedPlan({ route, account, conv });
+          return;
+        }
+      }
+      onNavigate?.(route);
+    },
     openUrl,
     working: { agents: working.length, sessions: new Set(working.map((a) => rootOf(agents, a.id, hidden) ?? a.id)).size },
   };
@@ -168,8 +185,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     </div>
   );
 
-  return (
-    <section className="relative flex min-h-0 flex-1 flex-col gap-[18px]" aria-label="Inbox">
+  const content = (
+    <section hidden={folded && !!requestPlan} className={folded && requestPlan ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
       <PageHeader title="Inbox" lede="What the team needs from you, in one place.">
         {sessionTitle && (
           <p className="flex items-center gap-s1 text-sm text-ink-2" data-testid="inbox-session">
@@ -216,4 +233,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       </div>
     </section>
   );
+  return <div className="flex min-h-0 min-w-0 flex-1">
+    {content}
+    {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
+      onClose={() => setOpenedPlan(undefined)} onOpen={() => onNavigate?.(requestPlan)} />}
+  </div>;
 }

@@ -384,8 +384,9 @@ class ChatApi:
     def patch_conv(self, conv: str, body: dict) -> dict:
         return self._call("PATCH", f"/conversations/{conv}", body)
 
-    def members(self, conv: str) -> dict:
-        return self._call("GET", f"/conversations/{conv}/members")
+    def members(self, conv: str, plan: str | None = None) -> dict:
+        query = "?" + urllib.parse.urlencode({"plan": plan}) if plan else ""
+        return self._call("GET", f"/conversations/{conv}/members{query}")
 
     def plans(self, conv: str) -> list[dict]:
         plans: list[dict] = []

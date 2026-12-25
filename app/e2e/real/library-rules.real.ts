@@ -440,7 +440,7 @@ async function askTeammate(title: string) {
   await expect(to.locator('option[value="member"]')).toHaveCount(1);
   await to.selectOption("member");
   await approved.getByRole("button", { name: "Ask", exact: true }).click();
-  await expect(approved.locator('[data-state="asked"]')).toBeVisible();
+  await expect(approved.locator('[data-state="sent"], [data-state="queued"]')).toBeVisible();
   // A second click: the card says it was asked and offers no second Ask.
   await expect(approved.getByRole("button", { name: "Ask a teammate…" })).toHaveCount(0);
 }
@@ -463,10 +463,11 @@ step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the m
 
   await openConv("member", made.conv!);
   const theirs = request("member", shared.title).getByTestId("work-request");
-  await expect(theirs.getByRole("button", { name: `Take the plan: ${shared.title}`, exact: true })).toBeVisible();
+  await expect(theirs.getByRole("button", { name: shared.title, exact: true })).toBeVisible();
   await expect(theirs).toHaveAttribute("data-state", "submitted");
   await theirs.getByRole("button", { name: "Accept" }).click();
-  await expect(theirs).not.toHaveAttribute("data-state", "submitted");
+  await expect(theirs).toHaveAttribute("data-state", "completed");
+  await expect(theirs).toContainText("The plan is yours");
   await expect(theirs.getByRole("button", { name: "Accept" })).toHaveCount(0);
 
   const answer = await openRequest("owner", shared.title);
@@ -474,23 +475,17 @@ step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the m
   await expect(answer.locator('[data-exchange="accepted"]')).toHaveCount(1);
 });
 
-step(8, "UC-49 [backlog] a request to take a plan: the member rejects it with a reason in the reason form, and the owner reads the reason", async () => {
+step(8, "UC-49 [backlog] the member declines a plan offer in one click and the owner sees the answer", async () => {
   const shared = await plan("approved", "Tokenizer plan");
   await askTeammate(shared.title);
-  const reason = `I am on the billing migration this week ${tag()}`;
 
   await openConv("member", made.conv!);
   const theirs = request("member", shared.title).getByTestId("work-request");
-  await theirs.getByRole("button", { name: "Reject" }).click();
-  const form = theirs.getByTestId("request-reject");
-  await expect(form.getByRole("button", { name: "Reject" })).toBeDisabled();
-  await form.getByRole("textbox", { name: "Why are you rejecting it?" }).fill(reason);
-  await form.getByRole("button", { name: "Reject" }).click();
+  await theirs.getByRole("button", { name: "Decline" }).click();
   await expect(theirs).toHaveAttribute("data-state", "rejected");
 
   const answer = await openRequest("owner", shared.title);
   await expect(answer).toHaveAttribute("data-state", "rejected");
-  await expect(answer.locator('[data-exchange="rejected"]')).toContainText(reason);
 });
 
 step(4, "UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; the order stays after reload and the member sees it with who changed it", async () => {

@@ -1038,9 +1038,7 @@ def chat_upload(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
-    """Ask a teammate (UC-48): a work request to take a Library plan, sent to ``to`` in this conversation
-    (server.md's ``CreateRequest``, ``about.plan``). Only the message: the plan's owner does not change; their
-    Accept, or Reject with a reason, comes back on the request's card."""
+    """Offer a Library plan to a teammate in this conversation."""
     org, sub, link = _expected_account(db, params)
     conv, live = _write_target(db, org, link, params)
     to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
@@ -1050,19 +1048,27 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
         raise ServiceError("invalid", "to, doc and title are required")
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", client_id):
         raise ServiceError("invalid", "client_id is 8 to 64 letters, digits, _ or -")
-    payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384], "about": {"plan": doc}}
+    payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384],
+               "about": {"plan": doc}, "offer": "plan"}
+    doc_key = f"{org}/{conv}"
 
     def accepted() -> bool:
-        return plan_outbox.chat_row_in_doc(db, sub, f"{org}/{conv}", client_id) is not None
+        return plan_outbox.chat_row_in_doc(db, sub, doc_key, client_id) is not None
 
     # A key already taken answers as before, whoever has left since; only a new request needs its recipient there.
     present = not accepted() and _is_member(link, conv, to)
     with conversation_write(db, sub, link, conv, live):
         if not present and not accepted():
             raise ServiceError("recipient_not_a_member", "that teammate is no longer in this conversation", 403)
-        plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (client_id, "/requests", payload), kind="request")
+        plan_outbox.queue_chat(db, sub, doc_key, (client_id, "/requests", payload), kind="request")
+    plan_outbox.deliver_chat(db, sub, doc_key, lambda tail, item: link.api.outbox_send(conv, tail, item))
+    row = plan_outbox.chat_row_in_doc(db, sub, doc_key, client_id) or {}
     _publish(db, org, "pending", conv=conv, client_id=client_id)
     link.wake(conv)
+    if row.get("state") == "refused" and row.get("code") == "no_plan_access":
+        raise ServiceError("no_plan_access", "This plan can't be offered with the current access.", 403)
+    if row.get("state") == "sent":
+        return {"client_id": client_id, "conv": conv, "state": "sent"}
     return JSONResponse({"client_id": client_id, "conv": conv, "state": "waiting"}, 202)
 
 
@@ -1759,9 +1765,8 @@ def _check_branch_free(repo: str, branch: str) -> None:
 
 
 def _takes_plan(view: dict) -> bool:
-    """A teammate's ask to take a Library plan: its answer starts nothing. A work request made via
-    @brindle names a plan too, and Accept starts a session for it."""
-    return bool((view.get("about") or {}).get("plan")) and view.get("via") != "brindle"
+    """Only an explicit plan offer can hand over ownership."""
+    return view.get("offer") == "plan" and not view.get("via")
 
 
 def _about_repo(view: dict) -> str | None:
@@ -2087,6 +2092,8 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         party = view.get("from") if act.action == "delete" else view.get("to")
         if (party or {}).get("sub") != sub:
             raise ServiceError("forbidden", f"{act.action} is not yours to take on this request", 403)
+        if act.action == "accept" and _takes_plan(view) and view.get("state") == "completed":
+            return _acted(db, org, sub, view, None, None)
         if act.action == "accept":
             # The session this person already started for it here: a repeated Accept returns it.
             existing = session_log.session_for_request(db, org, sub, request)
@@ -2112,9 +2119,17 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if _takes_plan(view):
-            # A teammate's request to take a Library plan (UC-48, UC-49, D-88): the answer only. Accepting
-            # starts no session and needs no checkout; the plan's owner does not change in this build.
-            after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect}, live=live)
+            # The server settles the offer and transfers ownership in the same mutation.
+            try:
+                after = _send_act(db, org, sub, link, view, client_id,
+                                  {"action": "accept", "expect": act.expect, "offer": "plan"}, live=live)
+            except ServiceError as e:
+                if e.code == "taken":
+                    refusal = plan_outbox.refused_act(db, sub, doc, request)
+                    holder = refusal["body"].get("holder") if refusal else None
+                    if holder:
+                        e.extra["holder"] = holder
+                raise
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if recovering:

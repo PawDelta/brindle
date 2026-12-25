@@ -134,6 +134,7 @@ def _chat_row(r: dict) -> dict | None:
                              handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
         waiting=r.get("waiting") is True, request=request,
+        offer="plan" if request and r.get("offer") == "plan" and not r.get("via") else None,
         via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm)
     return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
             "at": _int(r.get("at")) or _int(r.get("created_at")),
@@ -423,6 +424,12 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
     for r in rows:
         if "chat" in r:
             chat = ChatInboxDTO.model_validate(r["chat"])
+            if r["kind"] == "work_request" and chat.request and db is not None and not chat.via:
+                from brindle import plan_outbox
+
+                refused = plan_outbox.refused_act(db, sub, f"{chat.org}/{chat.conv}", chat.request)
+                if plan_outbox.stopped_plan_offer(refused):
+                    chat = chat.model_copy(update={"offer": "plan", "waiting": False})
             # The Library feed can lag a locally delivered answer. The outbox receipt
             # belongs to this account and conversation and survives a daemon restart.
             if r["kind"] == "work_request" and chat.request and db is not None and db.conn.execute(
@@ -435,7 +442,8 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 continue
             sender = chat.sender
             out.append((r["created_at"], InboxItemDTO(
-                kind=CHAT_KINDS[r["kind"]], reason=CHAT_REASON[r["kind"]], inbox_group=group(r["kind"], chat=chat),
+                kind=CHAT_KINDS[r["kind"]], reason="Offered a plan" if chat.offer == "plan" else CHAT_REASON[r["kind"]],
+                inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
                 read=r["read"], excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))
             continue

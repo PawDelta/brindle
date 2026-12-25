@@ -22,6 +22,7 @@ import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
 import { PlansPanel } from "./PlansPanel";
+import { RequestPlanPanel } from "./PlanDetail";
 import { ReplyBox } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
@@ -137,9 +138,14 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
   const [root, setRoot] = useState(thread);
   const [widePlansOpen, setWidePlansOpen] = useState(() => plansPanelOpen() ?? true);
   const [narrowPlansOpen, setNarrowPlansOpen] = useState(false);
+  const [requestPlan, setRequestPlan] = useState<Extract<Route, { screen: "shared-design" }>>();
+  const requestNavigate = (route: Route) => {
+    if (route.screen === "shared-design" && route.workRequest) setRequestPlan(route);
+    else navigate(route);
+  };
   if (!folded && narrowPlansOpen) setNarrowPlansOpen(false);
   const plansVisible = row.type === "channel" && (folded ? narrowPlansOpen : widePlansOpen) && root === undefined;
-  const conversationHidden = folded && (root !== undefined || plansVisible);
+  const conversationHidden = folded && (root !== undefined || plansVisible || !!requestPlan);
   const conversation = useRef<HTMLElement>(null);
   const threadTrigger = useRef<{ seq: number; button: HTMLButtonElement }>(null);
   const plansTrigger = useRef<HTMLButtonElement>(null);
@@ -299,7 +305,7 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
           watermark={w?.watermark}
           at={scrollTarget}
           renderRow={(m, continued) => (
-            <MessageRow message={m} me={me} continued={continued} threadOpen={root === m.seq} client={client} navigate={navigate} onNotice={addFromNotice(m.seq)}
+            <MessageRow message={m} me={me} continued={continued} threadOpen={root === m.seq} client={client} navigate={requestNavigate} onNotice={addFromNotice(m.seq)}
               onReply={(trigger) => openThread(m.seq, trigger)}
               onEdit={(t) => client.chatEdit(conv, m.seq, t, undefined, requireAccount())}
               onDelete={() => client.chatDelete(conv, m.seq, undefined, requireAccount())}
@@ -319,8 +325,10 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
             addSlot={(visible, onClose) => <LibraryLink client={client} conv={conv} visible={visible} onClose={onClose} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>
-      {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
-      {plansVisible && <PlansPanel client={client} channel={row} messages={w?.messages} folded={folded} onClose={() => changePlans(false)}
+      {root !== undefined && !(folded && requestPlan) && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={requestNavigate} />}
+      {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
+        onClose={() => setRequestPlan(undefined)} onOpen={() => navigate(requestPlan)} />}
+      {plansVisible && !requestPlan && <PlansPanel client={client} channel={row} messages={w?.messages} folded={folded} onClose={() => changePlans(false)}
         navigate={navigate} refresh={refresh} onLink={setLinked} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate}
         onGroup={(made) => {

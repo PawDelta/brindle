@@ -364,7 +364,17 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const heldItem = heldWork && heldWork.client === client && heldWork.row.key === openKey && heldConv
     && chatAccountFresh(chat, heldWork.account) && chatCreationFresh(chat, heldWork.rejoins, heldConv)
     ? heldWork.row.items[0] : null;
-  const queueItems = heldItem ? [...items.filter((item) => itemKey(item) !== openKey), heldItem] : items;
+  let queueItems = items;
+  if (heldItem) {
+    const heldChat = heldItem.chat;
+    if (heldChat?.offer === "plan" && !heldChat.via) {
+      if (!items.some((item) => itemKey(item) === openKey)) {
+        queueItems = [...items, { ...heldItem, inbox_group: "from_team", chat: { ...heldChat, waiting: false }, read: true }];
+      }
+    } else {
+      queueItems = [...items.filter((item) => itemKey(item) !== openKey), heldItem];
+    }
+  }
   const [picked, setPicked] = useState(() => ({ person, from: inboxFilter(person) }));
   const from = picked.person === person ? picked.from : inboxFilter(person);
   const [hint, setHint] = useState(() => !chatHintDismissed());

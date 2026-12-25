@@ -390,6 +390,17 @@ def _named_refusal(exc):
     return "forbidden" if status == 404 else named or f"http_{status}"
 
 
+PLAN_OFFER_STOP_CODES = frozenset({"taken", "not_approved", "claimed", "not_found"})
+
+
+def _plan_offer_accept(body):
+    return body.get("offer") == "plan" and body.get("action") == "accept"
+
+
+def stopped_plan_offer(row):
+    return bool(row and _plan_offer_accept(row["body"]) and row["code"] in PLAN_OFFER_STOP_CODES)
+
+
 def chat_rows(db, owner, doc):
     """The doc's chat rows still to show the person (waiting or refused), in order."""
     rows = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind!='plan' "
@@ -467,6 +478,11 @@ def chat_notices(db, owner, doc, client_ids):
 
 def discard_chat(db, owner, doc, client_id):
     """The person discards a refused row: it is never sent. Whether one was removed."""
+    # The synchronous answer path discards work refusals so the person can try again.
+    # The plan card needs these refusals even after the synchronous call returns.
+    row = chat_row_in_doc(db, owner, doc, client_id)
+    if stopped_plan_offer(row) or (row and _plan_offer_accept(row["body"]) and row["code"] == "forbidden"):
+        return False
     return db.conn.execute("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
                            "AND state='refused'", (owner, doc, client_id)).rowcount > 0
 
@@ -700,6 +716,9 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 reply = send(row["tail"], body) or {}
             except Exception as exc:
                 code = _named_refusal(exc)
+                plan_accept = _plan_offer_accept(body)
+                if plan_accept and getattr(exc, "status", None) == 404:
+                    code = "not_found"
                 if code is None:
                     if network_error(exc) or isinstance(getattr(exc, "status", None), int):
                         break
@@ -713,10 +732,21 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                     break
                 conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "
                              "AND state='waiting'", (code, row["seq"], row["client_id"]))
+                if plan_accept and code == "taken":
+                    reply = getattr(exc, "reply", None)
+                    holder = reply.get("holder") if isinstance(reply, dict) else None
+                    if isinstance(holder, dict) and isinstance(holder.get("id"), str):
+                        name = holder.get("name")
+                        conn.execute("UPDATE plan_outbox SET payload=json_set(payload, '$.holder', json(?)) WHERE seq=?",
+                                     (json.dumps({"id": holder["id"], "name": name if isinstance(name, str) else None}), row["seq"]))
                 if row["kind"] == "request" and (act := _ACT_TAIL.fullmatch(row["tail"])):
                     # The server has no event for an act it refused: an open card reads it again from this.
                     org, _, conv = doc.partition("/")
                     bus.publish(db, "chat.changed", org=org, what="request", request=act[1] or act[2], conv=conv)
+                    if plan_accept and code in PLAN_OFFER_STOP_CODES:
+                        from brindle import inbox_team
+
+                        bus.publish(db, inbox_team.CHANGED)
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
                 continue

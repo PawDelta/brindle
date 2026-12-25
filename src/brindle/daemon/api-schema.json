@@ -2288,6 +2288,19 @@
               "default": null,
               "title": "Mine"
             },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
+            },
             "open_question": {
               "default": false,
               "title": "Open Question",
@@ -4043,6 +4056,19 @@
         "key": {
           "title": "Key",
           "type": "string"
+        },
+        "offer": {
+          "anyOf": [
+            {
+              "const": "plan",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offer"
         },
         "org": {
           "title": "Org",
@@ -7066,6 +7092,19 @@
           "default": null,
           "title": "Mine"
         },
+        "offer": {
+          "anyOf": [
+            {
+              "const": "plan",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offer"
+        },
         "open_question": {
           "default": false,
           "title": "Open Question",
@@ -7387,6 +7426,19 @@
               ],
               "default": null,
               "title": "Mine"
+            },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
             },
             "open_question": {
               "default": false,
@@ -9904,6 +9956,19 @@
             "key": {
               "title": "Key",
               "type": "string"
+            },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
             },
             "org": {
               "title": "Org",
