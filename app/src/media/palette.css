@@ -1,7 +1,8 @@
 /* brindle Media's palette and design language, on [data-media-root] only; the rest of the app is untouched.
    Neutrals are the app's own tokens (canvas, surface-2, card, line, line-strong, ink, ink-2, ink-3). Green
    (pass) is the one accent: the main action and a chosen option. Status is pass (ok), sap (needs you) and
-   fail (failed), only for state. Charts are one muted ink. Network marks are ink.
+   fail (failed), only for state. Charts are one muted ink. Network marks are
+   the networks' own, never tinted: files, or --m-mark.
    The design language (workflows/v10/design-language/review.md): one radius scale, one edge per thing, three
    elevations, one treatment each for hover, pressed, selected and focus, a 4px spacing grid. */
 [data-media-root] {
@@ -17,6 +18,8 @@
   --m-track: color-mix(in srgb, var(--ink) 6%, transparent);
   /* The customer's own brand (their logo and link pictures): content, the same in both themes. */
   --m-brand: #1f4a35;
+  /* Networks whose logo is allowed in pure black or white. */
+  --m-mark: #fff;
   --m-brand-ink: #f3ece0;
   /* A person with no photo: their initial on a neutral disc, told apart by its depth alone. */
   --m-face-1: color-mix(in srgb, var(--ink) 10%, var(--canvas));
@@ -92,6 +95,7 @@
     --m-shadow-thumb: 0 0 0 1px rgb(20 40 36 / 9%), 0 1px 2px rgb(20 40 36 / 10%);
     --m-shadow-float: 0 0 0 1px rgb(20 40 36 / 9%), 0 12px 32px -8px rgb(20 40 36 / 18%);
     --m-selected: var(--card);
+    --m-mark: #000;
   }
 }
 :root[data-theme="light"] [data-media-root] {
@@ -99,4 +103,5 @@
   --m-shadow-thumb: 0 0 0 1px rgb(20 40 36 / 9%), 0 1px 2px rgb(20 40 36 / 10%);
   --m-shadow-float: 0 0 0 1px rgb(20 40 36 / 9%), 0 12px 32px -8px rgb(20 40 36 / 18%);
   --m-selected: var(--card);
+  --m-mark: #000;
 }
