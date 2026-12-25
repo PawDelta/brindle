@@ -3,7 +3,7 @@
    are one decision and so one row, and the person's triage of the day (Done,
    Later, Put back), kept in this window and its storage.
 
-   Two parts: Waiting on you (stopped work and other items that need action)
+   Two parts: Needs you (stopped work and other items that need action)
    and From the team (news from the team). The engine says which
    (InboxItemDTO.inbox_group, inbox_team.group); an item from an engine that
    doesn't yet, by the same kinds and share roles. */

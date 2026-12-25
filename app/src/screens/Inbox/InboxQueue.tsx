@@ -1,6 +1,6 @@
 /* The Inbox as a queue you clear (design inbox-redesign.html, approved by the
    owner as is): what is stopped until the person acts comes first, under
-   Waiting on you, and the first of those is open with its answer box; what
+   Needs you, and the first of those is open with its answer box; what
    the team did that stops nothing is under From the team. Every row is two
    lines (the thing itself over who did what) with its age and one action:
    Answer, Review, Open PR, Reply, Mark read, Open plan. One row is open at a
@@ -86,7 +86,7 @@ export interface InboxQueueProps {
   workRequest?: string;
   place: InboxPlace;
   scrollRef: RefObject<HTMLDivElement | null>;
-  /* What else waits on the person, drawn first in Waiting on you (permission requests), and how many. */
+  /* What else waits on the person, drawn first in Needs you (permission requests), and how many. */
   waitingExtra?: ReactNode;
   waitingExtraCount?: number;
   showPermissions?: boolean;
@@ -763,7 +763,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   if (!synced) {
     return (
       <div className="iq" aria-busy="true" data-testid="inbox-loading">
-        {(["Waiting on you", "From the team"] as const).map((name, s) => (
+        {(["Needs you", "From the team"] as const).map((name, s) => (
           <section key={name} aria-label={name}>
             <h2 className={`iq-sec-h${s === 0 ? " text-ink!" : ""}`}>{name}</h2>
             {[[62, 38], [34, 46]].map(([a, b], i) => (
@@ -807,7 +807,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             <div className="iq-clear" data-testid="all-clear">
               <b><CheckIcon />All clear</b>
               <span>
-                Nothing is waiting on you and there is nothing new from the team.
+                Nothing needs you, and there is nothing new from the team.
                 {ctx.working.agents > 0 ? ` ${ctx.working.agents} agent${ctx.working.agents === 1 ? " is" : "s are"} working in ${ctx.working.sessions} session${ctx.working.sessions === 1 ? "" : "s"}; what` : " What"} needs you shows up here and on the sidebar's Inbox.
               </span>
             </div>
@@ -816,17 +816,17 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           </>
         ) : (
           <>
-            <section aria-label="Waiting on you" data-testid="inbox-waiting">
-              <h2 className="iq-sec-h">Waiting on you <span className="n" data-testid="waiting-count">{waitCount}</span></h2>
+            <section aria-label="Needs you" data-testid="inbox-waiting">
+              <h2 className="iq-sec-h">Needs you <span className="n" data-testid="waiting-count">{waitCount}</span></h2>
               {extraHere && waitingExtra}
               {waitCount === 0 && !drawnLines.some((l) => l.part === "wait") && (
-                <div className="iq-calm" data-testid="inbox-calm"><CheckIcon />Nothing is waiting on you.{ctx.working.agents > 0 && <span>{ctx.working.agents} agent{ctx.working.agents === 1 ? " is" : "s are"} working.</span>}</div>
+                <div className="iq-calm" data-testid="inbox-calm"><CheckIcon />Nothing needs you right now.{ctx.working.agents > 0 && <span>{ctx.working.agents} agent{ctx.working.agents === 1 ? " is" : "s are"} working.</span>}</div>
               )}
               {withLines(waitingRows, "wait")}
             </section>
             {(ownRows.length > 0 || ownLines) && (
-              <section aria-label="Your own next steps" data-testid="inbox-own">
-                <h2 className="iq-sec-h text-[13px]">Your own next steps {ownRows.length > 0 && <span className="text-ink-3">{ownRows.length}</span>}</h2>
+              <section aria-label="Your work" data-testid="inbox-own">
+                <h2 className="iq-sec-h text-[13px]">Your work {ownRows.length > 0 && <span className="text-ink-3">{ownRows.length}</span>}</h2>
                 {withLines(ownRows, "own")}
               </section>
             )}
@@ -976,7 +976,7 @@ function QueueRow(props: RowProps & { stacked: boolean; relatedAccount: string }
           onToggle();
         }}>
         <span className="iq-u">
-          {row.part === "wait" ? <StateMark mark="waiting" label="Waiting on you" /> : isNew && <StateMark mark="waiting" label="Unread" />}
+          {row.part === "wait" ? <StateMark mark="waiting" label={sectionOf(row) === "own" ? "Your work" : "Needs you"} /> : isNew && <StateMark mark="waiting" label="Unread" />}
         </span>
         <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">

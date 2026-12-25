@@ -591,7 +591,7 @@ describe("Sidebar", () => {
     const signoff: InboxItemDTO = { kind: "signoff_progress", reason: "1 of 2 signed off", inbox_group: "from_team", doc: "d1", item_key: "signoffs:d1", read: false };
     const { daemon, navigate } = mount({ workspaces: [root, worker], inbox: [question, waiting, permission, signoff] }, { screen: "new" });
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("3"));
-    const inbox = screen.getByRole("button", { name: "Inbox, 3 needing you, New from the team" });
+    const inbox = screen.getByRole("button", { name: "Inbox, 3 items need you, New from the team" });
     // As C2b has it: the entry right under the logo, above the session's context, the handle and the tree.
     const side = screen.getByRole("complementary", { name: "Sidebar" });
     expect(side.compareDocumentPosition(inbox) & Node.DOCUMENT_POSITION_CONTAINED_BY).toBeTruthy();
@@ -608,7 +608,7 @@ describe("Sidebar", () => {
     daemon.data.inbox = [question, { kind: "shared_with_you", reason: "Shared with you", doc: "ad_fyi", share_role: "view", read: false }];
     daemon.publish("inbox.changed", {});
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
-    expect(screen.getByRole("button", { name: "Inbox, 1 needing you, New from the team" })).toBe(inbox);
+    expect(screen.getByRole("button", { name: "Inbox, 1 item needs you, New from the team" })).toBe(inbox);
     daemon.data.inbox.push({ kind: "shared_with_you", reason: "Shared with you", doc: "ad_feedback", share_role: "comment" });
     daemon.publish("inbox.changed", {});
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("2"));

@@ -206,7 +206,7 @@ function InlinePlanReview({ item, client, repo, senderName, draftOwner, onOpen, 
   const state = doc?.state === "cancelled" || doc?.state === "superseded" ? "Review withdrawn"
     : doc && (doc.state !== "open" || reviewPlan?.gate?.state === "closed") ? "Review closed"
     : approved || done === "approved" ? "Approved"
-    : inactive ? "This review is no longer waiting on you."
+    : inactive ? "This review no longer needs you."
     : doc && needsFrozen && !frozen ? "Waiting for a version to review"
     : stillPending || queuedApproval ? "Waiting for the Library to confirm your review"
     : null;

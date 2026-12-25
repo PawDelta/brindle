@@ -132,7 +132,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     row?.scrollIntoView?.({ block: "nearest" });
   }, [open, selectedKey]);
 
-  if (!items.length && !selected) return <p className="inbox-shelf-empty">You aren't waiting on anyone</p>;
+  if (!items.length && !selected) return <p className="inbox-shelf-empty">Nothing is with a teammate right now</p>;
 
   // A feed update can arrive before an action's response. Keep the same keyed
   // detail mounted so it can show the response even after its row has left the feed.
@@ -198,9 +198,9 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     </button>;
   };
 
-  return <section ref={sectionRef} className="inbox-shelf" aria-label="You're waiting on" data-expanded={open}>
+  return <section ref={sectionRef} className="inbox-shelf" aria-label="Sent to teammates" data-expanded={open}>
     <button ref={heading} type="button" className="inbox-shelf-heading" aria-expanded={open} aria-controls={id} onClick={toggle}>
-      <span>You're waiting on <span className="inbox-shelf-count">{items.length}</span></span>
+      <span>Sent to teammates <span className="inbox-shelf-count">{items.length}</span></span>
       <svg aria-hidden="true" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d={open ? "M3 4.5 6 7.5 9 4.5" : "M3 7.5 6 4.5 9 7.5"} strokeLinecap="round" strokeLinejoin="round" />
       </svg>

@@ -36,7 +36,7 @@ it("opens a revision request with the plan and note, without author actions", as
   onTestFinished(() => sync.stop());
   render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={() => {}} />,
     { store, client }, { daemon: true, sessions: true }));
-  const shelf = within(await screen.findByRole("region", { name: "You're waiting on" }));
+  const shelf = within(await screen.findByRole("region", { name: "Sent to teammates" }));
   fireEvent.click(shelf.getByRole("button", { name: /Audit log export/ }));
   expect(shelf.queryByRole("button", { name: /Change approver|Withdraw/ })).toBeNull();
   expect(shelf.getByText("Cover rollback.")).toBeTruthy();
@@ -44,7 +44,7 @@ it("opens a revision request with the plan and note, without author actions", as
 
   daemon.data.inbox = [];
   await act(() => sync.refresh());
-  expect(screen.queryByRole("region", { name: "You're waiting on" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Sent to teammates" })).toBeNull();
 });
 
 it("shows three previews and restores the expanded shelf's scroll position", () => {
@@ -53,8 +53,8 @@ it("shows three previews and restores the expanded shelf's scroll position", () 
     waiting_approval: { plan, version: 1, waiting_on: [{ sub: "ana" }], approved_by: [] },
   }));
   render(<InboxShelf items={items} renderDetail={() => null} />);
-  const shelf = within(screen.getByRole("region", { name: /waiting on/i }));
-  const toggle = shelf.getByRole("button", { name: /waiting on/i });
+  const shelf = within(screen.getByRole("region", { name: /sent to teammates/i }));
+  const toggle = shelf.getByRole("button", { name: /sent to teammates/i });
   const body = document.getElementById(toggle.getAttribute("aria-controls")!)!;
   expect(within(body).getAllByRole("button", { name: /Plan/ })).toHaveLength(3);
   fireEvent.click(shelf.getByRole("button", { name: "Show 2 more" }));
@@ -92,7 +92,7 @@ it("shows the withdrawal receipt when the last wait disappears before the action
     return response;
   });
   render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} />, { store, client }, { daemon: true, sessions: true }));
-  const shelf = await screen.findByRole("region", { name: "You're waiting on" });
+  const shelf = await screen.findByRole("region", { name: "Sent to teammates" });
   fireEvent.click(within(shelf).getByRole("button", { name: /Audit log export/ }));
   await act(async () => {
     fireEvent.click(within(shelf).getByRole("button", { name: "Withdraw" }));
@@ -107,7 +107,7 @@ it("shows the withdrawal receipt when the last wait disappears before the action
   expect(within(shelf).getByRole("status")).toBeTruthy();
   expect(within(shelf).queryByRole("button", { name: "Withdraw" })).toBeNull();
   fireEvent.click(within(shelf).getByRole("button", { name: /Audit log export/ }));
-  expect(screen.queryByRole("region", { name: "You're waiting on" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Sent to teammates" })).toBeNull();
 });
 
 it("moves a handed-off plan out of the queue, keeps it on a failed read, and shows the reply as new", async () => {
@@ -142,7 +142,7 @@ it("moves a handed-off plan out of the queue, keeps it on a failed read, and sho
 
   daemon.data.inbox = [approval];
   await act(() => sync.refresh());
-  const shelf = screen.getByRole("region", { name: /waiting on/i });
+  const shelf = screen.getByRole("region", { name: /sent to teammates/i });
   expect(within(shelf).getByRole("button", { name: /Audit log/ }).dataset.arrived).toBe("true");
   expect(document.querySelector(".inbox-shelf-flight")?.getAttribute("aria-hidden")).toBe("true");
   await act(async () => finishFlight());
@@ -152,7 +152,7 @@ it("moves a handed-off plan out of the queue, keeps it on a failed read, and sho
   expect(teamNews(store.getState())).toBe(false);
 
   queue.scrollTop = 75;
-  const toggle = within(shelf).getByRole("button", { name: /waiting on/i });
+  const toggle = within(shelf).getByRole("button", { name: /sent to teammates/i });
   fireEvent.click(toggle);
   fireEvent.click(toggle);
   expect(queue.scrollTop).toBe(75);
@@ -163,6 +163,6 @@ it("moves a handed-off plan out of the queue, keeps it on a failed read, and sho
 
   daemon.data.inbox = [{ kind: "signed_off", reason: "Signed off", doc: "audit", detail: plan.detail }];
   await act(() => sync.refresh());
-  expect(screen.queryByRole("region", { name: "You're waiting on" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Sent to teammates" })).toBeNull();
   expect(screen.getByTestId("inbox-row").dataset.new).toBe("true");
 });

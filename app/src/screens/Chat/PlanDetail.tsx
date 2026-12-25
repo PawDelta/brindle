@@ -173,7 +173,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
             return <li key={step.id} className={mine ? "grid grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2.5" : undefined}>
               {mine && <StateMark mark={mark.mark} fraction={mark.fraction} className="self-center" />}
               <span>{step.title}</span>
-              {state && <span className={`text-xs ${waits ? "" : "capitalize"} ${mark.wordClass}`}>{waits ? "Waiting on you" : state}</span>}
+              {state && <span className={`text-xs ${waits ? "" : "capitalize"} ${mark.wordClass}`}>{waits ? "Needs you" : state}</span>}
             </li>;
           })}
         </ul>
@@ -296,7 +296,7 @@ export function PlanMark({ record, building, waiting, className = "" }: { record
   const review = signOffs(record?.design);
   const fraction = building && progress ? progress.merged / progress.total : review?.required ? review.signed / review.required : 0;
   return <StateMark mark="working" fraction={fraction} className={`size-3.5! ${waiting || !building ? "!text-pass" : ""} ${className}`}
-    label={progressText(record, building) || (waiting ? "Waiting on you" : building ? "Building" : "In review")} />;
+    label={progressText(record, building) || (waiting ? "Needs you" : building ? "Building" : "In review")} />;
 }
 
 export function progressText(record: DesignRecord | undefined, building: boolean) {

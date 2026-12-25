@@ -159,7 +159,7 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
           event.preventDefault();
           onToggle();
         }}>
-        <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
+        <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Needs you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
           {rule ? <>

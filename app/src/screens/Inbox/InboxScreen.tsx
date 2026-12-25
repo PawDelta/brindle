@@ -1,5 +1,5 @@
 /* The Inbox page: what the team needs from you, in one place, as a queue you
-   clear (InboxQueue.tsx, design inbox-redesign.html): Waiting on you first
+   clear (InboxQueue.tsx, design inbox-redesign.html): Needs you first
    (stopped work and other items that need action), with stopped work open by
    default; then From the team; then the day's
    Done, folded away. Every row acts where it is read, one click sent at once
@@ -7,7 +7,7 @@
    one line on the row.
 
    Permissions are one card (PermissionAsks.tsx), whoever holds them, first
-   under Waiting on you: Deny, Allow once, Allow ▾ for a request brindle's
+   under Needs you: Deny, Allow once, Allow ▾ for a request brindle's
    hook holds, a note and a way to the agent's window for a prompt only that
    window can take. Requests brindle's hook holds come grouped: one card per
    kind and general form, decided at once for every request in it, under the

@@ -228,7 +228,7 @@ step(1, "UC-27 [inbox] the owner's direct messages are one row in the member's I
 step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number, a person's work request precedes an outside agent's, and the first-use hint stays dismissed", async () => {
   const { words } = await seedInbox();
   const member = page("member");
-  // Waiting on you supplies the number. Unread messages get their own dot.
+  // Needs you supplies the number. Unread messages get their own dot.
   const n = Number(await member.getByTestId("waiting-count").textContent());
   expect(n).toBeGreaterThanOrEqual(2);
   await expect(sectionRows(member, "inbox-waiting")).toHaveCount(n);

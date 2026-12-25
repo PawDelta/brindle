@@ -70,7 +70,7 @@ it("reviews a plan, waits for a revision, then approves the new version", async 
 
   expect(feedback).toContain("Visible rows");
   expect(feedback).toContain("Specify a size limit.");
-  const shelf = screen.getByRole("region", { name: "You're waiting on" });
+  const shelf = screen.getByRole("region", { name: "Sent to teammates" });
   fireEvent.click(within(shelf).getByText(design.title));
   expect(within(shelf).getByText(/Specify a size limit/)).toBeTruthy();
   expect(within(shelf).queryByRole("button", { name: "Withdraw" })).toBeNull();
@@ -80,7 +80,7 @@ it("reviews a plan, waits for a revision, then approves the new version", async 
   design = { ...design, rev: 2, lede: "Download up to 10,000 rows.", outbox: [] };
   daemon.data.inbox = [{ ...requested, plan_version: 2 }];
   await act(() => sync.refresh());
-  expect(screen.queryByRole("region", { name: "You're waiting on" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Sent to teammates" })).toBeNull();
   const revised = await screen.findByTestId("inbox-row");
   expect(revised.dataset.new).toBe("true");
   if (!revised.dataset.open) fireEvent.click(within(revised).getByTestId("row-summary"));

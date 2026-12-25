@@ -213,6 +213,8 @@ function useInboxAttention<T>(select: (state: AppState) => T): T {
    first project or practice run. */
 const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 
+const needYou = (n: number) => `${n} ${n === 1 ? "item needs" : "items need"} you`;
+
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const total = useInboxAttention(sidebarWaitingCount);
   const terminals = useTerminals();
@@ -221,7 +223,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
     <aside className="side flex w-16 shrink-0 flex-col items-center gap-[10px] border-r border-line bg-canvas-2 pb-3.5 pt-[18px]" aria-label="Sidebar" data-testid="slim-rail">
       {media ? <div className="mb-3"><ProductSwitch compact current="dev" onSwitch={() => navigate({ screen: "media" })} /></div>
         : <Logo mark className="mb-3 text-[18px]" onHome={() => navigate({ screen: "new" })} />}
-      <button type="button" className={RAIL_BUTTON} aria-label={total > 0 ? `Inbox, ${total} needing you` : "Inbox"} title="Inbox" data-testid="inbox-link" data-walkthrough="inbox" onClick={() => navigate({ screen: "inbox" })}>
+      <button type="button" className={RAIL_BUTTON} aria-label={total > 0 ? `Inbox, ${needYou(total)}` : "Inbox"} title="Inbox" data-testid="inbox-link" data-walkthrough="inbox" onClick={() => navigate({ screen: "inbox" })}>
         <InboxIcon size={18} />
         {total > 0 && <span className="side-nb absolute -right-1 -top-1 scale-75">{total}</span>}
       </button>
@@ -307,7 +309,7 @@ const clampSplit = (h: number) => Math.max(SPLIT_MIN, Math.min(h, Math.max(SPLIT
 export function NeedsYou({ count, className = "" }: { count: number; className?: string }) {
   if (count === 0) return null;
   return (
-    <span className={`side-nb ${className}`} aria-label={`${count} needing you`} data-testid="needs-you">
+    <span className={`side-nb ${className}`} aria-label={needYou(count)} data-testid="needs-you">
       {count}
     </span>
   );
@@ -736,7 +738,7 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
     <button
       type="button"
       className={`mx-1 flex items-center gap-s1 rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] ${on ? "bg-here text-ink" : "hover:bg-surface-2"} ${total > 0 ? "font-semibold text-ink" : on ? "font-medium" : "font-medium text-ink-3"}`}
-      aria-label={["Inbox", total > 0 && `${total} needing you`, news && "New from the team"].filter(Boolean).join(", ")}
+      aria-label={["Inbox", total > 0 && needYou(total), news && "New from the team"].filter(Boolean).join(", ")}
       aria-current={on ? "page" : undefined}
       data-testid="inbox-link"
       data-walkthrough="inbox"

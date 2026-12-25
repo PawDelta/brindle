@@ -396,7 +396,7 @@ describe("the Inbox queue", () => {
     // What's stopped comes first: the agent's question before the review request.
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "review_requested", "shared_with_you"]);
     expect(within(team).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["signoff_progress", "shared_doc_comment"]);
-    expect(within(row("question")).getByRole("img", { name: "Waiting on you" })).toBeTruthy();
+    expect(within(row("question")).getByRole("img", { name: "Needs you" })).toBeTruthy();
     const pips = within(row("signoff_progress")).getByTestId("signoff-pips");
     expect([pips.dataset.signed, pips.dataset.required]).toEqual(["2", "3"]);
     expect(pips.querySelectorAll("i.on")).toHaveLength(2);
@@ -701,7 +701,7 @@ describe("the Inbox queue", () => {
   });
 
   // Deciding on the cards themselves: InboxScreen.test.tsx's permission tests.
-  it("permission cards lead Waiting on you, above the rows", async () => {
+  it("permission cards lead Needs you, above the rows", async () => {
     const limits = { max_scope: "destination", life: "time", minutes: 30 };
     const pushes: AskGroupDTO = {
       key: `${REPO}|push|* → main @ origin`, repo: REPO, kind: "push", title: "Allow pushes into main?", general: scopesFor("push", "fix/login → main @ origin")[1],
@@ -765,7 +765,7 @@ describe("the Inbox queue", () => {
     const counts: number[] = [];
     onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
-    expect(screen.getByRole("button", { name: "Inbox, 1 needing you, New from the team" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inbox, 1 item needs you, New from the team" })).toBeTruthy();
     expect(counts).toEqual([1]);
 
     vi.useFakeTimers();
@@ -786,7 +786,7 @@ describe("the Inbox queue", () => {
       expect(counts).toEqual([1, 0]);
       act(() => vi.advanceTimersByTime(1));
       expect(screen.getByTestId("inbox-badge").textContent).toBe("1");
-      expect(screen.getByRole("button", { name: "Inbox, 1 needing you, New from the team" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Inbox, 1 item needs you, New from the team" })).toBeTruthy();
       expect(counts).toEqual([1, 0, 1]);
       view();
       expect(row("question")).toBeTruthy();

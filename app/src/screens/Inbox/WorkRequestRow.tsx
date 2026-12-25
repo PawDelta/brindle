@@ -70,7 +70,7 @@ export function WorkRequestRow({ row, client, navigate, open, stacked, offerList
           event.preventDefault();
           onToggle();
         }}>
-        <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
+        <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Needs you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">{rowTitle}</div>

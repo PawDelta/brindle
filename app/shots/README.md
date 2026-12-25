@@ -54,7 +54,7 @@ empty, a draft with two files and a screenshot, a 25-line draft at the
 box's tallest, a 412-line paste as a chip with its preview open, two
 messages queued behind a working Claude, and a screenshot dragged over
 the session), `inbox` (the Inbox page as a queue, `shots/inbox.ts`:
-Waiting on you with the first question open on its answer box, From the
+Needs you with the first question open on its answer box, From the
 team with a design's threads, a notice and sign-off dots, Done today
 folded), and, not in the default list, `inbox-thread` (the thread open
 with its reply box), `inbox-news` (nothing waiting, news only),
