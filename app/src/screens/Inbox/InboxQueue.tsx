@@ -172,7 +172,7 @@ function titleOf(row: Row): string {
     case "plan_admin_released":
       return item.detail || "Plan";
     case "pr_ready":
-      return item.detail?.trim() || describeItem(item);
+      return item.detail?.trim() ? `Open the PR for ${item.detail.trim()}` : describeItem(item);
     case "pr_opened":
     case "pr_failed":
       return item.detail?.trim() || item.reason;
@@ -243,7 +243,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   switch (row.kind) {
     case "question":
       // A menu question's card names no session ("View in session ↗" is the way there).
-      if (menuQuestion(item)) return [<><b>{session ?? who ?? "An agent"}</b> <span className="iq-wait">stopped until you answer</span></>];
+      if (menuQuestion(item)) return [<span className="iq-stopped-meta"><b title={session ?? who ?? undefined}>{session ?? who ?? "An agent"}</b>
+        <span className="iq-wait">stopped until you answer</span></span>];
       return [<><b>{who ?? "An agent"}</b> asks</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "waiting":
       return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];

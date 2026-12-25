@@ -17,6 +17,7 @@ import { stageOf } from "../Library/libraryStages";
 import { personName, useChatFeature, usePerson } from "./people";
 import { datedTime } from "./messageTime";
 import { StopRequest } from "./StopRequest";
+import { ItemActionLink } from "../Inbox/ItemLinks";
 
 export interface WorkRequestProps {
   request: ChatRequestDTO;
@@ -118,6 +119,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const [answer, setAnswer] = useState<{ before: ChatRequestDTO; after: ChatRequestDTO }>();
   const [refusal, setRefusal] = useState<{ before: ChatRequestDTO; code: string; holder?: string }>();
   const plan = request.offer === "plan" && !request.via;
+  const inboxPlan = plan && inboxTitle !== undefined;
   const answered = answer?.before === request ? answer.after : request;
   const code = offerStop(answered, refusal?.before === request ? refusal : null);
   const stopped = plan && answered.state === "submitted" && !!code && code !== "forbidden";
@@ -167,7 +169,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const stage = phase === "shipped" ? "Shipped"
     : ownership?.build || phase === "building" ? "Building"
       : phase === "approved" || (!phase && design?.state === "approved") ? "Approved" : null;
-  const planLine = [stage, design && `${design.split.length} ${design.split.length === 1 ? "step" : "steps"}`,
+  const planLine = [stage, design && (!inboxPlan || design.split.length > 0) && `${design.split.length} ${design.split.length === 1 ? "step" : "steps"}`,
     ownership ? owner ? owner.id === me ? "yours" : `with ${owner.name || ownerName || "a teammate"}` : "nobody has it" : null].filter(Boolean).join(", ");
   const viewPlan = planId && navigate ? () => {
     if (fresh(generation.current)) navigate({ screen: "shared-design", doc: planId, workRequest: request.request,
@@ -254,14 +256,15 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
 
   const planOutcome = state === "completed" ? `Accepted by ${mine ? "you" : to}${at}. ${mine ? "The plan is yours" : `${to} has the plan`}`
     : state === "rejected" ? `Declined by ${mine ? "you" : to}${at}` : STATES[state];
-  const noteAbove = plan && compact;
+  const noteAbove = plan && compact && !inboxPlan;
   const note = !settledPlan && request.text && <blockquote data-remote="request-text" className={noteAbove
     ? "mb-2 whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]"
     : "whitespace-pre-wrap break-words text-sm text-ink-2"}>{request.text}</blockquote>;
+  const spacing = plan && canAnswer ? "gap-2" : plan || compact ? "gap-[3px]" : "gap-3";
+  const inset = canAnswer && (plan ? !inboxPlan : compact && inboxShowsBrindle === undefined);
   return <>
     {noteAbove && note}
-    <article className={plan ? canAnswer ? "grid gap-2 rounded-md bg-surface-2 px-4 py-3" : "grid gap-[3px]"
-      : compact ? `grid gap-[3px]${inboxShowsBrindle === undefined && canAnswer ? " rounded-md bg-surface-2 px-4 py-3" : ""}` : "grid gap-3"} data-testid="work-request" data-kind={plan ? "plan" : "work"} data-request={request.request} data-state={state}>
+    <article className={`grid ${spacing}${inset ? " rounded-md bg-surface-2 px-4 py-3" : ""}`} data-testid="work-request" data-kind={plan ? "plan" : "work"} data-request={request.request} data-state={state}>
       <header className="grid gap-[3px]">
         {!plan && !waitingForYou && (showSender || showVia || showState) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-3">
@@ -272,7 +275,10 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
             {showState && <span className={pill} data-request-state={state}>{STATES[state] ?? state}</span>}
           </div>
         )}
-        {plan ? <div className="flex items-start justify-between gap-2">
+        {inboxPlan ? <>
+          {viewPlan && <div className="iq-links"><ItemActionLink label="View the plan" onOpen={viewPlan} /></div>}
+          {canAnswer && planLine && <p className="text-xs text-ink-3">{planLine}</p>}
+        </> : plan ? <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h3 className="break-words text-sm font-semibold text-ink">{viewPlan
               ? <button type="button" className="text-left underline decoration-line underline-offset-2" onClick={viewPlan}>{title}</button> : title}</h3>

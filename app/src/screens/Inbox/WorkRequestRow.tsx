@@ -51,6 +51,7 @@ export function WorkRequestRow({ row, client, navigate, open, stacked, offerList
   const asking = !waiting ? undefined : own ? "question" : "work";
   const asks = plan ? "asks you to take this plan"
     : asking === "question" ? "asked you a question" : asking ? "asks for work" : "· a work request";
+  const rowTitle = asking === "work" && item.excerpt ? `Take on ${title}` : title;
   const isUnread = unread(row);
   const read = () => {
     const keys = teamKeys(row);
@@ -71,8 +72,8 @@ export function WorkRequestRow({ row, client, navigate, open, stacked, offerList
         <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
-          <div className="iq-t" data-field="title">{plan && open ? who : title}</div>
-          <div className="iq-m">{!(plan && open) && <><b>{who}</b> {asks}</>}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
+          <div className="iq-t" data-field="title">{rowTitle}</div>
+          <div className="iq-m"><b>{who}</b> {asks}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>

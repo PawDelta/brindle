@@ -85,6 +85,7 @@ export class InboxShelf extends Component<InboxShelfProps> {
 /** The bottom shelf owns expansion and selection. The screen supplies session-scoped rows. */
 function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
   const [open, setOpen] = useState(false);
+  const [shelfWidth, setShelfWidth] = useState(0);
   const [selected, setSelected] = useState<ShelfItem>();
   const [lastItems, setLastItems] = useState(items);
   const [arrivals, setArrivals] = useState(new Set<string>());
@@ -95,6 +96,17 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
   const id = useId();
   const selectedKey = selected && versionKey(selected);
   const liveSelection = selectedKey && items.find((item) => versionKey(item) === selectedKey);
+  const visible = items.length > 0 || !!selected;
+
+  useLayoutEffect(() => {
+    const shelf = heading.current?.parentElement;
+    if (!shelf || !visible) return;
+    setShelfWidth(shelf.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setShelfWidth(entry.contentRect.width));
+    observer.observe(shelf);
+    return () => observer.disconnect();
+  }, [visible]);
 
   if (lastItems !== items) {
     setLastItems(items);
@@ -148,6 +160,10 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     }
     setOpen(!open);
   };
+  // Reserve space for the disclosure when another card would leave it outside the shelf.
+  const previews = shelfWidth === 0 ? 3 : [3, 2].find((count) =>
+    shelfWidth >= 190 * count + 8 * (count - 1) + (items.length > count ? 48 : 0)) ?? 1;
+  const more = items.length - previews;
   const row = (item: ShelfItem) => {
     const key = versionKey(item);
     const { waiting_on: waiting, approved_by: approved, asked_at: asked, needs } = item.waiting_approval;
@@ -190,14 +206,14 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
       </svg>
     </button>
     <div id={id} ref={body} data-shelf-body className={open ? "inbox-shelf-list" : "inbox-shelf-previews"}>
-      {(open ? sorted : sorted.slice(0, 3)).map((item) => <div key={versionKey(item)} className="min-w-0" data-selected={open && selectedKey === versionKey(item) || undefined}>
+      {(open ? sorted : sorted.slice(0, previews)).map((item) => <div key={versionKey(item)} className="min-w-0" data-selected={open && selectedKey === versionKey(item) || undefined}>
         {row(item)}
         {open && selectedKey === versionKey(item) && renderDetail(item)}
       </div>)}
-      {!open && items.length > 3 && <button type="button" className="inbox-shelf-more" onClick={() => {
+      {!open && more > 0 && <button type="button" className="inbox-shelf-more" onClick={() => {
         heading.current?.focus({ preventScroll: true });
         setOpen(true);
-      }} aria-label={`Show ${items.length - 3} more`}>+{items.length - 3}</button>}
+      }} aria-label={`Show ${more} more`}>+{more}</button>}
     </div>
   </section>;
 }

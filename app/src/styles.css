@@ -492,6 +492,7 @@ body {
 .iq-team-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
 .iq-team-toggle svg { width: 12px; height: 12px; color: var(--ink-3); }
 .iq-team-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.iq-sec-h .n:has(> [role="img"]) { display: inline-flex; align-self: center; }
 .iq-sec-h .n > [role="img"] { width: 6px; height: 6px; }
 .iq-item { position: relative; display: block; }
 .iq-item + .iq-item::before { content: ""; position: absolute; top: 0; left: var(--row-indent); right: 10px; height: 1px; background: var(--line); }
@@ -525,6 +526,9 @@ body {
 .iq-m .mono, .iq-t .mono { font-family: var(--mono); font-size: 0.92em; }
 .iq-sep::before { content: "·"; margin: 0 6px; opacity: 0.7; }
 .iq-wait { color: var(--sap); }
+.iq-stopped-meta { display: flex; align-items: baseline; gap: 4px; }
+.iq-stopped-meta b { overflow: hidden; text-overflow: ellipsis; }
+.iq-stopped-meta .iq-wait { flex: none; }
 .iq-ok { color: var(--pass); }
 .iq-pips { display: inline-flex; gap: 3px; margin-right: 7px; vertical-align: 1px; }
 .iq-pips i { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--ink-3) 50%, transparent); }
