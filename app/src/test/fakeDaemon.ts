@@ -900,12 +900,12 @@ const BODIES: [method: string, path: RegExp, body: Check][] = [
     repo: isName, definition: isDefinition, expected_version: nullable(isName), source: isOneOf("create", "edit", "import", "update"),
     rules: isStrings, accept_warning: isFlag, dispositions: listOf(isDisposition), restore: isName,
   }, ["repo", "definition", "expected_version", "source", "rules", "accept_warning", "dispositions"])],
-  ["PUT", /^\/v1\/routing\/rules\/[^/]+$/, shaped<{ repo: string; scope?: string; rule: RoutingRule | null; base?: RoutingRule; restore?: string }>(
-    { repo: isName, scope: isScope, rule: nullable(isRule), base: isRule, restore: isText }, ["repo", "rule"])],
+  ["PUT", /^\/v1\/routing\/rules\/[^/]+$/, shaped<{ repo: string; scope?: string; rule: RoutingRule | null; base?: RoutingRule; restore?: string; undo?: boolean }>(
+    { repo: isName, scope: isScope, rule: nullable(isRule), base: isRule, restore: isText, undo: isFlag }, ["repo", "rule"])],
   ["PUT", /^\/v1\/routing$/, shaped<RoutingPut>({
     repo: isName, scope: isScope, tiers: recordOf(isStrings), reviewer: isText, exclude_providers: isStrings,
     kinds: recordOf(isRecord), agents: recordOf(shaped<{ models: object }>({ models: recordOf(nullable(isModelPick)) }, ["models"])),
-    clear_orders: recordOf(Array.isArray),
+    base: recordOf(recordOf(nullable(isModelPick))), undo: isFlag, clear_orders: recordOf(Array.isArray),
   }, ["repo", "scope"])],
   ["POST", /^\/v1\/routing\/migration\/dismiss$/, shaped<{ dismissed: boolean }>({ dismissed: isFlag }, ["dismissed"])],
   ["PUT", /^\/v1\/agents\/doctor$/, shaped<AgentDoctorFindingDTO>({
@@ -2917,6 +2917,14 @@ export class FakeDaemon {
       if (why) return error("forbidden", why, 403);
     }
     const file = this.routingFiles(repo)[scope as RoutingScope];
+    // routes_actions._check_pins: a pin that differs from the one the caller saw is a newer change.
+    for (const [agent, seen] of Object.entries((body.base ?? {}) as NonNullable<RoutingPut["base"]>)) {
+      for (const [size, order] of Object.entries(seen)) {
+        if (size === agent) continue;
+        const names = order && [...new Set([order.model, ...(order.fallbacks ?? [])])];
+        if (JSON.stringify(file.agent_models?.[agent]?.[size] ?? null) !== JSON.stringify(names)) return error("conflict", "This pin has changed since, so nothing was saved. Open it again to see the newer one.", 409);
+      }
+    }
     const clearOrders = body.clear_orders as RoutingPut["clear_orders"];
     const clearedTiers = new Set<string>();
     for (const [size, entries] of Object.entries(clearOrders ?? {})) {

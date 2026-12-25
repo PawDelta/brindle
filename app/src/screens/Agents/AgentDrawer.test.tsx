@@ -157,6 +157,21 @@ describe("agent drawer", () => {
     expect(daemon.data.routingConfig.user.agent_models).toEqual(pins);
   });
 
+  it("Undo leaves a pin set since in another window alone", async () => {
+    const newer = { "backend-auditor": { light: ["dev.claude-haiku"] } };
+    const daemon = open("backend-auditor", {
+      routingProfiles: [profile("backend-auditor", { builtin: true, role: "reviewer" }), profile("developer-opus", { kind: "pinned", model: "dev.claude-opus" })],
+      routingConfig: { user: { agent_models: { "backend-auditor": { light: ["developer-opus"] } } }, repo: {}, local: {} },
+    });
+    fireEvent.click(within(await screen.findByTestId("pin")).getByRole("button"));
+    press("Save");
+    const toast = await screen.findByTestId("agent-saved");
+    daemon.data.routingConfig.user.agent_models = newer;
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(within(screen.getByTestId("agent-saved")).getByRole("alert")).toBeTruthy());
+    expect(daemon.data.routingConfig.user.agent_models).toEqual(newer);
+  });
+
   it("a pin write that fails after the definition saved can be saved again", async () => {
     let failures = 1;
     const daemon = open(
@@ -174,7 +189,7 @@ describe("agent drawer", () => {
     press("Save");
     await screen.findByTestId("agent-saved");
     expect(daemon.requests.filter((r) => r.method === "PUT" && r.path === "/routing").map((r) => r.body)).toEqual([
-      { repo: REPO, scope: "user", agents: { "careful-dev": { models: { light: null } } } },
+      { repo: REPO, scope: "user", agents: { "careful-dev": { models: { light: null } } }, base: { "careful-dev": { light: { model: "developer-opus", fallbacks: [] } } } },
     ]);
   });
 

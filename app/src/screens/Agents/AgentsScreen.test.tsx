@@ -302,27 +302,29 @@ describe("agents page: plan, token use, models and preference issues", () => {
     fireEvent.click(issue.querySelector<HTMLButtonElement>('[data-action="replace"]')!);
 
     await waitFor(() => expect(document.querySelector('[data-state="resolved"]')).toBeTruthy());
-    expect(writes).toEqual([{ path: "/routing", body: { repo: REPO, scope: "user", kinds: { supervisor: { model: "dev.claude-opus" } } } }]);
+    expect(writes).toEqual([{ path: "/routing", body: { repo: REPO, scope: "user", kinds: { supervisor: { model: "dev.claude-opus" } }, base: { supervisor: { supervisor: { model: "dev.gpt-luna" } } } } }]);
   });
 
   const everySize = { model: "dev.gpt-luna", fallbacks: ["dev.gpt"] };
+  const unpinned = { light: null, medium: null, heavy: null, advanced: null };
   it.each([
     ["supervisor", { kinds: { supervisor: { model: "dev.gpt-luna", fallbacks: ["dev.gpt"], locked: false } } }],
     ["reviewer", { agents: { reviewer: { models: { light: everySize, medium: everySize, heavy: everySize, advanced: everySize } } } }],
   ])("Let Brindle choose clears an older %s pin by its role, and Undo pins it again", async (role, back) => {
     const { writes } = await scenario("plan-pro", (routing) => {
       routing.kinds![role] = { model: "dev.gpt-luna", fallbacks: ["dev.gpt"], locked: false, learned: null };
+      for (const size of Object.values(routing.orders!)) size.saved = [];
     }, [oldPin(role)]);
     const issue = await screen.findByTestId("issue");
     fireEvent.click(issue.querySelector<HTMLButtonElement>('[data-action="auto"]')!);
 
     await waitFor(() => expect(document.querySelector('[data-state="resolved"]')).toBeTruthy());
     expect(screen.queryByTestId("issue")).toBeNull();
-    expect(writes).toEqual([{ path: "/routing", body: { repo: REPO, scope: "user", agents: { [role]: { models: { [role]: null } } } } }]);
+    expect(writes).toEqual([{ path: "/routing", body: { repo: REPO, scope: "user", agents: { [role]: { models: { [role]: null } } }, base: { [role]: { ...unpinned, [role]: { model: "dev.gpt-luna" } } } } }]);
 
     fireEvent.click(within(document.querySelector<HTMLElement>('[data-state="resolved"]')!).getByRole("button", { name: "Undo" }));
     await screen.findByTestId("issue");
-    expect(writes.at(-1)?.body).toEqual({ repo: REPO, scope: "user", ...back });
+    expect(writes.at(-1)?.body).toEqual({ repo: REPO, scope: "user", ...back, base: { [role]: { ...unpinned, [role]: null } }, undo: true });
   });
 
   it.each([
@@ -360,13 +362,56 @@ describe("agents page: plan, token use, models and preference issues", () => {
 
     await waitFor(() => expect(document.querySelector('[data-state="resolved"]')).toBeTruthy());
     expect(screen.queryByTestId("issue")).toBeNull();
-    const none = { light: null, medium: null, heavy: null, advanced: null };
-    expect(writes).toEqual([{ path: "/routing", body: { repo: REPO, scope: "user", agents: { reviewer: { models: none } } } }]);
+    const before = { model: "review.gpt-luna", fallbacks: [] };
+    const pinned = { light: before, medium: before, heavy: before, advanced: before };
+    expect(writes).toEqual([{ path: "/routing", body: { repo: REPO, scope: "user", agents: { reviewer: { models: unpinned } }, base: { reviewer: pinned } } }]);
 
     fireEvent.click(within(document.querySelector<HTMLElement>('[data-state="resolved"]')!).getByRole("button", { name: "Undo" }));
     await screen.findByTestId("issue");
-    const before = { model: "review.gpt-luna", fallbacks: [] };
-    expect(writes.at(-1)?.body).toEqual({ repo: REPO, scope: "user", agents: { reviewer: { models: { light: before, medium: before, heavy: before, advanced: before } } } });
+    expect(writes.at(-1)?.body).toEqual({ repo: REPO, scope: "user", agents: { reviewer: { models: pinned } }, base: { reviewer: unpinned }, undo: true });
+  });
+
+  it("an issue left up by a reload that half fails still says which pin it is about", async () => {
+    const daemon = new FakeDaemon(data());
+    await daemon.loadScenario("unavailable-reviewer");
+    let changed = false;
+    let failed = false;
+    const writes: Array<{ base: { reviewer: Record<string, { model: string }> } }> = [];
+    setup({}, (d) => async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "PUT") {
+        // Another window pinned another model; this page hears of it when its own save is refused.
+        if (url.pathname.includes("/routing/rules/")) changed = true;
+        else writes.push(JSON.parse(String(init.body)));
+        return reply({ error: { code: "conflict", message: "changed" } }, 409);
+      }
+      if (!url.pathname.endsWith("/routing") || !changed) return d.fetch(input, init);
+      if (url.searchParams.get("learned") !== "0") return (failed = true), reply({ error: { code: "failed", message: "no" } }, 500);
+      const routing = (await (await d.fetch(input, init)).json()) as RoutingDTO;
+      for (const size of Object.values(routing.orders!)) for (const saved of size.saved) saved.order = ["review.claude-opus"];
+      return reply(routing);
+    }, daemon);
+    await screen.findByTestId("issue");
+    const dialog = openRule("medium");
+    fireEvent.change(within(dialog).getByLabelText("Primary model"), { target: { value: "dev.claude-opus" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(failed).toBe(true));
+
+    fireEvent.click(screen.getByTestId("issue").querySelector<HTMLButtonElement>('[data-action="auto"]')!);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].base.reviewer.medium.model).toBe("review.gpt-luna");
+  });
+
+  it.each(["auto", "replace"])("%s on an issue names the pin it shows, not one saved while the page loaded", async (action) => {
+    const { writes } = await scenario("plan-pro", (routing) => {
+      routing.agents!.qa.models!.medium = { model: "dev.gpt-luna", fallbacks: [], locked: true, learned: null };
+      routing.orders!.medium.saved = [{ scope: "user", setting: "agent_models", agent: "qa", order: ["dev.claude-haiku"] }];
+    }, [{ ...oldPin("qa"), sizes: ["medium"], fallback: { medium: null } }]);
+    const issue = await screen.findByTestId("issue");
+    fireEvent.change(issue.querySelector("select")!, { target: { value: "dev.claude-opus" } });
+    fireEvent.click(issue.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect((writes[0].body as { base: unknown }).base).toEqual({ qa: { medium: { model: "dev.gpt-luna", fallbacks: [] } } });
   });
 
   it("still offers Undo when the preference check fails right after a replacement", async () => {
