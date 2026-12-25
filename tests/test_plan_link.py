@@ -417,16 +417,18 @@ def test_a_shared_plan_is_ready_to_ship_only_for_its_signed_in_owner(db, session
 @pytest.mark.variant("a version approved on the Library that this machine hasn't heard of")
 def test_a_shared_plan_is_not_shipped_from_a_reminder_about_an_older_version(db, session, board, monkeypatch):
     pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=session[0].id)
-    rev = VIEW["rev"]
-    theirs = [{"version": 1, "rev": rev, "state": "archived"}, {"version": 2, "rev": rev + 1, "state": "approved"}]
-    monkeypatch.setattr(po, "_read_design", lambda doc_id, **kw: {**VIEW, "rev": rev + 2, "versions": theirs})
+    sent = []
+
+    def library(method, path, body=None, **kw):     # it has a newer version: it refuses the older one's revision
+        sent.append((method, path, body))
+        return 409, {"error": "conflict", "error_description": "This plan has a newer version now."}
+    monkeypatch.setattr(po, "_call", library)
+
+    refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=2))    # not the one here: never asked
+    assert sent == []
     refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=1))
-    refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=2))    # not the one here
-    assert not [c for c in board.calls if c[0] == "POST"]
-    # Withdrawn and its draft discarded: the Library's text moved on, but version 1 is still the plan's latest.
-    theirs[:] = [{**theirs[0], "state": "approved"}, {**theirs[1], "state": "withdrawn"}]
-    monkeypatch.setattr(po, "move", lambda *a, **kw: {"ownership": {"moved": {"stage": "shipped"}}})
-    assert po.ship(db, pid, "shipped", version=1)["phase"] == "shipped"
+    assert sent == [("POST", f"/analysis-docs/{DOC}/design/ownership/move", {"to": "shipped", "rev": VIEW["rev"]})]
+    assert plans.phase(db, pid) == "building"
 
 
 @pytest.mark.variant("a link stopped after the claim must finish on the next try, telling its supervisor once")

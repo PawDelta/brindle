@@ -2366,13 +2366,14 @@ def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> Non
         _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), at)
 
 
-def move(db, doc_id: str, to: str, expected: str | None = None, *, client=None, store=None) -> dict:
+def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | None = None,
+         client=None, store=None) -> dict:
     """Mark the shared plan of ``doc_id`` shipped, or move it back (``to``), on the Library first
-    and then on the local copy. ``expected``: the column the person saw. Answers
-    ``PlanOwnershipReplyDTO``'s fields."""
+    and then on the local copy. ``expected``: the column the person saw; ``rev``: the Library's
+    revision of the version they were asked about. Answers ``PlanOwnershipReplyDTO``'s fields."""
     from brindle import bus, plans
 
-    block = _server(MOVE, doc_id, {"to": to, "expected": expected}, client=client, store=store)
+    block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     pid = _local(db, doc_id)
     if pid is not None:
@@ -2385,12 +2386,8 @@ def _refuse_newer_version(db, plan_id: str | None, version: int | None) -> dict 
     """The plan's latest version, refused when the person was shown another one (``version``)."""
     latest = db.latest_plan_version(plan_id) if plan_id else None
     if version is not None and (latest is None or latest["version"] != version):
-        raise _newer_version()
+        raise ServiceError(CONFLICT, "This plan has a newer version now, so it wasn't marked shipped.", 409)
     return latest
-
-
-def _newer_version() -> ServiceError:
-    return ServiceError(CONFLICT, "This plan has a newer version now, so it wasn't marked shipped.", 409)
 
 
 def ship(db, ref: str, to: str, *, version: int | None = None, client=None, store=None) -> dict:
@@ -2398,20 +2395,15 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
     goes through the Library (``move``); a never-shared one is this machine's person's alone.
     ``version``: the one the person was asked about; refused when the plan has a newer one."""
     from brindle import plans
-    from brindle.pro import shared_docs
 
     if to not in (COLUMN_APPROVED, COLUMN_SHIPPED):
         raise ServiceError(INVALID_REQUEST, "A plan is moved to \"shipped\" or back to \"approved\".", 422)
     pid, doc_id = _resolve(db, ref)
     if doc_id:
         latest = _refuse_newer_version(db, pid, version)
-        if version is not None and latest["library_rev"] is not None:
-            # One made on the Library and not synced here yet. Its versions say so, not its head
-            # revision: discarding a draft writes a new one with this version's text.
-            theirs = _read_design(doc_id, client=client, store=store).get("versions") or []
-            if any(v["rev"] > latest["library_rev"] and v["state"] != shared_docs.WITHDRAWN for v in theirs):
-                raise _newer_version()
-        block = move(db, doc_id, to, client=client, store=store)["ownership"]
+        # The Library refuses it when it has a version newer than this one, synced here or not.
+        rev = latest["library_rev"] if version is not None else None
+        block = move(db, doc_id, to, rev=rev, client=client, store=store)["ownership"]
         phase = "shipped" if _marked_shipped(block) else "building" if block.get("build") else "approved"
         return {"plan_id": pid, "phase": phase, "ownership": block}
     _ship_here(db, pid, to, version)
