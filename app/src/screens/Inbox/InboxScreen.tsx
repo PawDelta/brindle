@@ -71,6 +71,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;
   const inbox = useAppState((s) => s.inbox);
   const chat = useAppState((s) => s.chat);
+  const accountGeneration = useAppState((s) => s.chatAccount.generation);
   const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
   const account = JSON.stringify(verifiedChatAccount(chat));
   const { folded } = useRailWidth(960, "window");
@@ -87,6 +88,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const { find, repoOf, hidden, repos } = useSessions();
   const actions = useInboxActions(client, refresh);
   const asks = usePermissionAsks(client, inbox);
+  const queue = useRef<HTMLDivElement>(null);
 
   useEffect(() => forgetGone(inbox), [inbox]);
 
@@ -104,7 +106,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   // answered where the hold is, not a local permission card.
   const permissions = here.filter((i) => i.kind === "permission" && !i.chat);
   const queued = here.filter((i) => !isWaitingApproval(i) && (i.kind !== "permission" || !!i.chat));
-  const shelf = here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval);
+  const shelf = useMemo(() => here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval), [here]);
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
      and what leaves the inbox meanwhile is forgotten, so it is new again if it returns. Only what this
@@ -218,7 +220,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </button>
         </div>
       )}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto pb-s3" aria-label="Queue">
+      <div ref={queue} className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto pb-s3" aria-label="Queue">
         {update && appUpdates && (
           <section className="flex max-w-[920px] flex-col gap-s1" aria-label="This app">
             <AppUpdateCard key={`${update.kind}:${update.version}`} item={update} updates={appUpdates} openUrl={openUrl} />
@@ -240,8 +242,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           />
         )}
       </div>
-      {synced && <InboxShelf items={shelf} renderDetail={(item, mode, onClose) =>
-        <ShelfDetail item={item} items={shelf} mode={mode} onClose={onClose} ctx={ctx} />} />}
+      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue} renderDetail={(item) =>
+        <ShelfDetail item={item} ctx={ctx} />} />}
     </section>
   );
   return <div className="flex min-h-0 min-w-0 flex-1">

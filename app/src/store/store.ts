@@ -166,7 +166,7 @@ export function snapshotTicket(): number {
 // service.inbox scopes notices, reviews, plan approvals and the team feed to
 // the account. Group alone can't distinguish these from local permission blocks.
 const accountKinds = new Set([
-  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved",
+  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved", "waiting_approval",
   "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
   "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released",
 ]);
