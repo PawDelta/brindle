@@ -10,8 +10,10 @@
    While a design is open in the reader, each folder offers "Move here". "+ New" opens the New
    folder form: its name, the repo it is for, where it lives and who sees and adds to it. */
 
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useContext, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { libraryPicked, useReaderDoc } from "../store/libraryReader";
+import { chatServed } from "../store/chatAccount";
+import { StoreContext } from "../store/useStore";
 import type { AnalysisDoc, FolderGroup, FolderVisibility } from "../api/client";
 import type { RepoDTO } from "../api/schema";
 import { LIBRARY_STAGES, libraryView, type KnowledgeView, type LibraryStage, type Route } from "../routes";
@@ -36,30 +38,35 @@ const SOURCES: { id: Exclude<KnowledgeView, "docs">; label: string; glyph: strin
   { id: "map", label: "Map", glyph: "⌗" },
   { id: "imported", label: "Imported docs", glyph: "⇩", count: "imported" },
   { id: "decisions", label: "Decisions", glyph: "✎", count: "decisions" },
+  // Team chat r2 (UC-45, UC-88): the org's team rules, beside Decisions.
+  { id: "rules", label: "Team rules", glyph: "§" },
   { id: "kept", label: "Kept docs", glyph: "▣", count: "kept" },
 ];
+
+const noStore = () => () => undefined;
 
 const HEADING = "px-2 pb-1 pt-2.5 text-[10px] font-semibold uppercase tracking-wider text-ink-3";
 const FIELD = "rounded border border-line bg-surface px-1.5 py-1 text-ink";
 
 function Row({ glyph, label, count, mine = false, on, inset = false, locked = false, title, onClick }: { glyph?: string; label: string; count?: number; mine?: boolean; on: boolean; inset?: boolean; locked?: boolean; title?: string; onClick(): void }) {
+  const detail = mine ? "text-sap" : on ? "text-ink-2" : "text-ink-3";
   return (
     <button
       type="button"
       aria-current={on ? "page" : undefined}
       title={title}
-      className={`flex w-full items-center gap-2 rounded py-1 pr-2 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${inset ? "pl-[30px]" : "pl-2"} ${on ? "bg-surface-2 font-medium text-ink shadow-[inset_2px_0_0_var(--pass)]" : "text-ink-2"}`}
+      className={`flex w-full items-center gap-2 rounded py-1 pr-2 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${inset ? "pl-[30px]" : "pl-2"} ${on ? "bg-here font-medium text-ink" : "text-ink-2"}`}
       onClick={onClick}
     >
       {glyph !== undefined && (
-        <span className={`w-3.5 shrink-0 text-center text-[12px] ${mine ? "text-sap" : "text-ink-3"}`} aria-hidden>
+        <span className={`w-3.5 shrink-0 text-center text-[12px] ${detail}`} aria-hidden>
           {glyph}
         </span>
       )}
       <span className="min-w-0 truncate">{label}</span>
-      {locked && <LockIcon size={13} className="shrink-0 text-ink-3" />}
+      {locked && <LockIcon size={13} className={`shrink-0 ${detail}`} />}
       <span className="flex-1" />
-      {!!count && <span className={`font-mono text-[11.5px] ${mine ? "text-sap" : "text-ink-3"}`}>{count}</span>}
+      {!!count && <span className={`font-mono text-[11.5px] ${detail}`}>{count}</span>}
     </button>
   );
 }
@@ -153,12 +160,19 @@ const NO_RECORDS = new Map<string, DesignRecord>();
 
 export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, records = NO_RECORDS, repos, navigate, onBack, onCreateFolder, onMoveDoc }: LibraryRailProps) {
   const view = libraryView(route);
+  // r2: Team rules is a Team chat entry, listed while chat is on (or while it is the view open).
+  const store = useContext(StoreContext);
+  const chatOn = useSyncExternalStore(store?.subscribe ?? noStore, () => !!store && chatServed(store.getState().chat));
+  const backConv = route.channelPlans ?? route.conv;
+  const backName = useSyncExternalStore(store?.subscribe ?? noStore,
+    () => backConv ? store?.getState().chat.convs[backConv]?.name : undefined);
+  const sources = SOURCES.filter((s) => s.id !== "rules" || chatOn || view === "rules");
   const readerDoc = useReaderDoc();     // the design open in the Docs reader (not route.doc: opening a row never sets it)
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tree = useMemo(() => folderTree(placedFolders(folders), docs, records, repos), [folders, docs, records, repos]);
   const designs = view === "docs" && !route.archived;
-  const picked = designs && !route.stage && !route.folder && !route.repo;
+  const picked = designs && !route.stage && !route.folder && !route.repo && !route.channelPlans;
   // The switch to List or Board keeps the folder picked: a row's route carries only what it picks.
   const go = (pick: Pick<LibraryRoute, "stage" | "folder" | "repo" | "archived">) => {
     libraryPicked();     // closes a design open in the reader: what was picked shows
@@ -173,9 +187,9 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
     }
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto" data-testid="library-rail">
-      <button type="button" onClick={onBack} className="self-start rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
-        ← Sessions
+    <div className="ink-controls flex min-h-0 flex-1 flex-col gap-1 overflow-auto" data-testid="library-rail">
+      <button type="button" onClick={backConv ? () => navigate({ screen: "chat", conv: backConv }) : onBack} className="self-start rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
+        ← {backConv ? `# ${backName ?? backConv}` : "Sessions"}
       </button>
       <nav aria-label="Library" className="flex flex-col gap-px">
         <Row glyph="▤" label="All plans" count={counts.all} on={picked} onClick={() => go({})} />
@@ -186,7 +200,7 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
         <div className={`${HEADING} flex items-center justify-between`}>
           Folders
           {onCreateFolder && folders.length > 0 && (
-            <button type="button" className="text-[11px] font-medium normal-case tracking-normal text-branch hover:underline" onClick={() => setAdding(!adding)}>
+            <button type="button" className="text-[11px] font-medium normal-case tracking-normal text-ink hover:underline" onClick={() => setAdding(!adding)}>
               + New
             </button>
           )}
@@ -209,7 +223,7 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
                   <Row inset label={f.name} count={f.count} locked={f.private} title={f.private ? "Only you see this folder" : undefined} on={designs && route.folder === f.key && route.repo === (f.repo ?? undefined)} onClick={() => go({ folder: f.key, repo: f.repo ?? undefined })} />
                 </div>
                 {readerDoc && onMoveDoc && !f.repoView && (
-                  <button type="button" aria-label={`Move here: ${f.name}`} className="shrink-0 px-1 text-[11px] text-branch hover:underline" onClick={() => void move(f.id, f.spec)}>
+                  <button type="button" aria-label={`Move here: ${f.name}`} className="shrink-0 px-1 text-[11px] text-ink hover:underline" onClick={() => void move(f.id, f.spec)}>
                     Move here
                   </button>
                 )}
@@ -218,7 +232,7 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
           </div>
         ))}
         <div className={HEADING}>Sources</div>
-        {SOURCES.map((source) => (
+        {sources.map((source) => (
           <Row key={source.id} glyph={source.glyph} label={source.label} count={source.count && counts[source.count]} on={view === source.id} onClick={() => navigate({ screen: "knowledge", view: source.id })} />
         ))}
       </nav>

@@ -13,6 +13,35 @@ from brindle.service import inbox
 from test_plans import asked
 
 
+def test_inbox_actor_keeps_local_rows_after_same_org_sign_in_change(db, monkeypatch):
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    from brindle import codex_hook, inbox_team
+    from brindle.daemon import routes_read
+    from brindle.pro import license, review_queue
+
+    monkeypatch.setattr(routes_read, "_shared_snapshot", lambda db, request: [])
+    monkeypatch.setattr(codex_hook, "status", lambda: codex_hook.REMOVED)
+    monkeypatch.setattr(license, "current", lambda **kwargs: SimpleNamespace(org_id="org", sub="b"))
+    monkeypatch.setattr(review_queue, "waiting", lambda sub: [{"doc_id": "doc", "title": "Plan"}] if sub == "b" else [])
+    monkeypatch.setitem(inbox_team._seen, "b", inbox_team._rows({"items": [
+        {"kind": "direct", "item_key": "dm", "org": "org", "conv": "private"},
+    ]}))
+
+    def read(query):
+        request = Request({"type": "http", "query_string": query})
+        return {row["kind"] for row in routes_read.inbox_.__wrapped__(db, request)}
+
+    current = read(b"expected_org=org&expected_sub=b")
+    assert {"setup", "chat_direct", "review_requested"} <= current
+    assert read(b"") == current
+    local = current - {"chat_direct", "review_requested"}
+    assert read(b"expected_org=org&expected_sub=a") == local
+    assert read(b"expected_org=other&expected_sub=b") == local
+
+
 def _worker(**fields):
     return lambda db, root, worker, mp: db.update_agent(worker, **fields)
 

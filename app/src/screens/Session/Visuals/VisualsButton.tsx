@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { VisualDTO } from "../../../api/client";
 import { FileIcon } from "../../../components/icons";
+import { StateMark } from "../../../components/StateMark";
 import { button, panel } from "../../../components/ui";
 import { formatAge } from "../../../store/overview";
 import { VisualAuthor } from "./chrome";
@@ -36,6 +37,7 @@ export function VisualsButton({ visuals: read, expected = false, failed = false,
   if (read ? read.length === 0 : !expected) return null;
   const visuals = read ?? [];
   const holding = visuals.find((v) => v.kind === "plan" && (v.holding ?? 0) > 0) ?? null;
+  const notification = holding ? "holding" : visuals.some((v) => v.unread) ? "unread" : undefined;
   const pending = visuals.filter((v) => !decided(v) && v !== holding);
   const done = visuals.filter(decided);
   const pick = (id: string) => {
@@ -44,10 +46,10 @@ export function VisualsButton({ visuals: read, expected = false, failed = false,
   };
   return (
     <div ref={box} className="relative">
-      <button type="button" className={`${button} relative px-2 py-1 text-ink-2 hover:bg-sap/10 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sap`} aria-label="Documents" title="Documents" aria-expanded={open} aria-haspopup="true" data-testid="visuals-button" onClick={() => setOpen((o) => !o)}>
+      <button type="button" className={`${button} relative px-2 py-1 text-ink-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-2 ${open ? "bg-here" : ""}`} aria-label="Documents" aria-description={notification} title="Documents" aria-expanded={open} aria-haspopup="true" data-testid="visuals-button" onClick={() => setOpen((o) => !o)}>
         <FileIcon size={16} />
-        {(holding || visuals.some((v) => v.unread)) && (
-          <span data-testid="visuals-dot" className="absolute -right-1 -top-1 size-2.5 rounded-full bg-sap ring-2 ring-canvas" aria-label={holding ? "holding" : "unread"} />
+        {notification && (
+          <StateMark mark="waiting" className="absolute -right-1 -top-1" label={notification} />
         )}
       </button>
       {open && (
@@ -83,13 +85,13 @@ export function VisualsButton({ visuals: read, expected = false, failed = false,
 function Holding({ v, onPick }: { v: VisualDTO; onPick(id: string): void }) {
   const n = v.holding ?? 0;
   return (
-    <button type="button" className="mb-1 flex min-w-0 flex-col gap-0.5 rounded-md border-l-2 border-sap bg-sap/10 px-s1 py-1.5 text-left hover:bg-sap/15" data-testid={`visual-holding-${v.id}`} onClick={() => onPick(v.id)}>
+    <button type="button" className="mb-1 flex min-w-0 flex-col gap-0.5 rounded-md bg-here-block px-s1 py-1.5 text-left hover:bg-here" data-testid={`visual-holding-${v.id}`} onClick={() => onPick(v.id)}>
       <span className="flex items-center justify-between gap-s1">
-        <span className="rounded-full bg-sap/15 px-1.5 text-[11px] font-medium text-sap">Holding {n} {n === 1 ? "task" : "tasks"}</span>
-        <span className="text-[11px] text-ink-3">{formatAge(Math.max(0, Date.now() / 1000 - v.created_at))}</span>
+        <span className="px-1.5 text-[11px] font-medium text-ink">Holding {n} {n === 1 ? "task" : "tasks"}</span>
+        <span className="text-[11px] text-ink-2">{formatAge(Math.max(0, Date.now() / 1000 - v.created_at))}</span>
       </span>
       <span className="truncate text-sm font-semibold text-ink">{v.title}</span>
-      <span className="text-xs text-ink-3">The tasks start when you approve it.</span>
+      <span className="text-xs text-ink-2">The tasks start when you approve it.</span>
     </button>
   );
 }
@@ -98,7 +100,7 @@ function Row({ v, onPick }: { v: VisualDTO; onPick(id: string): void }) {
   const picked = v.answer && v.options?.find((o) => o.id === v.answer!.option);
   return (
     <button type="button" className="flex min-w-0 items-start gap-s1 rounded-md px-s1 py-1 text-left hover:bg-surface-2" data-testid={`visual-row-${v.id}`} onClick={() => onPick(v.id)}>
-      <span className={`mt-[7px] size-1.5 shrink-0 rounded-full ${v.unread ? "bg-sap" : "bg-transparent"}`} aria-hidden />
+      <span className="w-1.5 shrink-0" aria-hidden />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={`truncate text-sm ${v.unread ? "font-semibold text-ink" : "text-ink-2"}`}>{v.title}</span>
         <span className="truncate text-xs text-ink-3">

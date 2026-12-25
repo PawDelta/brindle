@@ -15,6 +15,7 @@ import type { AgentDTO, GoalDTO, InboxItemDTO, SessionDTO } from "../../api/sche
 import type { SheetRef } from "../../routes";
 import { BASE_URL, PANE_DEAD_LINE, TOKEN, flush, FakeDaemon, FakeSocket, type DaemonData, type Pane } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, root, windowOf, windowed, worker } from "../../test/fixtures";
+import { appThemeSheet, token } from "../../test/themes";
 import { NO_SHELL, NO_WINDOW } from "./ProviderSurface";
 import { SessionScreen } from "./SessionScreen";
 import { agentIds, sessionTree, sessionWork } from "./tree";
@@ -246,7 +247,7 @@ function mount(terminals: Record<string, Pane>, data: Partial<DaemonData> = {}, 
     inTestContext(wrap(<Harness client={client} root={sessionRoot} repo={repo} refresh={sync.refresh} store={store} agents={agents} onOpen={(r, repo) => opened.push([r, repo])} />), { client, store }, { daemon: true, sessions: true, views: views === undefined ? daemon.ptyViews() : views }),
   );
   const term = () => fake.Xterm.all.at(-1)!;
-  return { daemon, sync, term, opened };
+  return { daemon, sync, term, opened, store };
 }
 
 /* The app's sidebar beside the session, on that session's route. */
@@ -269,6 +270,22 @@ const surface = () => screen.getByTestId("provider-surface");
 const title = () => screen.getByTestId("surface-title").textContent;
 
 describe("SessionScreen", () => {
+  it("says the conversation is private in a repository a channel links, on a server with @brindle, and that it is in no channel until then", async () => {
+    const chat = { state: { on: true, org: "o_acme", link: "live" as const, me: { sub: "u_me" }, features: ["brindle"], conversations: [] },
+      messages: {}, threads: {}, pending: [], members: {}, people: [] };
+    const { store } = mount({}, { chat });
+    await screen.findByTestId("chat-area");
+    expect(screen.queryByTestId("session-private")).toBeNull();
+    act(() => store.dispatch({ type: "chat_state", state: chat.state }));
+    expect(await screen.findByTestId("session-no-channel")).toBeTruthy();
+    expect(screen.getByTestId("no-channel")).toBeTruthy();
+    act(() => store.dispatch({ type: "chat_state", state: { ...chat.state,
+      conversations: [{ conv: "c_general", type: "channel", name: "general", links: [{ address: "github.com/acme/proj", repo_root: REPO }] }] } }));
+    expect(await screen.findByTestId("session-private")).toBeTruthy();
+    expect(screen.queryByTestId("session-no-channel")).toBeNull();
+    expect(screen.queryByTestId("no-channel")).toBeNull();
+  });
+
   it("labels the session header with the agent role and model display", async () => {
     const reviewer = {
       ...worker.agents![0],
@@ -1018,11 +1035,11 @@ describe("SessionScreen", () => {
     const paused: SessionDTO = { ...session, id: "sup0", status: "paused", goal: "Refactor the cache" };
     const goal: GoalDTO = { root_id: "sup0", enabled: false, goal: "Refactor the cache", state: "paused", progress: 0, milestones: [{ id: 1, position: 1, title: "Read it", status: "passed" }, { id: 2, position: 2, title: "Write it", status: "pending" }] };
     const { daemon } = mount({}, { sessions: [session, paused], goal, preflight: { claude: [{ id: "trust", kind: "trust", label: "Trust the folder /home/u/proj", detail: "Claude Code asks once per folder.", done: false }] } }, undefined, "sup0");
-    // The card says "isn't running" until the sessions list reports the pause; wait for that state, not a delay.
-    await waitFor(() => expect(screen.getByTestId("session-status").textContent).toContain("paused"));
+    // The card says "isn't running" until the sessions list reports the pause, which can be after the status
+    // line says it: wait for the card itself.
+    await waitFor(() => expect(screen.getByTestId("state-card").textContent).toContain("is paused"));
     const card = screen.getByTestId("state-card");
     expect(card.dataset.kind).toBe("ended");
-    expect(card.textContent).toContain("is paused");
     expect(fake.Xterm.all).toHaveLength(0);
     expect(screen.getByTestId("session-status").textContent).toContain("paused");
     expect(screen.getByTestId("session-bar").textContent).not.toContain("Refactor the cache"); // the goal is the sidebar's
@@ -1091,15 +1108,25 @@ describe("SessionScreen", () => {
 
 /* The app's pane view: a real tmux client on a pty, opened through PtyViews (the shell's in the app). */
 describe("SessionScreen, the pty view", () => {
-  it("draws the live pane on the app theme's ground, light palette in light, switching live, dark as before", async () => {
-    document.documentElement.dataset.theme = "light";
-    const { term } = mount({ sup1: live, w1: live });
-    await waitFor(() => expect(surface().dataset.card).toBe("live"));
-    expect(term().options.theme?.background).toBe("#ffffff");
-    expect(screen.getByTestId("terminal-surface").style.background).toBe("rgb(255, 255, 255)");
-    act(() => { document.documentElement.dataset.theme = "dark"; });
-    await waitFor(() => expect(term().options.theme?.background).not.toBe("#ffffff"));
-    expect(screen.getByTestId("terminal-surface").style.background).toBe("");
+  it("draws the live pane on the app canvas and follows a theme switch", async () => {
+    const sheet = appThemeSheet();
+    try {
+      document.documentElement.dataset.theme = "light";
+      const { term } = mount({ sup1: live, w1: live });
+      await waitFor(() => expect(surface().dataset.card).toBe("live"));
+      const canvas = document.createElement("div");
+      canvas.style.background = token("--canvas");
+      const terminalSurface = screen.getByTestId("terminal-surface");
+      const terminal = term();
+      expect(terminal.options.theme?.background).toBe(token("--canvas"));
+      expect(terminalSurface.style.background).toBe(canvas.style.background);
+      act(() => { document.documentElement.dataset.theme = "dark"; });
+      await waitFor(() => expect(terminal.options.theme?.background).toBe(token("--canvas")));
+      expect(term()).toBe(terminal);
+      expect(terminalSurface.style.background).toBe("");
+    } finally {
+      sheet.remove();
+    }
   });
 
   it("replaces a missing pane at launch and follows recovery without applying an old pane check", async () => {

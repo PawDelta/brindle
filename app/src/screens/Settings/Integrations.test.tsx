@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AccountInfo, TrackerIntegrations, TrackerName, TrackerSettings } from "../../api/client";
-import { Integrations } from "./Integrations";
+import type { AccountInfo, ChatSlackState, TrackerIntegrations, TrackerName, TrackerSettings } from "../../api/client";
+import type { ChatConvDTO } from "../../store/chat";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
+import { Integrations, type IntegrationsClient } from "./Integrations";
 
 afterEach(cleanup);
 
@@ -25,7 +28,7 @@ function server(role: string | null, org = "o1") {
   return {
     active,
     client: {
-      account: vi.fn().mockResolvedValue({ signed_in: true, role } as AccountInfo),
+      account: vi.fn().mockResolvedValue({ signed_in: true, role, org_id: org, subject: "usr_a" } as AccountInfo),
       trackerIntegrations: vi.fn(async () => view()),
       saveTrackerSettings: vi.fn(async (next: Partial<TrackerSettings>, loadedFor: string) => {
         if (loadedFor !== active.org) throw new Error("org changed");
@@ -48,7 +51,7 @@ function server(role: string | null, org = "o1") {
 function setup(role: string | null) {
   const s = server(role);
   const open = vi.fn().mockResolvedValue(undefined);
-  render(<Integrations client={s.client} open={open} />);
+  render(<StoreContext.Provider value={createAppStore()}><Integrations client={s.client} open={open} /></StoreContext.Provider>);
   return { ...s, open };
 }
 
@@ -84,6 +87,78 @@ describe("Settings › Integrations", () => {
     expect((screen.getByLabelText("pawdelta project") as HTMLInputElement).value).toBe("PawDelta");
     expect((screen.getByRole("checkbox", { name: /Close a story when its task's branch merges/ }) as HTMLInputElement).checked).toBe(true);
     await waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
+  });
+
+  it("a retained Slack confirmation cannot disconnect another organization", async () => {
+    const store = createAppStore();
+    const { active, client } = server("admin");
+    const chat = () => ({ on: true, org: active.org, me: { sub: "usr_a" }, link: "live" as const, settings: { slack: true }, conversations: [] });
+    const connected = new Set(["o1", "o2"]);
+    const daemon = {
+      ...client,
+      chatState: async () => chat(),
+      chatSlack: async () => ({ connected: connected.has(active.org), user_linked: false }),
+      chatSlackDisconnect: async (expected?: { org: string; sub: string }) => {
+        if (expected && (expected.org !== active.org || expected.sub !== chat().me.sub)) throw new Error("account_changed");
+        return { disconnected: connected.delete(active.org) };
+      },
+    };
+    store.dispatch({ type: "chat_state", state: chat() });
+    render(<StoreContext.Provider value={store}><Integrations client={daemon} /></StoreContext.Provider>);
+    const card = () => within(screen.getByTestId("slack-card"));
+    await screen.findByTestId("slack-me");
+    fireEvent.click(card().getByRole("button", { name: "Disconnect" }));
+    active.org = "o2"; // The daemon switches before the retained window learns of it.
+    await act(async () => { fireEvent.click(card().getByRole("button", { name: "Disconnect Slack" })); });
+    expect(connected.has("o2")).toBe(true);
+    fireEvent.click(card().getByRole("button", { name: "Disconnect" }));
+    client.account.mockResolvedValue({ signed_in: true, org_id: "o2", subject: "usr_a", role: "member" });
+    await act(async () => store.dispatch({ type: "chat_state", state: chat() }));
+    expect(screen.getByTestId("slack-me")).toBeTruthy();
+    expect(card().queryByRole("button", { name: /Disconnect/ })).toBeNull();
+  });
+
+  it("b2 the Slack card connects and disconnects", async () => {
+    const s = server("admin");
+    const slack: ChatSlackState = { connected: false, user_linked: false };
+    const linked: ChatConvDTO = { conv: "c_general", type: "channel", visibility: "open", name: "general", slack: true };
+    const client = {
+      ...s.client,
+      chatState: vi.fn(async () => ({ on: true, org: "o1", me: { sub: "usr_a" }, settings: { slack: true }, conversations: slack.connected ? [linked] : [] })),
+      chatSlack: vi.fn(async () => ({ ...slack })),
+      chatSlackConnect: vi.fn(async () => ({ url: "https://slack.com/oauth/v2/authorize?state=s1" })),
+      chatSlackDisconnect: vi.fn(async () => {
+        slack.connected = false;
+        return { disconnected: true };
+      }),
+    };
+    const open = vi.fn(async () => {
+      slack.connected = true;                                // the admin finished Slack's sign-in in the browser
+      slack.team = { id: "T1", name: "acme" };
+    });
+    const store = createAppStore();
+    render(<StoreContext.Provider value={store}><Integrations client={client as unknown as IntegrationsClient} open={open} /></StoreContext.Provider>);
+    const card = () => screen.getByTestId("slack-card");
+
+    // Admin setup remains visible with chat off, without exposing any Slack actions.
+    expect(within(await screen.findByTestId("slack-card")).queryByRole("button")).toBeNull();
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o1", link: "connecting" } }));
+    expect(screen.queryByTestId("slack-card")).toBeNull();
+    const chat = await client.chatState();
+    act(() => store.dispatch({ type: "chat_state", state: chat }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack…" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith("https://slack.com/oauth/v2/authorize?state=s1"));
+    expect(card().getAttribute("data-connected")).toBe("false");
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(card().getAttribute("data-connected")).toBe("true"));
+    expect(card().querySelector('[data-slack-link="c_general"]')).toBeTruthy();
+
+    fireEvent.click(within(card()).getByRole("button", { name: "Disconnect" }));
+    expect(client.chatSlackDisconnect).not.toHaveBeenCalled();               // asked first
+    fireEvent.click(within(card()).getByRole("button", { name: "Disconnect Slack" }));
+    await waitFor(() => expect(card().getAttribute("data-connected")).toBe("false"));
+    expect(client.chatSlackDisconnect).toHaveBeenCalledTimes(1);
+    expect(card().querySelector("[data-slack-link]")).toBeNull();
   });
 
   it("disconnecting turns the tracker off in the page, and a stale page can't act on another org", async () => {

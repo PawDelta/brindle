@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionDTO } from "../../api/schema";
 import { SessionsProvider } from "../../store/sessions";
 import { createAppStore } from "../../store/store";
@@ -10,8 +10,14 @@ import { DaemonClient } from "../../api/client";
 import { BASE_URL, FakeDaemon, TOKEN, type DaemonData } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { KnowledgeScreen } from ".";
+import { MessageRow } from "../Chat/MessageRow";
 
-afterEach(cleanup);
+// These read the Library's list: the person picked List (it opens on its board otherwise, UC-45).
+beforeEach(() => localStorage.setItem("brindle.library.view", "list"));
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem("brindle.library.view");
+});
 
 const decision = (id: string, topic: string, body: string, scope: string[], rationale = ""): DecisionDTO => ({
   id: id.padEnd(32, "0"),
@@ -180,6 +186,80 @@ describe("knowledge screen", () => {
     await waitFor(() => expect(screen.queryByRole("form", { name: "Add a folder" })).toBeNull());
     expect(screen.queryByTestId("source-error")).toBeNull();
     stop();
+  });
+});
+
+describe("team rules", () => {
+  function suggestionStore() {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "live", me: { sub: "u_me" },
+      conversations: [{ conv: "c-search", type: "channel", name: "search" }] } });
+    return store;
+  }
+
+  it("r2 a suggestion card adds a team rule with a scope", async () => {
+    // The daemon's routes, as the server answers them: deciding adds the rule to the org library.
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], decisions: [], kbSources: [] });
+    const rules: { name: string; text: string; scope: { kind: "org" } | { kind: "repos"; repos: string[] } }[] = [];
+    let decision: string | null = null;
+    const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1/chat/rules") return answer({ rules, version: rules.length, updated_by: "Maya" });
+      if (/^\/v1\/chat\/suggestions\/[0-9a-f]+$/.test(path)) return answer({ decision, rule: decision ? rules.at(-1) : null, waiting: !decision });
+      const decide = path.match(/^\/v1\/chat\/suggestions\/([0-9a-f]+)\/decide$/);
+      if (decide) {
+        const body = JSON.parse(String(init?.body));
+        if (body.action !== "add") return answer({ decided: "not_now" });
+        const scope = body.scope === "org" ? { kind: "org" as const } : { kind: "repos" as const, repos: ["github.com/acme/search"] };
+        rules.push({ name: `suggested-${decide[1].slice(0, 12)}`, text: body.text, scope });
+        decision = `add:${body.scope}`;
+        return answer({ decided: "added", rule: { name: rules.at(-1)!.name, version: rules.length } });
+      }
+      return daemon.fetch(input, init);
+    };
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch });
+    const store = suggestionStore();
+    const message = { id: "c-search:41", seq: 41, kind: "suggestion", by: { kind: "brindle" }, text: "Set a timeout on every HTTP call.",
+      rule: { suggestion: "ab".repeat(16), text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: 2 } };
+    render(<StoreContext.Provider value={store}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
+
+    await waitFor(() => expect(screen.getByTestId("rule-suggestion").getAttribute("data-state")).toBe("open"));   // read
+    const card = within(screen.getByTestId("rule-suggestion"));
+    fireEvent.change(card.getByLabelText("Rule text"), { target: { value: "Set a timeout on every outbound HTTP call." } });
+    fireEvent.change(card.getByRole("combobox", { name: "Applies to" }), { target: { value: "org" } });
+    fireEvent.click(card.getByRole("button", { name: "Add as a team rule" }));
+    await waitFor(() => expect(screen.getByTestId("rule-suggestion").getAttribute("data-state")).toBe("added"));
+    cleanup();
+
+    // Team rules lists it, with its text as edited and the scope picked.
+    render(<StoreContext.Provider value={store}><SessionsProvider client={client}><KnowledgeScreen client={client} view="rules" /></SessionsProvider></StoreContext.Provider>);
+    await waitFor(() => expect(screen.getByTestId("team-rules").getAttribute("data-state")).toBe("loaded"));
+    const listed = within(screen.getByTestId("team-rules")).getAllByRole("listitem");
+    expect(listed).toHaveLength(1);
+    expect(within(listed[0]).getByText("Set a timeout on every outbound HTTP call.")).toBeTruthy();
+    expect(within(listed[0]).getByText("every repository the team works in")).toBeTruthy();
+  });
+
+  it("UC-85 an outside agent's proposed learning is the suggestion card, marked with its name, accepted as proposed", async () => {
+    const decided: [string, unknown][] = [];
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
+      const decide = new URL(String(input)).pathname.match(/^\/v1\/chat\/suggestions\/([^/]+)\/decide$/);
+      decided.push([decide?.[1] ?? "", JSON.parse(String(init?.body))]);
+      return new Response(JSON.stringify({ decided: "accepted", committed: "/w/search/.brindle/rules/learned.md" }), { headers: { "content-type": "application/json" } });
+    } });
+    // The server's card for a proposal: its sender names the agent by id alone; `proposed_by` is its name.
+    const message = { id: "c-search:42", seq: 42, kind: "suggestion", by: { kind: "agent", agent: "ag_1" }, text: "planner-bot proposed a learning",
+      rule: { proposal: "wr_learn", area: "learnings" as const, proposed_by: "planner-bot", repo: "github.com/acme/search", text: "Pin the parser version.", untrusted: true } };
+    render(<StoreContext.Provider value={suggestionStore()}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
+
+    const card = screen.getByTestId("rule-suggestion");
+    expect(within(card).getByText("Pin the parser version.").dataset.remote).toBe("proposal-text");   // the agent's words, as data
+    expect(within(card).queryByLabelText("Rule text")).toBeNull();                                    // nothing to edit or rescope
+    expect(card.querySelector("[data-field=proposed-by]")?.textContent).toContain("planner-bot");
+    fireEvent.click(within(card).getByRole("button", { name: "Add the learning" }));
+    await waitFor(() => expect(card.getAttribute("data-state")).toBe("added"));
+    expect(decided).toEqual([["wr_learn", { action: "add", conv: "c-search" }]]);
   });
 });
 

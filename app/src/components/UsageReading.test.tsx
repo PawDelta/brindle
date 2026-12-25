@@ -52,7 +52,7 @@ describe("the sidebar's weekly usage reading", () => {
     await waitFor(() => expect(screen.getByTestId("sidebar-foot-row")).toBeTruthy());
     const reading = await loadedReading();
     expect(reading.dataset.provider).toBe("claude");
-    expect(reading.className).toContain(scenario === "normal" ? "text-ink-3" : "text-sap");
+    expect(reading.dataset.warning).toBe(scenario === "normal" ? undefined : "true");
     expect(reading.textContent).toContain(scenario === "normal" ? "9%" : "63%");
     expect(screen.queryByRole("group", { name: "Theme" })).toBeNull();
     const account = screen.getByRole("button", { name: "Open Account › Usage" });
@@ -73,8 +73,8 @@ describe("the sidebar's weekly usage reading", () => {
     await screen.findByText("Waiting for the browser…");
     daemon.completeLogin();
     await waitFor(() => expect(screen.getByRole("button", { name: "Open Account › Usage" }).firstElementChild!.textContent).toBe("SR"));
-    // Settings opens from the profile.
-    expect(within(screen.getByTestId("sidebar-foot-row")).queryByRole("button", { name: "Settings" })).toBeNull();
+    // Settings opens from the profile, and from the foot's gear.
+    expect(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: "Settings" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open Account › Usage" }));
     fireEvent.click(await screen.findByRole("tab", { name: "General" }));
     const settings = await screen.findByRole("region", { name: "Settings" });
@@ -101,14 +101,14 @@ describe("the sidebar's weekly usage reading", () => {
     await screen.findByTestId("plan");
   });
 
-  it("near a limit shows the worst provider in a few warm words, and opens Account › Usage", async () => {
+  it("near a limit shows the worst provider's warning and opens Account › Usage", async () => {
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     app("near");
     const reading = await loadedReading();
     expect(reading.dataset.provider).toBe("claude");
     expect(reading.textContent).toContain("63%");
-    expect(reading.className).toContain("text-sap");
+    expect(reading.dataset.warning).toBe("true");
     expect(reading.closest("button")?.getAttribute("aria-label")).toBe("Open Account › Usage");
     expect(screen.queryByTestId("usage-more")).toBeNull();
     expect(reading.closest("button")?.parentElement).toBe(screen.getByTestId("sidebar-foot-row"));
@@ -156,7 +156,7 @@ describe("the sidebar's weekly usage reading", () => {
     const second = screen.getByTestId("profile-usage");
     expect(second.dataset.provider).toBeUndefined();
     expect(second.querySelector("[role=progressbar]")).toBeNull();
-    expect(second.className).toContain("text-sap");
+    expect(second.dataset.warning).toBe("true");
   });
 
   it("clicked again with Account already open, scrolls back to Usage", async () => {
@@ -341,7 +341,7 @@ describe("the usage feed", () => {
     daemon.data.usage = usageScenario("near");
     const reading = await screen.findByTestId("profile-usage");
     await waitFor(() => expect(reading.dataset.provider).toBe("claude"));
-    expect(reading.className).toContain("text-sap");
+    expect(reading.dataset.warning).toBe("true");
     fireEvent.click(reading);
     expect(navigate).toHaveBeenLastCalledWith({ screen: "account", section: "usage", ask: expect.any(Number) });
     daemon.data.usage = usageScenario("normal");

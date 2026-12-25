@@ -20,4 +20,8 @@ fn a_notification_click_opens_its_pr_else_its_sessions_inbox_once() {
     assert_eq!(shown.click("0000000000000000"), Click::Focus);
     let other = Notifications::default().remember(About::default());
     assert_eq!(shown.click(&other), Click::Focus);
+    // A chat message's link goes to the page, not the browser.
+    let chat = "brindle://chat/o_acme/c_general?seq=4";
+    let message = shown.remember(About { link: Some(chat.into()), session: None });
+    assert_eq!(shown.click(&message), Click::Chat(chat.into()));
 }

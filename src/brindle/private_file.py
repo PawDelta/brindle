@@ -33,11 +33,18 @@ class NotPrivate(Exception):
 def create(path: str | os.PathLike[str]) -> int:
     """A descriptor to write the new file ``path``, private to this user.
     FileExistsError if there is one already: it keeps whoever could read it,
-    or has it open. OSError if it can't be made private."""
+    or has it open. OSError if it can't be made private; a file this call made
+    is removed again then, and only that one (the caller owns ``path`` only once
+    a descriptor is returned)."""
     if WINDOWS:
         return _windows_create(os.fspath(path))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    os.fchmod(fd, 0o600)     # whatever the umask
+    try:
+        os.fchmod(fd, 0o600)     # whatever the umask
+    except BaseException:
+        os.close(fd)
+        os.unlink(path)          # O_EXCL: the file is the one this call made
+        raise
     return fd
 
 
@@ -429,7 +436,12 @@ def _windows_create(path: str) -> int:
             raise _error()
     finally:
         kernel32.LocalFree(descriptor)
-    return msvcrt.open_osfhandle(handle, os.O_WRONLY)  # type: ignore[attr-defined]
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_WRONLY)  # type: ignore[attr-defined]
+    except BaseException:
+        kernel32.CloseHandle(handle)
+        os.unlink(path)          # CREATE_NEW: the file is the one this call made
+        raise
 
 
 def _windows_make_dir(path: str) -> None:
