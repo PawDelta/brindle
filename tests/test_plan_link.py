@@ -146,9 +146,16 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     supervisor(db, boss, "other")
     pid = written_plan(db, boss)
 
+    # Its private Library copy, once the background save made one: the plan's own row stands for it.
+    copy = {"doc_id": "doc_private", "kind": "design", "title": "Copy", "created_at": 1.0,
+            "source": {"kind": "goal", "ref": pid, "session": "boss"}}
+    saved = []
+    monkeypatch.setattr(routes_read, "_own_docs", lambda *a, **k: [dict(d) for d in saved])
+
     def listed_phase():
-        return [r["draft"]["phase"] for r in routes_read._local_plan_drafts(db, None, set(), set())
-                if r["doc_id"] == pid]
+        with TestClient(build_app(TOKEN), headers=AUTH) as app:
+            docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
+        return [d.get("draft", {}).get("phase") for d in docs if d["doc_id"] in (pid, "doc_private")]
 
     def shipped_at():
         return db.conn.execute("SELECT shipped_at FROM plan_versions WHERE plan_id=?", (pid,)).fetchone()[0]
@@ -173,7 +180,10 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     po.ship(db, pid, "shipped")
     po.link_session(db, pid, "other")
     assert plans.phase(db, pid) == "building" and not po.is_shipped(db, pid)
-    assert listed_phase() == ["building"]              # nor while it is built, with no Library copy to stand for it
+    assert listed_phase() == ["building"]              # nor while it is built
+    db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
+    saved.append(copy)
+    assert listed_phase() == ["building"]              # once, and still Building, beside its saved copy
 
     assign(monkeypatch, "other", pid, "schema")
     assert started == ["schema"]
@@ -403,9 +413,16 @@ def test_a_shared_plan_is_ready_to_ship_only_for_its_signed_in_owner(db, session
 @pytest.mark.variant("a version approved on the Library that this machine hasn't heard of")
 def test_a_shared_plan_is_not_shipped_from_a_reminder_about_an_older_version(db, session, board, monkeypatch):
     pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=session[0].id)
-    monkeypatch.setattr(po, "_read_design", lambda doc_id, **kw: {**VIEW, "rev": VIEW["rev"] + 1})
+    rev = VIEW["rev"]
+    theirs = [{"version": 1, "rev": rev, "state": "archived"}, {"version": 2, "rev": rev + 1, "state": "approved"}]
+    monkeypatch.setattr(po, "_read_design", lambda doc_id, **kw: {**VIEW, "rev": rev + 2, "versions": theirs})
     refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=1))
+    refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=2))    # not the one here
     assert not [c for c in board.calls if c[0] == "POST"]
+    # Withdrawn and its draft discarded: the Library's text moved on, but version 1 is still the plan's latest.
+    theirs[:] = [{**theirs[0], "state": "approved"}, {**theirs[1], "state": "withdrawn"}]
+    monkeypatch.setattr(po, "move", lambda *a, **kw: {"ownership": {"moved": {"stage": "shipped"}}})
+    assert po.ship(db, pid, "shipped", version=1)["phase"] == "shipped"
 
 
 @pytest.mark.variant("a link stopped after the claim must finish on the next try, telling its supervisor once")
