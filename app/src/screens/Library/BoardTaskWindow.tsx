@@ -5,13 +5,15 @@ import type { InboxItemDTO, PlanBuildDTO, PlanWorkerDTO } from "../../api/schema
 import { CloseIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { StateMark, stateAppearance } from "../../components/StateMark";
+import { button, main } from "../../components/ui";
 import { useLibraryDocChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { planTitle, waitingReason } from "../Chat/channelPlans";
 import { itemDecision, itemKey } from "../Inbox/items";
 import { QuestionMenu } from "../Inbox/QuestionMenu";
 import { useInboxActions } from "../Inbox/useInboxActions";
-import { sharedSource, planSource, type DocSource } from "../Session/Visuals/docSource";
+import { planAfterWrite, sharedSource, planSource, type DocSource } from "../Session/Visuals/docSource";
+import { DeliveryStatus } from "../Session/Visuals/PlanDelivery";
 import { useDoc } from "../Session/Visuals/PlanReader";
 import type { SharedDesignClient } from "../Session/Visuals/client";
 import type { PlanReaderClient } from "../Session/Visuals/readerClient";
@@ -25,8 +27,6 @@ export type TaskClient = TaskAttachmentClient & Partial<Pick<DaemonClient,
 export type TaskDraft = { text: string; pending?: string; submission?: string; failed?: boolean; delivered?: string };
 const emptyDraft: TaskDraft = { text: "" };
 const noRefresh = async () => {};
-const actionStyle = "rounded border border-line-strong px-3 py-1 text-xs hover:bg-surface-2 disabled:opacity-50";
-const mainAction = `${actionStyle} border-pass/40 bg-pass-soft text-pass`;
 
 function TaskQuestion({ client, question, refresh, children }: {
   client: DaemonClient; question: InboxItemDTO; refresh?: () => Promise<void>;
@@ -38,7 +38,7 @@ function TaskQuestion({ client, question, refresh, children }: {
   const note = actions.notes[key];
   if (actions.hidden.has(key)) return children(null);
   return children({
-    button: <button type="button" className={mainAction} aria-expanded={open} onClick={() => setOpen(!open)}>Answer</button>,
+    button: <button type="button" className={main} aria-expanded={open} onClick={() => setOpen(!open)}>Answer</button>,
     prompt: open && <div className="mt-3 rounded bg-here-block p-3">
       <p className="mb-2">{question.detail || question.reason}</p>
       <QuestionMenu item={question} actions={actions} placeholder="Your answer…" inline />
@@ -93,8 +93,9 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
     let saved: Plan | null = null;
     try {
       const result = await source.comment(plan.rev, { kind: "section", section: "lede" }, text, false, submission);
-      if (result.outbox?.some((item) => item.client_id === submission && item.state === "refused")) throw new Error("Comment refused");
-      saved = result;
+      const accepted = planAfterWrite(plan, result, "me" in plan && typeof plan.me === "string" ? plan.me : undefined);
+      const receipt = accepted?.outbox?.find((item) => item.client_id === submission);
+      if (receipt?.state !== "refused" && (result.rev !== undefined || receipt)) saved = accepted;
     } catch {
       // Keep both the text and its submission ID if the result was lost or refused.
     } finally {
@@ -125,21 +126,23 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
     ...(thread.kind === "comment" ? [{ ...thread, key: String(thread.id) }] : []),
     ...(thread.replies ?? []).map((reply) => ({ ...reply, key: `${thread.id}:${reply.id}` })),
   ]).sort((a, b) => a.at - b.at);
+  const queuedComments = plan?.outbox?.filter((item) => item.tail === "/comments" && item.body.parent === undefined
+    && item.state !== "sent" && !(item.state === "refused" && item.client_id === draft.submission)) ?? [];
   const names = plan && "teammate_names" in plan ? plan.teammate_names as Record<string, string> | undefined : undefined;
   const review = waitingReason(doc, queue, record, me ?? "") === "review";
   const request = means?.request(doc.id);
   const actions = (answer: Answer | null) => {
     const take = client.takePlan;
     const primary = answer?.button ?? (review
-      ? <button type="button" className={mainAction} onClick={onOpen}>Review</button>
-      : ownership?.can.take && !holder && means && take
-        ? <button type="button" data-action="take" className={`${actionStyle} text-ink underline underline-offset-2`} disabled={!!request?.busy}
+      ? <button type="button" className={main} onClick={onOpen}>Review</button>
+      : ownership?.can.take && means && take
+        ? <button type="button" data-action="take" className={`${button} text-ink underline underline-offset-2`} disabled={!!request?.busy}
           onClick={() => void means.run(doc.id, "take", () => take.call(client, doc.id))}>Take it</button>
         : null);
     return <>
       <div className="mt-4 flex flex-wrap items-center gap-2">
         {primary}
-        <button type="button" className={primary ? actionStyle : mainAction} onClick={onOpen}>Open the plan</button>
+        <button type="button" className={primary ? button : main} onClick={onOpen}>Open the plan</button>
       </div>
       {answer?.prompt}
       {request?.refused?.action === "take" && <p role="alert" className="mt-2 text-xs text-ink-2">Couldn’t take this plan.</p>}
@@ -164,7 +167,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
             ? <TaskQuestion key={`${itemKey(question)}:${itemDecision(question)}`} client={client as DaemonClient} question={question} refresh={refresh}>{actions}</TaskQuestion>
             : actions(null)}
           {error && <p role="status" className="mt-4 text-xs text-ink-3">Couldn’t read the full plan.</p>}
-          {comments.length > 0 && <ol aria-label="Plan comments" className="mt-7 space-y-4">
+          {(comments.length > 0 || queuedComments.length > 0) && <ol aria-label="Plan comments" className="mt-7 space-y-4">
             {comments.map(({ key, author, author_name, at, text }) => {
               const name = author_name || names?.[author] || (author === "person" ? "You" : author);
               const when = new Date(at * 1000);
@@ -178,6 +181,12 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
                 </div>
               </li>;
             })}
+            {queuedComments.map((item) => <li key={item.client_id} className="whitespace-pre-wrap break-words">
+              {item.body.text}
+              <div role="status">{item.state === "refused"
+                ? <span data-state="refused" className="text-xs text-ink-2">Couldn’t send the comment.</span>
+                : <DeliveryStatus item={item} />}</div>
+            </li>)}
           </ol>}
         </div>
         <aside className="space-y-7 pr-1 md:pt-8">
@@ -225,7 +234,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
             }} />
-          <button type="submit" disabled={!!draft.pending || !draft.text.trim()} className={actionStyle}>Send</button>
+          <button type="submit" disabled={!!draft.pending || !draft.text.trim()} className={button}>Send</button>
         </div>
       </form>}
     </div>

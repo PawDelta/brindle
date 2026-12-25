@@ -6,7 +6,7 @@
    A stage is a fact about the design, not something set by hand: a card never changes column by a drag. Within
    Drafting, In review and Approved a channel's members order the cards (Team chat r2), by drag or the arrows. */
 
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type DragEvent, type ReactNode, type SetStateAction } from "react";
 import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import { sharedOrder } from "../../api/libraryReads";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
@@ -298,7 +298,8 @@ export type BoardChannelProps = { conv: string; name: string; channels: BoardCha
 function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
   return (
     <label className="flex items-center gap-1.5" data-testid="board-channel" data-conv={channel.conv}>
-      <span>Order of</span>
+      <span>{channel.conv ? "Order of" : "Channel"}</span>
+      {!!channel.conv && !channel.filter && channel.channels.length > 0 && <span className="font-medium text-ink"># {channel.name}</span>}
       {channel.channels.length > 0 ? (
         <select className="rounded border border-line bg-canvas px-1 py-0.5 text-xs text-ink" aria-label="Board channel"
           value={channel.filter ?? ""} onChange={(e) => channel.pick(e.target.value)}>
@@ -316,6 +317,7 @@ type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<strin
   unavailable?: { id: string; title: string }[];
   taskClient?: TaskClient;
   taskRepo?(id: string): string | undefined;
+  taskDraftState?: [Map<string, TaskDraft>, Dispatch<SetStateAction<Map<string, TaskDraft>>>];
   onOpenTaskLink?(url: string): void;
   refresh?(): Promise<void>;
   /* A whole-order save must also exclude local cards hidden by search or other filters. */
@@ -350,7 +352,7 @@ const NO_INBOX: InboxItemDTO[] = [];
 const noStore = () => () => undefined;
 
 function Board({ docs, unavailable, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat,
-  taskClient, taskRepo, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
+  taskClient, taskRepo, taskDraftState, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
@@ -358,7 +360,8 @@ function Board({ docs, unavailable, localIds, queue, records: read, folderOf, on
   const [dragging, setDragging] = useState<{ id: string; column: string } | null>(null);
   const boardElement = useRef<HTMLDivElement>(null);
   const [task, setTask] = useState<{ id: string; restoreFocus(): void }>();
-  const [drafts, setDrafts] = useState(new Map<string, TaskDraft>());
+  const localDraftState = useState(() => new Map<string, TaskDraft>());
+  const [drafts, setDrafts] = taskDraftState ?? localDraftState;
   const store = useContext(StoreContext);
   const inbox = useSyncExternalStore(store?.subscribe ?? noStore, () => store?.getState().inbox ?? NO_INBOX);
   useEffect(() => {

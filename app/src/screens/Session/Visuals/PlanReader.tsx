@@ -69,7 +69,7 @@ import { ShareLinkSection, planLinkTarget, useShareLink, type ShareLinkTarget } 
 import { Decision, Tasks, displayName, overlaps, personName, shortName, useAccount } from "./PlanCards";
 import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, ResolvedMarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
 import type { Work } from "./WorkPanel";
-import { planSource, type DocSource } from "./docSource";
+import { planAfterWrite, planSource, type DocSource } from "./docSource";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
@@ -1064,15 +1064,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         writes.end(null);
         return null;
       }
-      // An offline receipt carries only this account's changes. Keep the authorized view in memory.
-      let now: Plan | null = result;
-      if (result.rev === undefined && "outbox" in result) {
-        now = result.id === plan.id && "me" in result && result.me === teammate?.me
-          ? Object.assign({}, plan, { outbox: result.outbox }) : null;
-        // A receipt for another account or plan (the sign-in changed while it was out) can't say
-        // this one was sent: the write counts as failed, so what was written stays.
-        if (!now && alive.current) setError("Couldn't confirm this was sent from the account on screen. What you wrote is kept: check the plan before sending it again.");
-      }
+      const now = planAfterWrite(plan, result, teammate?.me);
+      if (!now && alive.current) setError("Couldn't confirm this was sent from the account on screen. What you wrote is kept: check the plan before sending it again.");
       writes.end(now);
       return now;
     } catch (e) {

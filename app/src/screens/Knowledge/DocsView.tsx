@@ -32,7 +32,7 @@ import { lastConv } from "../../store/storage";
 import { StoreContext } from "../../store/useStore";
 import { LibraryList, type LibraryListClient } from "../Library/LibraryList";
 import { LibraryBoard, localCardIds } from "../Library/LibraryBoard";
-import type { TaskClient } from "../Library/BoardTaskWindow";
+import type { TaskClient, TaskDraft } from "../Library/BoardTaskWindow";
 import { useOwnership } from "../Library/PlanOwnership";
 import { useAskTeammate } from "../Library/AskTeammate";   // l2
 import { useLibraryChat } from "../Library/useLibraryChat";
@@ -529,6 +529,7 @@ function ChannelBoardWindow({ client, conv }: { client: DaemonClient; conv: stri
 }
 
 function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, channelPlans, onPickChannel, onOpenTaskLink, refresh, card: focusCard, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
+  const taskDraftState = useState(() => new Map<string, TaskDraft>());
   // Opened from a channel (its header) or for a card (a source): its board, whatever was last picked.
   // Archived plans are a list only.
   const [layout, setLayout] = useState<Layout>(() => (archived ? "list" : channelPlans || conv || focusCard ? "board" : readLayout()));
@@ -725,6 +726,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set(viewDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
+  const unavailable = channelRows?.unavailable.filter(({ title }) => !q || title.toLowerCase().includes(q));
   const narrowed = !!(scope || session || stage || folder || inRepo || archived || channelPlans);
   // The Sources are searched only for a query, over the whole Library.
   const search = useLibrarySearch(client, viewDocs, repo, q, !narrowed && !!q);
@@ -852,7 +854,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
           <span className="text-xs text-ink-3">Newest first in each column</span>
         )}
       </div>
-      {(q || search.searching || search.incomplete) && <p role="status" className="px-8 pb-2 text-xs text-ink-3">{search.searching ? "Searching…" : `${shown.length + sourceHits.length} matches`}{search.incomplete && " · Some sources could not be searched."}</p>}
+      {(q || search.searching || search.incomplete) && <p role="status" className="px-8 pb-2 text-xs text-ink-3">{search.searching ? "Searching…" : `${shown.length + sourceHits.length + (boardShown ? unavailable?.length ?? 0 : 0)} matches`}{search.incomplete && " · Some sources could not be searched."}</p>}
       {listing.state === "unavailable" && (
         <div className={`${card} mx-8 flex flex-col gap-1 py-s2 text-sm`} data-testid="docs-unavailable">
           <h2 className={h2}>No plans available</h2>
@@ -881,7 +883,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
           </ol></>}
         </div>
       )}
-      {listing.state === "loaded" && !loadingBoardScope && (docs.length > 0 || q) && shown.length === 0 && sourceHits.length === 0 && !search.searching && <p className="px-8 text-sm text-ink-2">No plan matches.</p>}
+      {listing.state === "loaded" && !loadingBoardScope && (docs.length > 0 || q) && shown.length === 0 && sourceHits.length === 0 && !(boardShown && unavailable?.length) && !search.searching && <p className="px-8 text-sm text-ink-2">No plan matches.</p>}
       {layout === "list" && (
         <LibraryList
           key={JSON.stringify([repo, scope, session, picks, stage, folder, inRepo, q, author, reviewer, changed])}
@@ -898,11 +900,11 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         />
       )}
       {boardShown && (
-        <LibraryBoard docs={shown} unavailable={channelRows?.unavailable.filter(({ title }) => !q || title.toLowerCase().includes(q))} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
-          taskClient={client} taskRepo={(id) => inRepo ?? placements.get(id)?.repo ?? undefined} onOpenTaskLink={onOpenTaskLink} refresh={refresh}
+        <LibraryBoard docs={shown} unavailable={unavailable} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
+          taskClient={client} taskDraftState={taskDraftState} taskRepo={(id) => inRepo ?? placements.get(id)?.repo ?? undefined} onOpenTaskLink={onOpenTaskLink} refresh={refresh}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={chat && boardChannelOf && (onPickChannel || "chatOrder" in client) ? boardChannelOf : null}
-          proposals={!channelPlans && ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}
+          proposals={ask && "chatProposals" in client ? { conv: channelPlans ?? conv, client: client as DaemonClient } : null}
           card={focusCard} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };

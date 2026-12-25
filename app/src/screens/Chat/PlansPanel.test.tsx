@@ -69,7 +69,8 @@ function mount({ otherPlanInFirst = false, withTeam = false, prepare }: {
 }
 
 it("opens the channel's Plans on the Board and clears the channel through All plans", async () => {
-  const channel = { ...first, name: "Search" };
+  const repo = "/repo/search";
+  const channel = { ...first, name: "Search", links: [{ kind: "repo", address: "example/search", repo_root: repo }] };
   const personal = { id: "personal", title: "Personal experiments", kind: "plan", scope: { kind: "user", id: "me" } };
   const plans = [firstPlan, secondPlan, teamPlan, personal];
   const messages = [{ seq: 1, library: [{ doc: firstPlan.id, access: true }] }];
@@ -82,6 +83,12 @@ it("opens the channel's Plans on the Board and clears the channel through All pl
     return { ...plans.find((plan) => plan.id === id)!, files: [], mentions: [], shared_with: [] };
   });
   vi.spyOn(client, "chatMessages").mockResolvedValue({ messages, head: 1 });
+  vi.spyOn(client, "chatProposals").mockImplementation(async (conv) => ({ proposals: conv === channel.conv
+    ? [{ proposal: "outside-proposal", conv, what: "backlog_item", title: "Measure query latency" }] : [] }));
+  vi.spyOn(client, "sharedDesign").mockImplementation(async (id) => ({
+    id, title: teamPlan.title, lede: "", markdown: "", split: [], threads: [], sections: [], decisions: [],
+    me: "me", rev: 1, created_at: 0, queued: 0, session: "", state: "open", can_comment: true,
+  }));
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state });
 
@@ -89,7 +96,7 @@ it("opens the channel's Plans on the Board and clears the channel through All pl
     const [route, navigate] = useState<Route>({ screen: "chat", conv: channel.conv });
     return route.screen === "knowledge" ? <>
       <LibraryRail route={route} navigate={navigate} onBack={() => {}} />
-      <DocsView client={client} conv={route.conv} channelPlans={route.channelPlans}
+      <DocsView client={client} repo={repo} conv={route.conv} channelPlans={route.channelPlans}
         onPickChannel={(channelPlans) => navigate({ ...route, channelPlans })} />
     </> : <PlansPanel client={client} channel={channel} messages={messages} folded={false} onClose={() => {}} navigate={navigate} />;
   }
@@ -106,18 +113,38 @@ it("opens the channel's Plans on the Board and clears the channel through All pl
   await within(board).findByText(firstPlan.title);
   const cards = () => [...board.querySelectorAll("[data-card]")].map((card) => card.getAttribute("data-card"));
   expect(cards().sort()).toEqual([firstPlan.id, teamPlan.id].sort());
+  expect(await within(board).findByTestId("library-proposal")).toBeTruthy();
   const unavailable = within(board).getByText(titleOnly.title);
   expect(unavailable.closest("li")?.textContent).toBe(titleOnly.title);
   expect(unavailable.closest("button, a, [data-card]")).toBeNull();
   fireEvent.click(unavailable);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByTestId("library-board")).toBe(board);
+  fireEvent.click(within(board).getByText(teamPlan.title).closest("button")!);
+  const task = within(screen.getByRole("dialog"));
+  fireEvent.change(await task.findByRole("textbox", { name: "Plan comment" }), { target: { value: "Still checking the rollout." } });
+  fireEvent.click(task.getByRole("button", { name: "Close task window" }));
+  const view = within(screen.getByTestId("docs"));
+  fireEvent.click(view.getByRole("button", { name: "List" }));
+  fireEvent.click(view.getByRole("button", { name: "Board" }));
+  fireEvent.click(within(screen.getByTestId("library-board")).getByText(teamPlan.title).closest("button")!);
+  const reopened = within(screen.getByRole("dialog"));
+  expect((await reopened.findByRole<HTMLTextAreaElement>("textbox", { name: "Plan comment" })).value).toBe("Still checking the rollout.");
+  fireEvent.click(reopened.getByRole("button", { name: "Close task window" }));
+  const search = view.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: titleOnly.title } });
+  const filteredBoard = within(screen.getByTestId("library-board"));
+  expect(filteredBoard.getByText(titleOnly.title)).toBeTruthy();
+  expect(filteredBoard.queryByText(teamPlan.title)).toBeNull();
+  await waitFor(() => expect(view.getByRole("status").textContent).toMatch(/^1\b/));
+  fireEvent.change(search, { target: { value: "" } });
   fireEvent.click(screen.getByRole("button", { name: /← # Search/ }));
   fireEvent.click(within(screen.getByTestId("plans-panel")).getByRole("button", { name: "Board" }));
   fireEvent.click(screen.getByRole("button", { name: "All plans" }));
   const all = await screen.findByTestId("library-board");
   await within(all).findByText(personal.title);
   expect(within(all).getByText(secondPlan.title)).toBeTruthy();
+  expect(within(all).getByText("# Search", { selector: "span" })).toBeTruthy();
   fireEvent.change(within(all).getByRole("combobox", { name: "Board channel" }), { target: { value: channel.conv } });
   await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
 });
