@@ -82,6 +82,8 @@ PROGRESS_UNSENT = "progress_unsent"           # local only, 503: release or assi
                                               # it reports and releases
 RELEASE_RUNNING = "release_running"           # local only, 409: release or assign of a build while another
                                               # release or assign of it is still under way (plan_releases)
+BUILT_ELSEWHERE = "built_elsewhere"           # local only, 409: release or assign of a build from a copy of
+                                              # the plan that builds an older version than the claim's
 # TAKEN (409, extra holder and since) is also the server's code for a take that lost.
 
 # Refusals every server route may give (fixtures common.<code>.json); the server's
@@ -106,8 +108,8 @@ REFUSALS: dict[str, tuple[str, ...]] = {
 }
 # Refusals the daemon gives before it calls the server, by local route.
 LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,),
-                                              ASSIGN: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING),
-                                              RELEASE: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING)}
+                                              ASSIGN: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING, BUILT_ELSEWHERE),
+                                              RELEASE: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING, BUILT_ELSEWHERE)}
 # What a refusal carries besides its code and text, by code.
 REFUSAL_EXTRA = {TAKEN: ("holder", "since"), CLAIMED: ("holder", "since"), AWAITING_OWNER_SYNC: ("holder",),
                  STALE: ("rev",), NOT_A_VERSION: ("rev",), INVALID_REQUEST: ("fields",), CONFLICT: ("ownership",)}
@@ -855,9 +857,17 @@ def _share_owner(db, plan_id: str) -> str | None:
 
 
 def _local(db, doc_id: str) -> str | None:
-    """The local copy of the plan that links ``doc_id`` (the newest), if any."""
-    row = db.conn.execute("SELECT id FROM plans WHERE library_doc_id=? ORDER BY created_at DESC LIMIT 1",
-                          (doc_id,)).fetchone()
+    """The local copy of the plan that links ``doc_id``, if any: the one that builds the claimed
+    version, else the newest."""
+    from brindle import plan_progress
+
+    states = tuple(plan_progress.BUILDING)
+    row = db.conn.execute(
+        "SELECT p.id FROM plans p WHERE p.library_doc_id=? ORDER BY EXISTS (SELECT 1 FROM plan_shares s"
+        " JOIN plan_versions v ON v.plan_id=s.plan_id WHERE s.plan_id=p.id"
+        f" AND v.state IN ({','.join('?' * len(states))})"
+        " AND v.library_rev=json_extract(s.review, '$.build.rev')) DESC, p.created_at DESC LIMIT 1",
+        (doc_id, *states)).fetchone()
     return row["id"] if row else None
 
 
@@ -879,7 +889,7 @@ def _retained_build(db, plan_id: str, state: str) -> bool:
 
 def _holds_build(db, plan_id: str) -> bool:
     """Whether this machine holds plan ``plan_id``'s build: its share's account is the stored
-    claim's builder and the copy is still live."""
+    claim's builder, and the copy is still live and builds a version."""
     from brindle import plan_progress
 
     row = db.conn.execute("SELECT s.owner, s.review, p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
@@ -887,7 +897,8 @@ def _holds_build(db, plan_id: str) -> bool:
     if row is None or (row["state"] not in LIVE and not _retained_build(db, plan_id, row["state"])):
         return False
     review = _loads(row["review"])
-    return plan_progress.builder_of(review) == row["owner"] and plan_progress.claim_of(review) is not None
+    return (plan_progress.builder_of(review) == row["owner"] and plan_progress.claim_of(review) is not None
+            and plan_progress.building(db, plan_id) is not None)
 
 
 def _synced_first(db, doc_id: str, *, client=None, store=None) -> str | None:
@@ -1322,7 +1333,7 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
 
     if not stopped and not _library_may_show_running(db, plan_id):
         return
-    if plan_progress.publish_progress(db, plan_id, client=client, store=store):
+    if plan_progress.publish_progress(db, plan_id, giving_up=True, client=client, store=store):
         return
     share = plan_progress._share(db, plan_id)
     claim = plan_progress.claim_of(share[1]) if share else None
@@ -1379,6 +1390,32 @@ def _earlier_press(db, p: dict, share, *, client=None, store=None) -> tuple[str,
     if not isinstance(block, dict) or "owner" not in block:
         return UNKNOWN, None
     return (OURS, None) if _owner_id(block) == share["owner"] else (MOVED, block)
+
+
+def _landed(block: dict, account: str, action: str, body: dict) -> bool:
+    """Whether ``block`` shows the action already in place, as the server tells a repeat: this account's own
+    release of a plan nobody owns, or a plan the assignee owns."""
+    if action == ASSIGN:
+        return _owner_id(block) == body.get("to")
+    last = block.get("last_release")
+    by = last.get("by") if isinstance(last, dict) else None
+    return not _owner_id(block) and not block.get("build") and isinstance(by, dict) and by.get("id") == account
+
+
+def _refuse_moved(stored: dict, block: dict, account: str, action: str) -> None:
+    """The server's refusals that ``block``, just read, tells and the block ``stored`` here could not: the
+    build is no longer this account's, or was claimed again at the same version (built on another computer);
+    it shipped; or a newer version waits for approval (``can.release``, which running workers don't change)."""
+    from brindle import plan_progress
+
+    before, now = stored.get("build") or {}, block.get("build") or {}
+    if plan_progress.builder_of(block) != account or (
+            now.get("rev") == before.get("rev") and now.get("at") != before.get("at")):
+        raise ServiceError(CONFLICT, "This plan changed hands since you read it.", 409)
+    if now.get("state") == "shipped":
+        raise ServiceError(SHIPPED, "This plan has shipped.", 409)
+    if action == RELEASE and (block.get("can") or {}).get("release") is False:
+        raise ServiceError(NOT_APPROVED, "A plan in review keeps its owner; an admin can release it.", 409)
 
 
 def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: Exception, *,
@@ -1673,7 +1710,8 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     the remote yet refused (409 ``unpushed``) while ``push`` is None, before anything is stopped
     or pushed; each running worker's branch kept, then the worker stopped (its branch stays, its
     uncommitted edits committed on it or, failing that, trashed: ``_stop``), and refused again if
-    one still runs; the session branch pushed when ``push``; ``done`` and ``branches`` gathered
+    one still runs (the plan's ownership is read from the Library just before the first stop, and a build
+    that moved, or an answer that never came, stops nothing); the session branch pushed when ``push``; ``done`` and ``branches`` gathered
     (``_merges``, ``_branches``; ``done`` also what the builder before this one merged,
     ``inherited_done``) and refused if a worker started meanwhile; the workers' new states
     reported to the Library (``_report_first``); ``action`` (release, or assign with ``to``) sent
@@ -1717,21 +1755,39 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
 
     p = plans._row(db, plan_id)
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
-    try:
-        _refuse_known(_loads(row["review"]), action, body, members)
-    except ServiceError as e:
+
+    def known(review: dict, fresh: bool = False) -> dict | None:
+        """The refusals ``review``, the plan's ownership as stored or as just read, already tells: None
+        when there is none, or the reply when an earlier press did what this one asks."""
+        try:
+            if fresh:
+                _refuse_moved(_loads(row["review"]), review, row["owner"], action)
+            _refuse_known(review, action, body, members)
+            if (plan_progress.claim_of(review) is not None
+                    and plan_progress.claim_here(db, plan_id, review, giving_up=True) is None):
+                # Given up from here, this copy's merged workers would be recorded as done on the newer version.
+                raise ServiceError(BUILT_ELSEWHERE, "A newer version of this plan is being built from another copy "
+                                   "of it, so release or assign it there.", 409)
+            return None
+        except ServiceError as e:
+            return refused(e)
+
+    def refused(e: ServiceError) -> dict:
         # An earlier press may have stopped workers, and its request may have landed with its reply lost.
         hands, block = _earlier_press(db, p, row, client=client, store=store)
         if hands == MOVED:
             apply_ownership(db, plan_id, block)
             _went_through(db, plans._row(db, plan_id), action, "but its answer never reached brindle")
-            if (_owner_id(block) or None) == (body.get("to") if action == ASSIGN else None):
+            if _landed(block, row["owner"], action, body):
                 # What this press asks is in place: answered as the server answers a repeat.
                 return {**_reply(block), "work_saved": [], "work_trashed": [], "work_trashed_entries": [],
                         "worktrees_left": []}
-            raise
+            raise e
         _handed_back(db, p, action, {SAVED: [], TRASHED: []}, e, unsure=hands == UNKNOWN)
-        raise
+        raise e
+
+    if (reply := known(_loads(row["review"]))) is not None:
+        return reply
     work = _work(db, p)
     running = [w for w in work if w["state"] in RUNNING]
     if running and not stop_workers:
@@ -1758,6 +1814,20 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
     trashed_entries: list[dict] = []    # each trashed worker's trash entry, where one was made
     left: list[str] = []
+    if running:
+        # The stored block is as old as the last sync: read again, so workers are stopped only for a request
+        # the Library would take, or took already (its reply lost), and never when that can't be told.
+        try:
+            block = _read_design(row["doc_id"], client=client, store=store).get("ownership")
+        except Refused as e:
+            return refused(e)
+        if not isinstance(block, dict) or "owner" not in block:
+            raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
+        if not _landed(block, row["owner"], action, body):
+            if (reply := known(block, fresh=True)) is not None:
+                return reply
+            apply_ownership(db, plan_id, block)     # the workers' last report goes out under the claim it names
+            row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
     try:
         for w in running:
             # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
@@ -2055,10 +2125,17 @@ def _sign_off_owed(db, plan_id: str, review: dict, me: str, rev: int | None) -> 
 
 
 def _building_unclaimed(db, p: dict, v: dict | None, review: dict) -> bool:
+    """Whether version ``v`` builds here with no claim of it stored: none at all, or this account's
+    own on an earlier version. Never when the claim is on a later one: another copy builds that."""
     from brindle import plan_progress
 
-    return (v is not None and v["state"] in plan_progress.BUILDING and p["state"] in plan_progress.BUILT_STATES
-            and plan_progress.claim_of(review) is None)
+    if v is None or v["state"] not in plan_progress.BUILDING or p["state"] not in plan_progress.BUILT_STATES:
+        return False
+    if plan_progress.claim_of(review) is None:
+        return True
+    claimed = review["build"].get("rev")
+    return (type(claimed) is int and type(v["library_rev"]) is int and claimed < v["library_rev"]
+            and plan_progress.builder_of(review) == _share_owner(db, p["id"]))
 
 
 def _owed(db, plan_id: str) -> bool:

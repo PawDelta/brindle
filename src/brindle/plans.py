@@ -967,7 +967,8 @@ def to_dto(db: DB, p: dict) -> dict:
                    state=p["state"], ask=p.get("ask"), markdown=p["markdown"], split=[],
                    verdict=p["decision"], queued=queued, shared=share["shared"],
                    draft_reviewers=share["draft_reviewers"], live=share["live"], live_restore=share["live_restore"],
-                   created_at=p["created_at"], gate=gate(db, p) if share["shared"] else None,
+                   created_at=p["created_at"], updated_at=p["updated_at"],
+                   gate=gate(db, p) if share["shared"] else None,
                    team_ended=share["team_ended"], needs_approvers=share["needs_approvers"],
                    reference=doc_templates.reference_of(db, p["id"]), alongside=alongside(db, p["id"]),
                    outbox=author_delivery(db, p["id"]),
@@ -1327,8 +1328,9 @@ def _refuse_overwrite(c, p: dict, cur: dict, revised_from: int, *, any_author: b
     supervisor published since refuses it too."""
     from brindle import plan_docs
 
-    rows = c.execute("SELECT rev, author, changed FROM plan_revisions WHERE plan_id=? AND rev>? ORDER BY rev",
-                     (p["id"], revised_from)).fetchall()
+    # A discarded draft's revisions are history: the text went back to the version's.
+    rows = c.execute("SELECT rev, author, changed FROM plan_revisions WHERE plan_id=? AND rev>?"
+                     " AND discarded_at IS NULL ORDER BY rev", (p["id"], revised_from)).fetchall()
     rows = [r for r in rows if any_author or r["author"] != plan_docs.SUPERVISOR]
     if not rows:
         return
@@ -2693,7 +2695,8 @@ def _record_ask(db: DB, plan_id: str, rev: int, library_rev: int | None, asked_b
         version = _next_version(c, plan_id)
         plan_docs.keep(c, plan_docs.revision(db, plan_id))      # a version points at a stored revision
         _insert_ask(c, plan_id, version, rev, asked_by, at, library_rev)
-        c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=? WHERE id=? AND state='redirected'",
+        c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=MAX(updated_at, ?)"
+                  " WHERE id=? AND state='redirected'",
                   (at, plan_id))
         return version, True
 
@@ -3267,7 +3270,9 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
             c.execute("UPDATE plan_shares SET reviewers_wanted=?, reviewers_at_draft=NULL WHERE plan_id=?",
                       (json.loads(at_draft["reviewers_at_draft"])["wanted"], p["id"]))
         # A "changes requested" verdict was on the draft discarded with it; an approval stays with its version.
-        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, state=?, updated_at=?,"
+        # `at` is from before the Library was asked: a change since then must not read as later than this.
+        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, state=?,"
+                  " updated_at=MAX(updated_at, ?),"
                   " decision=CASE WHEN json_extract(decision, '$.approved') THEN decision END WHERE id=?",
                   (latest["rev"], kept["markdown"], json.dumps(kept["decisions"]), json.dumps(kept["split"]),
                    kept["ask"], "approved" if built else "open", at, p["id"]))

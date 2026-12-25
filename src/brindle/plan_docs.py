@@ -1473,7 +1473,7 @@ def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], lis
     last = db.conn.execute("SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND author=?",
                            (p["id"], SUPERVISOR)).fetchone()[0] or 0
     for r in db.conn.execute("SELECT author, rev, source, changed FROM plan_revisions WHERE plan_id=?"
-                             " AND (author=? OR author LIKE ?) AND rev>? ORDER BY rev",
+                             " AND (author=? OR author LIKE ?) AND rev>? AND discarded_at IS NULL ORDER BY rev",
                              (p["id"], PERSON, TEAMMATE + "%", last)):
         titles = [_title(p, cur, {"kind": "text", "section": s}) for s in json.loads(r["changed"])]
         how = "accepted a suggestion in" if r["source"] == "suggestion" else "edited"

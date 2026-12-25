@@ -18315,6 +18315,18 @@
           "title": "Title",
           "type": "string"
         },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
         "verdict": {
           "anyOf": [
             {
@@ -22458,6 +22470,18 @@
             "title": {
               "title": "Title",
               "type": "string"
+            },
+            "updated_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Updated At"
             },
             "verdict": {
               "anyOf": [
@@ -29423,6 +29447,18 @@
         "title": {
           "title": "Title",
           "type": "string"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
         },
         "verdict": {
           "anyOf": [
