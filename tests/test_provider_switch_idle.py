@@ -13,6 +13,12 @@ from brindle import (
 from brindle.db import Agent, Workspace
 
 
+@pytest.fixture(autouse=True)
+def asks_first(brindle_home):
+    """These tests read the sweep's offers, which it makes for a person who chose to be asked."""
+    config.set_user("quota_switch", "ask")
+
+
 def _install(bin_dir, *names):
     """Programs on ``bin_dir``: the multiplexer brindle runs (psmux on Windows) and ``names``,
     each as the platform finds it on PATH (an .exe on Windows)."""
@@ -52,17 +58,13 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
     add_root("done", status="done")
     add_root("worker", parent="root")
 
-    def load_model(provider, repo_root, profile=None):
-        calls["model"] += 1
-        return "sonnet"
-
     def load_route(provider, repo_root, profile=None):
         calls["route"] += 1
         return None, None
 
     def targets(*args, **kwargs):
         calls["targets"] += 1
-        return ["codex"]
+        return {"codex": False}
 
     settings = config.user_settings
 
@@ -71,7 +73,6 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
         return settings()
 
     monkeypatch.setattr(config, "user_settings", load_settings)
-    monkeypatch.setattr(provider_switch, "_supervisor_model", load_model)
     monkeypatch.setattr(provider_switch, "_supervisor_route", load_route)
     monkeypatch.setattr(provider_switch, "_targets", targets)
 
@@ -93,11 +94,11 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
     calls.clear()
     assert provider_switch.sweep(db, now) == []
     assert calls == {}
-    assert first == {"model": 1, "route": 1, "settings": 1}
+    assert first == {"route": 1, "settings": 1}
 
     quota.path().touch()
     assert {offer.root_id for offer in provider_switch.sweep(db, now)} == {"root", "peer"}
-    assert calls["model"] == calls["route"] == calls["targets"] == 1
+    assert calls["route"] == calls["targets"] == 1
 
     calls.clear()
     now += 30
@@ -105,25 +106,25 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
     assert calls == {}
     add_root("new")
     assert [offer.root_id for offer in provider_switch.sweep(db, now)] == ["new"]
-    assert calls["model"] == calls["route"] == 1
+    assert calls["route"] == 1
 
     calls.clear()
     provider_health.path().touch()
     provider_switch.sweep(db, now)
-    assert calls["model"] == calls["route"] == 1
+    assert calls["route"] == 1
 
     calls.clear()
     peer = provider_switch.open_offer(db, "peer")
     provider_switch.dismiss(db, peer.id, now)
     provider_switch.sweep(db, now)
-    assert calls["model"] == calls["route"] == 1
+    assert calls["route"] == 1
     assert provider_switch.open_offer(db, "peer") is None
 
     calls.clear()
     next_check = until if source == "recorded_limit" else updated_at + quota.CLAUDE_FRESH_SECONDS + 1
     provider_switch.sweep(db, next_check)
     assert provider_switch.open_offer(db, "root") is None
-    assert calls["model"] == calls["route"] == 1
+    assert calls["route"] == 1
 
 
 @pytest.mark.variant("install, sign-in and repository policy changes must refresh offers without a quota change")
@@ -180,7 +181,7 @@ def test_sweep_offers_to_return_after_replacement_sets_a_goal(db, repo, monkeypa
             "limited_until, new_root_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
             ("original", "old", "switch", "claude", "codex", "done", now - 1, "replacement", now, now),
         )
-    monkeypatch.setattr(provider_switch, "_targets", lambda *args, **kwargs: ["claude"])
+    monkeypatch.setattr(provider_switch, "_targets", lambda *args, **kwargs: {"claude": False})
     monkeypatch.setattr(quota, "get", lambda *args, **kwargs: None)
 
     assert provider_switch.sweep(db, now) == []

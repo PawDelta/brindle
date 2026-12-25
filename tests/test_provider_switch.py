@@ -61,6 +61,22 @@ def _session(db, repo, provider="claude", root_id="root"):
     return ws
 
 
+MODEL = {"claude": "dev.claude-sonnet", "codex": "dev.gpt", "antigravity": "dev.gemini"}
+
+
+def _order(repo, *providers):
+    """The supervisor's own order on the Agents page: its model's provider, then its backups'."""
+    lead, *backups = (MODEL[provider] for provider in providers)
+    config.set_repo(str(repo), "supervisor_profile", lead)
+    config.set_repo(str(repo), "supervisor_fallbacks", backups)
+
+
+def _sizes(repo, **sizes):
+    """The same, as the page saves it: an order for each job size."""
+    config.set_repo(str(repo), "agent_models", {"supervisor": {
+        size: [MODEL[provider] for provider in providers] for size, providers in sizes.items()}})
+
+
 def _offer_row(db, offer_id, root_id, kind, from_provider, to_provider, state, *,
                limited_until=None, new_root_id=None, back_of=None):
     with db.tx() as c:
@@ -103,9 +119,10 @@ def test_auto_user_settings_patch_accepts_and_validates_quota_switch(db):
 def test_auto_sweep_switches_posts_notice_and_returns_when_quota_recovers(db, repo, world, spawned, return_mode):
     _session(db, repo)
     config.set_user("quota_switch", "auto")
+    _sizes(repo, medium=("claude", "antigravity"))     # its own backup, though Codex has more room
     world["quotas"] = {"claude": _limited("claude", NOW + HOUR),
-                       "codex": quota.Quota("codex", [quota.Window(80, NOW + HOUR)]),
-                       "antigravity": quota.Quota("antigravity", [quota.Window(20, NOW + HOUR)])}
+                       "codex": quota.Quota("codex", [quota.Window(20, NOW + HOUR)]),
+                       "antigravity": quota.Quota("antigravity", [quota.Window(80, NOW + HOUR)])}
     provider_switch.sweep(db, NOW)
     assert [call["provider_name"] for call in spawned] == ["antigravity"]
     new = db.get_agent("new1")
@@ -141,6 +158,32 @@ def test_auto_sweep_switches_posts_notice_and_returns_when_quota_recovers(db, re
     assert len(spawned) == 2
 
 
+@pytest.mark.parametrize("setting, order", [
+    pytest.param(None, ("claude", "codex"), marks=pytest.mark.variant(
+        "a person who never chose must be asked, even with a backup ready")),
+    pytest.param("auto", (), marks=pytest.mark.variant("a supervisor with no order of its own must not be moved")),
+    pytest.param("auto", ("codex",), marks=pytest.mark.variant(
+        "a model with no backup is no permission to move a session the person started elsewhere")),
+    pytest.param("auto", ("claude", "antigravity"), marks=pytest.mark.variant(
+        "a backup that can't run must not send the supervisor to some other provider")),
+    pytest.param("auto", {"medium": ("claude",), "heavy": ("codex",)}, marks=pytest.mark.variant(
+        "the model of another job size is no backup")),
+])
+def test_a_limit_only_offers_without_consent_or_a_backup_that_can_run(db, repo, world, spawned, setting, order):
+    _session(db, repo)
+    if setting:
+        config.set_user("quota_switch", setting)
+    if isinstance(order, dict):
+        _sizes(repo, **order)
+    elif order:
+        _order(repo, *order)
+    world["installed"] = {"claude", "codex"}
+    world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    [card] = provider_switch.inbox_items(db, None, now=NOW)
+    assert spawned == [] and (card.kind, card.detail) == (provider_switch.KIND_OFFER, "claude → codex")
+
+
 @pytest.mark.parametrize("billing", [
     pytest.param("quota", marks=pytest.mark.variant("a target with no quota left must not be switched to automatically")),
     "profile",
@@ -154,6 +197,8 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
     cross_provider = billing in ("codex_key", "codex_sign_in")
     source = "claude" if cross_provider else "codex"
     _session(db, repo, provider=source)
+    config.set_user("quota_switch", "auto")
+    _order(repo, source, "codex" if source == "claude" else "claude")
     world["installed"] = {"claude", "codex"}
     world["quotas"][source] = _limited(source, NOW + HOUR)
     auth = None
@@ -193,10 +238,86 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
         profiles = repo / ".brindle" / "agents"
         profiles.mkdir(parents=True, exist_ok=True)
         (profiles / "supervisor.md").write_text(f"---\nauth: {auth}\n---\n")
-    config.set_user("quota_switch", "auto")
     provider_switch.sweep(db, NOW)
-    assert [call["provider_name"] for call in spawned] == (["codex"] if billing == "codex_sign_in" else [])
-    assert provider_switch.open_offer(db, "root") is None
+    if billing == "codex_sign_in":
+        assert [call["provider_name"] for call in spawned] == ["codex"]
+        return
+    # The only target bills per token: brindle asks, saying so, and spends nothing meanwhile.
+    target = "codex" if billing == "codex_key" else "claude"
+    [card] = provider_switch.inbox_items(db, None, now=NOW)
+    assert spawned == [] and card.detail == f"{source} → {target} · billed per token: {target}"
+
+
+@pytest.mark.variant("an open card for a billed target must not hold up a switch that costs nothing")
+def test_a_subscription_with_less_room_is_taken_over_a_billed_offer(db, repo, world, spawned, monkeypatch):
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: provider == "claude")
+    _session(db, repo, provider="codex")
+    config.set_user("quota_switch", "auto")
+    _order(repo, "codex", "claude", "antigravity")
+    world["installed"] = {"claude", "codex"}
+    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    assert spawned == [] and provider_switch.open_offer(db, "root").to_provider == "claude"
+    world["installed"].add("antigravity")
+    world["quotas"]["antigravity"] = quota.Quota("antigravity", [quota.Window(20, NOW + HOUR)])
+    quota.path().touch()
+    provider_switch.sweep(db, NOW + 1)
+    assert [call["provider_name"] for call in spawned] == ["antigravity"]
+
+
+@pytest.mark.variant("the way back is judged apart from the way out, and must not start billing unasked")
+def test_a_return_to_a_key_billed_provider_waits_for_a_press(db, repo, world, spawned):
+    from brindle.daemon import routes_actions
+
+    _session(db, repo, provider="opencode")     # OpenCode always counts as billed per token
+    config.set_user("quota_switch", "auto")
+    _order(repo, "codex", "claude")
+    world["installed"] = {"claude", "opencode"}
+    world["quotas"]["opencode"] = _limited("opencode", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    assert [call["provider_name"] for call in spawned] == ["claude"]
+    [notice] = provider_switch.inbox_items(db, None, now=NOW)     # its button goes back at once
+    assert notice.detail.endswith(" · billed per token: opencode")
+    world["quotas"].clear()
+    provider_switch.sweep(db, NOW + HOUR + 1)
+    [card] = provider_switch.inbox_items(db, None, now=NOW + HOUR + 1)
+    assert len(spawned) == 1 and card.detail == "claude → opencode · billed per token: opencode"
+    routes_actions.provider_switch(db, {"root": card.root_id}, {"offer": card.request_id, "accept": True, "always": True})
+    assert [call["provider_name"] for call in spawned] == ["claude", "opencode"]
+
+
+def test_an_unanswered_billed_return_does_not_hold_up_the_next_switch(db, repo, world, spawned):
+    _session(db, repo, provider="opencode")
+    config.set_user("quota_switch", "auto")
+    _order(repo, "codex", "claude")
+    world["installed"] = {"claude", "opencode"}
+    world["quotas"]["opencode"] = _limited("opencode", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    world["quotas"].clear()
+    later = NOW + HOUR + 1
+    provider_switch.sweep(db, later)
+    assert provider_switch.open_offer(db, "new1").kind == "back"
+    world["installed"].add("codex")
+    world["quotas"]["claude"] = _limited("claude", later + HOUR)
+    quota.path().touch()
+    provider_switch.sweep(db, later + 1)
+    assert [call["provider_name"] for call in spawned] == ["claude", "codex"]
+
+
+@pytest.mark.variant("with only billed targets left nothing switches, so a lost target would leave no card at all")
+def test_a_billed_offer_moves_to_another_when_its_target_goes(db, repo, world, spawned, monkeypatch):
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: provider == "claude")
+    _session(db, repo, provider="codex")
+    config.set_user("quota_switch", "auto")
+    world["installed"] = {"claude", "opencode"}
+    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    assert provider_switch.open_offer(db, "root").to_provider == "claude"
+    world["installed"].remove("claude")
+    quota.path().touch()
+    provider_switch.sweep(db, NOW + 1)
+    [card] = provider_switch.inbox_items(db, None, now=NOW + 1)
+    assert spawned == [] and card.detail == "codex → opencode · billed per token: opencode"
 
 
 @pytest.mark.parametrize("claude_method,codex_method,codex_auth", [
@@ -244,7 +365,7 @@ def test_switched_supervisor_launch_uses_destination_connection(db, repo, world,
 @pytest.mark.parametrize("change", [
     pytest.param("recovered", marks=pytest.mark.variant("an offer whose source limit has lifted must not switch")),
     pytest.param("new_limit", marks=pytest.mark.variant("a replacement quota window must get its own current-limit record")),
-    pytest.param("headroom", marks=pytest.mark.variant("an old ask offer must follow the current target ranking")),
+    pytest.param("backup", marks=pytest.mark.variant("an old ask offer must follow the backup defined since")),
     "recovered_at_dispatch",
 ])
 def test_auto_existing_offer_revalidates_limit_and_target(db, repo, world, spawned, monkeypatch, change):
@@ -264,8 +385,7 @@ def test_auto_existing_offer_revalidates_limit_and_target(db, repo, world, spawn
             return dispatch(*args, **kwargs)
 
         monkeypatch.setattr(provider_switch, "switch", recover_then_dispatch)
-    else:
-        world["quotas"]["codex"] = quota.Quota("codex", [quota.Window(90, NOW + HOUR)])
+    _order(repo, "claude", "antigravity" if change == "backup" else "codex")
     config.set_user("quota_switch", "auto")
     provider_switch.sweep(db, NOW + 1)
     if change in ("recovered", "recovered_at_dispatch"):
@@ -282,6 +402,7 @@ def test_auto_existing_offer_revalidates_limit_and_target(db, repo, world, spawn
 @pytest.mark.variant("audit regression: an alternatives suffix was read as the target provider's name")
 def test_offer_detail_names_one_target_even_with_alternatives(db, repo, world):
     _session(db, repo)
+    config.set_user("quota_switch", "ask")
     world["quotas"] = {"claude": _limited("claude", NOW + HOUR),
                        "codex": quota.Quota("codex", [quota.Window(80, NOW + HOUR)]),
                        "antigravity": quota.Quota("antigravity", [quota.Window(20, NOW + HOUR)])}
@@ -292,6 +413,7 @@ def test_offer_detail_names_one_target_even_with_alternatives(db, repo, world):
 
 def test_offer_when_supervisor_out_of_quota_names_an_in_quota_provider(db, repo, world, monkeypatch):
     _session(db, repo)
+    config.set_user("quota_switch", "ask")
     monkeypatch.setattr(provider_switch.time, "time", lambda: NOW)
     world["quotas"] = {"claude": _limited("claude", NOW + HOUR),
                        "antigravity": _limited("antigravity", NOW + 2 * HOUR)}
@@ -350,6 +472,7 @@ def test_offer_never_targets_a_policy_denied_provider(db, repo, world, spawned, 
 
     _session(db, repo)
     config.set_user("quota_switch", "auto")
+    _order(repo, "claude", "codex")
     world["installed"] = {"claude", "codex"}
     world["quotas"] = {"claude": _limited("claude", NOW + HOUR)}
     access = team_policy.Access(org_id="org")
@@ -407,6 +530,7 @@ def test_switch_passes_over_a_rate_limited_target(db, repo, world, monkeypatch):
     from brindle import provider_health
 
     _session(db, repo)
+    config.set_user("quota_switch", "ask")
     world["quotas"] = {"claude": _limited("claude", NOW + HOUR)}
     provider_health.record_rate_limited("codex", now=NOW)
 
@@ -471,6 +595,7 @@ def test_offer_ignores_workers_and_inactive_sessions_and_scopes_cards(db, repo, 
 def test_offer_is_created_at_the_limit_recording_hook(db, repo, world, monkeypatch, reporter):
     from brindle import antigravity
 
+    config.set_user("quota_switch", "ask")
     ws = _session(db, repo, provider="antigravity")
     _session(db, repo, provider="antigravity", root_id="other")
     db.add_agent(Agent("worker", ws.id, "developer", "antigravity", "root", "assign", "running",
@@ -529,6 +654,19 @@ def test_no_switch_offer_without_a_confirmed_limit_and_false_offers_are_withdraw
     # A withdrawn offer consumes nothing: the real limit, same reset, is offered.
     world["quotas"]["claude"] = _limited("claude", NOW + 5 * 24 * HOUR)
     assert provider_switch.maybe_offer(db, "a", NOW + 1) is not None
+
+
+def test_accepting_an_offer_whose_limit_has_gone_keeps_the_session(db, repo, world, spawned):
+    _session(db, repo)
+    world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
+    offer = provider_switch.maybe_offer(db, "root", NOW)
+    world["quotas"]["claude"] = quota.Quota("claude", [quota.Window(49, NOW + 5 * 24 * HOUR, 10080)])
+    with pytest.raises(agents.AgentError):
+        provider_switch.switch(db, offer.id, NOW)
+    assert spawned == [] and provider_switch.get(db, offer.id).state == "withdrawn"
+    # Withdrawn, not answered: reaching the limit again offers again.
+    world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
+    assert provider_switch.maybe_offer(db, "root", NOW + 1) is not None
 
 
 def _listed(card, mark) -> dict[str, str]:
@@ -625,6 +763,7 @@ def test_a_limit_is_one_inbox_card_for_every_session_and_worker_and_answers_them
     other = tmp_path / "other"
     other.mkdir()
     sh("git init -q", other)
+    config.set_user("quota_switch", "ask")
     week = _sessions_and_workers_reach_the_weekly_limit(db, world, monkeypatch, repo, ("a", repo), ("b", repo),
                                                         ("c", other))
     # A session the sweep would move elsewhere is on the same limit all the same.
@@ -950,7 +1089,27 @@ def test_handoff_transcripts_use_recorded_paths_and_omit_unreadable_text(db, rep
     assert provider_switch.handoff_note(db, "root", NOW).count(transcript_correction) == 1
 
 
+@pytest.mark.variant("the offer path builds its note itself, so it must save a legacy handoff's only copy first")
+def test_quota_offer_switch_keeps_a_legacy_handoffs_context(db, repo, world, spawned):
+    from brindle import sessions
+
+    _session(db, repo)
+    db.update_agent("root", task="Preserve the original request", status="paused")
+    _session(db, repo, "codex", "legacy")
+    excerpt = "Legacy transcript: the source verified the desktop fallback."
+    db.update_agent("legacy", task=sessions.handover_prompt(db, db.get_agent("root"), excerpt))
+    db.set_mark("root", sessions.TRANSFERRED_TO, "legacy")
+    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
+    _offer_row(db, "o1", "legacy", "switch", "codex", "claude", "open", limited_until=NOW + HOUR)
+
+    new = provider_switch.switch(db, "o1", NOW)
+
+    archive = provider_switch.read_handoff(db, new.id, 0)
+    assert "Preserve the original request" in archive and excerpt in archive
+
+
 def test_switch_back_once_original_limit_resets(db, repo, world, spawned):
+    config.set_user("quota_switch", "ask")
     ws = _session(db, repo)
     db.update_agent("root", status="paused")
     db.add_agent(Agent("now", ws.id, "supervisor", "codex", None, "interactive", "running", "@3", None, NOW))
