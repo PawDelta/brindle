@@ -2,17 +2,18 @@
 
 import asyncio
 import time
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import cli, mcp_server, plan_docs, plans, repos, visual_offers, visuals
+from brindle import autopilot, cli, mcp_server, plan_docs, plans, repos, sessions, visual_offers, visuals
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds, peer, routes_read
 from brindle.daemon.app import build_app
-from brindle.db import Agent, Workspace
+from brindle.db import GOAL_REACHED_MARK, Agent, Workspace
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plan_take import DOC, KEY, VIEW, Crash, board  # noqa: F401 - board is a fixture
@@ -161,9 +162,17 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     supervisor(db, boss, "other")
     pid = written_plan(db, boss)
 
+    # Its Library copy, once the background save made one.
+    copy = {"doc_id": "doc_private", "kind": "design", "title": "Copy", "created_at": 1.0,
+            "source": {"kind": "goal", "ref": pid, "session": "boss"}}
+    saved = []
+    monkeypatch.setattr(routes_read, "_own_docs", lambda *a, **k: [dict(d) for d in saved])
+
     def listed_phase():
-        return [r["draft"]["phase"] for r in routes_read._local_plan_drafts(db, None, set(), set())
-                if r["doc_id"] == pid]
+        with TestClient(build_app(TOKEN), headers=AUTH) as app:
+            docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
+        return [d["draft"]["phase"] if "draft" in d else (d["doc_id"], d.get("plan_phase"))
+                for d in docs if d["doc_id"] in (pid, "doc_private")]
 
     def shipped_at():
         return db.conn.execute("SELECT shipped_at FROM plan_versions WHERE plan_id=?", (pid,)).fetchone()[0]
@@ -188,10 +197,17 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     po.ship(db, pid, "shipped")
     po.link_session(db, pid, "other")
     assert plans.phase(db, pid) == "building" and not po.is_shipped(db, pid)
+    assert listed_phase() == ["building"]              # nor while it is built
+    db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
+    saved.append(copy)
+    assert listed_phase() == [("doc_private", "building")]      # its saved copy, with its folder and shares, says so
 
     assign(monkeypatch, "other", pid, "schema")
     assert started == ["schema"]
     assert po.ship(db, pid, "shipped")["phase"] == "shipped"       # allowed while its build runs
+    assert listed_phase() == ["shipped"]
+    copy["shared_with"] = [{"kind": "team", "id": "t1"}]        # shared from the Library: that row must stay
+    assert listed_phase() == [("doc_private", "shipped")]
     assert po.ship(db, pid, "approved")["phase"] == "building"     # its work started
 
     po.ship(db, pid, "shipped")
@@ -335,6 +351,23 @@ def test_a_link_that_cannot_write_the_new_page_keeps_the_old_ones(db, session, b
     assert "Older." in visuals.page(db, pid, "1").read_text()
 
 
+def test_a_link_that_cannot_move_the_pages_moves_nothing_and_works_on_the_next_try(db, session, monkeypatch):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss)
+    rename = Path.rename
+
+    def held_open(self, target):
+        raise PermissionError("a page is open")
+
+    monkeypatch.setattr(Path, "rename", held_open)
+    refused("plan_pages", lambda: po.link_session(db, pid, "other"))
+    assert plans.get(db, pid)["root_id"] == boss.id and visuals.page(db, pid, "1").is_file()
+    monkeypatch.setattr(Path, "rename", rename)
+    po.link_session(db, pid, "other")
+    assert plans.get(db, pid)["root_id"] == "other" and visuals.page(db, pid, "1").is_file()
+
+
 @pytest.mark.variant("a ship applied here while the link waits for its reply: the reply must not undo it")
 def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, session, board, monkeypatch):
     boss, _ = session
@@ -357,15 +390,19 @@ def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, sessi
     pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
     pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
     pytest.param("updated", "as_built", [("boss", 1)], id="it-was-updated-to-as-built"),
+    pytest.param("closed", po.NOT_FOUND, [("boss", 1)], id="the-session-closed"),
+    pytest.param("closed-importing", po.NOT_FOUND, [], id="the-session-closed-before-an-import"),
 ])
 def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, monkeypatch, meanwhile, code, left):
     boss, _ = session
     other = supervisor(db, boss, "other")
-    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile != "planned" else None
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in ("draft", "closed", "updated") else None
     real = po._server
 
     def while_claiming(*a, **kw):
-        if meanwhile == "updated":
+        if meanwhile.startswith("closed"):
+            db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id='other'", (time.time(),))
+        elif meanwhile == "updated":
             as_built(db, pid)
         elif pid:
             db.conn.execute("UPDATE plans SET rev=rev+1, state='open' WHERE id=?", (pid,))     # a draft opens
@@ -423,6 +460,21 @@ def test_a_shared_plan_is_ready_to_ship_only_for_its_signed_in_owner(db, session
     assert [i.plan_id for i in ship_ready(db)] == [pid]
     signed_in["sub"] = "u_sam"
     assert ship_ready(db) == []
+
+
+@pytest.mark.variant("a version approved on the Library that this machine hasn't heard of")
+def test_a_shared_plan_is_not_shipped_from_a_reminder_about_an_older_version(db, session, board, monkeypatch):
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=session[0].id)
+    rev = VIEW["rev"]
+    theirs = [{"version": 1, "rev": rev, "state": "archived"}, {"version": 2, "rev": rev + 1, "state": "approved"}]
+    monkeypatch.setattr(po, "_read_design", lambda doc_id, **kw: {**VIEW, "rev": rev + 2, "versions": theirs})
+    refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=1))
+    refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=2))    # not the one here
+    assert not [c for c in board.calls if c[0] == "POST"]
+    # Withdrawn and its draft discarded: the Library's text moved on, but version 1 is still the plan's latest.
+    theirs[:] = [{**theirs[0], "state": "approved"}, {**theirs[1], "state": "withdrawn"}]
+    monkeypatch.setattr(po, "move", lambda *a, **kw: {"ownership": {"moved": {"stage": "shipped"}}})
+    assert po.ship(db, pid, "shipped", version=1)["phase"] == "shipped"
 
 
 @pytest.mark.variant("a link stopped after the claim must finish on the next try, telling its supervisor once")
@@ -483,17 +535,79 @@ def test_an_agent_may_only_link_as_a_supervisor_into_its_own_session(
     assert got.status_code == status, got.text
 
 
-@pytest.mark.variant("a goal finished before the plan came to the session says nothing about the plan")
-def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db, session):
+@pytest.mark.parametrize("again", [
+    pytest.param("recheck", marks=pytest.mark.variant("an old goal's checks run again after the link, through an audit")),
+    pytest.param("reword", marks=pytest.mark.variant("setting the same milestones again records their results afresh")),
+    pytest.param("handover", marks=pytest.mark.variant("a handover copies the finished goal into a new session")),
+    pytest.param("upgrade", marks=pytest.mark.variant("a goal finished before brindle kept when, reopened by a merge")),
+])
+def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db, session, monkeypatch, again):
     boss, _ = session
     supervisor(db, boss, "other")
     pid = written_plan(db, boss, build=True)
+    clock = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    holder = "other"
+    db.add_autopilot("other", enabled=False)
+    autopilot.set_goal(db, "other", "Earlier work", [("Delivered", "true", None)])
     reach_goal(db, "other")
-    # Windows' clock can read the same for the check and the link: put the check clearly before.
-    db.conn.execute("UPDATE milestones SET checked_at=checked_at-1 WHERE root_id='other'")
+    clock[0] += 60
     po.link_session(db, pid, "other")
     assert ship_ready(db) == []
-    reach_goal(db, "other")                            # a check passed since: the work may be this plan's
+
+    clock[0] += 60
+    if again == "recheck":
+        db.update_autopilot("other", state="auditing")
+    elif again == "upgrade":
+        db.set_mark("other", GOAL_REACHED_MARK, None)
+        db._migrate()
+        db.conn.execute("UPDATE autopilot SET state='running' WHERE root_id='other'")   # as pipeline.merge does
+    elif again == "reword":
+        autopilot.set_goal(db, "other", "Earlier work, reworded", [("Delivered", "true", None)])
+    else:
+        holder = "next"
+        supervisor(db, boss, holder)
+        db.add_autopilot(holder, enabled=False)
+        with db.tx() as c:
+            sessions._hand_over_goal(db, "other", holder)
+            sessions._move_plan(c, pid, "other", holder)
+    reach_goal(db, holder)
+    assert ship_ready(db) == []
+
+    autopilot.set_goal(db, holder, "This plan", [("Built", "true", None)])
+    for m in db.milestones(holder):
+        db.record_check(m.id, True, "ok")
+    db.update_autopilot(holder, state="done")          # a goal with new work, reached since
+    assert [i.plan_id for i in ship_ready(db)] == [pid]
+
+
+@pytest.mark.parametrize("how", [
+    pytest.param("handed_over", marks=pytest.mark.variant(
+        "an unfinished goal handed to a session whose own goal is done must not count as reached before")),
+    pytest.param("replaced", marks=pytest.mark.variant(
+        "an unrelated new goal may reuse a finished one's milestone word for word")),
+])
+def test_a_goal_reached_since_the_build_began_makes_the_plan_ready_to_ship(db, session, how):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    db.add_autopilot("other", enabled=False)
+    same = [("Tests pass", "true", None)]
+    autopilot.set_goal(db, "other", "Earlier work", same)
+    reach_goal(db, "other")
+    # Windows' clock can read the same for the goal and the link: put the goal clearly before.
+    db.conn.execute("UPDATE agent_marks SET value=value-1 WHERE kind=?", (GOAL_REACHED_MARK,))
+    pid = written_plan(db, boss, build=True)
+    if how == "replaced":
+        po.link_session(db, pid, "other")
+        autopilot.set_goal(db, "other", "This plan", same, replace=True)
+    else:
+        db.add_autopilot("boss", enabled=False)
+        autopilot.set_goal(db, "boss", "This plan", [("Built", "true", None)])
+        with db.tx() as c:
+            sessions._hand_over_goal(db, "boss", "other")
+            sessions._move_plan(c, pid, "boss", "other")
+    assert ship_ready(db) == []
+    reach_goal(db, "other")
     assert [i.plan_id for i in ship_ready(db)] == [pid]
 
 
@@ -522,9 +636,16 @@ def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, se
     merge("schema")
     assert [(i.merged, i.not_done) for i in ready()] == [(1, ["UI"])]
 
+    # A newer version approved since: the reminder's button no longer means it, and it isn't built.
+    db.conn.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at)"
+                    " VALUES (?,2,1,'approved','person',0,0)", (pid,))
+    refused(po.CONFLICT, lambda: po.ship(db, pid, "shipped", version=1))
+    assert ready() == [] and not po.is_shipped(db, pid)
+    db.conn.execute("DELETE FROM plan_versions WHERE plan_id=? AND version=2", (pid,))
+
     db.update_autopilot("boss", state="running")       # no reached goal: every card merged is enough
     assert ready() == []
     merge("ui")
     assert [(i.merged, i.not_done) for i in ready()] == [(2, [])]
-    po.ship(db, pid, "shipped")
+    po.ship(db, pid, "shipped", version=1)
     assert ready() == []

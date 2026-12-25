@@ -968,6 +968,8 @@ export interface AnalysisDoc {
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
   plan_repo?: string;
+  /* The phase of the never-shared plan of this Mac that this is the saved copy of, while it is building or shipped. */
+  plan_phase?: Plan["phase"];
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;
   /* The caller's effective grants, computed by the Library. */
@@ -3297,9 +3299,10 @@ export class DaemonClient {
   }
 
   /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's
-     "Ready to ship?", and Undo shipped in the reader of a never-shared one. */
-  shipPlan(planId: string, to: "approved" | "shipped") {
-    return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to });
+     "Ready to ship?", and Undo shipped in the reader of a never-shared one.
+     `version`: the one the person was shown; refused when the plan has a newer one. */
+  shipPlan(planId: string, to: "approved" | "shipped", version?: number | null) {
+    return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to, ...(version != null ? { version } : {}) });
   }
 
   setDesignReviewer(id: string, sub: string, required: boolean, repo?: string) {

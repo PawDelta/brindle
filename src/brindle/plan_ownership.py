@@ -405,7 +405,8 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
         again = _imported(c, doc_id, me, view["rev"])
         if again is not None:
             return again            # another Build imported it meanwhile
-        if link:    # again, under the write lock: the session may have taken a plan during the Library calls
+        if link:    # again, under the write lock: it may have closed, or taken a plan, during the Library calls
+            _open_session(db, root_id)
             _refuse_other_plan(db, root_id, None)
         visuals._write_atomic(path, plans._page(title, new["markdown"]).encode("utf-8"))
         try:
@@ -2464,19 +2465,40 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, client=None, 
     return _reply(block)
 
 
-def ship(db, ref: str, to: str, *, client=None, store=None) -> dict:
+def _refuse_newer_version(db, plan_id: str | None, version: int | None) -> dict | None:
+    """The plan's latest version, refused when the person was shown another one (``version``)."""
+    latest = db.latest_plan_version(plan_id) if plan_id else None
+    if version is not None and (latest is None or latest["version"] != version):
+        raise _newer_version()
+    return latest
+
+
+def _newer_version() -> ServiceError:
+    return ServiceError(CONFLICT, "This plan has a newer version now, so it wasn't marked shipped.", 409)
+
+
+def ship(db, ref: str, to: str, *, version: int | None = None, client=None, store=None) -> dict:
     """``PlanShipReplyDTO``'s fields: ``ref``'s plan marked shipped or moved back. A shared plan
-    goes through the Library (``move``); a never-shared one is this machine's person's alone."""
+    goes through the Library (``move``); a never-shared one is this machine's person's alone.
+    ``version``: the one the person was asked about; refused when the plan has a newer one."""
     from brindle import plans
+    from brindle.pro import shared_docs
 
     if to not in (COLUMN_APPROVED, COLUMN_SHIPPED):
         raise ServiceError(INVALID_REQUEST, "A plan is moved to \"shipped\" or back to \"approved\".", 422)
     pid, doc_id = _resolve(db, ref)
     if doc_id:
+        latest = _refuse_newer_version(db, pid, version)
+        if version is not None and latest["library_rev"] is not None:
+            # One made on the Library and not synced here yet. Its versions say so, not its head
+            # revision: discarding a draft writes a new one with this version's text.
+            theirs = _read_design(doc_id, client=client, store=store).get("versions") or []
+            if any(v["rev"] > latest["library_rev"] and v["state"] != shared_docs.WITHDRAWN for v in theirs):
+                raise _newer_version()
         block = move(db, doc_id, to, client=client, store=store)["ownership"]
         phase = "shipped" if _marked_shipped(block) else "building" if block.get("build") else "approved"
         return {"plan_id": pid, "phase": phase, "ownership": block}
-    _ship_here(db, pid, to)
+    _ship_here(db, pid, to, version)
     return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
 
 
@@ -2492,7 +2514,7 @@ def _mark_version(c, plan_id: str, version: int, state: str, at: float) -> None:
                plan_id, version))
 
 
-def _ship_here(db, plan_id: str, to: str) -> None:
+def _ship_here(db, plan_id: str, to: str, version: int | None = None) -> None:
     """Ship or unship never-shared plan ``plan_id``, in one transaction: its latest version's
     mark alone, so an approved plan not yet built keeps its queued work waiting. Already so:
     nothing is written."""
@@ -2502,6 +2524,7 @@ def _ship_here(db, plan_id: str, to: str) -> None:
     visuals._unlocked(plans._row(db, plan_id)["root_id"])
     with plan_docs.revision_guard(db, plan_id), db.tx() as c:
         p = plans._row(db, plan_id)
+        _refuse_newer_version(db, plan_id, version)
         v = _require_approved(db, p)
         if (v["state"] == plans.V_SHIPPED) == (to == COLUMN_SHIPPED):
             return
@@ -2528,11 +2551,12 @@ def _cards_done(db, p: dict) -> bool:
 
 def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
     """The Inbox's "Ready to ship?" (InboxItemDTO, kind ``plan_ship_ready``), worked out on each
-    read: one per approved plan not yet shipped whose session reached its goal since it began
-    building the plan (a check passed since: a goal finished before says nothing about this plan),
-    or whose split is all merged. A shared plan's only on the machine that holds its build, signed in as its owner
+    read: one per plan being built (its latest version, not one approved since) whose session first
+    reached its goal since it began building the plan (one finished before says nothing about this
+    plan, however often its checks run again), or whose split is all merged. A shared plan's only on the machine that holds its build, signed in as its owner
     ``me``. Not yet dismisses the item under its merged count (service.inbox._dismiss_key)."""
     from brindle import plan_progress, plans, visuals
+    from brindle.db import GOAL_REACHED_MARK
     from brindle.service.dto import InboxActionDTO, InboxItemDTO
 
     if not visuals.enabled():
@@ -2544,8 +2568,7 @@ def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
             " WHERE p.state IN ('open','approved') AND a.dismissed_at IS NULL ORDER BY p.created_at").fetchall():
         p = plans._row(db, r["id"])
         latest = db.latest_plan_version(p["id"])
-        if (latest is None or latest["state"] not in (plans.V_APPROVED, plans.V_BUILDING)
-                or plans._draft_open(p, latest) or is_shipped(db, p["id"])
+        if (latest is None or latest["state"] != plans.V_BUILDING or plans._draft_open(p, latest)
                 or (r["doc_id"] and (me is None or r["owner"] != me or not _holds_build(db, p["id"])))):
             continue
         root = db.get_agent(r["root_id"])
@@ -2554,8 +2577,8 @@ def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
             continue
         goal = db.get_autopilot(root.id)
         since = latest["built_at"] or latest["approved_at"] or 0
-        reached = (goal is not None and goal.state == "done"
-                   and any((m.checked_at or 0) >= since for m in db.milestones(root.id)))
+        first = db.mark(root.id, GOAL_REACHED_MARK)
+        reached = goal is not None and goal.state == "done" and first is not None and float(first) >= since
         built = plan_progress._built_plan(db, p)
         if not reached and not _cards_done(db, built):
             continue
@@ -2628,6 +2651,14 @@ def _refuse_other_plan(db, root_id: str, plan_id: str | None) -> None:
                   if i != plan_id and (plans._row(db, i)["state"] in plans.HOLDING or not is_shipped(db, i))), None)
     if other is not None:
         raise ServiceError(SESSION_HAS_PLAN, f"Session {root_id} already holds plan {other}.", 409)
+
+
+def _open_session(db, root_id: str):
+    """The supervisor of session ``root_id``, which a plan is linked to: refused once it is closed."""
+    root = db.get_agent(root_id)
+    if root is None or root.dismissed_at is not None or db.get_workspace(root.workspace_id) is None:
+        raise ServiceError(NOT_FOUND, f"There is no open session {root_id} to link a plan to.", 404)
+    return root
 
 
 def _refuse_busy_holder(db, plan_id: str, root_id: str) -> None:
@@ -2725,9 +2756,7 @@ def link_session(db, ref: str, session: str, *, client=None, store=None) -> dict
 
     visuals.require_enabled()
     agent = db.get_agent(session)
-    root = db.get_agent(autopilot.root_of(db, agent.id)) if agent else None
-    if root is None or root.dismissed_at is not None or db.get_workspace(root.workspace_id) is None:
-        raise ServiceError(NOT_FOUND, f"There is no open session {session} to link a plan to.", 404)
+    root = _open_session(db, autopilot.root_of(db, agent.id) if agent else session)
     visuals._unlocked(root.id)
     pid, doc_id = _resolve(db, ref)
     if doc_id:
@@ -2844,6 +2873,7 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
     new = _content(view) if view is not None else None
     queued = linked = None
     with sessions.pages_put_back() as pages, plan_docs.revision_guard(db, plan_id), db.tx() as c:
+        _open_session(db, root_id)      # again: it may have closed during the Library calls
         p = plans._row(db, plan_id)
         old = p["root_id"]
         if seen is not None and old != seen and old != root_id:
@@ -2899,7 +2929,11 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
                     text += (" The tasks you assigned behind it are held: decide each with start_now or "
                              "cancel_task: " + ", ".join(t["id"] for t in held) + ".")
                 queued = plans._queue_message(c, old, text, plan_id=plan_id)
-            sessions._move_pages(old, root_id, [(plan_id, repo_root)], pages)
+            try:
+                sessions._move_pages(old, root_id, [(plan_id, repo_root)], pages, target_repo=repo_root)
+            except OSError as e:
+                raise ServiceError("plan_pages", f"Couldn't move the saved pages of plan {plan_id}, so it stays "
+                                   f"in session {old}. Link it again.", 409) from e
             linked = _queue_linked(db, c, plan_id, root_id, block)
         # Milestone work the session queued before the plan was building there, as a Build links it.
         plans._link_queued_milestones(db, c, root_id)

@@ -1130,7 +1130,7 @@ function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, sett
   const ship = () => {
     const plan = item.plan_id;
     if (!plan) return;
-    actions.send(item, () => client.shipPlan(plan, "shipped"), () => {
+    actions.send(item, () => client.shipPlan(plan, "shipped", item.plan_version), () => {
       settle({ what: "Marked shipped", text: title, where: "", back: false });
       libraryChanged();    // the plan's card moves too
       void refresh();
