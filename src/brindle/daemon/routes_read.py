@@ -1623,7 +1623,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
     switch back to, rather than vanishing from its author's Library.
     ``draft.phase`` is plans.phase_of; a plan building or shipped here that was
     never shared stays listed with its session still there, as its Building or
-    Shipped row, in place of its saved private copy.
+    Shipped row. Its saved Library copy is listed instead while it builds, and
+    once shipped if that copy is shared (_with_plan_repos gives it the phase).
     For Archived, these are fallback rows for local plans. A scoped archive
     passes the document IDs that a fallback row must belong to."""
     from brindle import identity_lock, plans, visuals
@@ -1631,16 +1632,16 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
     if not archived and not visuals.enabled():
         return []
     latest = "(SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1)"
-    under_way = f"(s.plan_id IS NULL AND {latest} IN ('{plans.V_BUILDING}', '{plans.V_SHIPPED}'))"
+    shipped = f"{latest}='{plans.V_SHIPPED}'"
     eligible = (
         "EXISTS (SELECT 1 FROM plan_archives pa WHERE pa.plan_id=p.id)" if archived else
         "(p.state IN ('writing', 'open', 'redirected') OR (p.state='closed' AND p.rev>0)"
         " OR (p.state='approved' AND (NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)"
-        f" OR {under_way})))"
+        f" OR (s.plan_id IS NULL AND {latest} IN ('{plans.V_BUILDING}', '{plans.V_SHIPPED}')))))"
     )
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"
-        f" p.state, p.rev, {under_way} AS under_way,"
+        f" p.state, p.rev, {shipped} AS shipped,"
         " p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version,"
         " p.rev>0 AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id) AS retained,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
@@ -1653,7 +1654,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
         rows = [r for r in rows if r["shared"] in listed or r["library_doc_id"] in listed]
     elif not archived and listed:
         rows = [r for r in rows if (not r["shared"] or r["shared"] not in listed)
-                and not (r["state"] == "approved" and not r["under_way"] and r["library_doc_id"] in listed)]
+                and not (r["state"] == "approved" and r["library_doc_id"] in listed
+                         and (not r["shipped"] or r["library_doc_id"] in shared_copies))]
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
@@ -1669,7 +1671,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Place saved plans in the Library with their repo and any delete action, omitting empty closed drafts."""
+    """Place saved plans in the Library with their repo, a never-shared one's phase while it is building or
+    shipped (``plan_phase``) and any delete action, omitting empty closed drafts."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
@@ -1681,6 +1684,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
+        " (SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1) AS phase,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
@@ -1722,6 +1726,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
             row = origin
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
+            if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
+                d["plan_phase"] = row["phase"]
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
                     and (d.get("scope") or {}).get("id", account) == account):
                 d["kept_plan_id"] = row["id"]
@@ -1867,10 +1873,11 @@ def analysis_docs(db: DB, request: Request) -> Any:
         # An open plan of this Mac's is one row, opened in its session: its private Library copy isn't a second.
         private = {d.pop("private_copy") for d in drafts if "private_copy" in d}
         docs = [d for d in docs if d.get("doc_id") not in private]
-        # A building or shipped plan's own row says so, so it stands for its saved copy too.
-        under_way = {d["doc_id"] for d in drafts if d["draft"]["phase"] in ("building", "shipped")}
+        # A shipped plan's own row says Shipped, so it stands for its saved copy too, unless that one is shared.
+        shipped = {d["doc_id"] for d in drafts if d["draft"]["phase"] == "shipped"}
         docs = [d for d in docs if not (isinstance(source := d.get("source"), dict) and source.get("kind") == "goal"
-                                        and isinstance(ref := source.get("ref"), str) and ref in under_way)]
+                                        and isinstance(ref := source.get("ref"), str) and ref in shipped
+                                        and d.get("doc_id") not in shared_copies)]
         # A saved copy may still be visible after its local share link has been removed.
         saved = {source.get("ref") for d in docs if isinstance(source := d.get("source"), dict)
                  and source.get("kind") == "goal" and isinstance(source.get("ref"), str)}

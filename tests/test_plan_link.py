@@ -146,7 +146,7 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     supervisor(db, boss, "other")
     pid = written_plan(db, boss)
 
-    # Its private Library copy, once the background save made one: the plan's own row stands for it.
+    # Its Library copy, once the background save made one.
     copy = {"doc_id": "doc_private", "kind": "design", "title": "Copy", "created_at": 1.0,
             "source": {"kind": "goal", "ref": pid, "session": "boss"}}
     saved = []
@@ -155,7 +155,8 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     def listed_phase():
         with TestClient(build_app(TOKEN), headers=AUTH) as app:
             docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
-        return [d.get("draft", {}).get("phase") for d in docs if d["doc_id"] in (pid, "doc_private")]
+        return [d["draft"]["phase"] if "draft" in d else (d["doc_id"], d.get("plan_phase"))
+                for d in docs if d["doc_id"] in (pid, "doc_private")]
 
     def shipped_at():
         return db.conn.execute("SELECT shipped_at FROM plan_versions WHERE plan_id=?", (pid,)).fetchone()[0]
@@ -183,11 +184,14 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     assert listed_phase() == ["building"]              # nor while it is built
     db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
     saved.append(copy)
-    assert listed_phase() == ["building"]              # once, and still Building, beside its saved copy
+    assert listed_phase() == [("doc_private", "building")]      # its saved copy, with its folder and shares, says so
 
     assign(monkeypatch, "other", pid, "schema")
     assert started == ["schema"]
     assert po.ship(db, pid, "shipped")["phase"] == "shipped"       # allowed while its build runs
+    assert listed_phase() == ["shipped"]
+    copy["shared_with"] = [{"kind": "team", "id": "t1"}]        # shared from the Library: that row must stay
+    assert listed_phase() == [("doc_private", "shipped")]
     assert po.ship(db, pid, "approved")["phase"] == "building"     # its work started
 
     po.ship(db, pid, "shipped")

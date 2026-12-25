@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { AnalysisDoc, FolderGroup } from "../../api/client";
+import type { AnalysisDoc, AnalysisDocDetail, FolderGroup } from "../../api/client";
 import { docQueue, folderTree, groupDocs, latestRows, loadRecords, loadWorkItems, openItems, placedFolders, stageCounts, stageOf, versionLine, type DesignRecord } from "./libraryStages";
 
 const task = (id: string, state: string) => ({ id, title: id, state });
@@ -40,10 +40,12 @@ it("a plan marked shipped by hand is Shipped, shared or never shared", async () 
   const marked = { ...owned("claimed"), moved: { stage: "shipped" as const, by: { id: "u_sam", name: "Sam" }, at: 2 } };
   // A never-shared one has no detail to read: its listed draft's phase says it.
   const draft = (id: string, phase: string): AnalysisDoc => ({ id, draft: { repo: "/r", session: "s", phase } });
-  const local = await loadRecords({ doc: async () => { throw new Error("a draft has no detail"); } }, [draft("local", "shipped"), draft("local-building", "building")]);
+  // Its saved copy is a document of its own, listed with that phase.
+  const detail = async (id: string): Promise<AnalysisDocDetail> => ({ id }) as AnalysisDocDetail;
+  const local = await loadRecords({ doc: detail }, [draft("local", "shipped"), draft("local-building", "building"), { id: "copy", plan_phase: "building" }]);
   const records = new Map<string, DesignRecord>([...local, ["shared", { design: { rev: 1, ready: true, ownership: marked } }]]);
 
-  expect(["shared", "local", "local-building"].map((id) => stageOf(id, docQueue([]), records.get(id)))).toEqual(["shipped", "shipped", "building"]);
+  expect(["shared", "local", "local-building", "copy"].map((id) => stageOf(id, docQueue([]), records.get(id)))).toEqual(["shipped", "shipped", "building", "building"]);
 });
 
 it("approval clears decision and extracted question counts for a shared plan with differing picks", () => {

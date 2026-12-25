@@ -18,7 +18,7 @@ export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
   & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase">>
-  /* A never-shared plan being built or marked shipped, from its listed draft's phase (it has no detail). */
+  /* A never-shared plan being built or marked shipped, from its listed draft (it has no detail) or saved copy. */
   & { local?: "building" | "shipped" };
 /* The five stages a design reaches, in order: the board's columns. */
 export type DesignStage = Exclude<LibraryStage, "needs-you">;
@@ -190,12 +190,12 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
   ]);
   const records = new Map<string, DesignRecord>();
   for (const d of docs) {
-    const phase = d.draft?.phase;
+    const phase = d.draft?.phase ?? d.plan_phase;
     if (phase === "building" || phase === "shipped") records.set(d.id, { local: phase });
   }
   saved.forEach((d, i) => {
-    const record = got[i];
-    if (!record) return;
+    if (!got[i]) return;
+    const record = { ...got[i], local: records.get(d.id)?.local };
     const mine = (work as Record<string, WorkSummary>)[d.id];
     records.set(d.id, mine?.epic ? { ...record, work_item: epicLink(mine.epic, mine.done, mine.total) } : record);
   });
