@@ -432,7 +432,7 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
   await expect(theirs.locator('[data-action="library-ask"]')).toHaveAttribute("data-state", "sent");
 
   await inbox("owner");
-  const request = page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]');
+  const request = page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]').filter({ hasText: closed.title });
   await expect(request).toHaveCount(1);
   await request.getByRole("button", { name: "Grant comment access", exact: true }).click();
   await expect(request).toHaveCount(0);

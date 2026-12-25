@@ -1,5 +1,5 @@
 /* A Library document in a message: its title, with a link and stage for readers with access, and
-   Ask for access for the others. */
+   Ask for access on a plan for the others (the server takes requests for plans only). */
 
 import type { ReactElement } from "react";
 import type { ChatLibraryReviewDTO } from "../../api/schema";
@@ -19,6 +19,7 @@ export interface LibraryCardProps {
 
 export function LibraryCard({ link, review, me, onOpen, onAsk, asked }: LibraryCardProps): ReactElement {
   const access = link.access !== false;
+  const canAsk = !access && (link.kind === "plan" || link.kind === "design");
   const title = link.title || "Untitled";
   const stage = access && link.stage ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
   const approvals = access && link.stage === "in-review" ? signOffs(review) : null;
@@ -33,10 +34,10 @@ export function LibraryCard({ link, review, me, onOpen, onAsk, asked }: LibraryC
         {stage && <p className="text-xs leading-[18px] text-ink-3" data-stage={link.stage}>
           {stage}{!!approvals?.required && `, ${approvals.signed} of ${approvals.required} approvals`}
         </p>}
-        {!access && asked === "failed" && <p role="alert" className="text-xs leading-[18px] text-fail">Couldn’t request access.</p>}
+        {canAsk && asked === "failed" && <p role="alert" className="text-xs leading-[18px] text-fail">Couldn’t request access.</p>}
       </div>
       {needsReview && <button type="button" data-action="library-review" className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onOpen}>Review</button>}
-      {!access && <button type="button" data-action="library-ask" data-state={asked} disabled={asked === "sending" || asked === "sent"}
+      {canAsk && <button type="button" data-action="library-ask" data-state={asked} disabled={asked === "sending" || asked === "sent"}
         className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onAsk}>{asked === "sent" ? "Access requested" : "Ask for access"}</button>}
     </div>
   );

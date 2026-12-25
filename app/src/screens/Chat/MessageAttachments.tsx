@@ -101,6 +101,7 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
       if (!live || !chatAccountFresh(store.getState().chat, account)) return;
       const link = got.links.find((l) => l.doc === doc);
       setDetails({ link: link ?? { doc, access: false }, generation, review: link?.access ? got.review : undefined });
+      if (link?.access) setAsked(undefined);   // access lost again later can be asked for again
     }, () => undefined);
     return () => { live = false; };
   }, [client, doc, generation, store, account]);

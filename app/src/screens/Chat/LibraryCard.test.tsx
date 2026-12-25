@@ -131,7 +131,7 @@ describe("l2 Library in chat", () => {
     const element = screen.getByTestId("chat-library-card");
     const card = within(element);
     await card.findByText(/2 of 3 approvals/);
-    expect(element.querySelector("[data-action=library-review]")).toBeNull();
+    expect(element.querySelector("[data-action=library-review], [data-action=library-ask]")).toBeNull();
 
     const refresh = (id: number) => act(async () => store.dispatch({ type: "stream", message: {
       type: "event", id, ts: id, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
@@ -146,6 +146,16 @@ describe("l2 Library in chat", () => {
     await refresh(2);
     await card.findByText(/3 of 3 approvals/);
     expect(card.queryByRole("button", { name: "Review" })).toBeNull();
+  });
+
+  it("l2 a closed document that isn't a plan has nothing to ask for", async () => {
+    const client = { chatLibraryLinks: async () => ({ links: [{ doc: "doc_plan", access: false, kind: "analysis" }] }) } as unknown as DaemonClient;
+    render(<StoreContext.Provider value={chatStore()}>
+      <MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />
+    </StoreContext.Provider>);
+    const card = await screen.findByTestId("chat-library-card");
+    await waitFor(() => expect(card.dataset.access).toBe("closed"));
+    expect(card.querySelector("[data-action=library-ask]")).toBeNull();
   });
 
   it("l2 a member without access sees only the linked document's title, and can ask for access", async () => {
