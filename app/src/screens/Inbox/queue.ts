@@ -33,8 +33,9 @@ const STOPPED_KINDS = [
 export const isStopped = (item: InboxItemDTO) => {
   const chat = item.chat;
   if (!chat) return STOPPED_KINDS.includes(item.kind);
+  const senderKind = chat.sender_kind ?? chat.sender?.kind;
   return !!chat.waiting && (item.kind === "permission" ||
-    (item.kind === "chat_question" && (chat.sender_kind ?? chat.sender?.kind) === "agent"));
+    (item.kind === "chat_question" && ["agent", "own_supervisor", "supervisor"].includes(senderKind ?? "")));
 };
 
 const isPersonMessage = (item: InboxItemDTO) =>

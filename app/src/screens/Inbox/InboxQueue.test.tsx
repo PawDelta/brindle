@@ -882,21 +882,25 @@ describe("the Inbox queue", () => {
       kind: "chat_question", reason: "Asks a question", inbox_group: "needs_you", item_key: "chat:c_general:8",
       chat: { ...chat, key: "chat:c_general:8", seq: 8, sender_kind: "agent" },
     };
+    const supervisorQuestion: InboxItemDTO = {
+      ...agentQuestion, item_key: "chat:c_general:9",
+      chat: { ...chat, key: "chat:c_general:9", seq: 9, sender_kind: "own_supervisor", sender: { kind: "supervisor" } },
+    };
     const unsent: InboxItemDTO = {
       kind: "chat_unsent", reason: "Not sent", item_key: "chat-unsent:c_gone:k_unsent1",
       request_id: "k_unsent1", detail: "forbidden", excerpt: "Unsent draft", read: true,
       chat: { ...chat, key: "chat-unsent:c_gone:k_unsent1", conv: "c_gone" },
     };
     const { store, unmount, view } = mount([
-      unsent, work, agentQuestion, review, asked,
+      unsent, work, agentQuestion, supervisorQuestion, review, asked,
     ], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state }));
 
     const waiting = await screen.findByTestId("inbox-waiting");
-    const kinds = () => [...waiting.querySelectorAll<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]')]
-      .map((r) => r.dataset.kind);
-    await waitFor(() => expect(kinds()).toHaveLength(5));
-    expect(kinds()).toEqual(["question", "chat_question", "chat_work_request", "review_requested", "chat_unsent"]);
+    const keys = () => [...waiting.querySelectorAll<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]')]
+      .map((r) => r.dataset.key);
+    await waitFor(() => expect(keys()).toHaveLength(6));
+    expect(keys()).toEqual([asked, agentQuestion, supervisorQuestion, work, review, unsent].map(itemKey));
     await waitFor(() => expect(row("question").dataset.open).toBe("true"));
 
     // A link to the request and a return to that open row still take precedence.
