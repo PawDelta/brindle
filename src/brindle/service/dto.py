@@ -490,7 +490,9 @@ class InboxItemDTO(_DTO):
     visual_id: str | None = None   # a visual's open question: GET /v1/sessions/{root_id}/visuals
     visual_kind: Literal["plan", "visual"] | None = None
     plan_writing: bool | None = None    # an empty plan draft awaiting its first proposal
-    plan_version: int | None = None    # a plan_approved item's: the version ``from_person`` approved
+    # A plan_approved item's: the version ``from_person`` approved. A plan_compare's: the version
+    # compared; a plan_compared's: that one, or the as-built version made from it.
+    plan_version: int | None = None
     plan_offer: PlanOfferDTO | None = None
     url: str | None = None         # a pr_opened item's: the open PR on GitHub
     pr_head_sha: str | None = None  # a pr_failed item's: the head on GitHub
@@ -710,12 +712,13 @@ class PlanRevisionDTO(_DTO):
     """One revision of a plan: the supervisor's proposal, the person's edit
     or accepted suggestion, a teammate's text from the Library (``author``
     is teammate:<sub>), a new draft opened from a version (``draft``, the
-    version's text unchanged), or a teammate's approved plan this machine built
-    from the Library board (``import``); ``changed``, the sections it changed."""
+    version's text unchanged), a teammate's approved plan this machine built
+    from the Library board (``import``), or the plan updated to what the code
+    does (``as_built``); ``changed``, the sections it changed."""
 
     rev: int
     author: str
-    source: Literal["proposal", "edit", "suggestion", "restore", "draft", "import"]
+    source: Literal["proposal", "edit", "suggestion", "restore", "draft", "import", "as_built"]
     changed: list[str] = []
     at: float
     title: str | None = None
@@ -997,7 +1000,11 @@ class PlanVersionSummaryDTO(_DTO):
     """One entry of a plan's version list (a plan's ``versions``), newest first. The
     open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
     ``state``: every version but the latest reads ``archived``. ``latest``: the version that
-    approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>."""
+    approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.
+    ``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),
+    which is never built again; ``as_built_commit``, the commit it was checked against, and
+    ``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who
+    approved it as built, and when."""
 
     version: int | None = None
     rev: int
@@ -1009,6 +1016,49 @@ class PlanVersionSummaryDTO(_DTO):
     approved_by: str | None = None
     approved_at: float | None = None
     built_at: float | None = None
+    as_built: bool = False
+    as_built_commit: str | None = None
+    as_built_by: str | None = None
+
+
+class PlanDifferenceDTO(_DTO):
+    """One difference between a plan version and the code (brindle.plan_as_built). The plan's
+    session writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the
+    person writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan
+    has nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.
+    ``choice`` on an open one: what they chose before a fix came back unfixed."""
+
+    id: str
+    section: str | None = None
+    kind: Literal["missing", "different", "extra"]
+    plan_says: str
+    code_does: str
+    refs: list[str] = []
+    state: Literal["open", "to_fix", "accepted", "fixed"]
+    choice: Literal["fix", "accept"] | None = None
+    note: str | None = None
+
+
+class PlanComparisonDTO(_DTO):
+    """The latest version compared with the code (brindle.plan_as_built), and whose turn it is.
+    ``state``: comparing (the session compares or re-checks), review (the person chooses),
+    updating (the session writes the as-built text), proposed (that text, ``as_built_rev``,
+    changes more than the person accepted, so it waits for them) or closed (a new draft ended it;
+    Compare opens it again). ``turn`` names this screen: every action sends it back, and an older
+    one is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the
+    session that wrote the text. ``session_stopped``: the turn is the session's (comparing,
+    updating) and the plan's session isn't running."""
+
+    version: int
+    state: Literal["comparing", "review", "updating", "proposed", "closed"]
+    turn: int
+    asked_at: float
+    reported_at: float | None = None
+    commit_sha: str | None = None
+    differences: list[PlanDifferenceDTO] = []
+    as_built_rev: int | None = None
+    as_built_by: str | None = None
+    session_stopped: bool = False
 
 
 class PlanVersionDTO(PlanVersionSummaryDTO):
@@ -1084,6 +1134,8 @@ class PlanDTO(_DTO):
     phase: Literal["draft", "asking", "approved", "building", "paused", "shipped"] = "draft"
     version: PlanVersionSummaryDTO | None = None
     versions: list[PlanVersionSummaryDTO] = []
+    # The latest version compared with the code (brindle.plan_as_built); None before the first Compare.
+    comparison: PlanComparisonDTO | None = None
 
 
 class PlanVersionActionDTO(_DTO):

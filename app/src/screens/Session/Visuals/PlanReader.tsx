@@ -42,7 +42,8 @@ import { button, danger, field, label, main, quiet } from "../../../components/u
 import { PRICING_URL } from "../../Account/account";
 import { CloudLoginStatus, useCloudLogin } from "../../Inbox/CloudSignIn";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
-import type { PlanSharingClient } from "./client";
+import type { PlanAsBuiltClient, PlanSharingClient } from "./client";
+import { PlanAsBuilt, type AsBuiltStep } from "./PlanAsBuilt";
 import { ReaderClientContext, reviewChannel, useReaderClient, type PlanReaderClient, type ReaderClient } from "./readerClient";
 import { BackButton, KeepButton, message, useEscBack } from "./chrome";
 import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
@@ -73,7 +74,7 @@ import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending,
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
 import { PlanDraftScope, clearSentReply, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
-import { DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
+import { AsBuiltRecord, DraftButton, PausedBanner,VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
 import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedMention } from "./Mentions";
 
 /* The author's plan, through its host's server (readerClient.ts). */
@@ -454,7 +455,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
       <span className="mx-1 h-5 w-px bg-line" aria-hidden />
     </>
   );
-  const badges = shown?.state === "approved" && (
+  const badges = shown?.state === "approved" && !(shown.version?.as_built && shown.phase === "approved") && (     // as built, never built
     <span className={`${passChip} font-mono`} data-testid="plan-board-progress">
       build started · {shown.split.filter((w) => w.test_state === "passing").length} of {shown.split.length} green
     </span>
@@ -509,7 +510,7 @@ const LEDE = "lede";
 /* The steps of a plan's versions the reader takes, one press each: Ask for approval of the draft,
    Approve the version out for approval, Build the approved latest version, start a new draft, and
    discard the draft. "approve-build" is the one press for a plan nobody else approves. */
-type Step = "ask" | "withdraw-ask" | "approve" | "build" | "approve-build" | "draft" | "discard";
+type Step = "ask" | "withdraw-ask" | "approve" | "build" | "approve-build" | "draft" | "discard" | AsBuiltStep;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const heading = "relative m-0 flex items-baseline justify-between gap-3 font-serif text-[17px] font-semibold leading-[1.3] text-ink";
 const margin = "absolute -left-7 top-[0.3em] font-mono text-xs font-normal text-ink-3";
@@ -863,14 +864,17 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const scopes = scopeRead?.scopes ?? [];
   const gate = plan.gate ?? null;
   const shared = !!gate;
-  const sharePeople = (!teammate || plan.can_edit) && plan.state !== "approved" ? (!teammate || ownerHere ? source.people : source.people && { ...source.people, stopAll: undefined }) : undefined;
+  // As the code has it and never built: its state is approved, but no build started or is to come.
+  const unbuilt = !!plan.version?.as_built && plan.phase === "approved";
+  const building = plan.state === "approved" && !unbuilt;
+  const sharePeople = (!teammate || plan.can_edit) && !building ?(!teammate || ownerHere ? source.people : source.people && { ...source.people, stopAll: undefined }) : undefined;
   const wasShared = useRef(shared);
   // Opening a doc in review brings back what teammates wrote; what changed arrives as an event.
   // Failing says nothing new: the gate shows what was last heard, and an approval asks again.
   useEffect(() => {
     const syncingInPanel = !wasShared.current && sharingOpen && !historical && sharePeople?.syncAccess;
     wasShared.current = shared;
-    if (shared && plan.state !== "approved" && !syncingInPanel) sharing?.syncPlan(plan.id).catch(() => {});
+    if (shared && !building && !syncingInPanel) sharing?.syncPlan(plan.id).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per doc, when it is known to be shared
   }, [plan.id, shared]);
   const nameOf = (who: string) => {
@@ -1498,7 +1502,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       await pickRecommended(at.rev);
       return client.approvePlanVersion!(at.id, versionOf(at));
     }));
-    if (p?.phase === "approved") await take(client?.buildPlanVersion && ((at) => client.buildPlanVersion!(at.id, versionOf(at))));
+    if (p?.phase === "approved" && !p.version?.as_built) await take(client?.buildPlanVersion && ((at) => client.buildPlanVersion!(at.id, versionOf(at))));
     if (alive.current) setSending(null);
   };
   const signOff = async () => {
@@ -1519,10 +1523,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const signers = (gate?.reviewers ?? []).filter((r) => r.sub);
   const iAmUnsigned = signers.some((r) => (r.you || (!!teammate?.me && r.sub === teammate.me)) && r.required && r.status !== "signed_off");
   const unsignedOthers = unsigned.filter((r) => !(r.you || (!!teammate?.me && r.sub === teammate.me)));
+  // A version updated to match the code: nothing on it is being built or waits for approval.
+  const updated = !teammate && !!receivedPlan.version?.as_built && ["approved", "building", "shipped"].includes(receivedPlan.phase ?? "draft");
+  const nothingToBuild = "There is nothing to build: the code already does this.";
   // The next step in words, not a run of counts.
   const summary = [
     plan.decisions.length - decided > 0 && `${plural(plan.decisions.length - decided, "decision")} left.`,
-    gate && useLiveReview && !frozen && plan.state === "open" && (teammate ? `You can approve once ${authorName} asks for approval.` : "Ask for approval when the draft is ready."),
+    gate && useLiveReview && !frozen && !updated && plan.state === "open" && (teammate ? `You can approve once ${authorName} asks for approval.` : "Ask for approval when the draft is ready."),
     gate && frozen && iAmUnsigned && unsignedOthers.length === 0 && `You are the last required reviewer.${teammate ? ` ${authorName} can start the build once you approve.` : ""}`,
     gate && frozen && unsignedOthers.length > 0 && `Waiting on ${unsignedOthers.map((r) => (r.sub ? firstName(r.sub) : r.name ?? "an org rule")).join(", ")}.`,
     gate && !useLiveReview && gate.required > 0 && `${gate.signed} of ${plural(gate.required, "required approval")}.`,
@@ -1651,10 +1658,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const phase = receivedPlan.phase ?? "draft";
   const versioned = !teammate && !!versions;
   const stage = readOnly ? "Archived" : plan.state === "closed" ? "Closed" : plan.state === "writing" ? "Being written" : plan.state === "superseded" ? "Superseded" : closed ? "Cancelled"
-    : phase === "shipped" ? "Shipped" : plan.state === "approved" ? "Building" : !open || gate?.state === "changes_requested" || changeRequestThreads.size > 0 ? "Changes requested"
+    : phase === "shipped" ? "Shipped" : plan.state === "approved" ? (updated || unbuilt ? "As built" : "Building"): !open || gate?.state === "changes_requested" || changeRequestThreads.size > 0 ? "Changes requested"
     : versioned && phase === "paused" ? "Building paused"
     : versioned && phase === "draft" ? "Draft"
-    : versioned && phase === "approved" ? "Ready to build"
+    : versioned && phase === "approved" ? (receivedPlan.version?.as_built ? "As built" : "Ready to build")
     : plan.decisions.some(d => !(teammate ? authorPick(d) : drafted(d) ?? preselected(d))) ? "Deciding" : "Needs your approval";
   const accessLine = plan.can_edit ? "You can edit" : canComment ? "You can comment" : "You can view";
   const fullAuthorName = teammate?.author ? personName(nameOf(teammate.author)) : "The author";
@@ -1686,9 +1693,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : plan.state === "closed" ? "Closed: its session ended"
     : plan.state === "superseded" ? "You asked for a newer plan; this one is closed"
     : plan.state === "cancelled" ? "Closed before building. Its tasks wait for brindle"
+    : updated ? undefined
     : frozen && gate ? gate.required ? `${versionLabel} · ${gate.signed} of ${plural(gate.required, "approval")}` : versionLabel
     : gate && useLiveReview && open ? "Draft · approvals open once you ask for approval"
-    : !open ? (plan.state === "approved" ? "Its workers are building it" : "brindle is revising it")
+    : !open ? (plan.state === "approved" ? (unbuilt ? nothingToBuild : "Its workers are building it") : "brindle is revising it")
     : gate && gate.state !== "ready" ? "The build requires approval" : undefined;
   const changedAt = Math.max(plan.created_at, ...(plan.revisions ?? []).map((r) => r.at));
   const byline = `${versionLabel} · changed ${ago(changedAt)}`;
@@ -1735,7 +1743,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const nextStep: "ask" | "approve" | "build" | "approve-build" | null = readOnly || teammate || !builds || !open ? null
     : phase === "draft" || phase === "paused" ? (oneStep ? "approve-build" : askForApproval ? "ask" : null)
     : phase === "asking" ? (oneStep ? "approve-build" : approveVersion ? "approve" : null)
-    : phase === "approved" ? (buildVersion && !author?.buildElsewhere ? "build" : null) : null;
+    : phase === "approved" ? (buildVersion && !author?.buildElsewhere && !receivedPlan.version?.as_built ? "build" : null) : null;
   const step = unsent && nextStep !== "ask" ? null : nextStep;
   const approving = step === "approve" || step === "approve-build";
   const gateShut = !!gate && gate.state !== "ready" && gate.state !== "closed";
@@ -1878,7 +1886,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const shareReason = readOnly ? "archived" : historical ? "historical"
     : teammate && !plan.can_edit ? "viewer"
     : canShare || link.state?.available ? null
-    : plan.state === "approved" ? "building"
+    : building ? "building"
     : scopeRead?.failure?.signedOut || (!sharing && account?.signed_in === false) ? "signed_out"
     : libraryNetwork(scopeError) || link.blocked?.network ? "library_offline"
     : link.blocked ? null
@@ -1930,10 +1938,18 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const presence = docLive && (
     <Suspense fallback={null}>
       <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveReview} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
-        mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={source.history ? () => setHistoryOpen(true) : undefined}
+        mode={mode} stripHost={stripHost} reviewers={reviewerNames} asBuilt={!!receivedPlan.version?.as_built} onHistory={source.history ? () => setHistoryOpen(true) : undefined}
         onNewDraft={startDraft ? (draftsOnEdit ? null : () => void startDraft()) : undefined} />
     </Suspense>
   );
+  // The shown version's as-built record, and comparing the latest with the code (PlanAsBuilt.tsx).
+  // Only the person whose plan it is acts.
+  const asBuiltClient = !teammate && receivedPlan.state !== "taken" && client?.comparePlan && client.choosePlanDifferences && client.updatePlanAsBuilt
+    && client.planAsBuiltChanges && client.approvePlanAsBuilt ? (client as PlanAsBuiltClient) : undefined;
+  const asBuilt = <>
+    <AsBuiltRecord version={versions && !teammate ? versions.current.versions?.find((v) => !v.draft && v.version === versions.shown.version) : undefined} nameOf={nameOf} />
+    {!readOnly && <PlanAsBuilt plan={receivedPlan} client={asBuiltClient} busy={busy} run={runStep} />}
+  </>;
   // Approval request controls and Library notices under the plan's status line.
   const gateNotes = (
     <>
@@ -1955,7 +1971,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           {(gate.unconfirmed.reason === "sign_in" || gate.unconfirmed.reason === "other_account") && signIn && <LibrarySignIn signIn={signIn} />}
           {gate.unconfirmed.reason === "other_org" && orgChoices.length > 0 && host?.switchOrg &&
             <SwitchSharingOrg orgs={orgChoices} client={host as Required<Pick<ReaderClient, "switchOrg">>} onSwitched={refreshAccount} />}
-          {gate.unconfirmed.can_stop_sharing && !next && !unsent && sharing?.stopSharingPlan && builds && (
+          {gate.unconfirmed.can_stop_sharing && !next && !unsent && sharing?.stopSharingPlan && builds && !receivedPlan.version?.as_built && (
             <span>
               <button type="button" className={`${quiet} -my-0.5 text-xs`} disabled={busy} title="Your teammates lose this plan the next time brindle reaches the Library" data-again="stop" onClick={() => void stopSharing()}>Stop sharing and build</button>
             </span>
@@ -2055,7 +2071,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   </>;
   const decidedLine = plan.state === "closed" ? (ended ? "Closed: its session ended. Send back reopens it in a session." : "Closed: its session ended")
     : plan.state === "cancelled" ? "This plan closed before building. Its tasks wait for brindle's decision on each."
-    : plan.state === "approved" ? `Build started for ${latestVersion != null ? versionName({ version: latestVersion }) : `r${plan.rev}`}.`
+    : plan.state === "approved" ? (unbuilt ? nothingToBuild : `Build started for ${latestVersion != null ? versionName({ version: latestVersion }) : `r${plan.rev}`}.`)
     : plan.state === "writing" ? "brindle is writing this plan."
     : plan.state === "superseded" ? "A newer plan replaced this one."
     : "You asked for changes. brindle is revising the plan.";
@@ -2105,10 +2121,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   }
   /* The planning doc (design: plan-doc-redesign.html): the outline, the serif page with each
      decision inline at its section and the comments in the margin, and one bar along the bottom. */
+  const forApproval = receivedPlan.version?.as_built ? "" : " for approval";
   const restoreBlocked = locked
-    ? `Locked while ${frozen ? versionLabel : "a version"} is frozen for approval.`
+    ? `Locked while ${frozen ? versionLabel : "a version"} is frozen${forApproval}.`
     : liveDraft && !liveRestore ? "The Library has a live draft and cannot restore a whole revision."
-    : frozenText ? `${versionName(receivedPlan.version)} is frozen for approval: choose Editing to start a new draft, then restore an earlier revision.` : undefined;
+    : frozenText ? `${versionName(receivedPlan.version)} is frozen${forApproval}: choose Editing to start a new draft, then restore an earlier revision.` : undefined;
   const restoreRevision = source.restore && open && !readOnly && (teammate ? plan.can_edit : !!author)
     ? { blocked: restoreBlocked, busy, run: (rev: number, from: number) => write(() => source.restore!(rev, from)) }
     : undefined;
@@ -2244,6 +2261,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <DocStatus stage={stage} presentation={closed ? "closed" : undefined} tone={plan.state === "approved" ? "pass" : "sap"}
         byline={byline} reference={plan.reference} state={plan.state} held={policyHeld ? "policy" : undefined}
         bare={stage !== "Changes requested"} />
+      {asBuilt}
       {pausedBanner}
       {gateNotes}
     </div>;
@@ -2251,7 +2269,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <PlanFooterRow status={
         <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={requestState ?? (left.length ? "open" : teammate.signedOff ? "signed" : "ready")} data-left={left.length}>
           {ownRequestActive ? <span className="text-[13px] text-ink">{requestStatus}</span> : left.length ? nextUp : <span className="text-[13px] text-ink">{
-            plan.state === "approved" ? "The build started." : teammate.signedOff ? `You approved rev ${plan.rev}.`
+            plan.state === "approved" ? (unbuilt ? nothingToBuild : "The build started.") : teammate.signedOff ? `You approved rev ${plan.rev}.`
               : held ? `${authorName} queued the build. It starts ${whenApproved}.`
               : reviewBlocked ? reviewPrompt : teammate.rights.signOff ? `${authorName} can build once you approve.` : accessLine
           }</span>}
@@ -2378,8 +2396,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             </PlanFooterRow>
           ) : plan.state === "approved" ? (
             <PlanFooterRow status={
-              <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state="approved">
-                <span className="text-[13px] text-ink">Follow the work in the session.</span>
+              <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={unbuilt ? "as-built" : "approved"}>
+                <span className="text-[13px] text-ink">{unbuilt ? nothingToBuild : "Follow the work in the session."}</span>
               </div>
             }>
               {chrome?.onBack && <button type="button" className={button} onClick={chrome.onBack}>Back to the session</button>}
@@ -2469,6 +2487,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 byline={byline} reference={reviewed ? plan.reference : undefined}
                 brief={!!plan.ask} briefOpen={briefOpen} onBrief={() => setBriefOpen((o) => !o)}
                 state={plan.state} held={policyHeld ? "policy" : undefined} />
+              {asBuilt}
               {plan.team_ended && <p className="m-0 text-[12.5px] text-ink-2" data-testid="plan-team-ended">Your Team plan ended, so this is now a personal plan.</p>}
               {pausedBanner}
               {gateNotes}

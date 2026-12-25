@@ -36,6 +36,8 @@ export const KIND_LABEL: Record<string, string> = {
   review_requested: "Needs your approval",
   plan_paused: "Building paused",
   plan_approved: "Plan approved",
+  plan_compare: "Plan and code",
+  plan_compared: "Plan checked",
   shared_with_you: "Shared with you",
   access_requested: "Access requested",
   changes_requested: "Changes requested",
@@ -95,6 +97,8 @@ export const KIND_SHORT: Record<string, string> = {
   signed_off: "ready to build",
   plan_paused: "building paused",
   plan_approved: "plan approved",
+  plan_compare: "plan and code",
+  plan_compared: "plan checked",
   plan_taken: "plan taken",
   plan_released: "plan released",
   plan_assigned: "assigned to you",
@@ -125,8 +129,9 @@ export const KIND_SHORT: Record<string, string> = {
 /* An item whose card opens a visual in its reader. A waiting plan opens the same way, and so does
    a plan whose build is paused by a new draft (plans.paused_inbox_items): its reader (PlanReader)
    has the steps (Ask for approval, Approve, Build, Discard draft), so no card builds on its own.
-   A teammate's approval of the person's version (plans.approval_inbox_items) opens the reader too. */
-export const PLAN_CARD_KINDS = ["plan", "plan_paused", "plan_approved"];
+   A teammate's approval of the person's version (plans.approval_inbox_items) opens the reader too, and
+   so does a comparison with the code (plans.comparison_inbox_items): the reader has its choices. */
+export const PLAN_CARD_KINDS = ["plan", "plan_paused", "plan_approved", "plan_compare", "plan_compared"];
 export const opensVisual = (item: InboxItemDTO): boolean => item.kind === "visual" || (PLAN_CARD_KINDS.includes(item.kind) && !!item.visual_id);
 
 /* What is being asked, in a line the person can decide on. */
@@ -147,6 +152,8 @@ export function describeItem(item: InboxItemDTO): string {
     /* plans.paused_inbox_items: its reason says which draft holds which version. */
     case "plan_paused":
     case "plan_approved":
+    case "plan_compare":
+    case "plan_compared":
       return item.reason || kindLabel(item);
     case "review_requested":
     case "signed_off":
@@ -288,7 +295,7 @@ export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.str
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
-  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", ...OWNERSHIP_KINDS] },
+  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", ...OWNERSHIP_KINDS] },
   { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },

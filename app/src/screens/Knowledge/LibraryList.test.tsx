@@ -44,8 +44,9 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
           { doc_id: "v_other", kind: "design", title: "Another draft", draft: { repo: "/src/another", session: "other" } },
         ] : [])] });
       case "/v1/analysis-docs/saved":
-        return Response.json({ id: saved.doc_id, design: { folder: { id: destination.id, scope: owner }, rev: 1,
-          ready: true, sign_offs: [{ sub: owner.id, rev: 1 }] } });
+        // A held task the session started anyway doesn't make it a build.
+        return Response.json({ id: saved.doc_id, plan_phase: "approved", as_built: true, tasks: [{ id: "w1", state: "working" }],
+          design: { folder: { id: destination.id, scope: owner }, rev: 1, ready: true, sign_offs: [{ sub: owner.id, rev: 1 }] } });
       case "/v1/analysis-docs/filed":
         return Response.json({ id: filedDoc.doc_id, ...(transition === "team share"
           ? { scope: owner, scopes: [owner, team],
@@ -86,6 +87,8 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   expect(within(folder).getAllByRole("listitem").map((item) => item.getAttribute("data-doc"))).toEqual(expect.arrayContaining([saved.doc_id, plan.id]));
   const row = folder.querySelector(`[data-doc="${plan.id}"]`)!;
   expect(row.getAttribute("data-stage")).toBe("drafting");
+  // Approved as the code has it, never built: not shown as waiting for a Build.
+  await waitFor(() => expect(folder.querySelector(`[data-doc="${saved.doc_id}"] [data-as-built]`)).not.toBeNull());
   expect(row.querySelector('[data-field="shared-with"]')?.textContent).toBe("Only me");
   expect(screen.queryByText("Another draft")).toBeNull();
 

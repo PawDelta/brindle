@@ -54,7 +54,9 @@ class Library:
             f"GET {DESIGN}/people": lambda f, h: (200, {"people": []}),
             f"GET {BASE}": lambda f, h: (200, {"id": DOC, "version": self.rev, "title": self.title}),
             f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "frozen": self.frozen, "snapshot": base64.b64encode(
-                self.draft.export_snapshot()).decode()}),
+                self.draft.export_snapshot()).decode(), "texts": {    # an empty text has no container, so no entry
+                    sid: text for sid in ["lede", *(s["id"] for s in self.content["sections"])]
+                    if (text := self.draft.text(sid))}}),
             **{f"POST {DESIGN}/threads/{n}": functools.partial(self.act, n) for n in range(1, 12)},
             f"POST {DESIGN}/comments": self.comment, f"POST {DESIGN}/suggestions": self.suggest,
             f"POST {DESIGN}/votes": self.vote,
@@ -184,9 +186,10 @@ class Library:
         return 200, self.view()
 
     def open_draft(self):
-        """As the relay: the head's text, seeded once, becomes the live draft."""
-        self.draft = SharedDoc.new({"lede": self.content["lede"],
-                                    **{s["id"]: s["markdown"] for s in self.content["sections"]}})
+        """As the relay: the head's text, seeded once, becomes the live draft. An empty text gets no
+        container in it."""
+        texts = {"lede": self.content["lede"], **{s["id"]: s["markdown"] for s in self.content["sections"]}}
+        self.draft = SharedDoc.new({sid: text for sid, text in texts.items() if text})
 
     def freeze(self):
         """The author freezes the draft: its text is the next version."""

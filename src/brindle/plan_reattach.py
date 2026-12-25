@@ -1,11 +1,55 @@
-"""Give a plan whose session stopped a running one, so the person's Send back reaches a supervisor."""
+"""Give a plan whose session stopped a running one, so what the person asks for (Send back, Compare)
+reaches a supervisor."""
 from __future__ import annotations
 
 import os
+from typing import NamedTuple
 
 from brindle import plan_find, plan_ownership, plans, sessions, visuals
 from brindle.db import Agent, DB
 from brindle.service.errors import ServiceError
+
+# Which session takes the plan (_owner): its own, at work or to be continued, or a new one.
+RUNNING, CONTINUED, NEW = "running", "continued", "new"
+
+
+class Working(NamedTuple):
+    root_id: str
+    how: str
+
+
+def builder_of(db: DB, p: dict) -> str:
+    """The session working on plan ``p``: the one place that says which it is."""
+    return p["root_id"]
+
+
+def working_session(db: DB, plan_id: str, *, task: str, reopens: bool) -> Working:
+    """The session working on the plan (:func:`builder_of`), running: continued if it stopped, or
+    replaced by a new one that takes the plan over, as :func:`_owner` decides. Call it holding
+    ``plan_ownership._building(db, plan_id)``, once the action it is for has been checked. It
+    starts no draft and leaves an approved plan's state and versions alone. ``task``: what a new
+    session is named for ("Revise", "Compare"). ``reopens``: see :func:`_owner`."""
+    from brindle.service import sessions as svc
+
+    p = plans.get(db, plan_id)
+    root = db.get_agent(builder_of(db, p))
+    how = _owner(db, root, plan_id, reopens=reopens)
+    if how == CONTINUED:
+        svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
+    elif how == NEW:
+        return Working(_new_session(db, plan_id, p["visual"]["repo_root"], task=task), how)
+    return Working(root.id, how)
+
+
+def running(db: DB, p: dict) -> bool:
+    """Whether :func:`working_session` would leave plan ``p`` with its own session, at work, when
+    nothing reopens the plan. Starts and changes nothing, and never raises, so reading a plan can't
+    fail on it: a session :func:`_owner` can't answer for (tmux can't be asked) or refuses to move
+    the plan from (it is still live) is not stopped."""
+    try:
+        return _owner(db, db.get_agent(builder_of(db, p)), p["id"], reopens=False) == RUNNING
+    except ServiceError:
+        return True
 
 
 def _stopped(db: DB, root: Agent | None) -> bool:
@@ -23,42 +67,49 @@ def _rival(db: DB, root_id: str, plan_id: str) -> bool:
                for i, r in enumerate(rows))
 
 
-def _owner(db: DB, root: Agent | None, plan_id: str) -> str:
-    """Which session takes the plan: its own, still ``running`` or to be ``continued``, or a
-    ``new`` one. Refused, with nothing started, when its own runs but can't take it."""
+def _owner(db: DB, root: Agent | None, plan_id: str, *, reopens: bool) -> str:
+    """Which session takes the plan: its own, still ``RUNNING`` or to be ``CONTINUED``, or a
+    ``NEW`` one. Refused, with nothing started, when its own runs but can't take it.
+    ``reopens``: the plan becomes the session's unapproved one (Send back), so it can't have
+    another. Comparing leaves the plan approved: another open plan doesn't matter, and a session
+    not yet recorded as stopped keeps the plan, as an approved one's does on Send back."""
     if root is None:
-        return "new"
+        return NEW
     moved = db.mark(root.id, sessions.TRANSFERRED_TO) is not None
-    free = not moved and not _rival(db, root.id, plan_id)
+    free = not moved and not (reopens and _rival(db, root.id, plan_id))
     if _stopped(db, root):
         ws = db.get_workspace(root.workspace_id)
-        return "continued" if free and ws is not None and os.path.isdir(ws.path) else "new"
+        return CONTINUED if free and ws is not None and os.path.isdir(ws.path) else NEW
+    at_work = free and root.dismissed_at is None and root.status != "done"
+    if at_work and not reopens:
+        return RUNNING
     if not plan_find._live(db, root):
-        return "new"
-    if free and root.dismissed_at is None and root.status != "done":
-        return "running"
+        return NEW
+    if at_work:
+        return RUNNING
     raise ServiceError("plan_live", "This plan's session is still running and can't take it back now: it has another "
-                       "open plan, or is closing. Finish that plan or close the session, then send this back.", 409)
+                       "open plan, or is closing. Finish that plan or close the session, then try again.", 409)
 
 
-def _new_session(db: DB, plan_id: str, repo_root: str) -> None:
-    """Move the plan to a new supervisor, which is stopped again if the plan can't move."""
+def _new_session(db: DB, plan_id: str, repo_root: str, *, task: str) -> str:
+    """Move the plan to a new supervisor, which is stopped again if the plan can't move. Its id."""
     if not os.path.isdir(repo_root):
         raise ServiceError("conflict", "This plan's repository is no longer on this machine, so no session can "
-                           "revise it.", 409)
+                           "take it.", 409)
     row = next(iter(plan_find._local_rows(db, plan_id=plan_id, ask_library=False)), None)
     if row is None:
         raise ServiceError("not_found", "no such plan", 404)
     root_id = plan_ownership._start_session(db, repo_root)
     try:
-        db.update_agent(root_id, task=f"Revise plan {plan_id}: {row['title']}")
+        db.update_agent(root_id, task=f"{task} plan {plan_id}: {row['title']}")
         plan_find._adopt(db, row, root_id, repo_root)
     except Exception:
         plan_ownership._stop_builder(db, root_id)
         raise
     with db.tx() as c:      # queued with the move, not with the verdict: a verdict that fails after it can't lose it
         plans._queue_message(c, root_id, f"You are taking over plan {plan_id} (\"{row['title']}\"): the session that "
-                             "had it has ended. Read it with read_plan. What the person wants changed follows.", plan_id=plan_id)
+                             "had it has ended. Read it with read_plan. What the person asks for follows.", plan_id=plan_id)
+    return root_id
 
 
 def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
@@ -70,7 +121,6 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
     session's plan, or a stale screen, is left as it is, for the verdict's own checks."""
     from brindle import plan_docs
     from brindle.pro import shared_docs
-    from brindle.service import sessions as svc
 
     visuals.require_enabled()
     with plan_ownership._building(db, plan_id):     # a second press finds the first one's session
@@ -101,11 +151,7 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
                     "comments": [*(before.get("comments") or []), *(body.get("comments") or [])]}
         plans._feedback(db, p, body.get("picks"), body.get("comments"), body.get("note"))
         plan_docs._attachments(db, p, body.get("attachments"))
-        owner = _owner(db, root, plan_id)
-        if owner == "continued":
-            svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
-        elif owner == "new":
-            _new_session(db, plan_id, p["visual"]["repo_root"])
+        working_session(db, plan_id, task="Revise", reopens=True)
         rev = p["rev"]
         # This plan, whichever one continuing the session reopened; a verdict sent before is replaced by this one.
         with db.tx() as c:

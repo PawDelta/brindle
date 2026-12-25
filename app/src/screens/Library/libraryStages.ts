@@ -17,7 +17,7 @@ import { sharedDoc, sharedWorkItems } from "../../api/libraryReads";
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
-  & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase">>;
+  & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase" | "as_built">>;
 /* The five stages a design reaches, in order: the board's columns. */
 export type DesignStage = Exclude<LibraryStage, "needs-you">;
 export const BOARD_STAGES: { id: DesignStage; label: string }[] = [
@@ -130,6 +130,8 @@ export function stageOf(doc: string | AnalysisDoc, queue: Queue, record?: Design
   const build = record?.design?.ownership?.build;
   if (record?.plan_phase === "shipped" || build?.state === "shipped") return "shipped";
   if (build) return "building";
+  // As the code has it and never built: a held task the session started by hand is no build of it.
+  if (record?.as_built) return "approved";
   const tasks = live(record?.tasks);
   if (tasks.some((t) => t.state !== "queued")) return "building";
   const design = record?.design;
@@ -179,7 +181,7 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     return rest;
   };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
+    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
     // The linked work item is a nicety: a failed or refused read leaves the column empty, never the list.
     readWork ? loadWorkItems(readWork, saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);

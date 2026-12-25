@@ -56,7 +56,7 @@ export function StagePill({ stage, need, record }: { stage: DesignStage; need: "
     case "building":
       return <span className={`${pill} whitespace-nowrap text-pass`} data-stage={stage}>Building{progress ? ` · ${progress.merged} of ${progress.total} green` : ""}</span>;
     case "approved":
-      return <span className={`${pill} whitespace-nowrap text-pass`} data-stage={stage}>Ready to build</span>;
+      return <span className={`${pill} whitespace-nowrap text-pass`} data-stage={stage} data-as-built={record?.as_built || undefined}>{record?.as_built ? "As built" : "Ready to build"}</span>;
     case "shipped":
       return <span className={`${pill} text-ink-2`} data-stage={stage}>Shipped</span>;
     case "in-review":

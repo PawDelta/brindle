@@ -634,6 +634,48 @@ def plan_discard_draft(db: DB, params: dict, body: dict) -> Any:
                           library_draft_kept=got["library_draft_kept"])
 
 
+# Comparing the latest version with the code (brindle.plan_as_built): ``turn`` is the one on screen.
+
+
+def plan_compare(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plan_as_built
+
+    got = plan_as_built.compare(db, params["id"], params["n"], body.get("turn"),
+                                approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["changed"])
+
+
+def plan_compare_choices(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plan_as_built
+
+    got = plan_as_built.choose(db, params["id"], params["n"], body.get("turn"), body.get("choices"),
+                               approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["changed"])
+
+
+def plan_update_as_built(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plan_as_built
+
+    got = plan_as_built.ask_for_update(db, params["id"], params["n"], body.get("turn"), _get(body, "note"),
+                                       approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["changed"])
+
+
+def plan_approve_as_built(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plan_as_built
+
+    got = plan_as_built.approve(db, params["id"], params["n"], body.get("turn"),
+                                approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["changed"])
+
+
+@_plan_read
+def plan_as_built_changes(db: DB, request: Request) -> Any:
+    from brindle import plan_as_built
+
+    return plan_as_built.changes(db, request.path_params["id"], request.path_params["n"])
+
+
 @_plan_read
 def plan_version(db: DB, request: Request) -> Any:
     from brindle import plan_docs
@@ -1665,6 +1707,11 @@ ROUTES = [
     Route("/v1/plans/{id}/versions/{n:int}/withdraw", _plan_write(plan_withdraw_ask), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}/build", _PersonPlanAction(_build_version), methods=["POST"],
           name="build_plan_version"),
+    Route("/v1/plans/{id}/versions/{n:int}/compare", _plan_write(plan_compare), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/compare/choices", _plan_write(plan_compare_choices), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/as-built", plan_as_built_changes),
+    Route("/v1/plans/{id}/versions/{n:int}/as-built", _plan_write(plan_update_as_built), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/as-built/approve", _plan_write(plan_approve_as_built), methods=["POST"]),
     Route("/v1/plans/{id}/draft", _plan_write(plan_start_draft), methods=["POST"]),
     Route("/v1/plans/{id}/draft", _plan_write(plan_discard_draft), methods=["DELETE"]),
     Route("/v1/plans/{id}/approval/withdraw", _plan_write(withdraw_plan_approval), methods=["POST"]),

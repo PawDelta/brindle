@@ -1545,7 +1545,7 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     rev INTEGER NOT NULL,
     author TEXT NOT NULL,          -- supervisor | person | teammate:<sub> (from the Library)
-    source TEXT NOT NULL,          -- proposal | edit | suggestion | restore
+    source TEXT NOT NULL,          -- proposal | edit | suggestion | restore | as_built
     title TEXT,
     lede TEXT NOT NULL,
     sections TEXT NOT NULL,        -- JSON [{id, title, kind, markdown, caption}]
@@ -1572,7 +1572,42 @@ CREATE TABLE IF NOT EXISTS plan_versions (
     paused_at REAL,                -- set while a draft pauses it; NULL once it resumes
     archived_at REAL,
     library_rev INTEGER,           -- the Library's frozen revision (POST /design/freeze); NULL unshared
+    as_built_commit TEXT,          -- set: the plan as built (brindle.plan_as_built), checked against this commit
+    as_built_by TEXT,              -- the session (root agent id) that wrote its text
     PRIMARY KEY (plan_id, version)
+);
+-- "Compare with the code" (brindle.plan_as_built): one version's comparison, and whose turn it is.
+CREATE TABLE IF NOT EXISTS plan_comparisons (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,      -- the plan_versions row compared
+    state TEXT NOT NULL,           -- comparing | review | updating | proposed | done | closed
+    turn INTEGER NOT NULL,         -- +1 on every move, so a press from an older screen is refused
+    asked_at REAL NOT NULL,        -- the person's last Compare
+    reported_at REAL,              -- the session's last report; NULL: none yet
+    commit_sha TEXT,               -- the commit the last report checked the version against
+    as_built_rev INTEGER,          -- the held as-built text (plan_revisions, source as_built)
+    as_built_by TEXT,              -- the session (root agent id) that wrote it
+    library_rev INTEGER,           -- the live draft's revision when a freeze of that text was asked
+    note TEXT,                     -- what the person asked to have written differently in that text
+    PRIMARY KEY (plan_id, version)
+);
+-- One difference: the session writes what it found, only the person writes choice and note.
+CREATE TABLE IF NOT EXISTS plan_differences (
+    plan_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    id TEXT NOT NULL,              -- the session's stable id: reporting it again updates this row
+    section TEXT,                  -- the plan section's id; NULL: the plan has nothing about it
+    kind TEXT NOT NULL,            -- missing | different | extra
+    plan_says TEXT NOT NULL,
+    code_does TEXT NOT NULL,
+    refs TEXT NOT NULL,            -- JSON: ["src/a.py:12", ...]
+    state TEXT NOT NULL,           -- open | to_fix | accepted | fixed
+    choice TEXT,                   -- fix | accept: the person's last choice
+    note TEXT,
+    reported_at REAL NOT NULL,
+    chosen_at REAL,
+    PRIMARY KEY (plan_id, version, id),
+    FOREIGN KEY (plan_id, version) REFERENCES plan_comparisons(plan_id, version) ON DELETE CASCADE
 );
 -- Keep deleted request numbers reserved so an old reader cannot act on a replacement request.
 CREATE TABLE IF NOT EXISTS plan_version_watermarks (
@@ -3328,7 +3363,12 @@ class DB:
             self.conn.execute("UPDATE plan_shares SET review_asked=1")
         self.migrate_plan_versions()        # after the plans, plan_revisions and plan_shares columns above
         self.migrate_automatic_shipped()
-        self.migrate_reviewed_drafts()      # after the versions it gives frozen plans
+        for name in {"as_built_commit", "as_built_by"} - {
+                r["name"] for r in self.conn.execute("PRAGMA table_info(plan_versions)")}:
+            self.conn.execute(f"ALTER TABLE plan_versions ADD COLUMN {name} TEXT")
+        if "note" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_comparisons)")}:
+            self.conn.execute("ALTER TABLE plan_comparisons ADD COLUMN note TEXT")
+        self.migrate_reviewed_drafts()     # after the versions it gives frozen plans
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
@@ -8063,10 +8103,10 @@ class DB:
 
     def plan_versions(self, plan_id: str) -> list[dict]:
         """The plan's versions, oldest first: ``{version, rev, state, asked_at, asked_by,
-        approved_at, built_at, paused_at, archived_at, library_rev}``."""
+        approved_at, built_at, paused_at, archived_at, library_rev, as_built_commit, as_built_by}``."""
         return [dict(r) for r in self.conn.execute(
             "SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
-            " library_rev FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
+            " library_rev, as_built_commit, as_built_by FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
 
     def latest_plan_version(self, plan_id: str) -> dict | None:
         """The plan's newest version (a plan_versions row as plan_versions gives it), or
