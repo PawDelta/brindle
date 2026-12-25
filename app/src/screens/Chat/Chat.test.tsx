@@ -90,10 +90,16 @@ describe("Chat", () => {
       resize();
       expect(log.scrollTop).toBe(500);
 
-      fireEvent.scroll(log, { target: { scrollTop: 475 } });
+      // The scroll event from pinning the list can arrive after the card grows again.
+      height = 543;
+      fireEvent.scroll(log);
+      resize();
+      expect(log.scrollTop).toBe(543);
+
+      fireEvent.scroll(log, { target: { scrollTop: 518 } });
       height = 700;
       resize();
-      expect(log.scrollTop).toBe(475);
+      expect(log.scrollTop).toBe(518);
     } finally {
       cleanup();
       vi.unstubAllGlobals();
@@ -744,7 +750,8 @@ describe("Chat event_reads", () => {
     const row = screen.getByText(root ? "its reply" : "first", { selector: "p" });
     const list = row.closest<HTMLElement>('[role="log"]')!;
     Object.defineProperty(list, "scrollHeight", { value: 300, configurable: true });
-    fireEvent.scroll(list);
+    fireEvent.scroll(list, { target: { scrollTop: 300 } });
+    fireEvent.scroll(list, { target: { scrollTop: 0 } });
     const chat = store.getState().chat;
     const w = root ? chat.threads[threadKey("c_general", root)] : chat.open.c_general;
     const arrive = (seq: number) => act(() => {
