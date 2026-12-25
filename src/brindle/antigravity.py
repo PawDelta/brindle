@@ -712,25 +712,27 @@ class SettingsError(RuntimeError):
     pass
 
 
-def configured_model() -> str | None:
-    """The id of the model the person set in agy's own settings.json, if any. agy saves
-    the name it shows, "Gemini Hydrogen (High)", which can leave out the id's version
-    (gemini-4-hydrogen-high)."""
-    from brindle import model_catalog
-
+def picked_model() -> str | None:
+    """The model the person set in agy's own settings.json, as agy wrote it, if any."""
     try:
         data = json.loads(settings_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     model = data.get("model") if isinstance(data, dict) else None
-    if not isinstance(model, str) or not model.strip():
-        return None
-    slug = re.sub(r"[\s()]+", "-", model.strip().lower()).strip("-")
+    return model.strip() or None if isinstance(model, str) else None
+
+
+def model_id(picked: str) -> str | None:
+    """The id of a model agy's settings name as it shows it: "Gemini Hydrogen (High)" is
+    gemini-4-hydrogen-high, whose version the name can leave out. None when the catalog has
+    no such model: agy silently runs another one for a --model it doesn't know."""
+    from brindle import model_catalog
+
+    slug = re.sub(r"[\s()]+", "-", picked.lower()).strip("-")
     base, effort = model_catalog.split_effort(slug)
-    if base not in model_catalog.BUILTIN:
-        base = next((known for known in model_catalog.BUILTIN
-                     if re.sub(r"^gemini-[\d.]+-", "gemini-", known) == base), base)
-    return f"{base}-{effort}" if effort else base
+    known = base if base in model_catalog.BUILTIN else next(
+        (m for m in model_catalog.BUILTIN if re.sub(r"^gemini-[\d.]+-", "gemini-", m) == base), None)
+    return f"{known}-{effort}" if known and effort else known
 
 
 def settings_report() -> dict:
