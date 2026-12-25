@@ -61,7 +61,7 @@ it("moves a handed-off plan out of the queue, keeps it on a failed read, and sho
     else Reflect.deleteProperty(Element.prototype, "animate");
   });
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => { vi.unstubAllGlobals(); });
   const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this === source) return new DOMRect(20, 30, 300, 45);
     if (this === queue) return new DOMRect(20, 0, 400, 400);
