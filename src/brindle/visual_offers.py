@@ -148,13 +148,14 @@ def resolve(db: DB, root: str, oid: str, accept: bool) -> dict:
             raise ServiceError("stale", "this offer is no longer open", 409)
         c.execute("UPDATE visual_offers SET state=?, changed_at=? WHERE id=?",
                   ("accepted" if accept else "dismissed", time.time(), oid))
+        maker = db.live_recipient(root)     # a provider switch may have moved the session since the offer
         if accept:
-            _grant(c, root)
+            _grant(c, maker)
             # Queue in the same transaction as the grant: no double delivery on repeated clicks.
             c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at, held) VALUES (?,NULL,?,?,0)",
-                      (root, f"The person asked for a visual of: {row['question']}", time.time()))
+                      (maker, f"The person asked for a visual of: {row['question']}", time.time()))
     if accept:
-        agents.flush(db, root)
+        agents.flush(db, maker)
     log.debug("visual offer %s", "accepted" if accept else "dismissed")
     debuglog.record("visuals", "debug", "accept" if accept else "dismiss", {"count": 1})
     bus.publish_agent(db, "visual.offer_resolved", root, offer=oid)
@@ -176,6 +177,22 @@ def _grant(c, root: str, scope: str = "visual") -> None:
     _unlink(c, root, f"grant:{scope}")
     c.execute("INSERT INTO visual_scoped_grants (root_id, remaining, explicit, scope) VALUES (?,1,0,?) "
               "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root, scope))
+
+
+def move_consent(c, old_root: str, new_root: str) -> None:
+    """In the transaction that moves the session's unread mail in a provider
+    switch: what the person agreed to be shown, and the words that can still
+    ask for it, go to the supervisor that will read the request. A plan's
+    grant goes with its plan (sessions._move_plans)."""
+    adopt_visual_grants(c, old_root)
+    if c.execute("SELECT 1 FROM visual_scoped_grants WHERE root_id=? AND scope='visual' AND remaining>0",
+                 (old_root,)).fetchone():
+        adopt_visual_grants(c, new_root)
+        _unlink(c, new_root, "grant:visual")
+        c.execute("UPDATE OR REPLACE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='visual'",
+                  (new_root, old_root))
+    c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source IS NOT 'grant:plan'",
+              (new_root, old_root))
 
 
 # Conversational lead-ins before an ask: "ok then", "alright so", "hey, just".
@@ -389,6 +406,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     prefetch = None
     own_words = False
     with db.tx() as c:
+        if (live := db.live_recipient_tx(c, root.id)) != root.id:
+            root = db.get_agent(live)       # a provider switch moved the session, and this message with it
         if staged_only:
             if message_at <= time.time() - FOLD:
                 return

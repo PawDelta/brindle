@@ -1947,13 +1947,37 @@ def _shared_supervisor_account(profile):
     return _shared(lambda: key, lambda: unusable(provider, profile.env))
 
 
+def supervisor_order(repo_root: str) -> list:
+    """The profiles the owner named for the supervisor on the Agents page, its
+    model first and then its backups, as far as they load. A session has no
+    job size, so of an order for each size it runs on the Medium one, as the
+    setting before sizes did (routing.legacy_medium_override); without one,
+    on that setting. Another size's models are no backups of these."""
+    from brindle.config import load_repo_config
+    from brindle.profiles import ProfileError
+
+    cfg = load_repo_config(repo_root)
+    names = (cfg.agent_models.get(SUPERVISOR) or {}).get("medium")
+    found = []
+    for name in dict.fromkeys(names or [cfg.supervisor_profile, *cfg.supervisor_fallbacks]):
+        if name:
+            try:
+                found.append(load_profile(name, repo_root))
+            except (KeyError, ProfileError):
+                continue
+    return found
+
+
 def _with_supervisor_choice(profile, provider: str, repo_root: str):
     """``profile`` (the supervisor's) running on the owner's choice's provider,
-    model and effort, when this chat was launched on that choice's provider
-    (a provider asked for by name keeps the profile's own)."""
+    model and effort, when this chat was launched on that choice's provider,
+    or on those of the backup the owner named on the chat's provider (a
+    provider the owner named nothing on keeps the profile's own)."""
     from dataclasses import replace
 
     choice = supervisor_choice(repo_root)
+    if (choice is None or choice.provider != provider) and provider != "native":
+        choice = next((p for p in supervisor_order(repo_root) if p.provider == provider), None)
     if choice is None or choice.provider != provider:
         return profile
     if provider == "native":
@@ -4250,6 +4274,7 @@ def resume(db: DB, root_id: str, *, watch_pane: bool = True,
 
                 session_log.stop_without_preset(db, root_id)
                 return []
+            db.set_mark(root_id, "handover-stop", None)     # wanted again: no handover stops it now
             return _resume(db, root_id, watch_pane=watch_pane, only=only, recovery_env=recovery_env,
                            settle=settle, unstarted=unstarted, prompts=prompts, on_chat_up=on_chat_up)
     finally:
@@ -5241,7 +5266,7 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     supplies the authorized queue transaction or checks each direct pane write."""
     from brindle import identity_lock
 
-    agent = get(db, to_id)
+    agent = get(db, db.live_recipient(to_id))
     identity_lock.ensure(agent)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals)
@@ -5282,6 +5307,7 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
     from brindle import antigravity, identity_lock
     from brindle.service.errors import ServiceError
 
+    root_id = db.live_recipient(root_id)
     recipients = []
     for worker_id in dict.fromkeys(workers):
         if not worker_id or worker_id == root_id:
@@ -5295,7 +5321,7 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
 
     root = get(db, root_id)
     identity_lock.ensure(root)
-    _ensure_message_recipient(root)
+    _ensure_message_recipient(db, root)
     _note_person_message(db, root, text, fold_visuals=fold_visuals)
     queued = []
     with db.tx():
@@ -5322,7 +5348,15 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
     return status
 
 
-def _ensure_message_recipient(agent: Agent) -> None:
+def _between_supervisors(db: DB, agent: Agent) -> bool:
+    """Whether a manual provider switch has ``agent`` paused: nobody is at work
+    until it ends, so mail is queued for the supervisor it leaves."""
+    return agent.status == "paused" and db.manual_switch_open(agent.id)
+
+
+def _ensure_message_recipient(db: DB, agent: Agent) -> None:
+    if _between_supervisors(db, agent):
+        return
     if not runs_process(agent):
         raise AgentError(
             f"agent {agent.id} is a subagent run by its supervisor's own Agent tool, so brindle "
@@ -5360,9 +5394,9 @@ def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], 
     """
     from brindle import identity_lock
 
-    agent = get(db, to_id)
+    agent = get(db, db.live_recipient(to_id))
     identity_lock.ensure(agent)
-    _ensure_message_recipient(agent)
+    _ensure_message_recipient(db, agent)
     pull = pulls_messages(db, agent)
     with db.tx():
         if not claim():
@@ -5403,9 +5437,10 @@ def hand_over_system_message(db: DB, agent: Agent, queued: tuple[int, str] | Non
 
 @contextmanager
 def _receipted(db: DB, receipt: Callable[[str], None] | None,
-               dispatch: Callable[[], AbstractContextManager] | None = None):
-    """The inbox writes inside and ``receipt("sent")`` as one transaction (send_message's ``receipt``)."""
-    if receipt is None and dispatch is None:
+               dispatch: Callable[[], AbstractContextManager] | None = None, *, atomic: bool = False):
+    """The inbox writes inside and ``receipt("sent")`` as one transaction (send_message's ``receipt``).
+    ``atomic``: one transaction even with neither, for several writes that belong together."""
+    if receipt is None and dispatch is None and not atomic:
         yield
         return
     with dispatch() if dispatch else db.tx():
@@ -5431,8 +5466,15 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
                   dispatch: Callable[[], AbstractContextManager] | None = None) -> str:
     if _remote_to_shell(agent, sender_id):
         raise RemoteShellDelivery("Team chat cannot deliver messages to a shell.")
-    _ensure_message_recipient(agent)
+    _ensure_message_recipient(db, agent)
     provider = get_provider(agent.provider)
+    if condensed and provider.uses_hooks and not agent.headless and not db.conn.in_transaction:
+        # A quota switch can move the session at any moment: the one-liner and
+        # the full text it points to go to the same supervisor, with the receipt.
+        with _receipted(db, receipt, dispatch, atomic=True):
+            text = _message_text(db, agent, body, sender_id, condensed=True, notice=notice)
+            message_id = db.enqueue(agent.id, text, sender_id, notice=notice)
+        return _try_hand_over(db, agent, message_id, text, sender_id)
     text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
     if person and (agent.parent_id or (agent.headless and agent.provider == "native")):
         sender_id = PERSON_SENDER
@@ -5446,7 +5488,7 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
                        fold_visuals=fold_visuals or not person)
         return "delivered" if agent.status == "idle" and not db.queue_held(agent.id) else "queued"
-    if not provider.uses_hooks:
+    if not provider.uses_hooks and not _between_supervisors(db, agent):
         def pasting() -> Callable[[], None]:
             # From the first pane write on, a failure can't say whether the pane has the message;
             # one the pane refuses after this, checked again once it is recorded, wrote nothing.
@@ -5467,6 +5509,10 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
         return "delivered"
     with _receipted(db, receipt, dispatch):
         message_id = db.enqueue(agent.id, text, sender_id, notice=notice)
+    return _try_hand_over(db, agent, message_id, text, sender_id)
+
+
+def _try_hand_over(db: DB, agent: Agent, message_id: int, text: str, sender_id: str | None) -> str:
     try:
         return _hand_over(db, agent, message_id, text, sender_id)
     except (AgentError, tmux.TmuxError):
@@ -5476,7 +5522,12 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
 
 
 def _hand_over(db: DB, agent: Agent, message_id: int, text: str, sender_id: str | None) -> str:
-    """Try to get a message just queued for ``agent`` to it now."""
+    """Try to get a message just queued for ``agent`` to it now, or to the
+    supervisor that has taken its session over meanwhile."""
+    if (live := db.live_recipient(agent.id)) != agent.id:
+        agent = get(db, live)
+    if _between_supervisors(db, agent):
+        return "queued"
     if _delivery_held(db, agent, waiter=False):
         if (db.mark(agent.id, CLAUDE_LAUNCH) or "").startswith(ARGV_PROMPT_SUBMITTED):
             flush(db, agent.id)
@@ -5493,6 +5544,8 @@ def _hand_over(db: DB, agent: Agent, message_id: int, text: str, sender_id: str 
             return "delivered"  # the waiter wakes it with this
     elif _deliver_to_inbox(db, agent, message_id, text, sender_id):
         return "delivered"
+    if (live := db.live_recipient(agent.id)) != agent.id:
+        agent = get(db, live)   # the session moved during that send, and the message with it
     reconcile(db, agent)
     if db.message_delivered(message_id):
         return "delivered"  # the idle correction above already flushed it
@@ -6669,9 +6722,10 @@ def _notify_supervisor(db: DB, parent: Agent) -> None:
     already stored, so a failure here loses nothing."""
     from brindle import identity_lock
 
-    with delivery_lock(parent.id):
+    live = db.live_recipient(parent.id)
+    with delivery_lock(live):
         try:
-            parent = get(db, parent.id)
+            parent = get(db, live)
             identity_lock.ensure(parent)
             _notify_report(db, parent)
         except (AgentError, tmux.TmuxError):

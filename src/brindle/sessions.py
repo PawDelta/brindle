@@ -411,6 +411,10 @@ def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]]
 # set_goal clears it, so a goal set afterwards is the session's own again.
 HANDED_AWAY = "Handed over to session "
 TRANSFERRED_TO = "session-transferred-to"
+# On a supervisor an ordinary handover (not a provider switch, which has its own
+# record) still has to stop, naming the session handed over: the one it launched
+# until the work moves, then the old one. A resume clears it (agents.resume).
+STOP_OWED = "handover-stop"
 OWNERSHIP_REVISION = "session-ownership-revision"
 
 
@@ -441,6 +445,7 @@ def reclaim_work(c, root_id: str) -> None:
         _redirect_transfers(c, root_id, previous["value"])
         c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                   (root_id, OWNERSHIP_REVISION, uuid.uuid4().hex))
+        c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, STOP_OWED))
         c.execute("DELETE FROM session_switches WHERE root_id=? AND state='done'", (root_id,))
         c.execute("UPDATE session_switches SET pending_pause=NULL WHERE root_id=?", (root_id,))
 
@@ -469,7 +474,7 @@ def handover(db: DB, old_root_id: str, dest: Workspace, note: str | None = None,
 def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = None, *,
                 pause_old: bool = True, provider: str | None = None, fresh: bool = False,
                 before_release: Callable[[Agent], None] | None = None,
-                worker_routes=None) -> Handover:
+                worker_routes=None, offer_id: str | None = None) -> Handover:
     """Hand a supervisor session to a supervisor running in ``dest``: the
     live one there on ``provider`` (the old session's by default), else a new one.
 
@@ -483,7 +488,66 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     handover always starts a new supervisor. Recovering an unstaged switch
     with a retained company owner also requires a new supervisor so the
     prompt clears its launch check before the transfer. ``before_release`` receives the
-    recorded successor before the launch and transfer can release work."""
+    recorded successor before the launch and transfer can release work.
+    ``offer_id``: this is that quota switch (brindle.provider_switch). The
+    supervisor it launches is noted on the offer with its row, the switch is
+    done in the transaction that moves the work.
+    One supervisor is left at work however this ends (``STOP_OWED``): the old
+    one if the work didn't move, else the new one, and no later step's failure
+    undoes that: it is logged and the rest go on."""
+    if offer_id is not None or before_release is not None or worker_routes is not None:
+        return _handover_to(db, old_root_id, dest, note, pause_old=pause_old, provider=provider, fresh=fresh,
+                            before_release=before_release, worker_routes=worker_routes, offer_id=offer_id)
+    with _handover_lock(db, old_root_id):
+        try:
+            return _handover_to(db, old_root_id, dest, note, pause_old=pause_old, provider=provider, fresh=fresh,
+                                ordinary=True)
+        finally:
+            _settle_handover(db, old_root_id)
+
+
+def _handover_lock(db: DB, old_root_id: str, *, wait: bool = True):
+    """Held for a whole ordinary handover, so the sweep leaves one under way
+    alone. Not the provider switch's lock: a switch and a handover of one
+    session settle who moves it in the transfer, and must not wait for each other."""
+    from brindle import provider_switch
+
+    return provider_switch.switch_lock(db, f"handover:{old_root_id}", wait=wait)
+
+
+def _settle_handover(db: DB, old_root_id: str) -> None:
+    """Stop the supervisor a handover of ``old_root_id`` left over, with its
+    lock held. What can't be stopped keeps its mark for the next sweep."""
+    for row in db.conn.execute("SELECT agent_id FROM agent_marks WHERE kind=? AND value=?",
+                               (STOP_OWED, old_root_id)).fetchall():
+        agent_id = row["agent_id"]
+        try:
+            with agents.resume_lock(agent_id, wait=False):
+                if db.mark(agent_id, STOP_OWED) is None:
+                    continue    # resumed meanwhile
+                if db.get_agent(agent_id) is not None:
+                    if agent_id == old_root_id or len(agents.tree(db, agent_id)) > 1:   # its work is kept
+                        agents.pause(db, agent_id, stop_local_models=False)
+                    else:
+                        agents.kill(db, agent_id)
+                db.set_mark(agent_id, STOP_OWED, None)
+        except Exception:  # noqa: BLE001 - the handover's own outcome stands, and the next sweep tries again
+            log.exception("brindle: couldn't stop supervisor %s, left over by the handover of %s", agent_id, old_root_id)
+
+
+def recover_handovers(db: DB) -> None:
+    """Finish the handovers a failure or a dead process left half done."""
+    for old_root_id in {row["value"] for row in db.marks_of_kind(STOP_OWED)}:
+        try:
+            with _handover_lock(db, old_root_id, wait=False):
+                _settle_handover(db, old_root_id)
+        except BlockingIOError:
+            continue    # under way: it settles itself
+
+
+def _handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None, *, pause_old: bool,
+                 provider: str | None, fresh: bool, before_release: Callable[[Agent], None] | None = None,
+                 worker_routes=None, offer_id: str | None = None, ordinary: bool = False) -> Handover:
     from brindle import autopilot as pilot
     from brindle import identity_lock, provider_switch, session_switch
     from brindle.milestone_gate import landing_owner_lock
@@ -524,8 +588,12 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     if not took_over:
         # Always a supervisor, even from a session started as something else.
         launch_hook = {"start_paused": True} if worker_routes is not None else {"before_launch": before_release}
-        if owner or snapshot or worker_routes is not None:
+        if ordinary or owner or snapshot or offer_id or worker_routes is not None:
             def record_launch(agent: Agent) -> None:
+                if ordinary:
+                    db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)", (agent.id, STOP_OWED, old_root_id))
+                if offer_id:
+                    provider_switch.record_launch(db.conn, offer_id, agent)
                 if worker_routes is not None and before_release is not None:
                     before_release(agent)
                 elif owner:
@@ -554,35 +622,45 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     pages: list[tuple[Path, Path]] = []
     try:
         with landing_owner_lock(old_root_id):
-            moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
+            moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot, offer_id,
+                                    ordinary and pause_old)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
         raise
-    _finish_goal_transfer(db, old_root_id, new.id)
+
+    def after(step: Callable, *args, **kwargs) -> None:
+        try:
+            step(*args, **kwargs)
+        except Exception:
+            if offer_id is None and not ordinary:
+                raise
+            log.exception("brindle: session %s moved to %s, but %s failed", old_root_id, new.id, step.__name__)
+
+    after(_finish_goal_transfer, db, old_root_id, new.id)
     if not moved and plans_clash(db, old_root_id, new.id):
         # A supervisor up there proposed a plan of its own since it was checked: neither is dropped.
         stayed = (f"{new.id} now has an unapproved plan of its own, so this session's plans stay with {old_root_id}: "
                   "approve, cancel or carry it on from there")
         log.warning("brindle: handover %s -> %s: %s", old_root_id, new.id, stayed)
         why = f"{why}; {stayed}" if why else stayed
-    _repoint_orphaned_tasks(db, new.id)
+    after(_repoint_orphaned_tasks, db, new.id)
     # The goal is the new supervisor's now: the old session stops announcing
     # it to the repo's other sessions (who_is_working), paused or not.
-    knowledge.note(db, old_root_id, knowledge.END)
+    after(knowledge.note, db, old_root_id, knowledge.END)
     for plan_id, repo_root in moved:
-        bus.publish(db, "visual.removed", repo_root=repo_root, root_id=old_root_id, visual=plan_id)
-        bus.publish_agent(db, "visual.plan_changed", new.id, visual=plan_id)
+        after(bus.publish, db, "visual.removed", repo_root=repo_root, root_id=old_root_id, visual=plan_id)
+        after(bus.publish_agent, db, "visual.plan_changed", new.id, visual=plan_id)
     if moved:
-        bus.publish_agent(db, "autopilot.goal", new.id)   # an offer the move settled leaves the Inbox
+        after(bus.publish_agent, db, "autopilot.goal", new.id)   # an offer the move settled leaves the Inbox
     if took_over:
         # Told once everything is its own, so get_progress shows the goal.
         try:
             agents.send_message(db, new.id, prompt)
         except Exception:   # any failed delivery (tmux too): the move is saved, so finish it
             db.enqueue(new.id, prompt, None)   # kept for delivery when it can take it
-    bus.publish_agent(db, "session.handover", new.id, from_root=old_root_id)
-    if pause_old:
+    after(bus.publish_agent, db, "session.handover", new.id, from_root=old_root_id)
+    if pause_old and not ordinary:
         agents.pause(db, old_root_id, stop_local_models=False)
     return Handover(new, why)
 
@@ -648,13 +726,14 @@ def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
 
 def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
                     pages: list[tuple[Path, Path]], revision: str | None = None, worker_routes=None,
-                    snapshot: tuple[str, str, str] | None = None) -> list[tuple[str, str]]:
+                    snapshot: tuple[str, str, str] | None = None,
+                    offer_id: str | None = None, stop_old: bool = False) -> list[tuple[str, str]]:
     """:func:`handover_to`'s one transaction: the workers, their open items
     and messages, the tasks, the attached repos, an outside wait and the live
     plans (whose pages it moves, noting each in ``pages``). Returns the moved
     plans' (id, repo_root)."""
     from brindle import autopilot as pilot
-    from brindle import provider_switch, session_switch
+    from brindle import chat, provider_switch, session_switch, visual_offers
     from brindle.tasks import session_queue_lock
 
     with session_queue_lock(db, old_root_id, transfer=True), db.tx() as c:
@@ -736,21 +815,30 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
             c.execute("UPDATE OR IGNORE agent_waits SET agent_id=? WHERE agent_id=? AND kind='declared'",
                       (new.id, old_root_id))
             c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (old_root_id,))
-        if worker_routes is not None:
+        if worker_routes is not None or offer_id:
             unread = c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
                                "AND NOT EXISTS (SELECT 1 FROM inbox_startup WHERE message_id=inbox.id) "
                                "RETURNING body, sender_id", (new.id, old_root_id)).fetchall()
-            # agents._message_text stores the full report as already delivered.
-            # Move only the held copy referenced by each transferred one-liner.
             for row in unread:
-                pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", row["body"])
-                if pointer:
-                    c.execute("UPDATE inbox SET agent_id=? WHERE id=? AND agent_id=? AND sender_id IS ? "
-                              "AND held=1 AND delivered_at IS NOT NULL",
-                              (new.id, pointer[1], old_root_id, row["sender_id"]))
+                db.move_full_text_tx(c, row, old_root_id, new.id)
+            chat.move_queue(db, c, old_root_id, new.id)
+            visual_offers.move_consent(c, old_root_id, new.id)
+            # The old supervisor stops: a design question it was sent and
+            # hasn't answered is the new one's, which doc_questions' sweep
+            # reminds. Unread mail moved above; a delivered question or
+            # reminder moves with it, so its turn guard still finds it settled.
+            c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND id IN (SELECT message_id FROM doc_questions"
+                      " WHERE agent_id=? AND state IN ('sent','reminded'))", (new.id, old_root_id, old_root_id))
+            c.execute("UPDATE doc_questions SET agent_id=? WHERE agent_id=? AND state IN ('sent','reminded')",
+                      (new.id, old_root_id))
         else:
             c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
                       "AND instr(body, ?) > 0", (new.id, old_root_id, pilot.WAIT_ENDED_HEAD))
+        if offer_id:
+            provider_switch.record_transfer(db, offer_id, old_root_id, new)
+        c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (new.id, STOP_OWED))
+        if stop_old:
+            c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)", (old_root_id, STOP_OWED, old_root_id))
         # The session's plan: the new supervisor revises and withdraws it, and
         # the tasks moved above wait on it there. Its pages move last, so a
         # failure before the commit has nothing on disk to put back.
@@ -761,12 +849,14 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
 
 def _live_supervisor(db: DB, ws: Workspace, other_than: str, provider: str) -> Agent | None:
     """The newest live session chat (an interactive root) running in ``ws``,
-    on ``provider``, other than ``other_than``: its pane is up and still its own."""
+    on ``provider``, other than ``other_than``: its pane is up and still its own.
+    Not one another session's provider switch launched and hasn't given its
+    work yet: that switch stops it if it fails."""
     panes = tmux.list_panes()
     owners = agents.pane_owners(db, panes)
     for a in reversed(db.list_agents(ws.id)):
         if (a.id != other_than and a.provider == provider and a.mode == "interactive" and a.parent_id is None
-                and a.status not in ("paused", "done")
+                and a.status not in ("paused", "done") and not db.unused_launch(a.id)
                 and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)):
             return a
     return None

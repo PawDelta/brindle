@@ -1219,7 +1219,7 @@ def _prepare_check_notice(
     try:
         identity_lock.ensure(recipient)
         if panes_by_server is None:
-            agents._ensure_message_recipient(recipient)
+            agents._ensure_message_recipient(db, recipient)
         else:
             if not agents.runs_process(recipient) or not recipient.tmux_window:
                 return None

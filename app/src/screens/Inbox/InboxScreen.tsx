@@ -37,6 +37,7 @@ import { verifiedChatAccount } from "../../store/chatAccount";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { InboxQueue, type QueueContext } from "./InboxQueue";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
+import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
 import { askKey, forgetGone, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys } from "./items";
 import { useInboxActions } from "./useInboxActions";
@@ -222,6 +223,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </section>
         )}
         {session === null && <StorageNudge client={client} onNavigate={onNavigate} />}
+        <QuotaWaits session={session} />
         {(synced || !error) && (
           <InboxQueue
             items={queued}

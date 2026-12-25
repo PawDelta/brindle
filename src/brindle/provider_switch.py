@@ -1,16 +1,25 @@
 """Moving an out-of-quota supervisor to another provider, and back.
 
 When a session's supervisor hits its provider's subscription limit
-(brindle.quota: a ``limited_until`` in the future, or its fullest plan window
-at 100%), brindle offers in the Inbox to carry the session on with another
-provider that is installed, signed in and in quota. Switch starts a new
-supervisor on that provider in the *same* workspace and branch, hands it the
-session the way ``sessions.handover_to`` does (goal, milestones, workers,
+(brindle.quota: a ``limited_until`` in the future, or an account-wide plan
+window measured at 97% or more), brindle offers in the Inbox to carry the
+session on with another provider that is installed, signed in and in quota.
+Switch starts a new supervisor on that provider in the *same* workspace and
+branch, hands it the session the way ``sessions.handover_to`` does (goal, milestones, workers,
 queued tasks), and gives it a handoff note built from brindle's own records,
 since the new CLI can't read the old one's conversation. Once the original
 provider's limit resets, brindle offers to switch back the same way. With
-quota_switch="auto", sweeps carry out these switches and show a notice
-with an action to return early instead of asking first.
+quota_switch="auto", sweeps move a supervisor to the backup defined for it on
+the Agents page (``backups``) and show a notice with an action to return early
+instead of asking first; one with no usable backup is still offered a switch.
+A forecast, one model's cap, a rate limit or an error never moves or offers
+anything.
+
+A switch leaves one supervisor running however it ends. The offer's row names
+the new supervisor as soon as it has a row of its own, and the transaction
+that moves the work also marks the switch done and the old supervisor paused.
+``settle`` stops whichever of the two is left over, and each sweep settles
+what a failure or a dead process left (``_recover``).
 
 Records live in the ``provider_switches`` table (see db.py): one row per
 offer, ``kind`` switch or back, ``state`` open -> switching -> done (or
@@ -23,29 +32,31 @@ Every function takes ``now`` so tests drive it with a fake clock. Nothing
 here calls a provider's backend: quota comes from brindle.quota, install and
 sign-in from brindle.preflight.
 
-The handoff and switch-back operations are implemented separately; see
-docs/provider-switch-design.md.
+See docs/provider-switch-design.md.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import time
 import uuid
 from collections import deque
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from functools import cache
 from itertools import islice
 from pathlib import Path
 
-from brindle import identity_lock, quota, session_switch
+from brindle import identity_lock, provider_health, quota, session_switch
 from brindle.db import DB, Agent
 from brindle.service.dto import InboxActionDTO, InboxChoiceDTO, InboxItemDTO
+
+log = logging.getLogger(__name__)
 
 # Providers that can run an interactive supervisor, in the order a tie in
 # headroom is broken. Native (local model) is left out: see the design doc.
@@ -78,13 +89,19 @@ class Offer:
     back_of: str | None
     created_at: float
     updated_at: float
+    pause_pending: str | None = None
+
+
+def _offer(row) -> Offer:
+    """``row`` as an Offer. A database an earlier build opened can hold columns this one has dropped."""
+    return Offer(**{f.name: row[f.name] for f in fields(Offer)})
 
 
 # -- detection -------------------------------------------------------------------
 
 
 def quota_switch() -> str:
-    """User consent to automatic quota switching; unknown values keep asking."""
+    """What a confirmed limit does: ask first, unless the person chose "auto"."""
     from brindle import config
 
     return "auto" if config.user_settings().get("quota_switch") == "auto" else "ask"
@@ -106,26 +123,39 @@ def _key_billed(profile) -> bool:
             or connections._key(profile.provider)[0] is not None)
 
 
-def limited_until(provider: str, now: float, model: str | None = None, *,
-                  repo_root: str | None = None, env: dict[str, str] | None = None,
-                  auth: str | None = None) -> float | None:
-    """When ``provider`` (running ``model``) can take a supervisor again, or
-    None while it can now: ``provider_health.limit``, the definition routing
-    and the reviewer check use too (limited, closing, rate limited or
-    erroring, each until it lifts). An API-key Claude can hit a recorded
-    limit on its own route."""
-    if provider not in SUPERVISOR_PROVIDERS:
-        return None
-    from brindle import provider_health
-
+def _switch_health(provider, model, now, repo_root, env, auth, *, observe_quota=None):
     sweep = _current_sweep.get()
+    full_cap = False
+
+    def observe(reading):
+        nonlocal full_cap
+        if sweep:
+            sweep.observe_quota(reading)
+        if observe_quota:
+            observe_quota(reading)
+        full_cap = any(w.used >= 100 and w.resets_at is None and provider_health._window_applies(w, model)
+                       for w in reading.windows)
+
     health = provider_health.limit(provider, model, now=now, repo_root=repo_root, env=env, auth=auth,
-                                   observe_quota=sweep.observe_quota if sweep else None)
+                                   observe_quota=observe)
+    if (full_cap and health.state != provider_health.LIMITED
+            and not quota._non_subscription_route(provider, repo_root=repo_root, env=env, auth=auth)):
+        health = provider_health.Health(provider_health.LIMITED)
     if sweep:
         sweep.observe(health.until)
         if health.state == provider_health.CLOSING and health.until is not None:
             sweep.observe(health.until - provider_health.CLOSING_MIN_RESET_SECONDS)
-    return None if health.ok else health.until
+    return health
+
+
+def limited_until(provider: str, now: float, model: str | None = None, *,
+                  repo_root: str | None = None, env: dict[str, str] | None = None,
+                  auth: str | None = None) -> float | None:
+    """When a target can serve again. Zero means a confirmed limit with unknown reset."""
+    if provider not in SUPERVISOR_PROVIDERS:
+        return None
+    health = _switch_health(provider, model, now, repo_root, env, auth)
+    return None if health.ok else health.until or 0.0
 
 
 def _supervisor_route(provider: str, repo_root: str | None,
@@ -214,14 +244,37 @@ def target_model_allowed(profile, model: str | None, repo_root: str | None, cfg,
     return policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info)).allowed
 
 
-def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
-    """Eligible targets, ordered by headroom with a stable provider tie break."""
+def backups(current: str, repo_root: str | None) -> list[str]:
+    """The providers the supervisor's own order on the Agents page moves it to
+    from ``current``, in that order. None while that order is one model with no backup."""
+    from brindle import agents
+
+    order = [profile.provider for profile in agents.supervisor_order(repo_root)] if repo_root else []
+    if len(order) < 2:
+        return []
+    return [p for p in dict.fromkeys(order) if p != current and p in SUPERVISOR_PROVIDERS]
+
+
+def _automatic_target(targets: dict[str, bool], current: str, repo_root: str | None) -> str | None:
+    """Where a supervisor on ``current`` may go unasked: its first defined
+    backup that can run now and isn't billed per token."""
+    sweep = _current_sweep.get()
+    return next((p for p in (sweep.backups if sweep else backups)(current, repo_root)
+                 if targets.get(p) is False), None)
+
+
+def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> dict[str, bool]:
+    """Eligible targets, each with whether it bills per token: the supervisor's
+    own backups in their order, then the rest by headroom with a stable
+    provider tie break. Where switches are automatic the billed ones among
+    the rest come last."""
     from brindle import agents
     from brindle.pro import managed_models
 
     cfg, gate, allowed = target_policy(repo_root)
     if not allowed:
-        return []
+        return {}
+    automatic = quota_switch() == "auto"
     targets = []
     for provider in SUPERVISOR_PROVIDERS:
         if provider == current or not target_allowed(provider, cfg, gate) or not usable(provider, repo_root):
@@ -235,9 +288,7 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
         route = {"repo_root": repo_root, "env": route_env, "auth": profile.auth}
         if not allow_limited and limited_until(provider, now, **route) is not None:
             continue
-        if quota_switch() == "auto" and (managed_models.has_org_key(gate.managed, provider)
-                                          or _key_billed(profile)):
-            continue
+        billed = managed_models.has_org_key(gate.managed, provider) or _key_billed(profile)
         model = target_model(profile, agents._preview_workspace(repo_root or "", None), gate)
         if not target_model_allowed(profile, model, repo_root, cfg, gate):
             continue
@@ -250,10 +301,15 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
         window = quota.fullest(q, now=now) if q else None
         if q and (sweep := _current_sweep.get()):
             sweep.observe_quota(q)
+        if q and not allow_limited:
+            serving, _, buffered = quota.effective_windows(q, now=now)
+            if not buffered and any(w.used >= provider_health.CLOSING_PERCENT for w in serving):
+                continue    # as full as what moves a supervisor away: it would only move again
         headroom = max(0.0, 100.0 - window.used) if window else 100.0
-        targets.append((provider, headroom))
-    targets.sort(key=lambda item: -item[1])
-    return [provider for provider, _ in targets]
+        targets.append((provider, billed, headroom))
+    own = {provider: i for i, provider in enumerate(backups(current, repo_root))} if targets else {}
+    targets.sort(key=lambda item: (own.get(item[0], len(own)), automatic and item[1], -item[2]))
+    return {provider: billed for provider, billed, _ in targets}
 
 
 # What the Inbox cards show is checked here, off the request path: per
@@ -262,69 +318,88 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
 # sweep refreshes the lot when its inputs change, so ``inbox_items`` never runs
 # preflight, profiles or policy itself. Pressing Switch checks again
 # (``switch``). An offer no look has covered yet shows no card.
-_card_targets: dict[str, dict[tuple[str, str | None, bool], list[str]]] = {}
+_card_targets: dict[str, dict[tuple[str, str | None, bool], dict[str, bool]]] = {}
 
 
-def _sweep_targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
+def _sweep_targets(current: str, repo_root: str | None, now: float, *,
+                   allow_limited: bool = False) -> dict[str, bool]:
     sweep = _current_sweep.get()
     find = sweep.targets if sweep else _targets
     return find(current, repo_root, now, allow_limited=allow_limited)
 
 
 def _checked_targets(db: DB, current: str, repo_root: str | None, now: float, *,
-                     allow_limited: bool = False) -> list[str]:
+                     allow_limited: bool = False) -> dict[str, bool]:
     """``_targets``, remembered for this database's Inbox cards."""
     found = _sweep_targets(current, repo_root, now, allow_limited=allow_limited)
     _card_targets.setdefault(db.path, {})[(current, repo_root, allow_limited)] = found
     return found
 
 
+# The switches whose notice the Inbox still shows: neither dismissed nor answered.
+_NOTICES = ("kind='switch' AND state='done' "
+            "AND NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key='provider-switch-notice:' || provider_switches.id) "
+            "AND NOT EXISTS (SELECT 1 FROM provider_switches AS back WHERE back.back_of=provider_switches.id)")
+
+
+def _card_move(offer: Offer) -> tuple[str, str, bool]:
+    """Where a card's Switch button goes: from, to, and whether that is a return, as a notice's is."""
+    if offer.state == "done":
+        return offer.to_provider, offer.from_provider, True
+    return offer.from_provider, offer.to_provider, offer.kind == "back"
+
+
 def _card_key(db: DB, offer: Offer) -> tuple[str, str | None, bool] | None:
-    root = db.get_agent(offer.root_id)
+    root = db.get_agent(offer.new_root_id if offer.state == "done" else offer.root_id)
     if root is None or not _active_root(root):
         return None
     ws = db.get_workspace(root.workspace_id)
-    return None if ws is None else (offer.from_provider, ws.repo_root, offer.kind == "back")
+    source, _, back = _card_move(offer)
+    return None if ws is None else (source, ws.repo_root, back)
 
 
 def check_cards(db: DB, now: float) -> None:
-    """Look again at the targets of every open offer, for ``inbox_items``."""
-    checked: dict[tuple[str, str | None, bool], list[str]] = {}
-    for row in db.conn.execute("SELECT * FROM provider_switches WHERE state='open'"):
-        key = _card_key(db, Offer(**dict(row)))
+    """Look again at the targets of every open offer and notice, for ``inbox_items``."""
+    checked: dict[tuple[str, str | None, bool], dict[str, bool]] = {}
+    for row in db.conn.execute(f"SELECT * FROM provider_switches WHERE state='open' OR ({_NOTICES})"):
+        key = _card_key(db, _offer(row))
         if key is not None and key not in checked:
             checked[key] = _sweep_targets(key[0], key[1], now, allow_limited=key[2])
     _card_targets[db.path] = checked
 
 
 def pick_target(current: str, repo_root: str | None, now: float) -> str | None:
-    """The provider to move a supervisor on ``current`` to: usable, in quota,
-    most headroom first (ties in SUPERVISOR_PROVIDERS order). None when no
-    other provider qualifies."""
+    """The provider to offer a supervisor on ``current``: usable, in quota,
+    its own backups first, then most headroom (ties in SUPERVISOR_PROVIDERS
+    order). None when no other provider qualifies."""
     if current not in SUPERVISOR_PROVIDERS:
         return None
     return next(iter(_targets(current, repo_root, now)), None)
 
 
-def confirmed_until(provider: str, now: float, model: str | None = None, *,
-                    repo_root: str | None = None, env: dict[str, str] | None = None,
-                    auth: str | None = None) -> float | None:
-    """When ``provider``'s confirmed limit lifts, or None while there is
-    none: a recorded limit, or a full account window (or a full one-model
-    cap on ``model``). Only this moves a supervisor away. A forecast
-    (``closing``), one 429 (``rate_limited``) or a run of errors
-    (``erroring``) is no limit: each lifts on its own, and acting on it once
-    offered every supervisor a switch while Claude was at 49%."""
+def _account_limit(provider: str, now: float, repo_root: str | None, env: dict[str, str] | None,
+                   auth: str | None) -> provider_health.Health | None:
+    """``provider``'s account-wide limit, reached or measured at
+    provider_health.CLOSING_PERCENT with its reset still a way off, or None."""
     if provider not in SUPERVISOR_PROVIDERS:
         return None
-    from brindle import provider_health
+    health = _switch_health(provider, None, now, repo_root, env, auth)
+    if health.state in (provider_health.RATE_LIMITED, provider_health.ERRORING):
+        # These lift on their own, but say nothing about how full the plan is.
+        return provider_health.closing(provider, now=now, repo_root=repo_root, env=env, auth=auth)
+    return health if health.state in (provider_health.LIMITED, provider_health.CLOSING) else None
 
-    sweep = _current_sweep.get()
-    until = provider_health.limited_until(provider, model, now=now, repo_root=repo_root, env=env, auth=auth,
-                                          observe_quota=sweep.observe_quota if sweep else None)
-    if sweep:
-        sweep.observe(until)
-    return until
+
+def confirmed_until(provider: str, now: float, *, repo_root: str | None = None,
+                    env: dict[str, str] | None = None, auth: str | None = None) -> float | None:
+    """When ``provider``'s confirmed account-wide limit lifts (0.0: unknown),
+    or None while there is none: a recorded limit, or a plan window measured
+    at 97% or more. Only this moves a supervisor away or offers to. A
+    forecast, one model's cap, one 429 (``rate_limited``) or a run of errors
+    (``erroring``) is no such limit: acting on those once offered every
+    supervisor a switch while Claude was at 49%."""
+    health = _account_limit(provider, now, repo_root, env, auth)
+    return None if health is None else health.until or 0.0
 
 
 def _active_root(root: Agent) -> bool:
@@ -333,7 +408,7 @@ def _active_root(root: Agent) -> bool:
 
 
 def out_of_quota(db: DB, root_id: str, now: float, *, recheck: bool = False) -> float | None:
-    """When the supervisor ``root_id``'s provider (on the model it runs) is
+    """When the supervisor ``root_id``'s provider is
     available again after a confirmed limit (``confirmed_until``), or None
     while there is none, or when ``root_id`` isn't an active session root (a
     worker, or a paused or done session). Dispatch can recheck the limit
@@ -347,9 +422,8 @@ def out_of_quota(db: DB, root_id: str, now: float, *, recheck: bool = False) -> 
     sweep = _current_sweep.get()
     if sweep and not recheck:
         return sweep.confirmed(*route)
-    model = sweep.model(*route) if sweep else _supervisor_model(*route)
-    env, auth = sweep.route(*route) if sweep else _supervisor_route(*route)
-    return confirmed_until(root.provider, now, model, repo_root=repo_root, env=env, auth=auth)
+    env, auth = _supervisor_route(*route)
+    return confirmed_until(root.provider, now, repo_root=repo_root, env=env, auth=auth)
 
 
 # -- offers ----------------------------------------------------------------------
@@ -357,20 +431,39 @@ def out_of_quota(db: DB, root_id: str, now: float, *, recheck: bool = False) -> 
 
 def get(db: DB, offer_id: str) -> Offer | None:
     row = db.conn.execute("SELECT * FROM provider_switches WHERE id=?", (offer_id,)).fetchone()
-    return Offer(**dict(row)) if row else None
+    return _offer(row) if row else None
 
 
 def open_offer(db: DB, root_id: str) -> Offer | None:
     """The session's offer that is open or switching, if any."""
     row = db.conn.execute("SELECT * FROM provider_switches WHERE root_id=? "
                           "AND state IN ('open', 'switching')", (root_id,)).fetchone()
-    return Offer(**dict(row)) if row else None
+    return _offer(row) if row else None
+
+
+def _record_wait(db: DB, root: Agent, repo_root: str, until: float, now: float) -> None:
+    """Publish, once per limit, that no provider can take the session. One
+    whose provider is only close to its limit is still working, not waiting."""
+    from brindle import bus
+
+    sweep = _current_sweep.get()
+    env, auth = (sweep.route if sweep else _supervisor_route)(root.provider, repo_root, root.profile)
+    limit = _account_limit(root.provider, now, repo_root, env, auth)
+    if limit is None or limit.state != provider_health.LIMITED:
+        return
+    with db.tx() as c:
+        # A session that has worked since is waiting anew: clients drop the old one.
+        if not c.execute("SELECT 1 FROM events w WHERE w.root_id=? AND w.kind='provider_switch.waiting' "
+                         "AND json_extract(w.payload, '$.reset')=? "
+                         "AND NOT EXISTS (SELECT 1 FROM events s WHERE s.id>w.id AND s.agent_id=w.root_id "
+                         "AND s.kind='agent.status' AND json_extract(s.payload, '$.status')='processing') LIMIT 1",
+                         (root.id, until)).fetchone():
+            bus.publish_agent(db, "provider_switch.waiting", root.id, reset=until,
+                              reason="Waiting for quota or an eligible replacement provider.")
 
 
 def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
-    """Offer to switch ``root_id`` when its provider is out of quota and
-    ``pick_target`` finds another. Idempotent: an offer already open for the
-    session is returned as is. None (and no row) when there is nothing to offer."""
+    """Offer once per confirmed limit, sharing an open offer across detections."""
     if session_switch.pinned_provider(db, root_id):
         return None
     if existing := open_offer(db, root_id):
@@ -379,13 +472,12 @@ def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
     if until is None:
         return None
     root = db.get_agent(root_id)
-    ws = db.get_workspace(root.workspace_id)
-    if ws is None:
-        return None
-    if root.provider not in SUPERVISOR_PROVIDERS:
+    ws = db.get_workspace(root.workspace_id) if root else None
+    if root is None or ws is None:
         return None
     target = next(iter(_checked_targets(db, root.provider, ws.repo_root, now)), None)
-    if target is None:
+    if not target:
+        _record_wait(db, root, ws.repo_root, until, now)
         return None
     offer_id = uuid.uuid4().hex
     with db.tx() as c:
@@ -402,8 +494,7 @@ def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
                   "SELECT p.root_id FROM provider_switches p JOIN lineage l ON p.new_root_id=l.id "
                   "WHERE p.state='done') SELECT id FROM lineage) AND kind='switch' "
                   "AND state != 'withdrawn' AND from_provider=? AND limited_until=?)",
-                  (offer_id, root_id, root.provider, target, until, now, now,
-                   root_id, root.provider, until))
+                  (offer_id, root_id, root.provider, target, until, now, now, root_id, root.provider, until))
     return open_offer(db, root_id)
 
 
@@ -419,7 +510,7 @@ def maybe_offer_back(db: DB, now: float, *, switch_id: str | None = None) -> lis
                            "AND NOT EXISTS (SELECT 1 FROM provider_switches AS back "
                            "WHERE back.back_of=provider_switches.id) ORDER BY created_at, id").fetchall()
     for row in rows:
-        original = Offer(**dict(row))
+        original = _offer(row)
         if switch_id is not None and original.id != switch_id:
             continue
         root = db.get_agent(original.new_root_id) if original.new_root_id else None
@@ -471,22 +562,42 @@ def dismiss_notice(db: DB, offer_id: str) -> None:
 
 
 def withdraw_unconfirmed(db: DB, now: float) -> list[str]:
-    """Withdraw every open switch offer whose session has no confirmed limit
-    (``out_of_quota`` is None): its provider is back in quota, or the limit
-    was never real (an offer made on a forecast before ``confirmed_until``),
-    or the session stopped. A withdrawn offer consumes nothing: a real limit
-    later, even with the same reset, is offered afresh. Another identity's
-    session is left as it is. Returns the offers withdrawn."""
+    """Withdraw open switch offers whose limit isn't confirmed (any more): a
+    withdrawn offer doesn't consume the limit, so reaching it offers again."""
     withdrawn = []
-    for row in db.conn.execute("SELECT id, root_id FROM provider_switches "
+    for row in db.conn.execute("SELECT * FROM provider_switches "
                                "WHERE kind='switch' AND state='open'").fetchall():
-        if identity_lock.locked_by(row["root_id"]) or out_of_quota(db, row["root_id"], now) is not None:
+        if identity_lock.locked_by(row["root_id"]):
+            continue
+        if out_of_quota(db, row["root_id"], now) is not None:
             continue
         with db.tx() as c:
             if c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? "
                          "WHERE id=? AND state='open'", (now, row["id"])).rowcount:
                 withdrawn.append(row["id"])
     return withdrawn
+
+
+def _retire_unknown_resets(db: DB, now: float) -> None:
+    """Once the original route has quota again, its zero reset no longer identifies a live episode."""
+    rows = db.conn.execute(
+        "SELECT s.id, s.root_id, s.from_provider, a.profile, w.repo_root FROM provider_switches s "
+        "JOIN agents a ON a.id=s.root_id JOIN workspaces w ON w.id=a.workspace_id "
+        "WHERE s.kind='switch' AND s.limited_until=0 AND s.state IN ('done', 'failed', 'dismissed')"
+    ).fetchall()
+    for row in rows:
+        if identity_lock.locked_by(row["root_id"]):
+            continue
+        route = (row["from_provider"], row["repo_root"], row["profile"])
+        env, auth = _supervisor_route(*route)
+        readings = []
+        health = _switch_health(row["from_provider"], None, now, row["repo_root"], env, auth,
+                                observe_quota=readings.append)
+        if health.state == provider_health.LIMITED or not any(
+                0 <= w.used < 100 and w.name is None for reading in readings for w in reading.windows):
+            continue
+        with db.tx() as c:
+            c.execute("UPDATE provider_switches SET limited_until=NULL WHERE id=? AND limited_until=0", (row["id"],))
 
 
 class _Sweep:
@@ -496,6 +607,7 @@ class _Sweep:
         self.model = cache(_supervisor_model)
         self.route = cache(_supervisor_route)
         self.targets = cache(_targets)
+        self.backups = cache(backups)
         self._limits: dict[tuple[str, str | None, str], float | None] = {}
         self.changed_offers: set[str] = set()
 
@@ -503,8 +615,7 @@ class _Sweep:
         route = (provider, repo_root, profile)
         if route not in self._limits:
             env, auth = self.route(*route)
-            self._limits[route] = confirmed_until(provider, self.now, self.model(*route),
-                                                  repo_root=repo_root, env=env, auth=auth)
+            self._limits[route] = confirmed_until(provider, self.now, repo_root=repo_root, env=env, auth=auth)
         return self._limits[route]
 
     def observe(self, when: float | None) -> None:
@@ -582,10 +693,16 @@ def _offer_inputs(db: DB) -> frozenset[tuple]:
 
 
 def sweep(db: DB, now: float) -> list[Offer]:
-    """New offers for active roots, or carry them out with automatic consent.
+    """New offers for active roots, or carry them out with automatic consent
+    (only to the supervisor's own backup, and never to a route billed per
+    token: those offers stay open for the person).
     Offers whose limit isn't confirmed (any more) are withdrawn first, so the
-    first sweep after a start clears what an earlier build offered wrongly."""
-    from brindle import provider_health, signin_pause
+    first sweep after a start clears what an earlier build offered wrongly.
+    What an earlier switch left half done is finished before anything else."""
+    from brindle import provider_health, sessions, signin_pause
+
+    _recover(db, now)
+    sessions.recover_handovers(db)
 
     # Read only the fields that affect route selection, without hydrating
     # Agent rows for workers or sessions that cannot switch.
@@ -626,23 +743,43 @@ def sweep(db: DB, now: float) -> list[Offer]:
     return [] if automatic else offers
 
 
+def _superseded(db: DB, current: _Sweep, offer: Offer, repo_root: str | None) -> bool:
+    """Whether an open offer holds up a better one: a switch whose target is gone
+    while another is eligible, or a return still waiting on the person when the
+    session's provider hits its limit and a switch could go ahead unasked."""
+    targets = current.targets(offer.from_provider, repo_root, current.now, allow_limited=False)
+    if offer.kind == "switch":
+        return bool(targets) and offer.to_provider not in targets
+    return (_automatic_target(targets, offer.from_provider, repo_root) is not None
+            and targets.get(offer.to_provider) is not False
+            and out_of_quota(db, offer.root_id, current.now) is not None)
+
+
 def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[Offer]:
     from brindle import agents
 
     now = current.now
+    _retire_unknown_resets(db, now)
     current.changed_offers.update(withdraw_unconfirmed(db, now))
     offers = maybe_offer_back(db, now)
     for offer in offers:
         current.changed_offers.add(offer.id)
         if offer.back_of:
             current.changed_offers.add(offer.back_of)
-    for root_id, *_ in roots:
+    for root_id, _, _, repo_root in roots:
         existing = open_offer(db, root_id)
         if (automatic and existing is not None and existing.state == "open" and existing.kind == "switch"
                 and out_of_quota(db, root_id, now) != existing.limited_until):
             dismiss(db, existing.id, now)
             current.changed_offers.add(existing.id)
             existing = None
+        if (automatic and existing is not None and existing.state == "open"
+                and _superseded(db, current, existing, repo_root)):
+            with db.tx() as c:
+                c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? WHERE id=? AND state='open'",
+                          (now, existing.id))
+            current.changed_offers.add(existing.id)
+            existing = open_offer(db, root_id)    # still there if the person just pressed Switch
         if existing is not None:
             if automatic and existing.state == "open" and existing not in offers:
                 offers.append(existing)
@@ -652,10 +789,14 @@ def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[O
             current.changed_offers.add(offer.id)
     if automatic:
         for offer in offers:
+            root = db.get_agent(offer.root_id)
+            ws = db.get_workspace(root.workspace_id) if root else None
+            repo_root = ws.repo_root if ws else None
+            targets = current.targets(offer.from_provider, repo_root, now, allow_limited=offer.kind == "back")
+            if (targets.get(offer.to_provider) if offer.kind == "back" else
+                    targets and _automatic_target(targets, offer.from_provider, repo_root) is None):
+                continue    # billed per token, or no backup of its own can run: the open card asks
             if offer.kind == "back":
-                back_root = db.get_agent(offer.root_id)
-                back_ws = db.get_workspace(back_root.workspace_id) if back_root else None
-                repo_root = back_ws.repo_root if back_ws else None
                 route = (offer.to_provider, repo_root, agents.SUPERVISOR)
                 model = current.model(*route)
                 env, auth = current.route(*route)
@@ -925,11 +1066,12 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
     return list(tail) or omitted
 
 
-def switch_lock(db: DB, root_id: str):
+def switch_lock(db: DB, root_id: str, *, wait: bool = True):
+    """Held for a whole switch of ``root_id``. Without ``wait``, BlockingIOError while one runs."""
     from brindle import pipeline
 
     key = hashlib.sha256(f"{Path(db.path).resolve()}\0{root_id}".encode()).hexdigest()
-    return pipeline._file_lock("provider-switch-" + key)
+    return pipeline._file_lock("provider-switch-" + key, wait)
 
 
 def switch_source(db: DB, root_id: str, *, fresh: bool = False, allow_paused: bool = False):
@@ -949,7 +1091,8 @@ def switch_source(db: DB, root_id: str, *, fresh: bool = False, allow_paused: bo
 
 def handover_supervisor(db: DB, root: Agent, ws, provider: str, now: float, *,
                         automatic: bool = False, pause_old: bool = True, fresh: bool = False,
-                        before_release=None, worker_routes=None) -> Agent:
+                        before_release=None, worker_routes=None, note: str | None = None,
+                        offer_id: str | None = None) -> Agent:
     from brindle import active_ping, sessions
 
     # A sweep continues the original launch. A manual switch uses the
@@ -959,21 +1102,127 @@ def handover_supervisor(db: DB, root: Agent, ws, provider: str, now: float, *,
         release = {"fresh": fresh, "before_release": before_release} if fresh or before_release is not None else {}
         if worker_routes is not None:
             release["worker_routes"] = worker_routes
-        _archive_legacy_handoff(db, root)
-        note = handoff_note(db, root.id, now, moving_inbox=worker_routes is not None)
+        if offer_id is not None:
+            release["offer_id"] = offer_id
+        if note is None:
+            _archive_legacy_handoff(db, root)
+            note = handoff_note(db, root.id, now, moving_inbox=worker_routes is not None)
         return sessions.handover_to(db, root.id, ws, note,
                                     provider=provider, pause_old=pause_old, **release).agent
+
+
+def record_launch(c, offer_id: str, new: Agent) -> None:
+    """In the transaction that adds the row of the supervisor a switch is
+    about to launch: from here a switch that goes no further can stop it."""
+    c.execute("UPDATE provider_switches SET new_root_id=? WHERE id=?", (new.id, offer_id))
+
+
+def record_transfer(db: DB, offer_id: str, old_root_id: str, new: Agent) -> None:
+    """In the transaction that moves the work: the switch is done, and the old
+    supervisor is no longer the session's, with its stop still owed."""
+    from brindle import bus
+
+    c = db.conn
+    c.execute(f"UPDATE provider_switches SET state='done', new_root_id=?, to_provider=?, "
+              f"pause_pending=(SELECT {db.PANE} FROM agents a WHERE a.id=?) WHERE id=?",
+              (new.id, new.provider, old_root_id, offer_id))
+    if c.execute("UPDATE agents SET status='paused', status_since=? WHERE id=? AND status IS NOT 'paused'",
+                 (time.time(), old_root_id)).rowcount:
+        bus.publish_agent(db, "agent.status", old_root_id, status="paused")
+
+
+def settle(db: DB, offer_id: str) -> None:
+    """Stop the supervisor a finished switch left over, with its switch lock
+    held: the one it launched but gave no work, or the old one once the work
+    has moved. One the person has resumed since, in another pane, is theirs
+    to keep: that is read again just before the stop, with no resume under
+    way. What can't be stopped stays recorded for the next sweep."""
+    from brindle import agents
+
+    row = db.conn.execute("SELECT * FROM provider_switches WHERE id=?", (offer_id,)).fetchone()
+    if row is None:
+        return
+    try:
+        if row["state"] == "failed" and (unused := row["new_root_id"]):
+            with agents.resume_lock(unused, wait=False):
+                if db.unused_launch(unused):
+                    if len(agents.tree(db, unused)) > 1:
+                        agents.pause(db, unused, stop_local_models=False)    # it had started work: kept, stopped
+                    else:
+                        agents.kill(db, unused)
+                with db.tx() as c:
+                    c.execute("UPDATE provider_switches SET new_root_id=NULL, pause_pending=NULL "
+                              "WHERE id=? AND state='failed'", (offer_id,))
+        elif row["state"] == "done" and row["pause_pending"] is not None:
+            with agents.resume_lock(row["root_id"], wait=False):
+                if db.conn.execute(
+                        "SELECT 1 FROM agents a JOIN agent_marks m ON m.agent_id=a.id AND m.kind='session-transferred-to' "
+                        f"WHERE a.id=? AND {db.PANE}=?", (row["root_id"], row["pause_pending"])).fetchone():
+                    agents.pause(db, row["root_id"], stop_local_models=False)
+                with db.tx() as c:
+                    c.execute("UPDATE provider_switches SET pause_pending=NULL WHERE id=?", (offer_id,))
+    except Exception:  # noqa: BLE001 - the switch's own outcome stands, and the next sweep tries again
+        log.exception("brindle: couldn't stop the supervisor left over by provider switch %s", offer_id)
+
+
+def _fail(db: DB, offer: Offer, now: float) -> None:
+    """End a switch that didn't move the work, with its lock held: one still
+    'switching' is failed, the session's held mail and chat go to the
+    supervisor that keeps it, and what the switch launched stops."""
+    from brindle import bus
+
+    with db.tx() as c:
+        failed = c.execute("UPDATE provider_switches SET state='failed', updated_at=? WHERE id=? AND state='switching'",
+                           (now, offer.id)).rowcount
+    if failed:
+        bus.publish_agent(db, "provider_switch.failed", offer.root_id, offer_id=offer.id)
+    release_held(db, offer.root_id)
+    settle(db, offer.id)
+
+
+def release_held(db: DB, root_id: str) -> None:
+    """Deliver what waited for the switch of ``root_id`` to the supervisor it
+    leaves at work, old or new: the mail, and the oldest chat message, which
+    an idle supervisor has no turn's end to release."""
+    from brindle import agents, chat
+
+    root = db.get_agent(db.live_recipient(root_id))
+    if root is None or not _active_root(root):
+        return
+    try:
+        agents.flush(db, root.id)
+        chat.release(db, root.id)
+    except Exception:  # noqa: BLE001 - still queued: the next delivery takes it
+        log.exception("brindle: couldn't deliver what a provider switch of %s held", root_id)
+
+
+def _recover(db: DB, now: float) -> None:
+    """Finish the switches a failure or a dead process left half done."""
+    for row in db.conn.execute(
+            "SELECT id, root_id FROM provider_switches WHERE state='switching' OR pause_pending IS NOT NULL "
+            "OR (state='failed' AND new_root_id IS NOT NULL)").fetchall():
+        try:
+            with switch_lock(db, row["root_id"], wait=False):
+                offer = get(db, row["id"])
+                if offer is not None and offer.state == "done":
+                    release_held(db, offer.root_id)
+                    settle(db, offer.id)
+                elif offer is not None and offer.state in ("switching", "failed"):
+                    _fail(db, offer, now)   # its holder is gone: the lock was free
+        except BlockingIOError:
+            continue    # under way: it settles itself
 
 
 def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Agent:
     """Carry out a switch or back offer: claim it (open -> switching in one
     UPDATE), then ``sessions.handover_to`` with ``dest`` the old root's own
     workspace, ``provider=offer.to_provider`` and ``handoff_note`` as the
-    note, then record ``new_root_id`` and state done. A claim that finds the
+    note; the transaction that moves the work records ``new_root_id`` and
+    state done, and the old supervisor is stopped after it. A claim that finds the
     row already switching or done returns that supervisor (waiting for an
-    in-flight one) and starts nothing. A failed start marks it failed and
-    reopens nothing: the person sees the failure on the card."""
-    from brindle import agents, bus, session_switch
+    in-flight one) and starts nothing. A failed start marks it failed, stops
+    what it launched and reopens nothing: the person sees the failure on the card."""
+    from brindle import agents, session_switch
 
     offer = get(db, offer_id)
     if offer is None:
@@ -992,28 +1241,11 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
         if offer.state == "switching":
             # Acquiring the lock means the previous holder exited without
             # recording its result. Never launch a replacement for that start.
-            with db.tx() as c:
-                c.execute("UPDATE provider_switches SET state='failed', updated_at=? WHERE id=?",
-                          (now, offer_id))
+            _fail(db, offer, now)
             raise agents.AgentError("the provider switch was interrupted; check the session before continuing")
-        if automatic and offer.state == "open" and offer.kind == "switch":
-            # Recheck after taking the dispatch lock: an old ask card is not
-            # consent to move a recovered session or to use an outdated target.
-            until = out_of_quota(db, offer.root_id, now, recheck=True)
-            if until is None or until != offer.limited_until:
-                dismiss(db, offer.id, now)
-                raise agents.AgentError("the quota limit for this offer is no longer current")
-            root = db.get_agent(offer.root_id)
-            ws = db.get_workspace(root.workspace_id)
-            target = pick_target(root.provider, ws.repo_root, now) if ws else None
-            if target is None:
-                dismiss(db, offer.id, now)
-                raise agents.AgentError("no automatic switch target is currently available")
-            with db.tx() as c:
-                c.execute("UPDATE provider_switches SET to_provider=?, updated_at=? WHERE id=? AND state='open'",
-                          (target, now, offer.id))
-            offer = replace(offer, to_provider=target)
-        with db.tx() as c:
+        # What is being typed to the supervisor goes in first, and is off its
+        # queue, before the claim holds the rest for whoever is left.
+        with agents.delivery_lock(offer.root_id), db.tx() as c:
             session_switch.check_incoming_claim(db, offer.root_id)
             if session_switch.pinned_provider(db, offer.root_id):
                 raise agents.AgentError("the session is pinned to its provider")
@@ -1025,20 +1257,40 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
             root, ws = switch_source(db, offer.root_id)
             if root.provider != offer.from_provider:
                 raise agents.AgentError("the session can no longer switch providers")
+            # An offer can outlive its limit until the next sweep: a press then moves nothing.
+            if offer.kind == "switch" and not automatic and out_of_quota(db, root.id, now, recheck=True) is None:
+                with db.tx() as c:
+                    c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? WHERE id=?", (now, offer.id))
+                raise agents.AgentError(f"{quota.NAMES.get(root.provider, root.provider)} is no longer at its limit, "
+                                        "so the session stays on it")
             session_switch.check_transfer_source(db, root.id)
-            if offer.to_provider not in _targets(
-                    root.provider, ws.repo_root, now, allow_limited=offer.kind == "back"):
+            _archive_legacy_handoff(db, root)   # the note reads what this saves
+            note = handoff_note(db, root.id, now, moving_inbox=True)
+            targets = _targets(root.provider, ws.repo_root, now, allow_limited=offer.kind == "back")
+            if automatic and offer.kind == "switch":
+                target = _automatic_target(targets, root.provider, ws.repo_root)
+                if target is None:
+                    with db.tx() as c:
+                        c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? WHERE id=?", (now, offer.id))
+                    until = out_of_quota(db, root.id, now, recheck=True)
+                    if until is not None and not targets:
+                        _record_wait(db, root, ws.repo_root, until, now)
+                    raise agents.AgentError("no automatic switch target is currently available")
+                offer = replace(offer, to_provider=target)
+            elif offer.to_provider not in targets or (automatic and targets[offer.to_provider]):
                 raise agents.AgentError("the target provider is no longer available for this session")
-            new = handover_supervisor(db, root, ws, offer.to_provider, now, automatic=automatic)
-            with db.tx() as c:
-                c.execute("UPDATE provider_switches SET state='done', new_root_id=?, updated_at=? WHERE id=?",
-                          (new.id, now, offer_id))
+            if automatic and offer.kind == "switch" and (
+                    quota_switch() != "auto" or out_of_quota(db, root.id, now, recheck=True) != offer.limited_until):
+                with db.tx() as c:
+                    c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? WHERE id=?", (now, offer.id))
+                raise agents.AgentError("the automatic quota handoff is no longer current")
+            new = handover_supervisor(db, root, ws, offer.to_provider, now, automatic=automatic, note=note,
+                                      pause_old=False, offer_id=offer_id)
         except BaseException:
-            with db.tx() as c:
-                c.execute("UPDATE provider_switches SET state='failed', updated_at=? WHERE id=?",
-                          (now, offer_id))
-            bus.publish_agent(db, "provider_switch.failed", offer.root_id, offer_id=offer_id)
+            _fail(db, offer, now)
             raise
+        release_held(db, offer.root_id)
+        settle(db, offer_id)
         return new
 
 
@@ -1098,11 +1350,8 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
         return alerts.setdefault(key, _Alert(key[0]))
 
     for row in db.conn.execute(
-            "SELECT * FROM provider_switches WHERE kind='switch' AND state='done' "
-            "AND NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key='provider-switch-notice:' || provider_switches.id) "
-            "AND NOT EXISTS (SELECT 1 FROM provider_switches AS back WHERE back.back_of=provider_switches.id) "
-            "ORDER BY created_at, id"):
-        offer = Offer(**dict(row))
+            f"SELECT * FROM provider_switches WHERE {_NOTICES} ORDER BY created_at, id"):
+        offer = _offer(row)
         root = db.get_agent(offer.new_root_id) if offer.new_root_id else None
         ws = db.get_workspace(root.workspace_id) if root else None
         if (root is None or ws is None or root.status in ("paused", "done")
@@ -1115,14 +1364,14 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
             continue
         alert(("limit", offer.from_provider, offer.limited_until)).notices.append((offer, root, ws))
     for row in db.conn.execute("SELECT * FROM provider_switches WHERE state IN ('open', 'failed') ORDER BY created_at, id"):
-        offer = Offer(**dict(row))
+        offer = _offer(row)
         root = db.get_agent(offer.root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
         if root is None or ws is None or identity_lock.locked_by(root.id):
             continue
         if offer.state == "open" and session_switch.pinned_provider(db, root.id):
             continue
-        if offer.state != "failed" and offer.kind == "switch" and (root.provider != offer.from_provider
+        if offer.state != "failed" and offer.kind == "switch" and (not _active_root(root) or root.provider != offer.from_provider
                                        or out_of_quota(db, root.id, now) is None):
             continue
         if offer.state != "failed" and offer.to_provider not in checked.get(
@@ -1211,6 +1460,17 @@ def _to(shown: list) -> str:
     return "+".join(dict.fromkeys(o.to_provider for o, _, _ in shown))
 
 
+def _billed_targets(db: DB, shown: list) -> list[str]:
+    """The providers an alert's Switch button goes to that bill per token, as the last sweep found."""
+    checked = _card_targets.get(db.path, {})
+    found = []
+    for offer, _, ws in shown:
+        source, to, back = _card_move(offer)
+        if offer.state != "failed" and to not in found and checked.get((source, ws.repo_root, back), {}).get(to):
+            found.append(to)
+    return found
+
+
 def inbox_items(db: DB, repo_root: str | None, *, now: float | None = None) -> list[InboxItemDTO]:
     """One Inbox card per alert (``_alerts``), shown in every repo one of
     its members is in, with all of its members. A limit with sessions to
@@ -1219,6 +1479,7 @@ def inbox_items(db: DB, repo_root: str | None, *, now: float | None = None) -> l
     (brindle.handover's own, for one worker). ``request_id`` is the first
     member, ``detail`` "<from> → <to>" (a notice: "notice: <from> → <to> ·
     HH:MM"; <to> "+"-joins the targets when sessions go to different ones),
+    then "· billed per token: <provider>" for those Switch goes to that are,
     then "· <n> sessions: <id> → <target>, ..." when it is for several and
     "· <n> workers: <entry>, ..." (``_worker_entry``: each worker's
     replacement and whether it bills per token); their answers are the
@@ -1252,20 +1513,25 @@ def inbox_items(db: DB, repo_root: str | None, *, now: float | None = None) -> l
         # Each session with the provider it moves (or moved) to: they can differ.
         many = (f" · {len(shown)}{SESSIONS_MARK}" + ", ".join(f"{r.id} → {o.to_provider}" for o, r, _ in shown)
                 if len(shown) > 1 else "")
+        billed = "+".join(_billed_targets(db, shown))
+        marked = f" · billed per token: {billed}" if billed else ""
         if not a.offers:
             reset = time.strftime("%H:%M", time.localtime(offer.limited_until)) if offer.limited_until else "unknown"
             kind = KIND_BACK
+            when = f"resets at {reset}" if offer.limited_until else "has no known reset"
             reason = (f"Switched {'to' if len(shown) == 1 else f'{len(shown)} sessions to'} {to.replace('+', ' and ')} "
-                      f"· {offer.from_provider} was out of quota, back at {reset}")
+                      f"· {offer.from_provider}'s limit {when}")
             detail = (f"{NOTICE_PREFIX}{offer.from_provider} → {to}"
-                      + (f" · {reset}" if offer.limited_until else "") + many + workers)
+                      + (f" · {reset}" if offer.limited_until else " · reset unknown") + marked + many + workers)
         else:
             kind = KIND_BACK if offer.kind == "back" else KIND_OFFER
             switched = f" ({len(a.notices)} switched already)" if a.notices else ""
             reason = ("Provider switch failed. Check the session before continuing." if a.kind == "failed"
                       else "Switch provider or choose Not now"
                       + (f" for {len(shown)} sessions" if len(shown) > 1 else "") + switched)
-            detail = f"{offer.from_provider} → {to}" + many + workers
+            detail = f"{offer.from_provider} → {to}" + marked + many + workers
+            if offer.limited_until == 0:
+                reason += " (reset unknown)"
         items.append(InboxItemDTO(kind=kind, reason=reason, detail=detail, choices=choices,
                                   agent_id=root.id, workspace_id=ws.id, root_id=root.id,
                                   request_id=offer.id,
