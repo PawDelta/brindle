@@ -24,7 +24,7 @@ from brindle.media import voice as voices
 from brindle.media.clock import Clock
 from brindle.media.queue import PILOT, _set_draft_state
 from brindle.media.sources.github import valid_repo
-from brindle.media.sources.website import public_web_url
+from brindle.media.sources.website import public_web_url, website_url
 from brindle.media.store import MediaStore
 from brindle.media.types import DraftState, Platform
 from brindle.service.errors import ServiceError
@@ -106,19 +106,11 @@ def _free_id(conn, table: str, base: str) -> str:
 
 
 def _source_key(kind: str, config: Any) -> tuple:
-    """What makes a source the same source, from its stored configuration. A GitHub repo is the same whatever its case.
-    A feed or site is its address: only the scheme and host are case-insensitive (the user info, path and query are
-    not: ``/News`` and ``/news`` are two pages). Raises ValueError for a configuration that isn't a valid address."""
+    """Identify repos case-insensitively and feeds or websites by the URL their connector fetches."""
     if kind == "github":
         return ("github", config["repo"].lower())
-    url = urlsplit(config["url"])
-    if url.scheme not in ("http", "https") or not url.hostname:
-        raise ValueError("not a web address")
-    userinfo = url.netloc.rpartition("@")[0]
-    port = url.port
-    if port == (443 if url.scheme == "https" else 80):
-        port = None
-    return (url.scheme, userinfo, url.hostname, port, url.path or "/", url.query, url.fragment)
+    url = website_url(config["url"])[0] if kind == "website" else public_web_url(config["url"])
+    return ("web", url)
 
 
 def _source_config(kind: str, name: str) -> dict[str, str]:
@@ -129,7 +121,6 @@ def _source_config(kind: str, name: str) -> dict[str, str]:
         return {"repo": name}
     config = {"url": name if "://" in name else f"https://{name}"}
     try:
-        public_web_url(config["url"])       # the connectors' own check: a source they would always refuse is never saved
         _source_key(kind, config)
     except (ValueError, TypeError):
         raise _invalid("that isn't a public web address") from None
@@ -149,11 +140,11 @@ def _github_repo(address: str) -> str | None:
     return f"{parts[0]}/{parts[1].removesuffix('.git')}"
 
 
-def _stored_key(kind: str, row) -> tuple | None:
+def _stored_key(row) -> tuple | None:
     """The identity of a source already stored, or None for a row whose configuration can't be read (it never matches)."""
     try:
-        return _source_key(kind, json.loads(row["config_json"]))
-    except (ValueError, TypeError, KeyError, AttributeError):
+        return _source_key(row["kind"], json.loads(row["config_json"]))
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
 
 
@@ -167,7 +158,7 @@ def _save_source(conn: sqlite3.Connection, kind: str, name: str, now: str) -> sq
     # A web address is the same source whether it has been read as a feed or as a website.
     same = ("rss", "website") if kind in ("rss", "website") else (kind, kind)
     for row in conn.execute("SELECT * FROM media_sources WHERE kind IN (?, ?) ORDER BY created_at, id", same):
-        if _stored_key(kind, row) == key:
+        if _stored_key(row) == key:
             return row
     if conn.execute("SELECT COUNT(*) FROM media_sources").fetchone()[0] >= _SOURCE_LIMIT:
         raise _invalid("a team can save up to 50 sources")

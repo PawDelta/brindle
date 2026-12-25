@@ -153,7 +153,7 @@ export function SourcesView({ data, onAdded, client, focus, visit }: {
     } catch (error) {
       if (!(await acceptReply())) return;
       setAddError(error instanceof DaemonError && error.code === "invalid"
-        ? error.message : "Couldn't add this source.");
+        ? `${error.message.charAt(0).toUpperCase()}${error.message.slice(1)}.` : "Couldn't add this source.");
     } finally {
       setSaving(false);
     }

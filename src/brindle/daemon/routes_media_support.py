@@ -87,6 +87,9 @@ def with_media_server(route: Route) -> Route:
 
     async def endpoint(request: Request) -> Response:
         read_switch = route.path == _SWITCH_PATH and request.method in ("GET", "HEAD")
+        writes_store = not local_only and route.path != _SWITCH_PATH and request.method not in ("GET", "HEAD")
+        # Snapshot the marker before staff or keychain work can yield to a session change.
+        revision = _session_revision() if writes_store else None
         try:
             await asyncio.to_thread(settings.require_staff)
         except ServiceError as error:
@@ -97,10 +100,17 @@ def with_media_server(route: Route) -> Route:
             if local_only:
                 return await route.endpoint(request)
             if request.query_params.get(_SOURCE_PARAM) != "server-if-connected":
-                if not read_switch and settings.server_session_path().exists():
+                if writes_store:
+                    _require_same_store(revision, _session_revision())
+                    connected = revision is not None
+                else:
+                    connected = not read_switch and settings.server_session_path().exists()
+                if connected:
                     return _error(ServiceError("conflict", "The Media server is connected.", 409))
                 return await route.endpoint(request)
             client = await asyncio.to_thread(MediaServerClient.connected)
+            if writes_store:
+                _require_same_store(revision, client.revision if client is not None else None)
             if client is None:
                 return await route.endpoint(request)
             return await _remote_response(client, request, route.path)
@@ -108,6 +118,18 @@ def with_media_server(route: Route) -> Route:
             return _error(error)
 
     return Route(route.path, endpoint, methods=route.methods, name=route.name)
+
+
+def _session_revision() -> str | None:
+    try:
+        return settings.server_session_path().read_text(encoding="ascii")
+    except FileNotFoundError:
+        return None
+
+
+def _require_same_store(original: str | None, selected: str | None) -> None:
+    if original != selected:
+        raise ServiceError("media_store_changing", "The Media store changed while the request was in progress.", 409)
 
 
 def publish_drafts_changed() -> None:

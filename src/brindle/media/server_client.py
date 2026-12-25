@@ -167,6 +167,10 @@ class MediaServerClient:
         self._token = token
         self._revision = revision
 
+    @property
+    def revision(self) -> str:
+        return self._revision
+
     def posting_identity(self) -> tuple[str, str]:
         # The claim only supplies the URL's team. The server verifies the signed token and membership.
         try:
