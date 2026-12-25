@@ -398,7 +398,7 @@ it("restores unsaved Calendar writing after a disconnect fails", async () => {
   expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Post text for Bluesky" }).value).toBe("Unsaved calendar writing");
 });
 
-it("loads Sources when opened during a disconnect that fails", async () => {
+it("keeps Sources unavailable until a pending disconnect fails", async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const flow = await open("today", "disconnect-refused", gate);
@@ -406,6 +406,7 @@ it("loads Sources when opened during a disconnect that fails", async () => {
   const done = disconnectMediaServer(flow.client).catch((error) => error);
   try {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sources" })));
+    expect(screen.queryByRole("textbox", { name: "Rule" })).toBeNull();
   } finally {
     await act(async () => { release(); await done; });
   }

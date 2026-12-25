@@ -58,6 +58,18 @@ export function mediaStoreChanging(client: DaemonClient | null | undefined): boo
   return !!client && changingStores.has(client);
 }
 
+export function waitForMediaStoreChange(client: DaemonClient): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (mediaStoreChanging(client)) return;
+      listeners.delete(check);
+      resolve();
+    };
+    listeners.add(check);
+    check();
+  });
+}
+
 export function useMediaStoreChanging(client: DaemonClient | null | undefined): boolean {
   return useSyncExternalStore(subscribe, () => mediaStoreChanging(client));
 }
