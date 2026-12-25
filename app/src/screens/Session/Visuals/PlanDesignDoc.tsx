@@ -327,12 +327,12 @@ function OwnAnswerRows({ decision: d, open, disabled, picked, onPick, nameOf, an
                 {yours && <span className={ownTag}>Your answer</span>}
                 {voters.length > 0 && (
                   <span className="ml-auto inline-flex flex-wrap items-center gap-1" data-votes={voters.length} title={`Picked by ${voters.map(named).join(", ")}`}>
-                    {voters.map((v) => <Avatar key={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />)}
+                    {voters.map((v) => <Avatar key={v} author={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />)}
                   </span>
                 )}
               </span>
               <span className={ownHint}>
-                <Avatar who={yours ? "person" : nameOf?.(a.author) ?? "A teammate"} small />
+                <Avatar author={a.author} who={yours ? "person" : nameOf?.(a.author) ?? "A teammate"} small />
                 <span>{`Written by ${yours ? "you" : named(a.author)}`}</span>
                 {edit && (
                   <>
@@ -434,7 +434,7 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
                   {/* A shared doc's votes: who picked this option. */}
                   {(d.votes?.[o.id]?.length ?? 0) > 0 && (
                     <span className="ml-auto inline-flex flex-wrap items-center gap-1" data-votes={d.votes![o.id].length} title={`Voted for by ${d.votes![o.id].map((who) => who === "person" ? "You" : nameOf?.(who) ?? "A teammate").join(", ")}`}>
-                      {d.votes![o.id].map((v) => <Avatar key={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />)}
+                      {d.votes![o.id].map((v) => <Avatar key={v} author={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />)}
                     </span>
                   )}
                 </span>
@@ -464,11 +464,11 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
 }
 
 /* The author of a note or reply. */
-function Who({ who, supervisor = false, children }: { who: string; supervisor?: boolean; children?: ReactNode }) {
+function Who({ who, author, supervisor = false, children }: { who: string; author: string; supervisor?: boolean; children?: ReactNode }) {
   const name = supervisor ? "brindle" : personName(who);
   return (
     <div className="flex min-w-0 items-center gap-[7px] text-xs text-ink-3" data-author={supervisor ? "brindle" : undefined}>
-      {supervisor ? <BrindleAvatar /> : <Avatar who={who} />}
+      {supervisor ? <BrindleAvatar /> : <Avatar who={who} author={author} />}
       <b title={name} className="min-w-0 truncate font-medium text-ink">{name}</b>
       {children}
     </div>
@@ -496,7 +496,7 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
     <div className={`grid min-w-0 [overflow-wrap:anywhere] gap-[5px] border-l pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2 border-line-strong ${lit ? "bg-here-block" : ""}`}
       data-testid={`thread-${t.id}`} data-status={t.status} data-kind={t.kind} data-question={t.question || undefined} data-request={request || undefined} aria-label={suggestion ? "Suggestion" : "Comment thread"} role="note"
       onMouseEnter={() => setHovered?.(t.id)} onMouseLeave={() => setHovered?.(null)}>
-      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} supervisor={isBrindleAuthor(t)}><span>{suggestion ? `suggests · ${ago(t.at)}` : ago(t.at)}</span></Who>
+      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} author={t.author} supervisor={isBrindleAuthor(t)}><span>{suggestion ? `suggests · ${ago(t.at)}` : ago(t.at)}</span></Who>
       {request && <p className="mx-0 my-px pl-[25px] text-xs text-ink">Requested changes</p>}
       {suggestion && (
         <div className="ml-[25px] whitespace-pre-wrap break-words rounded-sm bg-surface-2 px-2 py-[5px] font-serif text-[13.5px] leading-normal" data-testid="suggestion-change">
@@ -510,7 +510,7 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
       {t.anchor.state === "detached" && <p className="m-0 pl-[25px] text-ink-3">That text has since changed.</p>}
       {t.replies?.map((r) => (
         <div key={r.id} className="contents" data-from-supervisor={r.from_supervisor || undefined}>
-          <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
+          <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} author={r.author} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
           <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={r.id} parent={t.id}><ThreadReplyText text={r.text} /></NoteText></p>
           <NoteStatus id={r.id} parent={t.id} />
         </div>
@@ -555,7 +555,7 @@ function ResolvedNote({ thread: t, resolver, reopen, busy }: {
           {t.anchor.quote && <blockquote className="m-0 border-l-2 border-line-strong pl-2 font-serif italic">“{t.anchor.quote}”</blockquote>}
           {[t, ...(t.replies ?? [])].map((r) => (
             <div key={r.id} className="contents">
-              <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
+              <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} author={r.author} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
               <p className="m-0 whitespace-pre-wrap pl-[25px]"><ThreadReplyText text={r.text} /></p>
             </div>
           ))}

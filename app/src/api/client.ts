@@ -2544,6 +2544,10 @@ export class DaemonClient {
     return this.get<{ people: ChatPrincipalDTO[] }>("/chat/people", { q, conv, ...expectedAccount(account) });
   }
 
+  chatPersonPhoto(sub: string, account: ChatAccount) {
+    return this.get<{ photo: string | null }>(`/chat/people/${encodeURIComponent(sub)}/photo`, expectedAccount(account));
+  }
+
   /* This machine's checkouts with a chat address (UC-70: one suggested channel per address). */
   chatRepos(account?: ChatAccount) {
     return this.get<{ repos: ChatRepoDTO[] }>("/chat/repos", expectedAccount(account));
@@ -4167,16 +4171,16 @@ export class DaemonClient {
   }
 
   /* The person's profile photo, as a data URL (null: none), and keeping or removing it. */
-  profilePhoto() {
-    return this.get<{ photo: string | null }>("/profile/photo");
+  profilePhoto(account?: ChatAccount) {
+    return this.get<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", expectedAccount(account));
   }
 
-  saveProfilePhoto(image: string) {
-    return this.put<{ photo: string | null }>("/profile/photo", { image });
+  saveProfilePhoto(image: string, account?: ChatAccount) {
+    return this.put<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", { image }, expectedAccount(account));
   }
 
-  removeProfilePhoto() {
-    return this.delete<{ photo: string | null }>("/profile/photo", {});
+  removeProfilePhoto(account?: ChatAccount) {
+    return this.delete<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", {}, expectedAccount(account));
   }
 
   doctor(repo?: string) {

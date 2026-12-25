@@ -3,8 +3,9 @@
    sections 2 and 5.8). The plan cards, the share panel, the Library's faces, review policies and the
    account button take their initials from here. */
 
-import type { ReactElement } from "react";
+import { useState, type CSSProperties, type ReactElement } from "react";
 import { BrindleAvatar } from "./BrindleAvatar";
+import { useTeamPhoto } from "./ProfilePhoto/team";
 
 export interface PersonAvatarProps {
   name: string;
@@ -15,6 +16,8 @@ export interface PersonAvatarProps {
      The signed-in person (`you`) is green, a supervisor has a tinted square, and an outside agent is hollow and dashed. */
   quiet?: boolean;
   you?: boolean;
+  appearance?: { className: string; style?: CSSProperties; letters?: string };
+  "data-av"?: string;
 }
 
 /* A name's initials: the first and last word's ("Maya Chen" → MC), one word's first letter.
@@ -44,12 +47,17 @@ export function personTone(key: string): string {
 }
 
 /* People are round; a supervisor, an outside agent and brindle are square, as the Inbox draws them. */
-export function PersonAvatar({ name, sub, size = "md", kind = "person", quiet = false, you = false }: PersonAvatarProps): ReactElement {
+export function PersonAvatar({ name, sub, size = "md", kind = "person", quiet = false, you = false, appearance, "data-av": variant }: PersonAvatarProps): ReactElement {
+  const photo = useTeamPhoto(kind === "person" ? sub : undefined, kind === "person" && you);
+  const [failed, setFailed] = useState<string>();
+  const face = photo && photo !== failed
+    ? <img src={photo} alt="" className="block size-full rounded-[inherit] object-cover" draggable={false} onError={() => setFailed(photo)} />
+    : appearance?.letters ?? (name.trim() ? initials(name) : sub ? subInitials(sub) : "?");
   const box = size === "sm" ? "size-4 text-[7.5px]" : "size-6 text-[10px]";
   if (kind === "brindle") {
     return <span role="img" aria-label="brindle" title="brindle" data-avatar="brindle" className="inline-flex flex-none"><BrindleAvatar small={size === "sm"} quiet={quiet} /></span>;
   }
-  const letters = name.trim() ? initials(name) : sub ? subInitials(sub) : "?";
+  if (appearance) return <span title={name || sub} data-avatar={kind} data-av={variant} className={appearance.className} style={appearance.style}>{face}</span>;
   const shape = kind === "person" || kind === "slack" ? "rounded-full" : "rounded-[5px]";
   if (quiet) {
     const tone = kind === "agent" ? "border border-dashed border-ink-3 font-mono font-medium text-ink-3"
@@ -58,16 +66,16 @@ export function PersonAvatar({ name, sub, size = "md", kind = "person", quiet = 
       : "bg-surface-2 font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--line)]";
     return (
       <span aria-hidden="true" title={name || sub} data-avatar={kind} data-you={you || undefined}
-        className={`inline-grid flex-none place-items-center leading-none ${shape} ${tone} ${size === "sm" ? "size-5 text-[10px] tracking-tighter" : "size-7 text-[11px]"}`}>
-        {letters}
+        className={`inline-grid flex-none place-items-center overflow-hidden leading-none ${shape} ${tone} ${size === "sm" ? "size-5 text-[10px] tracking-tighter" : "size-7 text-[11px]"}`}>
+        {face}
       </span>
     );
   }
   const fill = kind === "agent" ? "var(--ink-3)" : `var(${personTone(sub || name)})`;
   return (
     <span aria-hidden="true" title={name || sub} data-avatar={kind} style={{ backgroundColor: fill }}
-      className={`inline-grid flex-none place-items-center font-mono font-semibold leading-none text-canvas ${shape} ${box}`}>
-      {letters}
+      className={`inline-grid flex-none place-items-center overflow-hidden font-mono font-semibold leading-none text-canvas ${shape} ${box}`}>
+      {face}
     </span>
   );
 }

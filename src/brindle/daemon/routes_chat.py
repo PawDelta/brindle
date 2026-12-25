@@ -341,6 +341,14 @@ def _queue(db: DB, org: str, sub: str, link: Any, conv: str, live: Callable[[], 
     return JSONResponse(_pending_dto(conv, row), 202)
 
 
+def _me_json(me: dict) -> dict:
+    result = ChatMeDTO.model_validate(me).to_json()
+    # Older servers omit the field; a null value on newer servers means no photo.
+    if "photo" not in me:
+        result.pop("photo", None)
+    return result
+
+
 def chat_state(db: DB, params: Params, body: Body) -> dict:
     link, me = _link(db)
     if link is None:
@@ -364,9 +372,13 @@ def chat_state(db: DB, params: Params, body: Body) -> dict:
         return ChatStateDTO(on=True, org=org, link="connecting").to_json()      # the owner changed mid-read
     running = link._task is not None and not link._task.done()
     state = "unavailable" if link.unavailable else "live" if link.live else "connecting" if running else "offline"
-    return ChatStateDTO(on=True, org=org, link=state,
-                        me=ChatMeDTO.model_validate(me), settings=settings, features=features,
-                        conversations=conversations).to_json()
+    result = ChatStateDTO(on=True, org=org, link=state,
+                          me=ChatMeDTO.model_validate(me), settings=settings, features=features,
+                          conversations=conversations).to_json()
+    # Keep the same absent-field contract as PUT /me.
+    if "photo" not in me:
+        result["me"].pop("photo", None)
+    return result
 
 
 def chat_messages(db: DB, params: Params, body: Body) -> dict:
@@ -595,7 +607,7 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
 def _members(link: Any, sub: str, conv: str, *, include_teams: bool = False) -> dict:
     roster = _server(link.directory, sub, conv, "members")
     members = [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
-                             member=not m.get("former"), ai=bool(m.get("ai"))).to_json()
+                             photo=m.get("photo"), member=not m.get("former"), ai=bool(m.get("ai"))).to_json()
                for m in roster.get("members") or [] if isinstance(m, dict)]
     teams = roster.get("teams") if include_teams else None
     if teams is None:
@@ -688,12 +700,47 @@ def chat_people(db: DB, params: Params, body: Body) -> dict:
     q = params.get("q")
     got = _server(link.api.people, q, conv) if q else _server(link.directory, sub, conv, "people")
     people = [ChatPrincipalDTO(kind="person", sub=p.get("sub"), handle=p.get("handle"), name=p.get("name"),
-                               member=p.get("member"), ai=bool(p.get("ai"))).to_json()
+                               photo=p.get("photo"), member=p.get("member"), ai=bool(p.get("ai"))).to_json()
               for p in got.get("people") or [] if isinstance(p, dict)]
     teams = [ChatPrincipalDTO(kind="team", sub=t["id"], name=t.get("name"),
                               size=t["members"] if isinstance(t.get("members"), int) else None).to_json()
              for t in got.get("teams") or [] if isinstance(t, dict) and isinstance(t.get("id"), str)]
     return {"people": people + teams}
+
+
+def chat_person_photo(db: DB, params: Params, body: Body) -> dict:
+    """The current photo for a Team chat subject, as a checked image data URL."""
+    from brindle import profile_photo
+    from brindle.pro import auth
+
+    org, sub, link = _expected_account(db, params)
+    target = params["sub"]
+    try:
+        with _cache_read(db, sub, link):
+            if target == sub:
+                row = chat_cache.person(db, org, "me") or {}
+            else:
+                people = _server(link.directory, sub, None, "people").get("people") or []
+                row = next((p for p in people if isinstance(p, dict) and p.get("sub") == target), {})
+        version = row.get("photo")
+        if row.get("ai") or type(version) not in (str, int):
+            return {"photo": None}
+        key = (target, version)
+        with _cache_write(db, sub, link):
+            cached = link.photos.pop(key, None)
+            if cached is not None:
+                link.photos[key] = cached
+                return {"photo": cached}
+        data = _server(link.api.photo, target)
+        photo = profile_photo.from_bytes(data) if data is not None else None
+    except auth.AuthError:
+        photo = None
+    with _cache_write(db, sub, link):
+        if photo is not None:
+            link.photos[key] = photo
+            while len(link.photos) > 32:
+                del link.photos[next(iter(link.photos))]
+        return {"photo": photo}
 
 
 def chat_repos(db: DB, params: Params, body: Body) -> dict:
@@ -844,7 +891,7 @@ def chat_me(db: DB, params: Params, body: Body) -> dict:
         chat_cache.set_person(db, org, "me", me)
     link.forget_directory()
     _publish(db, org, "state")
-    return ChatMeDTO.model_validate(me).to_json()
+    return _me_json(me)
 
 
 # -- s2: supervisors' sessions -------------------------------------------------------------------------
@@ -2291,6 +2338,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/members/{{sub}}", chat_remove_member, "DELETE"),
     _r(f"{CONV}/links", chat_links, "PUT"),
     _r("/people", chat_people, "GET"),
+    _r("/people/{sub}/photo", chat_person_photo, "GET"),
     _r("/repos", chat_repos, "GET"),
     _r("/search", chat_search, "GET"),
     _r("/outbox/{client_id}", chat_outbox_discard, "DELETE"),
