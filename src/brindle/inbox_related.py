@@ -14,7 +14,7 @@ from threading import Lock
 from time import monotonic
 from typing import Literal
 
-from brindle import kb, paths, plans, signin_pause, visuals
+from brindle import company_identity, kb, paths, plans, signin_pause, visuals
 from brindle.db import DB, _file_id
 from brindle.pro.orgkey import normalize_remote
 from brindle.redact import mask
@@ -50,16 +50,23 @@ class _Match:
 
 _WORD = re.compile(r"[^\W_]+")
 _FILE = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+_URL_HOST = re.compile(r"\b(?:https?://|www\.)[\w.-]+", re.I)
+_FILE_EXTENSIONS = frozenset("""
+    bash c cc cfg cmake conf cpp cs css csv go h hpp html ini java js json jsonl jsx kt lua markdown md
+    mjs php ps1 py rb rst rs scss sh sql svg swift toml ts tsx txt vue xml yaml yml zsh
+""".split())
 _PR = re.compile(r"(?:\b(?:pr|pull request)\s*#?\s*|(?<!\w)#|/pull/)([0-9]+)\b", re.I)
 _COMMON = frozenset("""
     about after again all also and any are back because been before being both but can change changes could
-    did does doing done each else even file files find first for from get give going good had has have help here how into
-    just know latest like look make many may more most much need new now off one only other our out over
+    did does doesn doing don done each else even file files find first for from get give going good had has have help her
+    here him his how into isn its just know latest like look make many may more most much need new not now off one only
+    other our out over
     please plan plans question really same see should show some still take tell than that the their them
     then there these they thing things this those through time too under use used using want was way well
     were what when where which while who why will with work would yes yet you your
 """.split())
 _BUDGET = 0.2
+_SEARCH_BUDGET = 1.0
 _MAX_ACTIVE = 2
 _MAX_CACHED = 128
 _MAX_MATCHES = 24
@@ -71,7 +78,8 @@ _cache: OrderedDict[tuple, list[_Match]] = OrderedDict()
 
 def related(db: DB, question: str, *, repo_root: str, person: str | None,
             quote: str | None = None, source: Source | None = None,
-            repo_key: str | None = None, readable_shared_plans: Collection[str] = ()) -> list[RelatedResult]:
+            repo_key: str | None = None, readable_shared_plans: Collection[str] = (),
+            claude_identity: str | None = None) -> list[RelatedResult]:
     """Find up to three destinations, explicit references first.
 
     ``person`` is the verified Brindle account ID, or None when signed out.
@@ -79,11 +87,13 @@ def related(db: DB, question: str, *, repo_root: str, person: str | None,
     otherwise the checkout path is the key. ``source`` is the item's own
     (kind, ID). ``readable_shared_plans`` contains Library document IDs the
     caller has already confirmed this person can read for this request.
+    ``claude_identity`` is the verified provider identity for this request.
+    Protected sessions require that identity to match their recorded owner.
     """
     if not repo_root or not (question.strip() or (quote or "").strip()):
         return []
     deadline = monotonic() + _BUDGET
-    key = (db.path, paths.key(repo_root), repo_key if repo_key is not None else paths.key(repo_root), person,
+    key = (db.path, repo_root, repo_key if repo_key is not None else paths.key(repo_root), person, claude_identity,
            kb.content_hash(json.dumps([question, quote])))
     shared = frozenset(readable_shared_plans) if person else frozenset()
     with _lock:
@@ -105,37 +115,47 @@ def related(db: DB, question: str, *, repo_root: str, person: str | None,
 
 def _lookup(key: tuple, question: str, quote: str | None, source: Source | None,
             shared: frozenset[str], deadline: float) -> list[RelatedResult]:
-    db_path, repo, repo_key, person, _ = key
+    db_path, repo, repo_key, person, claude_identity, _ = key
     try:
         cache_key = (*key, _file_id(db_path))
-        # Own a reader so the caller can release its reader when the budget expires.
-        db = DB.reader(db_path)
+        # Own a connection outside the request reader pool. The caller can
+        # release its reader independently when its budget expires.
+        db = DB(db_path)
         try:
+            db.conn.execute("PRAGMA query_only=ON")
             with _lock:
                 matches = _cache.get(cache_key)
                 if matches is not None:
                     _cache.move_to_end(cache_key)
-            cold = matches is None
             if matches is None:
-                matches = _search(db, repo, repo_key, person, f"{question}\n{quote or ''}", deadline)
-            results = _readable(db, repo, repo_key, person, matches, source, shared, deadline)
-            if monotonic() >= deadline:
-                return []
-            if cold:
+                search_deadline = monotonic() + _SEARCH_BUDGET
+                matches = _search(db, repo, repo_key, person, claude_identity, f"{question}\n{quote or ''}",
+                                  search_deadline)
+                if monotonic() >= search_deadline:
+                    return []
                 with _lock:
                     _cache[cache_key] = matches
                     if len(_cache) > _MAX_CACHED:
                         _cache.popitem(last=False)
-            return results
+            if monotonic() >= deadline:
+                return []
+            results = _readable(db, repo, repo_key, person, claude_identity, matches, source, shared, deadline)
+            return results if monotonic() < deadline else []
         finally:
-            db.done()
+            db.conn.close()
     finally:
         with _lock:
             _active.remove(key)
 
 
 def _terms(text: str) -> set[str]:
-    return {w for w in _WORD.findall(text.casefold()) if len(w) >= 3 and not w.isdecimal()} - _COMMON
+    text = _URL_HOST.sub(" ", text.casefold())
+    text = _FILE.sub(lambda token: token.group() if _is_file(token.group()) else " ", text)
+    return {w for w in _WORD.findall(text) if len(w) >= 3 and not w.isdecimal()} - _COMMON
+
+
+def _is_file(name: str) -> bool:
+    return name.rsplit(".", 1)[-1] in _FILE_EXTENSIONS
 
 
 def _safe(value: str) -> str:
@@ -167,34 +187,46 @@ def _identities() -> dict | None:
     return identities if isinstance(identities, dict) else None
 
 
+def _identity_allows(kind: Kind, row, identities: dict, claude_identity: str | None, person: str | None) -> bool:
+    if row["root_id"] in identities:
+        recorded = identities[row["root_id"]]
+        return isinstance(recorded, str) and company_identity.matches(recorded, claude_identity)
+    if kind == "plan" and row["kept"]:
+        return bool(row["owner"]) or (row["owner"] == "" and person is None)
+    return True
+
+
 def _plans(db: DB, repo: str, person: str | None, target: str | None = None):
     if not visuals.enabled():
         return []
-    sql = ("SELECT p.id, p.root_id, v.title, p.markdown AS body, p.rev,"
+    sql = ("SELECT p.id, p.root_id, v.title, p.markdown AS body, p.rev, p.owner,"
+           f" (p.rev>0 AND {plans.ENDED_SESSION_SQL}) AS kept,"
            " COALESCE(s.doc_id, NULLIF(p.library_doc_id,'')) AS shared_id,"
            " CASE WHEN s.doc_id IS NOT NULL THEN NULLIF(s.remote_rev,0) END AS shared_rev, s.access_refused"
            " FROM plans p JOIN visuals v ON v.id=p.id"
            " LEFT JOIN agents a ON a.id=p.root_id LEFT JOIN plan_shares s ON s.plan_id=p.id"
+           " LEFT JOIN supervisor_accounts sa ON sa.agent_id=p.root_id"
            f" WHERE {paths.sql_same('v.repo_root')} AND v.kind='plan'"
-           " AND (NULLIF(COALESCE(NULLIF(p.owner, ''), s.owner), '') IS NULL"
-           " OR COALESCE(NULLIF(p.owner, ''), s.owner)=?)"
-           f" AND (p.rev<=0 OR NOT {plans.ENDED_SESSION_SQL}"
-           " OR p.owner=? OR (p.owner='' AND ? IS NULL))")
-    args = (repo, person, person, person)
+           " AND (COALESCE(NULLIF(p.owner,''), NULLIF(s.owner,''), sa.owner) IS NULL"
+           " OR COALESCE(NULLIF(p.owner,''), NULLIF(s.owner,''), sa.owner)=?)")
+    args = (paths.sql_arg(repo), person)
     if target is not None:
         return db.conn.execute(sql + " AND p.id=?", (*args, target)).fetchall()
     return db.conn.execute(sql + " ORDER BY p.updated_at DESC, p.id", args)
 
 
-def _sessions(db: DB, repo: str, target: str | None = None):
+def _sessions(db: DB, repo: str, person: str | None, target: str | None = None):
     sql = ("SELECT a.id, a.id AS root_id, COALESCE(NULLIF(a.name,''), NULLIF(g.goal,''), w.name) AS title,"
            " COALESCE(g.goal,'') AS body, (SELECT json_group_array(url) FROM (SELECT pr.url FROM session_prs pr"
            " WHERE pr.root_id=a.id AND pr.url IS NOT NULL ORDER BY pr.branch)) AS urls"
            " FROM agents a JOIN workspaces w ON w.id=a.workspace_id LEFT JOIN autopilot g ON g.root_id=a.id"
-           f" WHERE {paths.sql_same('w.repo_root')} AND a.parent_id IS NULL AND a.mode='interactive'")
+           " LEFT JOIN supervisor_accounts sa ON sa.agent_id=a.id"
+           f" WHERE {paths.sql_same('w.repo_root')} AND a.parent_id IS NULL AND a.mode='interactive'"
+           " AND (sa.owner IS NULL OR sa.owner=?)")
+    args = (paths.sql_arg(repo), person)
     if target is not None:
-        return db.conn.execute(sql + " AND a.id=?", (repo, target)).fetchall()
-    return db.conn.execute(sql + " ORDER BY a.created_at DESC, a.id", (repo,))
+        return db.conn.execute(sql + " AND a.id=?", (*args, target)).fetchall()
+    return db.conn.execute(sql + " ORDER BY a.created_at DESC, a.id", args)
 
 
 def _version(kind: Kind, row) -> str:
@@ -204,19 +236,23 @@ def _version(kind: Kind, row) -> str:
 
 
 def _documents(db: DB, repo_key: str, files: set[str], chunks: list[str]):
+    match = "c.id IN (SELECT value FROM json_each(?))"
+    args = (repo_key, json.dumps(chunks))
+    if files:
+        match += (" OR EXISTS (SELECT 1 FROM json_each(?) f WHERE lower(d.external_id)=f.value"
+                  " OR substr(lower(d.external_id), -length(f.value)-1)='/' || f.value)")
+        args += (json.dumps(sorted(files)),)
     return db.conn.execute(
         "SELECT d.id, d.title, d.external_id, d.content_hash, c.id AS chunk_id, c.heading_path, c.text"
         " FROM kb_chunks c JOIN kb_docs d ON d.id=c.doc_id JOIN kb_sources s ON s.id=d.source_id"
         " WHERE s.repo_key=? AND s.kind='folder' AND s.visibility='repo' AND NOT d.tombstoned"
-        " AND c.quarantined IS NULL AND (c.id IN (SELECT value FROM json_each(?))"
-        " OR EXISTS (SELECT 1 FROM json_each(?) f WHERE lower(d.external_id)=f.value"
-        " OR substr(lower(d.external_id), -length(f.value)-1)='/' || f.value))"
-        " ORDER BY d.id, c.rowid", (repo_key, json.dumps(chunks), json.dumps(sorted(files))))
+        f" AND c.quarantined IS NULL AND ({match}) ORDER BY d.id, c.rowid", args)
 
 
-def _search(db: DB, repo: str, repo_key: str, person: str | None, text: str, deadline: float) -> list[_Match]:
+def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identity: str | None,
+            text: str, deadline: float) -> list[_Match]:
     terms = _terms(text)
-    files = {name.lower() for name in _FILE.findall(text)}
+    files = {name for name in _FILE.findall(_URL_HOST.sub(" ", text.lower())) if _is_file(name)}
     prs = set(_PR.findall(text))
     phrase = " " + " ".join(_WORD.findall(text.casefold())) + " "
     matches = []
@@ -241,18 +277,19 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, text: str, dea
 
     identities = _identities()
     if identities is not None:
-        for kind, rows in (("plan", _plans(db, repo, person)), ("session", _sessions(db, repo))):
+        path_key = repo_key == paths.key(repo)
+        for kind, rows in (("plan", _plans(db, repo, person)), ("session", _sessions(db, repo, person))):
             for row in rows:
                 if monotonic() >= deadline:
                     return []
-                if row["root_id"] in identities:
+                if not _identity_allows(kind, row, identities, claude_identity, person):
                     continue
                 title = _safe(row["title"])
                 exact = " " + " ".join(_WORD.findall(title.casefold())) + " "
                 explicit = title if kind == "plan" and _terms(title) and exact in phrase else ""
                 if kind == "session" and prs:
                     numbers = {number for url in json.loads(row["urls"])
-                               if repo_key == repo or normalize_remote(url.split("/pull/")[0]) == repo_key
+                               if path_key or normalize_remote(url.split("/pull/")[0]) == repo_key
                                for number in _PR.findall(url)}
                     if found := sorted(prs & numbers):
                         explicit = f"#{found[0]}"
@@ -275,10 +312,12 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, text: str, dea
 
 
 def _file_reference(body: str, files: set[str]) -> str:
-    return next((m.group() for m in _FILE.finditer(body) if m.group().lower() in files), "") if files else ""
+    if not files:
+        return ""
+    return next((name for name in _FILE.findall(_URL_HOST.sub(" ", body)) if name.lower() in files), "")
 
 
-def _readable(db: DB, repo: str, repo_key: str, person: str | None, matches: list[_Match],
+def _readable(db: DB, repo: str, repo_key: str, person: str | None, claude_identity: str | None, matches: list[_Match],
               source: Source | None, shared: frozenset[str], deadline: float) -> list[RelatedResult]:
     candidates = []
     excluded = (source[0], str(source[1])) if source is not None else None
@@ -294,7 +333,7 @@ def _readable(db: DB, repo: str, repo_key: str, person: str | None, matches: lis
             if not _document_open(db, repo_key, match):
                 continue
         else:
-            result = _local_result(db, repo, person, match, identities, shared, excluded)
+            result = _local_result(db, repo, person, claude_identity, match, identities, shared, excluded)
         if result is None or (result.target.kind, result.target.id) in seen:
             continue
         candidates.append(match)
@@ -309,21 +348,22 @@ def _readable(db: DB, repo: str, repo_key: str, person: str | None, matches: lis
     for match in candidates:
         result = match.result
         if result.kind != "document":
-            result = _local_result(db, repo, person, match, identities, shared, excluded)
+            result = _local_result(db, repo, person, claude_identity, match, identities, shared, excluded)
         if result is not None and (result.target.kind, result.target.id) not in seen:
             results.append(result)
             seen.add((result.target.kind, result.target.id))
     return results
 
 
-def _local_result(db: DB, repo: str, person: str | None, match: _Match, identities: dict | None,
-                  shared: frozenset[str], excluded: tuple[Kind, str] | None) -> RelatedResult | None:
+def _local_result(db: DB, repo: str, person: str | None, claude_identity: str | None, match: _Match,
+                  identities: dict | None, shared: frozenset[str], excluded: tuple[Kind, str] | None) -> RelatedResult | None:
     if identities is None:
         return None
     result = match.result
     target = str(result.target.id)
-    rows = _plans(db, repo, person, target) if result.kind == "plan" else _sessions(db, repo, target)
-    if not rows or rows[0]["root_id"] in identities or _version(result.kind, rows[0]) != match.version:
+    rows = _plans(db, repo, person, target) if result.kind == "plan" else _sessions(db, repo, person, target)
+    if (not rows or not _identity_allows(result.kind, rows[0], identities, claude_identity, person)
+            or _version(result.kind, rows[0]) != match.version):
         return None
     if result.kind == "plan" and (shared_id := rows[0]["shared_id"]):
         if excluded == ("plan", shared_id):

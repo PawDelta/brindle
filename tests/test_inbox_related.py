@@ -11,6 +11,7 @@ from brindle.db import Agent, Workspace
 def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(visuals, "enabled", lambda: True)
     monkeypatch.setattr(signin_pause, "_read_state", lambda: {})
+    monkeypatch.setattr(inbox_related, "_BUDGET", 1)
     return str(tmp_path)
 
 
@@ -32,12 +33,19 @@ def test_explicit_references_precede_repo_text_matches(db, repo, tmp_path):
     _plan(db, repo, "own", "Certificate Rotation")
     _plan(db, repo + "/elsewhere", "other-repo", "Certificate Rotation")
     _plan(db, repo, "other-person", "Certificate Rotation", owner="someone-else")
+    _plan(db, repo, "weak", "Not working. Buy milk, e.g. oat milk. 0.6.3 on docs.example.com. See src/gc.c.")
     ws = Workspace("ws", repo, "Past deployment", "main", "main", None, repo, None, "past", 1)
     db.add_workspace(ws)
     db.add_agent(Agent("past", ws.id, "supervisor", "claude", None, "interactive", "done", "", None, 1))
+    other = Workspace("other", repo, "Other deployment", "main", "main", None, repo, None, "other", 1)
+    db.add_workspace(other)
+    db.add_agent(Agent("other", other.id, "supervisor", "claude", None, "interactive", "done", "", None, 1))
     with db.tx() as c:
-        c.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('past', 'main', ?, 1)",
-                  ("https://github.com/example/repo/pull/61",))
+        c.executemany("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES (?, 'main', ?, 1)",
+                      [("past", "https://github.com/example/repo/pull/61"),
+                       ("other", "https://github.com/example/repo/pull/62")])
+        c.executemany("INSERT INTO supervisor_accounts (agent_id, owner) VALUES (?, ?)",
+                      [("past", "reader"), ("other", "someone-else")])
     secret = "ghp_" + "a" * 36
     (tmp_path / "runbook.md").write_text(
         f"# Runbook\n\n## Certificates\n\nCertificate rotation uses token={secret}.\n")
@@ -64,6 +72,11 @@ def test_explicit_references_precede_repo_text_matches(db, repo, tmp_path):
     assert inbox_related.related(db, "Can you show me runbook.md?", **(options | {"source": ("document", doc_id)})) == []
     assert inbox_related.related(db, "Can you show me hidden.md?", **options) == []
     assert inbox_related.related(db, "Can you show me that?", **options) == []
+    assert inbox_related.related(db, "Can you add a cache, e.g. for tokens?", **options) == []
+    assert inbox_related.related(db, "Why is this not working?", **options) == []
+    assert inbox_related.related(db, "How do I install 0.6.3 from docs.example.com?", **options) == []
+    assert inbox_related.related(db, "What happened to PR #62?", **options) == []
+    assert inbox_related.related(db, "Where is gc.c?", **options)[0].target.id == "weak"
     (tmp_path / "runbook.md").write_text("<div hidden>Certificate rotation uses the issuer.</div>\n")
     assert inbox_related.related(db, "Can you show me runbook.md?", **options) == []
 
@@ -122,7 +135,26 @@ def test_linked_plan_prefers_confirmed_library_target_on_each_lookup(db, repo):
     assert inbox_related.related(db, query, readable_shared_plans={doc_id}, **options) == [local]
 
 
-def test_slow_search_yields_to_inbox_and_discards_late_results(db, repo, tmp_path, monkeypatch):
+def test_related_uses_current_claude_identity(db, repo, monkeypatch):
+    _plan(db, repo, "v_0123456789ab", "Certificate Rotation", owner=None)
+    _plan(db, repo, "v_0123456789ac", "Certificate Rotation")
+    identities = {"v_0123456789ab": "claude org Previous name (same)",
+                  "v_0123456789ac": "claude org Other (other)"}
+    monkeypatch.setattr(signin_pause, "_read_state", lambda: {"identity": identities})
+    query = "Where is the Certificate Rotation plan?"
+    options = dict(repo_root=repo, person="reader")
+
+    result, = inbox_related.related(db, query, claude_identity="claude org New name (same)", **options)
+    assert result.target.id == "v_0123456789ab"
+    result, = inbox_related.related(db, query, claude_identity="claude org Other (other)", **options)
+    assert result.target.id == "v_0123456789ac"
+    assert inbox_related.related(db, query, **options) == []
+
+    identities["v_0123456789ab"] = "claude org Other (other)"
+    assert inbox_related.related(db, query, claude_identity="claude org New name (same)", **options) == []
+
+
+def test_slow_search_yields_to_inbox_and_caches_for_next_lookup(db, repo, tmp_path, monkeypatch):
     (tmp_path / "runbook.md").write_text("# Runbook\n\nCertificate rotation uses the staging issuer.\n")
     _index(db, repo, tmp_path)
     released = Event()
@@ -138,9 +170,11 @@ def test_slow_search_yields_to_inbox_and_discards_late_results(db, repo, tmp_pat
         with ThreadPoolExecutor(max_workers=1) as pool:
             patch.setattr(inbox_related, "_pool", pool)
             patch.setattr(kb, "search", held_search)
+            patch.setattr(inbox_related, "_BUDGET", 0.2)
             try:
                 assert inbox_related.related(db, query, repo_root=repo, person=None) == []
             finally:
                 released.set()
     assert completed == [True]
+    monkeypatch.setattr(kb, "search", lambda *args, **kwargs: pytest.fail("the next lookup should use the cache"))
     assert [r.kind for r in inbox_related.related(db, query, repo_root=repo, person=None)] == ["document"]
