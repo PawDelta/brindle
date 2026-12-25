@@ -1,6 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 import { expect, it } from "vitest";
 import type { DaemonClient, FolderGroup } from "../api/client";
+import { createAppStore } from "../store/store";
+import { StoreContext } from "../store/useStore";
 import { useLibraryFolders } from "./useLibraryFolders";
 
 const group = (name: string): FolderGroup[] => [{ scope: { kind: "user", id: "u" }, folders: [{ id: name, name, visibility: "private" }] }];
@@ -17,6 +20,31 @@ function fake() {
   return { client, reads, creates };
 }
 const flush = () => act(async () => { await Promise.resolve(); });
+
+it("isolates pending folder reads across sign-ins on the same daemon client", async () => {
+  const store = createAppStore();
+  const { client, reads } = fake();
+  store.dispatch({ type: "account", account: { signed_in: true, subject: "a" } });
+  const { result, rerender } = renderHook(({ active }) => useLibraryFolders(client, active), {
+    initialProps: { active: true },
+    wrapper: ({ children }: { children: ReactNode }) => createElement(StoreContext.Provider, { value: store }, children),
+  });
+  rerender({ active: false });
+  act(() => {
+    store.dispatch({ type: "account", account: { signed_in: false } });
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "b" } });
+  });
+  rerender({ active: true });
+  expect(reads).toHaveLength(2);
+  await act(async () => reads[1].ok(group("b")));
+  expect(names(result)).toEqual(["b"]);
+  await act(async () => reads[0].ok(group("a")));
+  expect(names(result)).toEqual(["b"]);
+  act(() => store.dispatch({ type: "account", account: { signed_in: true, subject: "c" } }));
+  expect(names(result)).toEqual([]);
+  await act(async () => reads[2].ok(group("c")));
+  expect(names(result)).toEqual(["c"]);
+});
 
 it("an older read that succeeds or fails after a newer one never replaces the newer list", async () => {
   const { client, reads, creates } = fake();

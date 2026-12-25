@@ -129,7 +129,7 @@ export function PausedBanner({ paused, ask, discard, oneStep = false, unsent = f
   const canDiscard = paused.ways_out.includes("discard_draft");
   const drafting = paused.draft_rev != null;
   return (
-    <div role="status" className="grid gap-1.5 rounded-md border border-sap/40 bg-sap/5 px-3 py-2 font-sans text-[12.5px] text-ink-2"
+    <div role="status" className="grid gap-1.5 rounded-md border border-line bg-here-block px-3 py-2 font-sans text-[12.5px] text-ink-2"
       data-testid="plan-paused" data-version={n} data-ways={paused.ways_out.join(" ")}>
       <p className="m-0"><b className="font-semibold text-ink">Building paused.</b> A new draft is holding Version {n}; its queued work waits.</p>
       <p className="m-0">

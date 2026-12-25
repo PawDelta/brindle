@@ -4,6 +4,7 @@ its rows, and POST /v1/inbox/read marks them read in the Library, so read
 state is the person's on every machine. The Library here is a fake of the
 contract in the web repo's docs/shared-designs-api.md."""
 
+import asyncio
 import hashlib
 import io
 import json
@@ -159,6 +160,12 @@ def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daem
         "ad_9", "Rate limits", "ownership:ad_9", group, False)
     assert notice["from_person"] == ANA and notice["to_person"] == owner
     assert notice["excerpt"] == ("Left the team" if kind == "plan_admin_released" else None)
+    if kind == "plan_admin_released":
+        # A second release by the same admin reaches the feed before the plan copy catches up.
+        library.items[0]["created_at"] = 75
+        lifecycle._poll_review_queue()
+        [later] = _inbox(daemon, kind)
+        assert later["excerpt"] is None
 
     assert daemon.post("/v1/inbox/read", json={"item_keys": ["ownership:ad_9"]}).json() == {"read": ["ownership:ad_9"]}
     assert [i["read"] for i in _inbox(daemon, kind)] == [True]
@@ -385,6 +392,33 @@ def test_mark_all_read_survives_an_in_flight_feed(db, library, daemon, monkeypat
     assert len(shown) == len(keys) and all(i["read"] for i in shown)
 
 
+@pytest.mark.variant("an older feed response that arrives after a newer one")
+def test_inbox_supervisors_15_an_older_feed_read_answering_late_does_not_undo_a_newer_one(db, library, daemon, monkeypatch):
+    """The chat link reads the feed on the server's `inbox` event while the watch's own poll may be in
+    flight: a read begun before the second direct message, answering after the read that has it, must
+    not put the first message back on the open Inbox."""
+    def dm(excerpt: str, count: int) -> dict:
+        return {"item_key": "chat-dm:c_dm", "kind": "direct", "created_at": 40 + count, "org": "o_acme",
+                "conv": "c_dm", "seq": count, "count": count, "excerpt": excerpt, "from": {"kind": "person", "sub": "u_owner"}}
+
+    library.items = [dm("I told your index supervisor", 1)]
+    call = library.call
+
+    def overtaken(method, path, body=None, token=None):
+        response = call(method, path, body, token)      # the feed as it stood: one message
+        if (method, path) == ("GET", inbox_team.FEED):
+            library.items = [dm("about the version byte", 2)]
+            patch.setattr(library, "call", call)
+            inbox_team.poll(db)                         # the event's read, begun later, answers first
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(library, "call", overtaken)
+        inbox_team.poll(db)
+    [row] = _inbox(daemon, "chat_direct")
+    assert (row["excerpt"], row["chat"]["count"]) == ("about the version byte", 2)
+
+
 def _legacy_key(item: dict) -> str:
     """The dismissal key an Inbox card had before the team Inbox: its fields then, hashed."""
     before = ("kind", "reason", "agent_id", "workspace_id", "root_id", "detail", "notice_id", "request_id",
@@ -416,3 +450,231 @@ def test_the_inbox_group_and_a_doc_requests_section_are_independent(db, repo, li
                   " VALUES ('q1', 'r1', 'ad_1', 'Engine plan', 'Storage', 'Check the storage.', 1)")
     [doc] = _inbox(daemon, "doc")
     assert (doc["section"], doc["inbox_group"]) == ("Storage", "needs_you")
+
+
+def _chat_item(key, kind, *, org="o_acme", waiting=False, **fields):
+    """A Team chat row as the server's chat.inbox_item shows it in GET /me/inbox: no design."""
+    return {"item_key": key, "key": key, "kind": kind, "type": kind, "created_at": 50, "org": org,
+            "conv": "c_general", "conv_name": "general", "seq": 4, "root": None,
+            "from": {"kind": "person", "sub": "u_jon", "handle": "jon", "tag": None}, "sender_kind": "person",
+            "excerpt": "@david can you look?", "at": 50, "count": 1, "waiting": waiting,
+            "request": None, "session": None, "id": None, **fields}
+
+
+@pytest.mark.parametrize("bootstrap", [
+    pytest.param(False, marks=pytest.mark.variant("a live drop must evict excerpts before any reconnect")),
+    pytest.param(True, marks=pytest.mark.variant("a missing conversation on reconnect bypasses the live drop path")),
+])
+def test_inbox_removal(db, library, daemon, monkeypatch, bootstrap):
+    from test_chat_link import ChatLink, FakeApi, FakeTransport
+
+    conv = "c_general"
+    api = FakeApi(org="o_acme", convs={conv: []})
+    api.sub = ME
+    link = ChatLink(api, FakeTransport())
+    link.expected_sub = ME
+    library.items = [
+        _chat_item("chat:c_general:4", "mention"),
+        _chat_item("chat-req:r_9", "work_request", request="r_9", waiting=True),
+        _chat_item("chat-perm:s_1:p_2", "permission", session="s_1", id="p_2", waiting=True),
+        _chat_item("chat:c_other:5", "question", conv="c_other"),
+        _chat_item("chat:c_general:6", "mention", org="o_other"),
+    ]
+    assert inbox_team.poll(db)
+    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+    call = library.call
+    snapshots = []
+
+    async def lose_membership():
+        try:
+            await link.refresh()
+            api.members[conv] = False
+            if bootstrap:
+                await link.refresh()
+            else:
+                await link.drop(conv)
+        finally:
+            await link.stop()
+
+    def held_feed(method, path, body, token):
+        response = call(method, path, body, token)
+        asyncio.run(lose_membership())
+        monkeypatch.setattr(library, "call", lambda *a, **kw: (503, {}))
+        inbox_team.poll(db)
+        snapshots.append(_inbox(daemon))
+        return response
+
+    monkeypatch.setattr(library, "call", held_feed)
+    inbox_team.poll(db)
+    [offline] = snapshots
+    for rows in (offline, _inbox(daemon)):
+        assert {r["item_key"] for r in rows if r.get("chat")} == {
+            "chat-req:r_9", "chat-perm:s_1:p_2", "chat:c_other:5", "chat:c_general:6"}
+    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    assert any({"what": "conv", "org": api.org, "conv": conv, "removed": True}.items() <= e["payload"].items()
+               for e in bus.tail(db, before, kinds=("chat.changed",)))
+
+
+def test_inbox_delete_during_poll(db, library, daemon, monkeypatch):
+    from test_chat_link import ChatLink, FakeApi, FakeClock, FakeTransport
+
+    from brindle import plan_outbox
+
+    conv = "c_general"
+    api = FakeApi(org="o_acme", convs={conv: [{"t": "delete", "seq": 1, "root": 7, "target": 4}]})
+    api.sub = ME
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    library.items = [
+        _chat_item("reply", "mention", root=7),
+        _chat_item("main", "mention"),
+        _chat_item("other", "mention", root=8),
+        _chat_item("work", "work_request", root=7, request="r_9"),
+        _chat_item("perm", "permission", root=7, session="s_1", id="p_2"),
+    ]
+    assert inbox_team.poll(db)
+    call = library.call
+
+    async def delete():
+        try:
+            await link.refresh()
+            await link.catch_up(conv)
+        finally:
+            await link.stop()
+
+    offline = []
+
+    def keys():
+        return {r["item_key"] for r in _inbox(daemon) if r.get("chat")}
+
+    def held_feed(method, path, body, token):
+        response = call(method, path, body, token)
+        asyncio.run(delete())
+        monkeypatch.setattr(library, "call", lambda *a, **kw: (503, {}))
+        inbox_team.poll(db)
+        offline.append(keys())
+        return response
+
+    monkeypatch.setattr(library, "call", held_feed)
+    inbox_team.poll(db)
+    assert offline == [keys()] == [{"main", "other", "work", "perm"}]
+    deleted = {"org": api.org, "conv": conv, "root": 7, "seq": 4, "sub": ME}
+    assert any(e["payload"].get("deleted_message") == deleted for e in bus.tail(db, kinds=(inbox_team.CHANGED,)))
+
+    # A local delete can be acknowledged before the conversation log catches up.
+    doc = f"{api.org}/{conv}"
+    plan_outbox.queue_chat(db, ME, doc, ("delete-main", "/messages/4", {"delete": True}))
+    assert "main" in keys()
+    plan_outbox.deliver_chat(db, ME, doc, lambda tail, body: {})
+    assert keys() == {"other", "work", "perm"}
+
+
+@pytest.mark.parametrize("reset", [
+    pytest.param("off", marks=pytest.mark.variant("chat off purges the org while keeping the same link")),
+    pytest.param("return", marks=pytest.mark.variant("a new sign-in replaces the link for the same account")),
+])
+def test_inbox_reset(db, library, daemon, monkeypatch, reset):
+    from test_chat_link import ChatLink, FakeApi, FakeTransport
+
+    from brindle.pro.chat_link import AccountLink
+
+    api = FakeApi(org="o_acme", convs={"c_general": []})
+    api.sub = ME
+    account = AccountLink(make=lambda org: ChatLink(api, FakeTransport()))
+    monkeypatch.setattr(ChatLink, "start", lambda self: None)
+    library.items = [
+        _chat_item("chat:c_general:4", "mention"),
+        _chat_item("chat-req:r_9", "work_request", request="r_9", waiting=True),
+        _chat_item("chat-perm:s_1:p_2", "permission", session="s_1", id="p_2", waiting=True),
+        _chat_item("chat:c_general:6", "mention", org="o_other"),
+    ]
+    call = library.call
+    snapshots = []
+
+    async def restart():
+        try:
+            await account._switch((api.org, ME), "first")
+            await account.link.refresh()
+            api.members["c_general"] = False
+            if reset == "off":
+                await account.link.switched_off("chat_off")
+            else:
+                await account._switch((api.org, ME), "second")
+            await account.link.refresh()
+        finally:
+            await account.stop()
+
+    def held_feed(method, path, body, token):
+        response = call(method, path, body, token)
+        asyncio.run(restart())
+        monkeypatch.setattr(library, "call", lambda *a, **kw: (503, {}))
+        inbox_team.poll(db)
+        snapshots.append(_inbox(daemon))
+        return response
+
+    assert inbox_team.poll(db)
+    monkeypatch.setattr(library, "call", held_feed)
+    inbox_team.poll(db)
+    [offline] = snapshots
+    for rows in (offline, _inbox(daemon)):
+        assert {r["item_key"] for r in rows if r.get("chat")} == {
+            "chat-req:r_9", "chat-perm:s_1:p_2", "chat:c_general:6"}
+
+
+def test_read_actor_must_match_the_account_supplying_the_token(db, library, daemon, monkeypatch):
+    key = "chat:c_general:4"
+    library.items = [_chat_item(key, "mention")]
+    # The app still shows ME's Inbox, but the daemon now has Bo's credentials.
+    monkeypatch.setattr(review_queue, "account", lambda client=None, store=None: (library, BO["sub"], "tok"))
+    inbox_team.poll(db)
+
+    stale = daemon.post("/v1/inbox/read", json={"item_keys": [key], "expected_sub": ME})
+    assert stale.status_code == 409
+    assert not library.asked
+    assert inbox_team.items(BO["sub"])[0].read is False
+
+    current = daemon.post("/v1/inbox/read", json={"item_keys": [key], "expected_sub": BO["sub"]})
+    assert current.json() == {"read": [key]}
+    assert library.read == {key}
+    assert inbox_team.items(BO["sub"])[0].read is True
+
+
+def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
+    library.items = [
+        _chat_item("chat:c_general:4", "mention"),
+        _chat_item("chat-req:r_9", "work_request", waiting=True, request="r_9", offer="plan"),
+        _chat_item("chat-perm:s_1:p_2", "permission", waiting=True, session="s_1", id="p_2"),
+        _chat_item("chat:c_general:5", "question", waiting=False, seq=5),   # answered: news, not waiting
+        # A row naming no organization is never taken to be the current one's.
+        _chat_item("chat:c_other:1", "mention", org=None),
+        _chat_item("chat:c_general:6", "told", seq=6, via="brindle", root=2, thread_seq=3),   # what @brindle passed on, in a thread
+        _chat_item("chat-rule:sg_1:c_general", "rule_suggestion", waiting=True, seq=7, suggestion="sg_1"),
+        # The person's own request, waiting on their answer to a question.
+        _chat_item("chat-req:r_8", "work_request", waiting=True, request="r_8", request_role="sender", offer="plan"),
+    ]
+    lifecycle._poll_review_queue()
+
+    rows = {i["item_key"]: i for i in _inbox(daemon) if i.get("chat")}
+    own = rows.pop("chat-req:r_8")
+    assert own["chat"]["request_role"] == "sender" and own["reason"] != rows["chat-req:r_9"]["reason"]
+    rule = rows.pop("chat-rule:sg_1:c_general")
+    assert (rule["kind"], rule["inbox_group"], rule["chat"]["suggestion"]) == ("chat_rule_suggestion", "needs_you", "sg_1")
+    assert sorted(rows) == ["chat-perm:s_1:p_2", "chat-req:r_9", "chat:c_general:4", "chat:c_general:5", "chat:c_general:6"]
+    assert rows["chat:c_general:6"]["chat"]["via"] == "brindle"
+    assert rows["chat:c_general:6"]["chat"]["thread_seq"] == 3
+    mention = rows["chat:c_general:4"]
+    assert (mention["kind"], mention["inbox_group"], mention["read"], mention["excerpt"]) == (
+        "chat_mention", "from_team", False, "@david can you look?")
+    assert {k: mention["chat"][k] for k in ("org", "conv", "seq", "waiting")} == {
+        "org": "o_acme", "conv": "c_general", "seq": 4, "waiting": False}
+    assert mention["chat"]["sender"]["handle"] == "jon"
+    assert (rows["chat-req:r_9"]["kind"], rows["chat-req:r_9"]["inbox_group"], rows["chat-req:r_9"]["chat"]["request"]) == (
+        "chat_work_request", "needs_you", "r_9")
+    perm = rows["chat-perm:s_1:p_2"]
+    assert (perm["kind"], perm["inbox_group"], perm["chat"]["session"], perm["chat"]["id"]) == (
+        "permission", "needs_you", "s_1", "p_2")
+    assert rows["chat:c_general:5"]["inbox_group"] == "from_team"
+
+    # Marked read through the Inbox's own route, in the Library, as any team row is.
+    assert daemon.post("/v1/inbox/read", json={"item_keys": ["chat:c_general:4"]}).json() == {"read": ["chat:c_general:4"]}
+    assert library.asked == [["chat:c_general:4"]]
+    assert next(i for i in _inbox(daemon) if i["item_key"] == "chat:c_general:4")["read"] is True

@@ -34,7 +34,7 @@ The app link is `brindle://plan/` followed by the web link's path, unchanged.
   anywhere, and a wrong or old slug still opens the plan.
 - Nothing else is accepted: no query, no fragment, no escaped character, no
   empty, `.` or `..` segment, and no more than four segments after `plan/`. One
-  trailing `/` is ignored. Links over 512 characters are dropped by the app's
+  trailing `/` is ignored. Plan links over 512 characters are dropped by the app's
   shell before the page sees them.
 
 ## Library document links
@@ -66,11 +66,32 @@ handles that link itself and never queues it for the page. It brings the main
 window forward, restoring it if it was minimised, then:
 
 - for a pull request notification, opens the pull request in the browser;
+- for a Team chat message, hands the page its `brindle://chat` link (below);
 - for any other notification, opens the Inbox for that item's session, or the
   whole Inbox if the item has no session.
 
 A token the running app never issued, such as one from a notification an
 earlier run left in the notification centre, only brings the window forward.
+
+## Team chat message links (notification clicks)
+
+`brindle://chat/{org_id}/{conv}` opens a conversation. `?seq={n}` brings the
+message `n` into view; `&root={r}` opens the thread on message `r`, and `seq`
+then numbers a reply in it. Ids are letters, digits, `-` and `_`, at most 64
+characters; numbers are positive integers.
+
+A click on a chat notification opens one (on macOS and Linux inside the page,
+on Windows through the shell as above). The page only navigates: a malformed
+link, or one naming an organization other than the signed-in one, does
+nothing, and a conversation this account doesn't hold opens the Inbox.
+
+## Network sign-in links
+
+`brindle://media/connect?state={state}&code={code}` completes the pending
+network sign-in in Encore. The network may return `error` instead of `code`.
+Encore accepts only the state it received when it opened the sign-in. The
+shell allows these links up to 6400 characters, including a percent-encoded
+authorization code and the Bluesky issuer prefix.
 
 ## What the app does with one
 
@@ -80,8 +101,8 @@ earlier run left in the notification centre, only brings the window forward.
    app and exits. The shell checks document links before URL normalization
    can remove path segments and queues the result for the page.
 2. The page (`app/src/lib/deeplink.ts`) takes them and checks each one against
-   the format above. A link that doesn't match opens a calm "Couldn't open this
-   link" page and does nothing else: nothing in it is run, fetched or followed.
+   the format above. Invalid navigation links open the "Couldn't open this
+   link" page. Unmatched network sign-in callbacks are ignored.
 3. A plan link opens the plan's reader. The daemon reads the plan through the
    link (`POST /v1/share-links/design` with the token in the body, so it never
    lands in a request path or log), from the Library's

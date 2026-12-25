@@ -1,0 +1,75 @@
+{
+ "method": "DELETE",
+ "path": "/chat/conversations/{conv}/members/{sub}",
+ "route": "chatRemoveMember",
+ "shape": {
+  "fields": {
+   "members": {
+    "items": {
+     "kinds": {
+      "person": {
+       "fields": {
+        "ai": {
+         "optional": false,
+         "types": [
+          "boolean"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "member": {
+         "optional": false,
+         "types": [
+          "boolean"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "size": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        }
+       },
+       "types": [
+        "object"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

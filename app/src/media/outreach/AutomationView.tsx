@@ -3,6 +3,7 @@ import type { DaemonClient } from "../../api/client";
 import { ChevronDownIcon, ChevronRightIcon } from "../../components/icons";
 import { SearchGlyph } from "../icons";
 import { CARD } from "../parts";
+import { MediaStoreBoundary } from "../ScreenState";
 import { BrandAvatar, Tabs } from "./parts";
 import type { AutomationAccount, AutomationData, AutomationRule, RuleState } from "./types";
 import { useMediaAutomation } from "./useMediaData";
@@ -94,12 +95,13 @@ function AccountGroup({ account, rules, busy, onToggle }: {
 
 export function MediaAutomation({ client }: { client: DaemonClient }) {
   const { data, busy, error, update } = useMediaAutomation(client);
-  if (!data) return <p role={error ? "alert" : "status"}>{error ?? "Loading automation…"}</p>;
   /* Drawn inside the app's Settings, so it brings Media's palette with it. */
-  return <div data-media-root className="contents">
-    {error && <p role="alert" className="text-sap">{error}</p>}
-    <AutomationView data={data} busy={busy} onToggle={(id, enabled) => void update((api) => api.setMediaAutomationRule(id, enabled))} />
-  </div>;
+  return <MediaStoreBoundary client={client}>
+    {data ? <div data-media-root className="contents">
+      {error && <p role="alert" className="text-sap">{error}</p>}
+      <AutomationView data={data} busy={busy} onToggle={(id, enabled) => void update((api) => api.setMediaAutomationRule(id, enabled))} />
+    </div> : <p role={error ? "alert" : "status"}>{error ?? "Loading automation…"}</p>}
+  </MediaStoreBoundary>;
 }
 
 /* Settings › Automation's page: under Settings' own heading, in its column. */

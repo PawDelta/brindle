@@ -47,6 +47,7 @@ from brindle.db import DB, NATIVE_STOP_EVENT, Agent, Workspace
 from brindle.service import inbox
 from brindle.service import sessions as svc
 from brindle.service.dto import SessionDTO
+from brindle.daemon.library_listings import docs_api as docs_api, docs_scopes as docs_scopes, forget_docs_scopes as forget_docs_scopes
 from brindle.service.errors import ServiceError, from_exception, network_error
 
 log = logging.getLogger(__name__)
@@ -292,6 +293,14 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
     name = sessions_mod.normalize_name(_get(body, "name"))
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
+    chat_private = _get(body, "chat_private", bool, False)
+
+    def mark_private(agent):
+        # This runs before the pane exists, so no live-session scan can offer it first.
+        from brindle.pro import session_log
+
+        session_log.set_private(db, agent.id, True)
+
     fetched = None
     with svc.create_timing():
         with svc.create_step("checks_s"):
@@ -320,7 +329,8 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                             worktree=worktree, choice=_get(body, "choice"),
                             session_id=_get(body, "session_id"), fetched=fetched, defer=True,
                             # New session's "In brindle" pick (native.leads): what the lead runs on.
-                            model=_get(body, "model"), profile=_get(body, "profile"))
+                            model=_get(body, "model"), profile=_get(body, "profile"),
+                            **({"on_row": mark_private} if chat_private else {}))
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}
     if isinstance(got, svc.Started):
@@ -473,6 +483,7 @@ def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
 
 def handover_session(db: DB, params: dict, body: Body) -> Any:
     root, ws = _root(db, params["root"])
+    session_switch.check_may_move(db, root.id)
     dest = workspaces.checkout_for_target(db, ws.path, _get(body, "to", required=True))
     with active_ping.app_session_launch():
         h = sessions_mod.handover_to(db, root.id, dest, _get(body, "note"))
@@ -609,7 +620,8 @@ def inbox_read(db: DB, params: dict, body: Body) -> Any:
     keys = _get(body, "item_keys", list, required=True)
     if not keys or len(keys) > inbox_team.MAX_KEYS or not all(isinstance(k, str) and k for k in keys):
         raise ServiceError("invalid", f"item_keys must be 1 to {inbox_team.MAX_KEYS} keys")
-    return {"read": inbox_team.mark_read(db, keys)}
+    expected_sub = _get(body, "expected_sub", required="expected_sub" in body)
+    return {"read": inbox_team.mark_read(db, keys, expected_sub=expected_sub)}
 
 
 def inbox_action(db: DB, params: dict, body: Body) -> Any:
@@ -2760,7 +2772,9 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
 
     def then() -> None:
         from brindle.daemon import lifecycle
+        from brindle.pro import chat_link
 
+        chat_link.recheck_account()
         lifecycle._poll_review_queue()
 
     return start_job("account.login", work, job=flow.job, then=then)
@@ -2823,26 +2837,6 @@ def _docs_entitlement(repo: str | None, store=None):
         config.load_repo_config(repo)        # its air-gap setting applies first
     try:
         return analysis_docs.require_entitlement(store)
-    except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
-        raise upstream_error(e) from e
-
-
-def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | None = None,
-             query: dict[str, str] | None = None, scope: str | None = None) -> dict:
-    """One call to the library: ``scope`` is ``user`` or ``team:<id>`` /
-    ``org:<id>``. Entitlement is checked before sending anything. Library
-    refusals are translated by :func:`upstream_error`."""
-    from urllib.parse import urlencode
-
-    from brindle import keystore
-    from brindle.pro import analysis_docs, auth
-
-    ent = _docs_entitlement(repo)
-    query = dict(query or {})
-    if scope:
-        query.update(zip(("scope_kind", "scope_id"), doc_scope(scope, ent.sub)))
-    try:
-        return analysis_docs.api(method, path + (f"?{urlencode(query)}" if query else ""), body)
     except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
         raise upstream_error(e) from e
 
@@ -2952,20 +2946,24 @@ def _log_unexplained(e: BaseException) -> None:
 
 
 def docs_org_api(method: str, tail: str, body: dict | None = None, *, repo: str | None = None,
-                 admin: bool = False, org_id: str | None = None) -> dict:
+                 admin: bool = False, org_id: str | None = None, actor_sub: str | None = None) -> dict:
     """``/orgs/<org>/analysis-docs/<tail>`` for the verified entitlement's org;
     ``admin`` refuses (403, nothing sent) unless its role is owner or admin.
     ``org_id``: the org the caller read, refused (409, nothing sent) if the
     active one is another, so a form loaded for one org never writes to a second.
+    With ``actor_sub``, pin the Library session to this admin through token renewal.
     Permissions beyond that are the Library's to check."""
     from urllib.parse import quote
 
     ent = _docs_entitlement(repo)
     if org_id is not None and org_id != ent.org_id:
         raise ServiceError("org_changed", "your active organization changed since this was loaded; reload it", 409)
+    if actor_sub is not None and actor_sub != ent.sub:
+        raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409)
     if admin and ent.role not in ("owner", "admin"):
         raise ServiceError("forbidden", "only an organization owner or admin can do this", 403)
-    return docs_api(method, f"/orgs/{quote(ent.org_id, safe='')}/analysis-docs/{tail}", body, repo=repo)
+    pin = {"expected": (ent.org_id, actor_sub)} if actor_sub is not None else {}
+    return docs_api(method, f"/orgs/{quote(ent.org_id, safe='')}/analysis-docs/{tail}", body, repo=repo, **pin)
 
 
 def put_org_settings(db: DB, params: dict, body: Body) -> Any:
@@ -3045,81 +3043,46 @@ def put_doc_format(db: DB, params: dict, body: Body) -> Any:
     return doc_templates.view(db, level)
 
 
-# The person's scopes, read once for SCOPES_KEPT_SECONDS (F-library-rules-6): every Library listing
-# (the designs, the folders, a scope picker) asks for them first, and each ask is one of the person's
-# 120 Library reads a minute, shared by all their devices. Who reads which team changes rarely.
-SCOPES_KEPT_SECONDS = 30.0
-_scopes_kept: dict[tuple[str, str], tuple[str, float, list[dict]]] = {}
-_scopes_asking: dict[tuple[str, str], threading.Lock] = {}
-_scopes_lock = threading.Lock()
-
-
-def forget_docs_scopes() -> None:
-    """Read the person's scopes from the server again next time."""
-    with _scopes_lock:
-        _scopes_kept.clear()
-
-
-def docs_scopes(repo: str | None = None) -> list[dict]:
-    """Every scope the person reads, as the server lists them
-    (``{kind, id, name, can_share}``; their teams too, docs or not). Kept
-    for SCOPES_KEPT_SECONDS per account and org; reads asked together are
-    one server call."""
-    from brindle.pro import auth, credentials
-
-    ent = _docs_entitlement(repo)
-    signin = credentials.request_signin_generation()
-    key = (ent.sub, ent.org_id)
-    with _scopes_lock:
-        asking = _scopes_asking.setdefault(key, threading.Lock())
-    with asking:
-        with _scopes_lock:
-            live = auth.signin_generation_or_none()
-            kept = _scopes_kept.get(key)
-            if kept is not None and (kept[0] != live or time.monotonic() - kept[1] >= SCOPES_KEPT_SECONDS):
-                del _scopes_kept[key]
-                kept = None
-        if kept is not None and signin == live:
-            return [dict(s) for s in kept[2]]
-        scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
-        scopes = [s for s in scopes or [] if isinstance(s, dict)
-                  and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)]
-        with _scopes_lock:
-            if signin is not None and signin == auth.signin_generation_or_none():
-                _scopes_kept[key] = (signin, time.monotonic(), scopes)
-    return [dict(s) for s in scopes]
-
-
 def scope_spec(scope: dict) -> str:
     """A server scope as docs_api's ``scope``: user, team:<id> or org:<id>."""
     return "user" if scope["kind"] == "user" else f"{'team' if scope['kind'] == 'group' else 'org'}:{scope['id']}"
 
 
-def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[dict]:
+def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[tuple[str, dict]]:
     """GET ``path`` (a list the server answers per scope) in each scope of
-    :func:`docs_scopes`: the answers that came back. A scope that refuses
-    (a team without the feature) is skipped unless every one does; one
-    the server can't answer for now (:func:`refused_for_now`: rate
-    limited, down) fails the whole list, which would otherwise look like
-    that scope's docs had stopped being shared."""
+    :func:`docs_scopes`: ``(scope, answer)`` for each that came back. A scope that refuses
+    (a team without the feature) is skipped if any scope succeeded and
+    none failed transiently. A transient failure fails the whole list,
+    but a simultaneous denial takes precedence to prevent cached access.
+    A scope refused again without answering since (one that always refuses)
+    is no new denial: it is skipped whenever another scope answered or
+    failed transiently, so it neither masks nor outranks them."""
     from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
 
-    def ask(spec: str) -> tuple[Any, ServiceError | None]:
+    from brindle.daemon.library_listings import covering
+
+    def ask(spec: str) -> tuple[Any, ServiceError | None, bool]:
+        from brindle.daemon.library_listings import denied_scope
+
         try:
-            return docs_api("GET", path, repo=repo, query=query, scope=spec), None
+            return docs_api("GET", path, repo=repo, query=query, scope=spec), None, False
         except ServiceError as e:
-            return None, e
+            known = not refused_for_now(e) and not denied_scope(spec, e)
+            return None, e, known
 
     specs = list(dict.fromkeys(scope_spec(s) for s in docs_scopes(repo)))
+    covering(specs)
     # One server round trip per scope: all at once, not one after another (answers kept in scope order).
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(specs)))) as pool:
-        answers = list(pool.map(spawn.carry(ask), specs))
-    got = [a for a, e in answers if e is None]
-    if for_now := next((e for _, e in answers if e is not None and refused_for_now(e)), None):
-        raise for_now
-    refused = next((e for _, e in answers if e is not None), None)
-    if refused and not got:
-        raise refused
+        pending = [pool.submit(copy_context().run, ask, spec) for spec in specs]
+        answers = [future.result() for future in pending]
+    got = [(spec, a) for spec, (a, e, _) in zip(specs, answers) if e is None]
+    errors = [e for _, e, known in answers if e is not None and not known]
+    if not got and not errors:
+        errors = [e for _, e, _ in answers if e is not None]   # every scope refuses, as known: still refused
+    if errors and (not got or any(refused_for_now(e) for e in errors)):
+        raise next((e for e in errors if not refused_for_now(e)), errors[0])
     return got
 
 

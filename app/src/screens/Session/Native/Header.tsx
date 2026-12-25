@@ -1,6 +1,5 @@
 /* The drawn session view's header (design native-view-r3, critique.md), 48px.
-   Left: the agent, its model, its state and for how long; the state turns sap
-   only when it needs the person. Right: where its requests go (the route:
+   Left: the agent, its model, its state and for how long. Right: where its requests go (the route:
    "Bedrock us-east-1", "Azure OpenAI", "Ollama"), the tokens it has spent and
    an estimate of what they cost at that route's list price (view._native_meter).
    A model on this machine shows tokens and no cost; an unknown price, tokens
@@ -11,17 +10,10 @@
 import type { ReactNode } from "react";
 import type { AgentDTO } from "../../../api/schema";
 import type { CliStatus } from "../../../store/overview";
+import { StateMark } from "../../../components/StateMark";
+import { sessionAppearance } from "../notice";
 
 const hair = "border-[color-mix(in_srgb,var(--line)_70%,transparent)]";
-
-const DOT: Record<CliStatus["style"], string> = {
-  busy: "bg-branch",
-  ok: "bg-pass",
-  alert: "bg-sap",
-  bad: "bg-fail",
-  dim: "bg-ink-3",
-  normal: "bg-ink-3",
-};
 
 /* 912 · 48.2k · 1.31M */
 export function tokenCount(n: number): string {
@@ -37,19 +29,21 @@ export function dollars(usd: number): string {
 }
 
 export interface HeaderProps {
-  agent: Pick<AgentDTO, "id" | "status"> & Partial<Pick<AgentDTO, "route" | "local" | "tokens_total" | "cost_usd" | "cost_as_of">>;
+  agent: Pick<AgentDTO, "id" | "status"> & Partial<Pick<AgentDTO, "mode" | "route" | "local" | "tokens_total" | "cost_usd" | "cost_as_of">>;
   /* What the header calls it: "developer", "brindle". */
   name: string;
   /* The model, as the person knows it ("Claude Sonnet 5.5"). */
   model: string;
   status: CliStatus;
+  reviewState?: string | null;
   /* How long it has been in that state ("38s"), or null. */
   since: string | null;
   /* Pause or Continue, the ⋯ menu. */
   children?: ReactNode;
 }
 
-export function Header({ agent, name, model, status, since, children }: HeaderProps) {
+export function Header({ agent, name, model, status, reviewState, since, children }: HeaderProps) {
+  const appearance = sessionAppearance(status, agent.status, reviewState, agent.mode);
   const cost = !agent.local && agent.cost_usd != null ? dollars(agent.cost_usd) : null;
   const tokens = agent.tokens_total ?? 0;
   const title = agent.local ? "A model on this machine: nothing is billed"
@@ -59,9 +53,9 @@ export function Header({ agent, name, model, status, since, children }: HeaderPr
     <header className={`flex h-12 shrink-0 items-center gap-3 border-b ${hair} px-s3 text-[13px]`} data-testid="native-header">
       <span className="truncate font-semibold">{name}</span>
       {model && <span className="truncate text-ink-2">{model}</span>}
-      <span className={`ml-1 flex shrink-0 items-center gap-1.5 text-[12.5px] ${status.needs ? "text-sap" : "text-ink-2"}`}
+      <span className={`ml-1 flex shrink-0 items-center gap-1.5 text-[12.5px] ${appearance.wordClass}`}
             data-testid="native-state" data-state={agent.status} data-needs={status.needs || undefined}>
-        <span className={`size-1.5 rounded-full ${DOT[status.style]}`} aria-hidden />
+        <StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? status.label : undefined} />
         {status.label}
         {since && <span className="text-ink-3">· {since}</span>}
       </span>

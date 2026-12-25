@@ -1,0 +1,43 @@
+{
+  "t": "message",
+  "id": "0123456789abcdef0123456789abcdef:7:1",
+  "seq": 1,
+  "root": 7,
+  "at": 1798000000,
+  "by": {"kind": "brindle"},
+  "to": [],
+  "text": "Maya's search index rebuild is building: 3 of 5 milestones done, on track for Thursday. The last run was green this morning.",
+  "kind": "brindle_answer",
+  "mentions": [],
+  "session": null,
+  "files": [],
+  "library": null,
+  "replies": 0,
+  "last_reply_at": null,
+  "edited_at": null,
+  "deleted": false,
+  "via": null,
+  "sources": [
+    {
+      "kind": "plan",
+      "id": "adoc_0123456789abcdef01234567",
+      "title": "Search index rebuild",
+      "detail": "Building · 3 of 5 milestones",
+      "linked": true
+    },
+    {
+      "kind": "plan",
+      "id": "adoc_89abcdef0123456789abcdef",
+      "title": "Reindex cut-over runbook",
+      "detail": "Not shared with you",
+      "linked": false
+    },
+    {
+      "kind": "message",
+      "id": "0123456789abcdef0123456789abcdef:5",
+      "title": "Maya in # search",
+      "detail": "Lock work starts today: the rewrite needs a writer lock before segments can merge.",
+      "linked": true
+    }
+  ]
+}
