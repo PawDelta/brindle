@@ -11,8 +11,10 @@ import { useChannelPlanFeed } from "./useChannelPlanFeed";
 it("drops a former channel's feed on selection and discards its late replacement", async () => {
   const state = { on: true, org: "acme", me: { sub: "me" }, conversations: [{ conv: "first" }, { conv: "second" }] };
   const title = { id: "plan", title: "Private build", can_open: false } as const;
+  const next = { id: "next-plan", title: "Billing migration", can_open: false } as const;
   const daemon = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [],
-    channelTeams: { first: [{ id: "search", name: "Search" }] }, channelPlans: { first: [title] },
+    channelTeams: { first: [{ id: "search", name: "Search" }], second: [{ id: "billing", name: "Billing" }] },
+    channelPlans: { first: [title], second: [next] },
   } });
   const client = daemon.client();
   const store = createAppStore();
@@ -30,6 +32,8 @@ it("drops a former channel's feed on selection and discards its late replacement
   rerender({ conv: "second" });
   expect(result.current.titles.size).toBe(0);
   expect(result.current.teamIds.size).toBe(0);
+  await waitFor(() => expect(result.current.titles.get(next.id)).toBe(next.title));
   await act(async () => { answer({ plans: [title] }); });
-  expect(result.current.titles.size).toBe(0);
+  expect(result.current.titles).toEqual(new Map([[next.id, next.title]]));
+  expect(result.current.teamIds).toEqual(new Set(["billing"]));
 });
