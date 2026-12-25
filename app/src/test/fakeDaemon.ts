@@ -1063,11 +1063,15 @@ export class FakeDaemon {
       ? new Response(null, { status: step.reply.status }) : json(step.reply.body, step.reply.status);
   }
 
-  /* What a recorded event changed that the fake's own reads show: an agent's status. */
+  /* What a recorded event changed that the fake's own reads show: an agent's status, or a session's wait for quota. */
   private applyRecorded(event: BusEvent): void {
+    const d = this.data;
+    if (event.kind === "provider_switch.waiting") {
+      const quota_wait = { reset: Number(event.payload.reset), stays: event.payload.stays === true };
+      d.sessions = d.sessions.map((s) => (s.id === event.root_id ? { ...s, quota_wait } : s));
+    }
     if (event.kind !== "agent.status") return;
     const status = event.payload.status as AgentDTO["status"];
-    const d = this.data;
     d.sessions = d.sessions.map((s) => (s.id === event.agent_id ? { ...s, status } : s));
     d.workspaces = d.workspaces.map((w) => ({ ...w, agents: w.agents?.map((a) => (a.id === event.agent_id ? { ...a, status } : a)) }));
   }

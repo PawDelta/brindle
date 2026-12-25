@@ -425,6 +425,9 @@ def test_j8_supervisor_is_asked_then_handed_off(record, db, repo, handoffs):
         assert len(found) == 1, [(event["kind"], event.get("root_id")) for event in events]
         [waiting] = found
         assert waiting["root_id"] == "waiting" and waiting["payload"]["reset"] and waiting["payload"]["reason"]
+        # The session list says so too, for an app that opens later.
+        waits = {row["id"]: row["quota_wait"] for row in j.send("GET", "/v1/sessions?repo=demo")}
+        assert waits["waiting"] == {"reset": waiting["payload"]["reset"], "stays": False} and waits["new1"] is None
         assert len(spawned) == 1 and len(j.call("GET", INBOX)) == 1
 
 
