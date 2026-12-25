@@ -61,6 +61,7 @@ function mountFailedPr() {
   });
   const { client, store, sync } = connectDaemon(daemon);
   const onOpen = vi.fn();
+  store.dispatch({ type: "chat_state", state: { on: false } });
   daemon.readyForPr("sup1");
   render(inTestContext(
     <InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} />,

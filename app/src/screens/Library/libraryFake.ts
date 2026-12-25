@@ -20,7 +20,7 @@ export function library() {
     coedit: { design: { ready: true }, tasks: [{ id: "w1", title: "w1", state: "merged" }, { id: "w2", title: "w2", state: "in review" }] },
     // A plan of this machine's: its decisions come from the local plan, top-level.
     outbox: { can_edit: false, can_comment: false, design: { ready: false, reviewers: [{ sub: "sam@x.com" }] }, decisions: [{ id: "a", title: "A", options: [] }], work_item: { key: "AB#4610", state: "Closed", tone: "done" } },
-    release: {},
+    release: { work_item: { key: "BRN-88", state: "To Do" } },
   };
   const detail = (id: string) => {
     const d = details[id] as { design?: object };

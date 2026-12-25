@@ -117,11 +117,17 @@ def test_the_open_sessions_read_never_waits_behind_session_lists(asked, freed, t
                 for name, kind in asked:
                     tg.start_soon(functools.partial(lane.run, handler, _asked(name), kind=getattr(lane, kind)))
                     await anyio.wait_all_tasks_blocked()
-                if freed is not None:
+                # Admitted workers can enter the handler in any order. Observe
+                # the full lane before releasing a slot and checking who gets it.
+                capacity = lane.workers.total_tokens
+                await anyio.to_thread.run_sync(until_started, capacity)
+                if freed is None:
+                    assert then in started
+                else:
+                    assert then not in started
                     gates[freed].set()
-                await anyio.to_thread.run_sync(until_started, lane.workers.total_tokens + (freed is not None))
-                # Which reads got a slot, not their order: each runs on its own thread.
-                assert then in started
+                    await anyio.to_thread.run_sync(until_started, capacity + 1)
+                    assert then in started
             finally:
                 for gate in gates.values():
                     gate.set()

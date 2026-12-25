@@ -8,7 +8,7 @@
    the designs. The foot says in one line what the docs did. A row or card opens the design's
    saved text beside its record (Reader). */
 
-import { memo, Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, Profiler, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup, type LocalPlanDraft } from "../../api/client";
 import { sharedDocs, sharedFolders, sharedScopes } from "../../api/libraryReads";
 import { libraryTiming, libraryTimingEnabled } from "../../api/libraryTiming";
@@ -16,7 +16,7 @@ import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
-import { alert, button, card, h2, label, notice, pill, quiet } from "../../components/ui";
+import { button, card, h2, label, notice, pill, quiet } from "../../components/ui";
 import { ChevronDownIcon, SearchIcon, ShareIcon } from "../../components/icons";
 import { ExportMenu, type ExportClient } from "./ExportMenu";
 import { Markdown } from "./Markdown";
@@ -25,14 +25,26 @@ import { ReaderChrome } from "../Session/Visuals/VisualReader";
 import { useDocZoom } from "../Session/Visuals/DocZoom";
 import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges, useLibrarySignIn } from "../../store/libraryReader";
 import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
-import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import { atStage, boardChannel, boardChannels, folderOf, folderPlacement, groupDocs, inBoardScope, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import { useLibraryRecords } from "../../components/useLibraryRecords";
+import { useLibraryDocs } from "../../components/useLibraryDocs";
+import type { ChatConvDTO } from "../../store/chat";
+import { lastConv } from "../../store/storage";
+import { StoreContext } from "../../store/useStore";
 import { LibraryList, type LibraryListClient } from "../Library/LibraryList";
-import { LibraryBoard } from "../Library/LibraryBoard";
+import { LibraryBoard, localCardIds } from "../Library/LibraryBoard";
+import type { TaskClient, TaskDraft } from "../Library/BoardTaskWindow";
 import { useOwnership } from "../Library/PlanOwnership";
+import { useAskTeammate } from "../Library/AskTeammate";   // l2
+import { useLibraryChat } from "../Library/useLibraryChat";
+import { channelBoardRows, channelPlanLinks } from "../Chat/channelPlans";
+import { useChatWindow } from "../Chat/useChat";
+import { useChannelPlanFeed, type ChannelPlanFeedClient } from "../Chat/useChannelPlanFeed";
 import { detailPeople, givenName, peopleOptions, usePeople, useWho, WhoContext, type PlanPeople } from "../Library/people";
 
-export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient
-  & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>;
+export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient & TaskClient
+  & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>
+  & Partial<ChannelPlanFeedClient & Pick<DaemonClient, "chatAskTeammate" | "chatMessages">>;   // l2: Ask a teammate
 
 const ReaderMarkdown = memo(Markdown);
 
@@ -66,6 +78,13 @@ export interface DocsViewProps {
   /* A doc to open in the reader on arrival. */
   doc?: string;
   pickFolder?: PickFolder;
+  /* Team chat r2: the channel whose board order the board shows and saves, and a card to bring into view. */
+  conv?: string;
+  channelPlans?: string;
+  onPickChannel?(conv: string | undefined): void;
+  onOpenTaskLink?(url: string): void;
+  refresh?(): Promise<void>;
+  card?: string;
   /* What the sidebar picked: a stage, a folder (libraryStages.folderKey) or a repo (its root). */
   stage?: LibraryStage;
   archived?: boolean;
@@ -91,13 +110,33 @@ const VIEW_KEY = "brindle.library.view";
 type Layout = "list" | "board";
 /* An archived version, as the Library's list opens it (LibraryList's onOpen): by its number, read-only. */
 type ArchivedVersion = { version: number; readOnly: true };
-/* List or Board, as the person last left it on this device. */
+/* List or Board, as the person last left it on this device: the board until they pick the list (UC-45, the
+   Library opens on its board). */
 function readLayout(): Layout {
   try {
-    return localStorage.getItem(VIEW_KEY) === "board" ? "board" : "list";
+    return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "board";
   } catch {
-    return "list";
+    return "board";
   }
+}
+
+const NO_CONVS: Record<string, ChatConvDTO> = {};
+const NO_ORDER: string[] = [];
+
+/* The person's Team chat conversations and the channels a board can order by (libraryStages.boardChannels),
+   from the app's store; none where there is no store (Team chat off, or a screen shown on its own). */
+function useBoardChannels(repo?: string | null) {
+  const store = useContext(StoreContext);
+  const subscribe = useCallback((listener: () => void) => (store ? store.subscribe(listener) : () => undefined), [store]);
+  const convs = useSyncExternalStore(subscribe, () => store?.getState().chat.convs ?? NO_CONVS);
+  const order = useSyncExternalStore(subscribe, () => store?.getState().chat.order ?? NO_ORDER);
+  return useMemo(() => ({
+    convs, channels: boardChannels(convs, order, repo),
+    allChannels: order.flatMap((id) => {
+      const row = convs[id];
+      return row?.type === "channel" && !row.ended_at && row.state !== "archived" ? [{ conv: id, name: row.name || id }] : [];
+    }),
+  }), [convs, order, repo]);
 }
 
 /* "Oct 12": a server time (seconds, milliseconds or an ISO string) as a short date. */
@@ -315,7 +354,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             Export
             <ChevronDownIcon size={14} className={`text-ink-3 transition-transform duration-150 ${menu === "export" ? "rotate-180" : ""}`} />
           </button>
-          <button type="button" className={`${quiet} text-sap`} disabled={!doc || busy} onClick={() => setMenu(menu === "delete" ? null : "delete")}>
+          <button type="button" className={`${quiet} text-ink`} disabled={!doc || busy} onClick={() => setMenu(menu === "delete" ? null : "delete")}>
             Delete
           </button>
         </div>}
@@ -336,7 +375,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
       )}
       {menu === "export" && <ExportMenu client={client} id={id} title={doc?.title} repo={repo} pickFolder={pickFolder} onSaid={setSaid} />}
       {menu === "delete" && (
-        <div role="alert" className={`${alert} flex flex-wrap items-center justify-between gap-s1`}>
+        <div role="alert" className={`${notice} flex flex-wrap items-center justify-between gap-s1`}>
           <span>{stranded ?? "Delete this plan from the library? Briefs stop using it. This can't be undone."}</span>
           <button type="button" className={button} disabled={busy} data-state={stranded ? "shared-plan" : undefined} onClick={() => void remove()}>
             {stranded ? "Stop sharing and delete" : "Delete for good"}
@@ -349,7 +388,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
         </p>
       )}
       {error && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not open the plan: {error}</span>
           <button type="button" className={button} onClick={reload}>
             Try again
@@ -386,7 +425,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
               {doc.threads.map((t) => <div key={t.id}><b><RecordAuthor author={t.author} name={t.author_name} /></b><p>{t.text}</p>{t.replies.map((r, i) => <p key={i} className="pl-s2 text-ink-2">{r.text}</p>)}</div>)}
             </section>}
             {doc.summary && (
-              <div className={`${card} flex flex-col gap-1 border-branch/40 px-s2 py-s1`}>
+              <div className={`${card} flex flex-col gap-1 border-line-strong px-s2 py-s1`}>
                 <span className="flex items-center justify-between">
                   <span className={label}>At a glance</span>
                   <span className="font-mono text-[10.5px] uppercase text-ink-3">Generated</span>
@@ -407,7 +446,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             {(doc.open_questions?.length ?? 0) > 0 && (
               <div className={`${card} flex flex-col gap-1 px-s2 py-s1`}>
                 <span className={label}>{doc.open_questions!.length === 1 ? "Open question" : "Open questions"}</span>
-                <ul className="flex list-disc flex-col gap-0.5 pl-s2 text-sap">
+                <ul className="flex list-disc flex-col gap-0.5 pl-s2 text-ink">
                   {doc.open_questions!.map((q, i) => (
                     <li key={i}>{q}</li>
                   ))}
@@ -454,9 +493,9 @@ const NO_FOLDERS: FolderGroup[] = [];
 function ChipSelect({ name, value, options, onChange }: { name: string; value: string; options: [string, string][]; onChange(value: string): void }) {
   const shown = options.find(([id]) => id === value)?.[1];
   return (
-    <span className={`relative inline-flex items-center gap-[5px] rounded-full border px-[9px] py-0.5 text-xs focus-within:outline-2 focus-within:outline-branch ${value ? "border-transparent bg-branch-soft text-branch" : "border-line text-ink-2 hover:bg-surface-2"}`}>
+    <span className={`relative inline-flex items-center gap-[5px] rounded-full border px-[9px] py-0.5 text-xs focus-within:outline-2 focus-within:outline-ink ${value ? "border-transparent bg-here text-ink" : "border-line text-ink-2 hover:bg-surface-2"}`}>
       <span className="max-w-[14rem] truncate">{shown ?? name}</span>
-      <ChevronDownIcon size={14} className={value ? "text-branch" : "text-ink-3"} />
+      <ChevronDownIcon size={14} className={value ? "text-ink" : "text-ink-3"} />
       <select aria-label={name} value={value} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 cursor-pointer appearance-none opacity-0">
         <option value="">{value ? `Any ${name.toLowerCase()}` : name}</option>
         {options.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
@@ -470,7 +509,7 @@ function Seg<T extends string>({ name, value, options, onChange }: { name: strin
   return (
     <span role="group" aria-label={name} className="inline-flex overflow-hidden rounded border border-line-strong text-xs">
       {options.map(([id, text]) => (
-        <button key={id || "all"} type="button" aria-pressed={value === id} className={`px-2.5 py-0.5 ${value === id ? "bg-branch-soft font-medium text-branch" : "text-ink-3 hover:text-ink"}`} onClick={() => onChange(id)}>
+        <button key={id || "all"} type="button" aria-pressed={value === id} className={`px-2.5 py-0.5 ${value === id ? "bg-here font-medium text-ink" : "text-ink-3 hover:text-ink"}`} onClick={() => onChange(id)}>
           {text}
         </button>
       ))}
@@ -480,15 +519,48 @@ function Seg<T extends string>({ name, value, options, onChange }: { name: strin
 
 const signed = (n: number) => `${n < 0 ? "−" : "+"}${Math.abs(n)}%`;
 
-/* The Library for whoever is signed in: a sign-in or organization change starts it over, so nothing read
-   for the account before (its listing, scopes, folders, an open design) stays on screen. */
 export function DocsView(props: DocsViewProps) {
   const signIn = useLibrarySignIn();
-  return <SignedInDocs key={JSON.stringify([signIn, !!props.archived])} {...props} signIn={signIn} />;
+  const chat = useLibraryChat();
+  const filtered = props.channelPlans;
+  // Drop the old listing, learned scopes, reader and pending effects together.
+  return <>
+    {filtered && chat?.fresh(filtered) && props.client.chatMessages && <ChannelBoardWindow client={props.client as DaemonClient} conv={filtered} />}
+    <SignedInDocs key={JSON.stringify([signIn.key, !!props.archived])} {...props} signIn={signIn} />
+  </>;
 }
 
-function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, signIn }: DocsViewProps & { signIn: string }) {
-  const [layout, setLayout] = useState<Layout>(() => archived ? "list" : readLayout());
+function ChannelBoardWindow({ client, conv }: { client: DaemonClient; conv: string }) {
+  useChatWindow(client, conv);
+  return null;
+}
+
+function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, channelPlans, onPickChannel, onOpenTaskLink, refresh, card: focusCard, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
+  const taskDraftState = useState(() => new Map<string, TaskDraft>());
+  // Opened from a channel (its header) or for a card (a source): its board, whatever was last picked.
+  // Archived plans are a list only.
+  const [layout, setLayout] = useState<Layout>(() => (archived ? "list" : channelPlans || conv || focusCard ? "board" : readLayout()));
+  // r2 (UC-46): the channel whose order the board shows, and the channels the person may switch it to.
+  // Only channels that link the repository this Library is for: the one picked in the sidebar, else the one it
+  // opened on (the session's, else the first); an order written here is that repository's channel's.
+  const { convs: chatConvs, channels, allChannels } = useBoardChannels(inRepo ?? repo);
+  const chat = useLibraryChat();
+  const store = useContext(StoreContext);
+  const messages = useSyncExternalStore(store?.subscribe ?? (() => () => undefined),
+    () => channelPlans ? store?.getState().chat.open[channelPlans]?.messages : undefined);
+  const activeChannel = channelPlans && chat?.fresh(channelPlans) ? chatConvs[channelPlans] : undefined;
+  const { denied: channelFeedDenied, teamIds, openableIds, titles: titleOnly } = useChannelPlanFeed(client, channelPlans, chat);
+  const [lastChannel] = useState(lastConv);
+  const boardConv = boardChannel(channelPlans, channelPlans ?? conv, lastChannel, channels);
+  const choices = inRepo || repo ? channels : allChannels;
+  const boardChannelOf = boardConv || choices.length ? {
+    conv: boardConv ?? "",
+    name: boardConv ? chatConvs[boardConv]?.name || boardConv : "",
+    channels: boardConv && !choices.some((c) => c.conv === boardConv)
+      ? [{ conv: boardConv, name: chatConvs[boardConv]?.name || boardConv }, ...choices] : choices,
+    filter: channelPlans,
+    pick: (id: string) => onPickChannel?.(id || undefined),
+  } : null;
   const pickLayout = (next: Layout) => {
     setLayout(next);
     try {
@@ -533,10 +605,12 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const learn = useCallback((more: DocScope[]) => setScopes((had) => withScopes(had, more)), []);
 
   useEffect(() => {
-    sharedScopes(client, repo, signIn).then(
-      (got) => learn(got.scopes),
+    let live = true;
+    sharedScopes(client, repo, signIn.key).then(
+      (got) => { if (live && signIn.current()) learn(got.scopes); },
       () => undefined, // without them the chips are just All and Mine
     );
+    return () => { live = false; };
   }, [client, repo, learn, signIn]);
 
   const includeDrafts = !!designReader;
@@ -547,8 +621,11 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
      they share each read (api/libraryReads). */
   const changes = useLibraryChanges();
   const planChanges = useLibraryPlanChanges(includeDrafts || !!archived);
+  const filteredListing = !!(listingScope || session);
+  const fullLibrary = useLibraryDocs(client, layout === "board" && filteredListing, changes);
+  const readRecords = useLibraryRecords(client, includeDrafts || !!archived, repo);
   const generation = useRef("");
-  generation.current = `${signIn}|${changes}|${planChanges}`;
+  generation.current = signIn.generation(changes, planChanges);
   /* The records of a listing, read as soon as it is answered: with the rail's own, as the rail reads
      them, rather than a render later when the rail's have already come back. */
   const recordReads = useRef(new WeakMap<AnalysisDoc[], { asked: string; read: Promise<Map<string, DesignRecord>> }>());
@@ -557,17 +634,17 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
     const asked = generation.current;
     sharedDocs(client, { repo, scope: listingScope, session, drafts: includeDrafts || undefined, archived }, asked).then(
       (got) => {
-        if (!live) return;
-        if (got.docs.length) recordReads.current.set(got.docs, { asked, read: loadRecords(client, got.docs, repo, asked) });
+        if (!live || !signIn.current()) return;
+        if (got.docs.length) recordReads.current.set(got.docs, { asked, read: readRecords(got.docs, asked) });
         setListing({ state: "loaded", docs: got.docs });
         learn(got.docs.flatMap((d) => (d.scope ? [d.scope] : [])));
       },
-      (e: unknown) => live && setListing({ state: notEntitled(e) ? "unavailable" : "failed", error: message(e) }),
+      (e: unknown) => live && signIn.current() && setListing({ state: notEntitled(e) ? "unavailable" : "failed", error: message(e) }),
     );
     return () => {
       live = false;
     };
-  }, [client, repo, listingScope, session, includeDrafts, archived]);
+  }, [client, repo, listingScope, session, includeDrafts, archived, readRecords, signIn]);
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
@@ -580,9 +657,9 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const [folderGroups, setFolderGroups] = useState<FolderGroup[]>(NO_FOLDERS);
   useEffect(() => {
     let live = true;
-    (client.libraryFolders ? sharedFolders(client as Pick<DaemonClient, "libraryFolders">, `${signIn}|${changes}`) : undefined)?.then(
-      (got) => live && setFolderGroups(Array.isArray(got?.scopes) ? got.scopes : NO_FOLDERS),
-      () => live && setFolderGroups(NO_FOLDERS),
+    (client.libraryFolders ? sharedFolders(client as Pick<DaemonClient, "libraryFolders">, signIn.generation(changes)) : undefined)?.then(
+      (got) => live && signIn.current() && setFolderGroups(Array.isArray(got?.scopes) ? got.scopes : NO_FOLDERS),
+      () => live && signIn.current() && setFolderGroups(NO_FOLDERS),
     );
     return () => {
       live = false;
@@ -609,6 +686,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   }, [client, repo]);
 
   const docs = listing.state === "loaded" ? listing.docs : EMPTY_DOCS;
+  const localIds = useMemo(() => localCardIds(docs), [docs]);
   /* What each listed design's detail says (its review, its plan's tasks, its folder): read once per
      listing, and again after a change in the sidebar. */
   const [{ records, recordedDocs }, setRecords] = useState(() => ({ records: new Map<string, DesignRecord>(), recordedDocs: EMPTY_DOCS }));
@@ -619,14 +697,15 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
     // change (the same listing, or one answered the same).
     const early = recordReads.current.get(docs);
     recordReads.current.delete(docs);
-    (early?.asked === generation.current ? early.read : loadRecords(client, docs, repo, generation.current)).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
+    (early?.asked === generation.current ? early.read : readRecords(docs, generation.current)).then((got) => live && signIn.current() && setRecords({ records: got, recordedDocs: docs }));
     return () => {
       live = false;
     };
-  }, [client, docs, repo, changes]);
+  }, [readRecords, docs, changes, signIn]);
   // Who owns each approved shared plan, and the board's actions on it, from a daemon that has the routes.
   // Its requests and replies are kept here, by document, so a card changing column or a re-listed board keeps them.
   const ownership = useOwnership(client, repo, (id) => records.get(id)?.design?.ownership);
+  const ask = useAskTeammate(client);
   const placed = useMemo(() => placedFolders(folderGroups), [folderGroups]);
   const placements = useMemo(() => {
     const place = folderPlacement(placed);
@@ -648,6 +727,11 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   // Only a re-list of the same listing keeps it: a new scope, session or repo (or a failed read) goes through "loading" and drops it.
   if (listing.state !== "loaded") lastScoped.current = null;
   else if (boardScope && !reloadingBoardScope) lastScoped.current = { scope: boardScope, docs: scopedDocs };
+  const channelRows = useMemo(() => activeChannel && !channelFeedDenied && chat ? channelBoardRows({
+    channel: activeChannel, teamIds, titleOnly, org: chat.account.org, ...channelPlanLinks(messages, openableIds),
+    docs: scopedDocs, records, queue, now: Date.now() / 1000,
+  }) : undefined, [activeChannel, channelFeedDenied, teamIds, titleOnly, chat, messages, openableIds, scopedDocs, records, queue]);
+  const viewDocs = channelPlans ? channelRows?.visible ?? EMPTY_DOCS : scopedDocs;
   // Everyone the list, the board and the open reader name; asked about once the records are in.
   const [readPeople, setReadPeople] = useState<PlanPeople | null>(null);
   const who = usePeople(client, repo, listing.state !== "loading" && recordedDocs === docs ? docs : null, [
@@ -659,28 +743,29 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
     }),
   ], planChanges);
   const [reviewer, setReviewer] = useState("");
-  const reviewers = [...new Set(scopedDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
+  const reviewers = [...new Set(viewDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
-  const narrowed = !!(scope || session || stage || folder || inRepo || archived);
+  const unavailable = channelRows?.unavailable.filter(({ title }) => !q || title.toLowerCase().includes(q));
+  const narrowed = !!(scope || session || stage || folder || inRepo || archived || channelPlans);
   // The Sources are searched only for a query, over the whole Library.
-  const search = useLibrarySearch(client, scopedDocs, repo, q, !narrowed && !!q);
-  const authors = [...new Set(scopedDocs.flatMap((d) => d.created_by ? [d.created_by] : []))];
+  const search = useLibrarySearch(client, viewDocs, repo, q, !narrowed && !!q);
+  const authors = [...new Set(viewDocs.flatMap((d) => d.created_by ? [d.created_by] : []))];
   const recent = (at: number | undefined) => !changed || (at !== undefined && at >= Date.now() / 1000 - Number(changed) * 86400);
   const docRepo = (d: AnalysisDoc) => placements.get(d.id)?.repo ?? d.draft?.repo ?? d.plan_repo;
   const drafts = new Map(docs.flatMap((d) => d.draft ? [[d.id, d.draft] as const] : []));
   const inPlace = (d: AnalysisDoc) => (!folder || (placements.get(d.id)?.key ?? folderOf(records.get(d.id))) === folder)
     && (!inRepo || docRepo(d) === inRepo);
-  const matches = new Map(scopedDocs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
-  const shown = scopedDocs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
+  const matches = new Map(viewDocs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
+  const shown = viewDocs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
   // Decisions, imported passages and kept visuals show only for a search, over the whole Library.
-  const sourceHits = q ? search.hits.filter((d) => !reviewer && (!author || author === d.author) && recent(d.changed)) : [];
+  const sourceHits = q && !channelPlans ? search.hits.filter((d) => !reviewer && (!author || author === d.author) && recent(d.changed)) : [];
   const groups = groupDocs(shown, groupBy, queue, records, placed, repos);
   const chips: [string, string][] = [["", "Everyone's"], ["user", "Mine"], ...scopes.filter((s) => s.kind !== "user").map((s): [string, string] => [scopeSpec(s), scopeName(s)])];
   const filtered = !!(scope || author || reviewer || changed || query);
   const clear = () => { setQuery(""); setScope(""); setAuthor(""); setReviewer(""); setChanged(""); setSession(undefined); };
 
   const picked = folder ? placed.find((f) => f.key === folder) : undefined;
-  const heading = archived ? "Archived plans" : picked ? picked.name : inRepo ? repoName(inRepo, repos) : stage ? LIBRARY_STAGES.find((s) => s.id === stage)!.label : "All plans";
+  const heading = channelPlans ? `# ${activeChannel?.name ?? channelPlans}` : archived ? "Archived plans" : picked ? picked.name : inRepo ? repoName(inRepo, repos) : stage ? LIBRARY_STAGES.find((s) => s.id === stage)!.label : "All plans";
   const repoCount = new Set(shown.flatMap((d) => docRepo(d) ?? [])).size;
   const counted = `${shown.length}${repoCount > 1 ? ` in ${repoCount} repos` : ""}`;
   const openListed = (id: string, initialShare = false, version?: ArchivedVersion) => setOpened({ id, draft: drafts.get(id), initialShare, version });
@@ -737,13 +822,16 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
     );
   }
 
+  // The board: with designs to show, or a channel's before its first plan (UC-45: its columns and proposals).
+  const boardShown = layout === "board" && (shown.length > 0 || (!!boardChannelOf && listing.state === "loaded" && !loadingBoardScope));
+
   return (
     <WhoContext.Provider value={who}>
-    <section className={`flex min-h-0 flex-1 flex-col ${layout === "board" && shown.length > 0 ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
+    <section className={`ink-controls flex min-h-0 flex-1 flex-col ${boardShown ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
       {(session || onBack) && (
         <div className="flex flex-wrap items-center gap-s1 px-8 pt-s2" data-testid="session-filter">
           {session && (
-            <span className={`${pill} inline-flex items-center gap-1 bg-branch-soft text-branch`}>
+            <span className={`${pill} inline-flex items-center gap-1 bg-here text-ink`}>
               Session {session}
               <button type="button" className="rounded-sm hover:text-ink" aria-label="Clear session filter" onClick={() => setSession(undefined)}>
                 ×
@@ -787,7 +875,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
           <span className="text-xs text-ink-3">Newest first in each column</span>
         )}
       </div>
-      {(q || search.searching || search.incomplete) && <p role="status" className="px-8 pb-2 text-xs text-ink-3">{search.searching ? "Searching…" : `${shown.length + sourceHits.length} matches`}{search.incomplete && " · Some sources could not be searched."}</p>}
+      {(q || search.searching || search.incomplete) && <p role="status" className="px-8 pb-2 text-xs text-ink-3">{search.searching ? "Searching…" : `${shown.length + sourceHits.length + (boardShown ? unavailable?.length ?? 0 : 0)} matches`}{search.incomplete && " · Some sources could not be searched."}</p>}
       {listing.state === "unavailable" && (
         <div className={`${card} mx-8 flex flex-col gap-1 py-s2 text-sm`} data-testid="docs-unavailable">
           <h2 className={h2}>No plans available</h2>
@@ -796,7 +884,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         </div>
       )}
       {listing.state === "failed" && (
-        <div role="alert" className={`${alert} mx-8 flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} mx-8 flex items-center justify-between gap-s2`}>
           <span>Could not load the library: {listing.error}</span>
           <button type="button" className={button} onClick={reload}>
             Try again
@@ -804,7 +892,8 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         </div>
       )}
       {(listing.state === "loading" || loadingBoardScope) && <p className="px-8 text-sm text-ink-3">Loading…</p>}
-      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && (
+      {/* A channel's empty board stands in for the empty Library's text. */}
+      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && !boardShown && (
         <div data-testid="library-empty" className={`${card} mx-8 flex flex-col gap-s1 py-s3`}>
           <h2 className={h2}>{archived ? "No archived plans" : "No plans saved yet"}</h2>
           {!archived && <><p className="text-sm text-ink-2">Plans you approve or share are saved here, with the record of what was agreed and why.</p>
@@ -815,7 +904,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
           </ol></>}
         </div>
       )}
-      {listing.state === "loaded" && !loadingBoardScope && (docs.length > 0 || q) && shown.length === 0 && sourceHits.length === 0 && !search.searching && <p className="px-8 text-sm text-ink-2">No plan matches.</p>}
+      {listing.state === "loaded" && !loadingBoardScope && (docs.length > 0 || q) && shown.length === 0 && sourceHits.length === 0 && !(boardShown && unavailable?.length) && !search.searching && <p className="px-8 text-sm text-ink-2">No plan matches.</p>}
       {layout === "list" && (
         <LibraryList
           key={JSON.stringify([repo, scope, session, picks, stage, folder, inRepo, q, author, reviewer, changed])}
@@ -831,8 +920,15 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
           onOpen={openListed}
         />
       )}
-      {shown.length > 0 && layout === "board" && (
-        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} onOpen={openListed} archiveClient={client} folderOf={(id) => {
+      {boardShown && (
+        <LibraryBoard docs={shown} unavailable={unavailable} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
+          takes={ask && "chatRequests" in client && "chatAct" in client ? client as unknown as DaemonClient : null}
+          questionSource={filteredListing ? fullLibrary : { docs: recordedDocs, records }}
+          taskClient={client} taskDraftState={taskDraftState} taskRepo={(id) => inRepo ?? placements.get(id)?.repo ?? undefined} onOpenTaskLink={onOpenTaskLink} refresh={refresh}
+          order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
+          channel={chat && boardChannelOf && (onPickChannel || "chatOrder" in client) ? boardChannelOf : null}
+          proposals={ask && "chatProposals" in client ? { conv: channelPlans ?? conv, client: client as DaemonClient } : null}
+          card={focusCard} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
           const draft = drafts.get(id);

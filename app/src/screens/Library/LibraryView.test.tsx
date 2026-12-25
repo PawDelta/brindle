@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import { LibraryRail } from "../../components/LibraryRail";
 import { useLibraryFolders } from "../../components/useLibraryFolders";
@@ -11,6 +11,8 @@ import { Card } from "./LibraryBoard";
 import { docs, library } from "./libraryFake";
 import { docQueue } from "./libraryStages";
 
+// These start from the list: the person picked List (the Library opens on its board otherwise, UC-45).
+beforeEach(() => localStorage.setItem("brindle.library.view", "list"));
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
@@ -50,7 +52,7 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   expect(row("coedit").textContent).toContain("you can edit");
   expect(row("outbox").textContent).toContain("you can view");
   expect(row("outbox").querySelector("[data-work-item]")!.getAttribute("data-work-item")).toBe("AB#4610");
-  expect(row("release").querySelector("[data-work-item]")).toBeNull();     // no link yet: nothing shown
+  expect(row("cloud").querySelector("[data-work-item]")).toBeNull();     // no link yet: nothing shown
 
   // A folder from the sidebar, then a search; the board keeps both.
   rerender(<DocsView client={client} queue={queue} repos={repos} folder="group:t1/eng" />);
@@ -71,6 +73,12 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   const columns = () => Object.fromEntries([...all.querySelectorAll("section[data-column]")].map((s) => [s.getAttribute("data-column"), [...s.querySelectorAll("[data-doc]")].map((c) => c.getAttribute("data-doc"))]));
   await waitFor(() => expect(columns().building).toEqual(["coedit"]));
   expect(columns()).toEqual({ drafting: ["release"], "in-review": ["cloud", "outbox"], approved: [], building: ["coedit"], shipped: [] });
+  const headings = within(all).getAllByRole("heading", { level: 5 });
+  expect(headings.map((heading) => heading.querySelector("[data-state]")?.getAttribute("data-state")))
+    .toEqual(["none", "dot", "dot", "dot", "dot"]);
+  const trackerMark = all.querySelector('[data-work-item="BRN-88"] [data-state]');
+  expect(trackerMark?.getAttribute("data-state")).toBe("dot");
+  expect(within(screen.getByRole("region", { name: "Building" })).getByRole("img", { name: "1 of 2 tasks merged" })).toBeTruthy();
   expect(all.querySelector('[data-doc="cloud"]')!.getAttribute("data-needs-you")).toBe("review");
 });
 

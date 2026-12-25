@@ -45,7 +45,8 @@ export const detailPeople = (id: string, d: AnalysisDocDetail): PlanPeople => ({
    one that failed is read again with the next listing. `planChanges` is what the view saw of plan
    events, if it lists again on them. */
 export function usePeople(client: PeopleClient, repo: string | undefined, listing: object | null, plans: PlanPeople[], planChanges = ""): Who {
-  const account = JSON.stringify([useLibrarySignIn(), repo ?? null]);
+  const signIn = useLibrarySignIn();
+  const account = JSON.stringify([signIn.key, repo ?? null]);
   const reading = JSON.stringify([account, useLibraryChanges(), planChanges]);
   const [read, setRead] = useState<{ client: PeopleClient; account: string; reading: string | null; me?: string; names: Map<string, string> } | null>(null);
   // Names stay while the list is read again, for the account and repo they were read for.
@@ -56,7 +57,7 @@ export function usePeople(client: PeopleClient, repo: string | undefined, listin
     if (!shows || current) return;
     let live = true;
     void Promise.allSettled([client.account?.(repo), client.libraryPeople?.(repo)]).then(([who, members]) => {
-      if (!live) return;
+      if (!live || !signIn.current()) return;
       const got = members.status === "fulfilled" ? members.value : undefined;
       setRead((had) => {
         const kept = had?.client === client && had.account === account ? had : null;
@@ -71,7 +72,7 @@ export function usePeople(client: PeopleClient, repo: string | undefined, listin
       });
     });
     return () => { live = false; };
-  }, [client, repo, account, reading, shows, listing, current]);
+  }, [client, repo, signIn, account, reading, shows, listing, current]);
 
   const recorded = new Map<string, string>();
   for (const { design } of plans) {

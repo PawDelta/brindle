@@ -1,17 +1,21 @@
 """The daemon's Media endpoints: the switch round-trip and the app's three screens' data."""
 
 import json
+import queue
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from io import BytesIO
+from threading import BoundedSemaphore, Event, Semaphore
 from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
+from brindle.daemon import routes_media_support
 from brindle.daemon.app import build_app
-from brindle.media import entry, server_client, settings
+from brindle.media import entry, onboarding, server_client, settings
 from brindle.media.clock import SystemClock
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform
@@ -20,6 +24,8 @@ from .media_fixtures import add_account, add_delivery
 
 TOKEN = "t" * 43
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
+SESSION = "/v1/media/server/session"
+server_request = server_client._request        # what the `stores` fixture replaces
 
 
 @pytest.fixture
@@ -45,7 +51,7 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     token = "signed-team-session"
     code, expired_code, verifier = "desktop-code", "second-desktop-code", "v" * 43
     remote = {
-        "/api/media/switch": {"enabled": True},
+        "/api/media/switch": {"enabled": False},
         "/api/media/today": {"posts": [{"id": "team-post"}]},
         "/api/media/review": {"stories": [{"id": "team-story"}]},
     }
@@ -53,6 +59,7 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     version_request = {"accountId": "team-email", "parentId": "team-post", "revision": 1, "kind": "post"}
     missing = {"detail": "Not Found"}
     rejected = False
+    reject_enable = False
 
     class Connection:
         def __init__(self, host, port, **options):
@@ -62,20 +69,26 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
             self.status = None
             if path == "/auth/signin/brindle/exchange":
                 self.data = None
-                if self.host == "media.getbrindle.io" and method == "POST" and "Authorization" not in headers:
+                if self.host == "encore.getbrindle.io" and method == "POST" and "Authorization" not in headers:
                     payload = json.load(body)
                     if payload == {"code": code, "code_verifier": verifier}:
                         self.data = {"session_token": token}
                     elif payload == {"code": expired_code, "code_verifier": verifier}:
                         self.data = {"session_token": "expired-session"}
                 return
-            authorized = self.host == "media.getbrindle.io" and headers["Authorization"] == f"Bearer {token}"
+            authorized = self.host == "encore.getbrindle.io" and headers["Authorization"] == f"Bearer {token}"
             if not authorized or rejected:
                 self.data = None
             elif method == "POST" and path == "/api/media/email/versions" and json.load(body) == version_request:
                 self.data = version
             elif method == "POST" and path == "/api/media/review/story/decision":
                 self.status, self.data = 404, missing
+            elif method == "PUT" and path == "/api/media/switch":
+                enabled = json.load(body)["enabled"]
+                if enabled and reject_enable:
+                    self.status, self.data = 503, None
+                else:
+                    remote[path] = self.data = {"enabled": enabled}
             else:
                 self.data = remote[path]
 
@@ -106,9 +119,25 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.put("/v1/media/switch", json={"enabled": True}).json()["enabled"] is True
 
     session = "/v1/media/server/session"
-    assert client.post(session, json={"code": code, "code_verifier": verifier}).json() == {
-        "connected": True, "available": True,
-    }
+    write_text = server_client.private_file.write_text
+
+    def full(path, text):
+        if path == settings.server_session_path():
+            raise OSError("disk full")
+        write_text(path, text)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(server_client.private_file, "write_text", full)
+        with pytest.raises(OSError):
+            server_client.set_session(token)
+    assert remote["/api/media/switch"]["enabled"] is False
+    assert client.get(session).json()["connected"] is False
+    assert MediaStore().switched_on()
+
+    local_store = client.get(session).json()["store"]
+    connected = client.post(session, json={"code": code, "code_verifier": verifier}).json()
+    assert (connected["connected"], connected["available"]) == (True, True)
+    assert connected["store"] not in (local_store, token)
     assert media("switch").json() == {"enabled": True, "available": True}
     for resource in ("today", "review"):
         assert media(resource).json() == remote[f"/api/media/{resource}"]
@@ -120,12 +149,9 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.put("/v1/media/switch", json={"enabled": True}).status_code == 409
     assert media("release-link").json()["connected"] is False
 
-    write_text = server_client.private_file.write_text
-
-    def full(path, text):
-        if path == settings.server_session_path():
-            raise OSError("disk full")
-        write_text(path, text)
+    assert media("switch", "PUT", json={"enabled": False}).status_code == 200
+    assert client.post(session, json={"code": code, "code_verifier": verifier}).json()["connected"] is True
+    assert media("switch").json()["enabled"] is False
 
     with monkeypatch.context() as failing:      # signing in again, but the new session can't be recorded
         failing.setattr(server_client.private_file, "write_text", full)
@@ -142,6 +168,15 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.delete(session).json()["connected"] is False
     assert not MediaStore().switched_on()
     assert media("review").json()["stories"] == []
+
+    rejected = False
+    reject_enable = True
+    assert client.put("/v1/media/switch", json={"enabled": True}).status_code == 200
+    assert client.post(session, json={"code": code, "code_verifier": verifier}).json()["connected"] is True
+    assert not MediaStore().switch_allows_media()
+    assert media("switch").json()["enabled"] is False
+    reject_enable = False
+    assert media("switch", "PUT", json={"enabled": True}).json()["enabled"] is True
 
 
 @pytest.mark.parametrize("work", [
@@ -245,6 +280,444 @@ def test_sources_accounts_and_rule_update(api):
     [account] = api("GET", "/v1/media/accounts").json()["accounts"]
     assert (account["platform"], account["group"]) == ("bluesky", "Bluesky")
     assert api("GET", "/v1/media/today").json()["posts"] == []
+
+
+@pytest.mark.variant("Previously stored fragments must match a new address for the same fetched page.")
+def test_add_source_matches_a_stored_address_with_another_fragment(api):
+    with closing(MediaStore()) as store:
+        store.conn.execute(
+            "INSERT INTO media_sources (id, kind, name, config_json, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("news", "website", "News", json.dumps({"url": "https://EXAMPLE.com:443/news#a"}),
+             "2026-12-01T00:00:00+00:00"),
+        )
+    saved = api("POST", "/v1/media/sources", json={"address": "https://example.com/news#b"})
+    assert saved.status_code == 200
+    assert saved.json()["id"] == "news"
+    distinct = api("POST", "/v1/media/sources", json={"address": "example.com/News"})
+    assert distinct.status_code == 200
+    assert distinct.json()["id"] != "news"
+    assert distinct.json()["name"] == "example.com/News"
+    listed = api("GET", "/v1/media/sources").json()["sources"]
+    assert len(listed) == 2 and distinct.json() in listed
+
+
+def test_add_source_duplicate_from_onboarding_at_limit(api):
+    address = "example.com"
+    with closing(MediaStore()) as store:
+        onboarding.save_setup(store, {
+            "accounts": [{"platform": "x", "handle": "acme"}],
+            "voice": "Plain", "approve": True,
+            "sources": [{"kind": "feed", "name": address}] + [
+                {"kind": "site", "name": f"example.org/{i}"} for i in range(49)
+            ],
+        }, SystemClock())
+    existing = api("GET", "/v1/media/sources").json()["sources"]
+    for equivalent in ("https://EXAMPLE.com/", "https://example.com:443"):
+        saved = api("POST", "/v1/media/sources", json={"address": equivalent})
+        assert saved.status_code == 200
+        assert saved.json() == next(source for source in existing if source["name"] == address)
+    assert api("POST", "/v1/media/sources", json={"address": "example.net"}).status_code == 400
+    assert api("GET", "/v1/media/sources").json()["sources"] == existing
+
+
+@pytest.mark.parametrize("address", [
+    pytest.param("http://127.0.0.1/news", id="private-address", marks=pytest.mark.variant(
+        "An address on the machine itself must be refused, so Encore never reads private pages.")),
+    pytest.param("https://example.com/news/%2e%2e/archive", id="ambiguous-path", marks=pytest.mark.variant(
+        "Public website URLs with ambiguous paths must also be refused before saving.")),
+])
+def test_add_source_invalid_address_or_media_off(api, address):
+    api("PUT", "/v1/media/switch", json={"enabled": False})
+    assert api("POST", "/v1/media/sources", json={"address": "example.com"}).status_code == 409
+    assert not MediaStore().exists()
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    refused = api("POST", "/v1/media/sources", json={"address": address})
+    assert refused.status_code == 400
+    assert refused.json()["error"]["code"] == "invalid"
+    assert api("GET", "/v1/media/sources").json()["sources"] == []
+
+
+@pytest.fixture
+def stores(monkeypatch):
+    """Selects local Media (None) or a team's session; ``forwarded`` lists what reached a team's server."""
+    marker = settings.server_session_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+
+    def set_session(revision):
+        if revision is None:
+            marker.unlink(missing_ok=True)
+        else:
+            server_client.private_file.write_text(marker, revision)
+
+    monkeypatch.setattr(server_client, "_vault", lambda: SimpleNamespace(load=lambda: {
+        "revision": marker.read_text(encoding="ascii"), "token": "team-session",
+    }))
+    forwarded = []
+
+    def request(method, path, headers, body, output, **kwargs):
+        forwarded.append(path)
+        output.write(b"{}")
+        output.seek(0)
+        return 200, "application/json"
+
+    monkeypatch.setattr(server_client, "_request", request)
+    monkeypatch.setattr(server_client, "_SWITCH_SECONDS", 60)       # these servers answer: a busy machine must not decide
+    return SimpleNamespace(set_session=set_session, forwarded=forwarded)
+
+
+STORE_CHANGES = [
+    pytest.param("team-a", "team-b", id="team-to-team", marks=pytest.mark.variant(
+        "A write meant for one team must not be forwarded to another connected team.")),
+    pytest.param("team-a", None, id="team-to-local", marks=pytest.mark.variant(
+        "A disconnected session must not fall through to the local store.")),
+    pytest.param(None, "team-a", id="local-to-team", marks=pytest.mark.variant(
+        "A request for the local store must not be forwarded to a newly connected team.")),
+]
+
+
+@pytest.mark.parametrize(("before", "after"), STORE_CHANGES)
+def test_media_write_refuses_a_store_change_before_it_reaches_the_daemon(api, stores, before, after):
+    stores.set_session(before)
+    named = {"_media_source": "server-if-connected",
+             "_media_store": api("GET", SESSION).json().get("store")}
+    stores.forwarded.clear()        # naming the store reads its switch too
+    stores.set_session(after)
+
+    for method, resource, body in (("POST", "sources", {"address": "example.com"}), ("PUT", "switch", {"enabled": False})):
+        refused = api(method, f"/v1/media/{resource}", params=named, json=body)
+        assert (refused.status_code, refused.json().get("error", {}).get("code")) == (409, "media_store_changing")
+    assert stores.forwarded == []
+    assert not MediaStore().exists()
+    # A read shows whichever store is selected now.
+    assert api("GET", "/v1/media/sources", params=named).status_code == 200
+
+
+@pytest.mark.parametrize(("before", "after"), STORE_CHANGES)
+def test_media_write_refuses_a_store_change_during_staff_check(api, monkeypatch, stores, before, after):
+    stores.set_session(before)
+    checking, release = Event(), Event()
+
+    def require_staff():
+        checking.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(settings, "require_staff", require_staff)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(api, "POST", "/v1/media/sources",
+                              params={"_media_source": "server-if-connected"}, json={"address": "example.com"})
+        try:
+            assert checking.wait(5)
+            stores.set_session(after)
+        finally:
+            release.set()
+        refused = pending.result()
+    assert (refused.status_code, refused.json().get("error", {}).get("code")) == (409, "media_store_changing")
+    assert stores.forwarded == []
+    assert not MediaStore().exists()
+
+
+def test_a_store_read_waits_for_a_session_change_still_running(monkeypatch, stores):
+    """The app reads the store after losing a change's reply: the change may not have ended yet."""
+    stores.set_session("team-a")
+    changing, release, waiting, settled = Event(), Event(), Event(), Event()
+
+    class Change(Future):
+        def add_done_callback(self, fn):        # what waiting on the change comes down to
+            super().add_done_callback(fn)
+            waiting.set()
+            settled.set()
+
+    def exchange(code, verifier, enable):
+        changing.set()
+        assert release.wait(5)
+        stores.set_session("team-b")
+
+    monkeypatch.setattr(routes_media_support, "Future", Change)
+    monkeypatch.setattr(server_client, "exchange_session", exchange)
+    with TestClient(build_app(TOKEN), headers=BEARER) as client, ThreadPoolExecutor(max_workers=2) as callers:
+        callers.submit(client.post, SESSION, json={"code": "code", "code_verifier": "verifier"})
+        try:
+            assert changing.wait(5)
+            read = callers.submit(client.get, SESSION)
+            read.add_done_callback(lambda _: settled.set())      # a read that didn't wait answers instead
+            assert settled.wait(5)
+            assert waiting.is_set()
+        finally:
+            release.set()
+        assert read.result().json()["store"] == "team-b"
+
+
+def _reply(output, data, status=200):
+    output.write(json.dumps(data).encode())
+    output.seek(0)
+    return status, "application/json"
+
+
+@pytest.mark.parametrize(("after", "enabled"), [
+    pytest.param("team-b", False, id="team-to-team", marks=pytest.mark.variant(
+        "A race: the first team's switch must not be answered under the next team's name.")),
+    pytest.param(None, True, id="team-to-local", marks=pytest.mark.variant(
+        "The local store's switch is read another way, and must replace the team's too.")),
+])
+def test_switch_and_store_are_one_stores_when_the_team_changes_during_the_read(api, monkeypatch, stores, after, enabled):
+    stores.set_session("team-a")
+
+    def request(method, path, headers, body, output, **kwargs):
+        if server_client.store_identity() != "team-a":
+            return _reply(output, {"enabled": enabled})
+        stores.set_session(after)
+        return _reply(output, {"enabled": not enabled})
+
+    monkeypatch.setattr(server_client, "_request", request)
+    answer = api("GET", SESSION).json()
+    assert (answer["store"], answer["enabled"]) == (after or "local", enabled)
+
+
+@pytest.mark.parametrize("call", [
+    pytest.param(lambda client: client.switch(), id="read"),
+    pytest.param(lambda client: client.turn_on(time.monotonic() + 60), id="write", marks=pytest.mark.variant(
+        "A sign-in's own write is answered while the session is locked, so its reply is capped too.")),
+])
+def test_switch_and_store_read_stops_at_a_reply_too_long_for_a_switch(monkeypatch, call):
+    body = BytesIO(b'{"enabled": true}' + b" " * 2**22)
+
+    class Connection:
+        def __init__(self, *args, **options):
+            pass
+
+        def request(self, *args, **options):
+            pass
+
+        def getresponse(self):
+            return closing(SimpleNamespace(status=200, getheader=lambda name, default: default,
+                                           read=body.read, close=lambda: None))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(server_client.http.client, "HTTPSConnection", Connection)
+    with pytest.raises(server_client.ServiceError):
+        call(server_client.MediaServerClient("token"))
+    assert body.tell() < 2**22      # Windows reads 1 MiB at a time
+
+
+@pytest.mark.parametrize("why", [
+    pytest.param("refused", marks=pytest.mark.variant("The server's refusal, which may quote the token, must not reach the answer.")),
+    pytest.param("moving", marks=pytest.mark.variant("A store that moves on every read must end the read with the newest one.")),
+    pytest.param("keychain", marks=pytest.mark.variant("A session the keychain won't give still has a name.")),
+])
+def test_switch_and_store_name_the_store_when_its_switch_cannot_be_read(api, monkeypatch, stores, why):
+    stores.set_session("team-0")
+    reads = []
+
+    def request(method, path, headers, body, output, **kwargs):
+        reads.append(path)
+        if why == "refused":
+            return _reply(output, {"detail": "team-session has expired"}, 401)
+        if why == "moving":
+            stores.set_session(f"team-{len(reads)}")
+        return _reply(output, {"enabled": True})
+
+    monkeypatch.setattr(server_client, "_request", request)
+    if why == "keychain":
+        monkeypatch.setattr(server_client, "_vault", lambda: SimpleNamespace(load=lambda: None))
+    response = api("GET", SESSION)
+    assert response.status_code == 200
+    answer = response.json()
+    assert answer.pop("available") in (True, False)
+    assert answer == {"connected": True, "store": server_client.store_identity(), "enabled": None}
+
+
+def test_switch_and_store_answers_dont_pile_up_reads_of_a_server_that_stalls(api, monkeypatch, stores):
+    stores.set_session("team-a")
+    release, reads, reached, slots = Event(), [], Semaphore(0), BoundedSemaphore(2)
+
+    def request(method, path, headers, body, output, **kwargs):
+        reads.append(path)
+        reached.release()
+        assert release.wait(30)
+        return _reply(output, {"enabled": True})
+
+    class Overdue(queue.Queue):
+        """Time runs out as soon as the read is at the server, however long its thread took to get there."""
+
+        def get(self, block=True, limit=None):
+            assert limit is not None and limit <= server_client._SWITCH_SECONDS     # or the answer waits for ever
+            assert reached.acquire(True, 30)
+            raise queue.Empty
+
+    def answer():
+        got = api("GET", SESSION).json()
+        return got["store"], got["enabled"]
+
+    monkeypatch.setattr(server_client, "_request", request)
+    monkeypatch.setattr(server_client, "_switch_reads", slots)
+    with monkeypatch.context() as spent:
+        spent.setattr(server_client, "_SWITCH_SECONDS", 0)
+        assert (answer(), reads) == (("team-a", None), [])      # no time left: none is started
+    with monkeypatch.context() as stalled:
+        stalled.setattr(server_client, "queue", SimpleNamespace(SimpleQueue=Overdue, Empty=queue.Empty))
+        try:
+            assert [answer() for _ in range(4)] == [("team-a", None)] * 4
+            assert len(reads) == 2
+        finally:
+            release.set()
+    for _ in range(2):      # both reads have ended, and given their slots back
+        assert slots.acquire(True, 30)
+    slots.release(2)
+    assert answer() == ("team-a", True)
+
+
+@pytest.fixture
+def signing_in(monkeypatch, stores):
+    """A sign-in from ``before`` whose code is good: what follows is up to the server's switch."""
+    def start(before):
+        stores.set_session(before)
+        vault = server_client._vault()
+        vault.save = lambda record: None
+        monkeypatch.setattr(server_client, "_vault", lambda: vault)
+        monkeypatch.setattr(server_client.keystore, "backend_name", lambda: "keychain")
+        monkeypatch.setattr(server_client, "_redeem_code", lambda code, verifier: "next-session")
+
+    return start
+
+
+@pytest.mark.parametrize(("before", "enable", "unreadable", "enabled"), [
+    pytest.param("team-a", True, None, True, id="next-team-turned-on", marks=pytest.mark.variant(
+        "Carrying the switch over only on a first connection would leave the next team off.")),
+    pytest.param(None, False, None, False, id="left-as-it-is", marks=pytest.mark.variant(
+        "Off on this Mac's own switch, or on another team's, must not be overridden by the first connection's carry-over.")),
+    pytest.param("team-a", True, "after", None, id="unreadable-after", marks=pytest.mark.variant(
+        "A switch that can't be read back must not make a saved sign-in look failed.")),
+    pytest.param("team-a", True, "throughout", None, id="unreadable-throughout", marks=pytest.mark.variant(
+        "The code is spent by the first read, so a switch it can't read must not lose the session.")),
+])
+def test_switch_and_store_after_a_sign_in_that_says_whether_to_turn_on(
+    api, monkeypatch, signing_in, before, enable, unreadable, enabled,
+):
+    signing_in(before)
+    team = {"enabled": False}
+
+    def request(method, path, headers, body, output, **kwargs):
+        if method == "PUT":
+            team.update(json.load(body))
+        elif unreadable == "throughout" or (unreadable and server_client.store_identity() != before):
+            # A failure, whatever code it carries: only the status can refuse the session.
+            return _reply(output, {"error": {"code": "signed_out", "message": "the server's own words"}}, 500)
+        return _reply(output, team)
+
+    monkeypatch.setattr(server_client, "_request", request)
+    response = api("POST", SESSION, json={"code": "code", "code_verifier": "v" * 43, "enable": enable})
+    assert response.status_code == 200
+    answer = response.json()
+    assert answer["connected"] and answer["store"] == answer["saved"] == server_client.store_identity() != before
+    assert answer["enabled"] is enabled
+    assert team["enabled"] is enable
+
+
+@pytest.mark.parametrize(("stalled", "status"), [
+    pytest.param("POST", 503, marks=pytest.mark.variant("The code's exchange holds the local runner while it waits.")),
+    pytest.param("GET", 200, marks=pytest.mark.variant("The code is spent by the first read, so the session is kept without it.")),
+    ("PUT", 200),
+])
+def test_switch_and_store_sign_in_ends_when_the_server_stalls(api, monkeypatch, signing_in, stalled, status):
+    redeem = server_client._redeem_code
+    signing_in("team-a")
+    monkeypatch.setattr(server_client, "_redeem_code", redeem)
+    release, ended, waits, sent = Event(), Event(), [], []
+    late = SimpleNamespace(monotonic=lambda: float("inf"))
+
+    class Wait(queue.Queue):
+        """Time runs out as soon as the stalled request is at the server, however long its thread took to get there."""
+
+        def __init__(self):
+            super().__init__()
+            waits.append(self)
+
+        def get(self, block=True, limit=None):
+            assert limit is not None and limit <= server_client._SIGN_IN_SECONDS
+            answer = super().get(True, 30)
+            if answer is None:
+                raise queue.Empty
+            return answer
+
+    def request(method, path, headers, body, output, **kwargs):
+        if method == stalled:
+            if waits:
+                waits[-1].put(None)
+            assert release.wait(5)
+            try:
+                sent.append(body and body.read())
+            finally:
+                ended.set()
+        return _reply(output, {"session_token": "next-session"} if method == "POST" else {"enabled": False})
+
+    monkeypatch.setattr(server_client, "queue", SimpleNamespace(SimpleQueue=Wait, Empty=queue.Empty))
+    monkeypatch.setattr(server_client, "_request", request)
+    try:
+        response = api("POST", SESSION, json={"code": "code", "code_verifier": "v" * 43, "enable": True})
+        store = server_client.store_identity()
+        with monkeypatch.context() as later:
+            later.setattr(server_client, "time", late)
+            release.set()
+            assert ended.wait(5)
+    finally:
+        release.set()
+    assert response.status_code == status
+    assert (store != "team-a") is (status == 200)
+    if stalled == "PUT":
+        assert sent == []       # turning on, once nobody waits for it, could undo an Off pressed since
+
+
+@pytest.mark.parametrize(("status", "stalls"), [
+    pytest.param(403, False, marks=pytest.mark.variant(
+        "Its code is the server's own, so going by the code instead of the status would save a refused session.")),
+    pytest.param(401, True, marks=pytest.mark.variant(
+        "A refusal whose words never arrive must not pass for a switch that can't be read, which saves the session.")),
+])
+def test_switch_and_store_stay_when_the_server_refuses_the_new_session(api, monkeypatch, signing_in, status, stalls):
+    signing_in("team-a")
+    body = BytesIO(json.dumps({"error": {"code": "private_code", "message": "the server's own words"}}).encode())
+
+    def read(*args):
+        if stalls:
+            raise TimeoutError
+        return body.read(*args)
+
+    response = SimpleNamespace(status=status, getheader=lambda name, default: default, read=read, close=lambda: None)
+    monkeypatch.setattr(server_client, "_request", server_request)
+    monkeypatch.setattr(server_client.http.client, "HTTPSConnection", lambda *args, **options: SimpleNamespace(
+        request=lambda *args, **options: None, getresponse=lambda: closing(response), close=lambda: None))
+    refused = api("POST", SESSION, json={"code": "code", "code_verifier": "v" * 43, "enable": True})
+    assert refused.status_code == 403
+    assert "own words" not in refused.text and "private_code" not in refused.text
+    assert server_client.store_identity() == "team-a"
+
+
+@pytest.mark.variant("A connected team's new source must be saved on its server, not in the local store.")
+def test_add_source_forwarded_when_hosted(api, monkeypatch):
+    address = "example.com/news"
+    source = {"id": "team-source", "name": address, "kind": "site", "detail": "0 items read",
+              "visibility": "public", "rule": "Quote freely"}
+
+    class Server:
+        revision = "connected"
+
+        def request(self, method, path, query, body, content_type, output, **kwargs):
+            if (method, path, query, json.load(body)) == ("POST", "/media/sources", "", {"address": address}):
+                output.write(json.dumps(source).encode())
+                output.seek(0)
+                return 200, "application/json"
+            pytest.fail(f"Unexpected media request: {method} {path}")
+
+    marker = settings.server_session_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    server_client.private_file.write_text(marker, Server.revision)
+    monkeypatch.setattr(server_client.MediaServerClient, "connected", Server)
+    saved = api("POST", "/v1/media/sources", json={"address": address},
+                params={"_media_source": "server-if-connected", "_media_store": Server.revision})
+    assert saved.json() == source
+    assert not MediaStore().exists()
 
 
 @pytest.fixture
@@ -612,8 +1085,11 @@ def test_setup_saves_the_whole_result_and_marks_done_last(api, monkeypatch):
     # a setup the engine refuses is not done, and leaves nothing behind
     assert api("PUT", "/v1/media/setup", json={**SETUP, "voice": "Loud"}).status_code == 400
     assert api("PUT", "/v1/media/setup", json={**SETUP, "accounts": []}).status_code == 400
+    bad_source = {"kind": "site", "name": "localhost"}
+    assert api("PUT", "/v1/media/setup", json={**SETUP, "sources": [*SETUP["sources"], bad_source]}).status_code == 400
     assert api("GET", "/v1/media/setup").json()["done"] is False
     assert api("GET", "/v1/media/accounts").json()["accounts"] == []
+    assert api("GET", "/v1/media/sources").json()["sources"] == []
 
     saved = api("PUT", "/v1/media/setup", json=SETUP).json()
     first_id = saved["accounts"][0]["id"]

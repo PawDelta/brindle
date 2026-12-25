@@ -42,6 +42,8 @@ def network(monkeypatch, request):
                 reply = {"account": accounts[-1]}
         elif method == "GET" and target == f"{POSTING}/accounts":
             reply = {"accounts": accounts}
+        elif method == "GET" and target.partition("?")[0] == "/api/media/accounts":
+            reply = {"accounts": [{"id": "row", "serverId": a["account_id"], "handle": a["handle"]} for a in accounts]}
         else:
             raise AssertionError("Unexpected posting request")
         output.write(json.dumps(reply).encode())
@@ -66,6 +68,19 @@ def test_staff_can_finish_connect_and_read_the_server_account(api, network, plat
     result = api("POST", f"{CALL}/finish", json=payload)
     assert result.status_code == 200
     assert api("GET", f"{CALL}/accounts").json()["accounts"] == [result.json()["account"]]
+    # The app's own account list is the server's too, so its rows and the network accounts share an id.
+    rows = api("GET", "/v1/media/accounts", params={"_media_source": "server-if-connected"}).json()["accounts"]
+    assert [row["serverId"] for row in rows] == [result.json()["account"]["account_id"]]
+    # Never the Mac's rows, which have no such id, while a server session is up.
+    assert [row["id"] for row in rows] == ["row"]
+
+
+def test_a_login_meant_for_a_replaced_store_is_not_started(api, network, monkeypatch):
+    forwarded = []
+    monkeypatch.setattr(network, "posting_request", lambda *args: forwarded.append(args) or (200, {}))
+    refused = api("POST", f"{CALL}/x", params={"_media_source": "server-if-connected", "_media_store": "replaced"})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "media_store_changing")
+    assert forwarded == []
 
 
 def test_a_login_started_in_a_replaced_server_session_is_not_finished(api, network):

@@ -59,6 +59,10 @@ it("names the people in the filters, on the cards and in the reader, and shows n
   fireEvent.change(screen.getByRole("combobox", { name: "Reviewer" }), { target: { value: "u_dana" } });
   expect([...screen.getByTestId("library-board").querySelectorAll("[data-doc]")].map((c) => c.getAttribute("data-doc"))).toEqual(["cloud"]);
   fireEvent.click(card("cloud"));
+  // The card's own window names no one by id either; the plan opens from it.
+  const task = await screen.findByTestId("board-task-window");
+  expect(readable()).not.toContain("u_");
+  fireEvent.click(within(task).getByRole("button", { name: "Open the plan" }));
   const approvals = await screen.findByRole("region", { name: "Approvals" });
   expect(approvals.textContent).toContain("Dana Kim");
   const comments = screen.getByRole("region", { name: "Comments" });

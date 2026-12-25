@@ -531,7 +531,7 @@ def test_a_replaced_browser_sign_in_shows_and_stores_nothing(db, store, backend,
 
 
 @pytest.mark.parametrize("approved", [False, pytest.param(True, marks=pytest.mark.variant("a race: the device code is approved just as the sign-in is replaced"))])
-def test_a_replaced_device_sign_in_stops_polling_and_stores_nothing(store, backend, approved):
+def test_a_replaced_device_sign_in_stops_polling_and_stores_nothing(store, backend, approved, monkeypatch):
     """Replaced while its code is polled (the daemon's watch): a pending code
     is not polled again; one approved anyway has its tokens revoked, unsaved."""
     from brindle.daemon import routes_actions
@@ -549,6 +549,12 @@ def test_a_replaced_device_sign_in_stops_polling_and_stores_nothing(store, backe
     assert e.value.code == auth.RESTARTED and store.load() is None
     assert backend.paths().count("POST /device/token") == 1
     assert ("POST /token/revoke" in backend.paths()) == approved
+
+    # An independent device flow on the same thread has no watch from the cancelled login.
+    clock = Clock()
+    monkeypatch.setattr(auth, "time", clock)
+    client = auth.Client(BASE, device_backend(backend, ["ISSUE"]))
+    assert auth.poll_device_token(client, auth.start_device_flow(client), clock=clock)["access_token"]
 
 
 def test_joining_a_device_sign_in_tells_its_code_again(db, store, backend, monkeypatch):

@@ -12,7 +12,7 @@ import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
 import { designLinkTarget } from "./ShareLink";
 import { ReaderClientContext, reviewChannel, type DesignReaderClient } from "./readerClient";
 import { BackButton, useEscBack } from "./chrome";
-import { sharedSource } from "./docSource";
+import { sharedPlanUnavailable, sharedSource } from "./docSource";
 import { ReaderBar } from "./DocBar";
 import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
@@ -70,7 +70,7 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   };
 }
 
-export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, work, actions }: {
+export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, fromWorkRequest, work, actions }: {
   /* The design through its host's server (readerClient.ts). */
   client: DesignReaderClient;
   /* The design's work items, when it was opened from the Library. */
@@ -86,6 +86,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   backLabel?: string | ((doc: SharedDesign | null) => string);
   /* Use the full page width when the route hides the app sidebar. */
   hideSidebar?: boolean;
+  fromWorkRequest?: boolean;
   /* The host's own toolbar actions, after the reader's (the website's Export). */
   actions?: ReactNode | ((doc: SharedDesign) => ReactNode);
 }) {
@@ -142,6 +143,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
     </>
   );
   const heading = title ?? shown?.title ?? "Plan";
+  const unavailable = fromWorkRequest && failure?.source === source ? sharedPlanUnavailable(failure.error) : null;
   return (
     <ReaderClientContext.Provider value={client}>
     <OwnName.Provider value={(shown?.me && shown.teammate_names?.[shown.me] !== "A teammate" && shown.teammate_names?.[shown.me]) || ""}>
@@ -163,7 +165,8 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
               <strong>Delivery unconfirmed</strong> · {changeNames[item.tail]} · Revision {item.rev}. Delivery will be checked when access returns.
             </p>)}
           <div className="mx-s3 max-w-[780px] pt-8">
-            <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>
+            {unavailable ? <p className="pb-s3 text-sm text-ink-3" role="status" data-state="plan-unavailable">{unavailable}</p>
+              : <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>}
             <OrgSwitchPrompt key={docId} client={client} surface="plan" refresh={refresh}
               onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
           </div>

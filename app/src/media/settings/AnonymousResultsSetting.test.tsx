@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { DaemonError } from "../../api/errors";
 import { FakeDaemon } from "../../test/fakeDaemon";
-import { MEDIA_KEY, syncMediaEnabled } from "../enabled";
+import { MEDIA_KEY, syncMediaStore } from "../enabled";
 import { MediaSetting } from "../MediaSetting";
 
 afterEach(() => {
@@ -38,13 +39,13 @@ it("explains what is shared and saves the team's choice in Media settings", asyn
 it("shows nothing of Media in Settings until the engine offers it to this person", async () => {
   const daemon = new FakeDaemon();
   const client = daemon.client();
-  const answer = client.mediaSwitch.bind(client);
-  client.mediaSwitch = async () => ({ enabled: false, available: false });
-  await syncMediaEnabled(client);
+  const answer = client.mediaServerSession.bind(client);
+  client.mediaServerSession = async () => { throw new DaemonError("forbidden", "Not offered", 403); };
+  await syncMediaStore(client);
   render(<MediaSetting client={client} active />);
   expect(screen.queryByRole("switch", { name: "Encore" })).toBeNull();
 
-  client.mediaSwitch = answer;
-  await act(() => syncMediaEnabled(client));
+  client.mediaServerSession = answer;
+  await act(() => syncMediaStore(client));
   expect(screen.getByRole("switch", { name: "Encore" }).getAttribute("aria-checked")).toBe("false");
 });

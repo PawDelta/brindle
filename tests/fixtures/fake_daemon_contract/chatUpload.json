@@ -1,0 +1,49 @@
+{
+ "method": "POST",
+ "path": "/chat/conversations/{conv}/files",
+ "route": "chatUpload",
+ "shape": {
+  "fields": {
+   "file": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "masked": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "name": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "size": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "state": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "type": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}
