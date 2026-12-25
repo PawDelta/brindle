@@ -287,8 +287,8 @@ export function PinLayer({ spots, small = false, active, onHover, onShow }: { sp
       <button key={pin.id} type="button" data-pin={pin.id} data-state={state} data-active={active === pin.id || undefined} style={style}
         aria-label={`Comment ${pin.id}${state === "current" ? "" : ` (${state === "removed" ? "its node is no longer in the diagram" : "the drawing changed since"})`}`}
         className={`pointer-events-auto flex items-center justify-center rounded-full font-sans font-semibold leading-none shadow ${small ? "size-4 text-[9px]" : "size-6 text-[11px]"}
-          ${state === "current" ? "bg-sap text-canvas" : "border border-dashed border-sap bg-canvas text-sap"} ${state === "removed" ? "line-through opacity-70" : ""}
-          ${active === pin.id ? "ring-2 ring-branch ring-offset-1 ring-offset-canvas" : ""} ${style ? "absolute -translate-x-1/2 -translate-y-1/2" : ""}`}
+          ${state === "current" ? "bg-ink text-canvas" : "border border-dashed border-line-strong bg-canvas text-ink"} ${state === "removed" ? "line-through opacity-70" : ""}
+          ${active === pin.id ? "ring-2 ring-ink-2 ring-offset-1 ring-offset-canvas" : ""} ${style ? "absolute -translate-x-1/2 -translate-y-1/2" : ""}`}
         onMouseEnter={() => onHover?.(pin.id)} onMouseLeave={() => onHover?.(null)} onFocus={() => onHover?.(pin.id)} onBlur={() => onHover?.(null)}
         onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onShow?.(pin.id); }}>
         {pin.id}

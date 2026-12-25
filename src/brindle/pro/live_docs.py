@@ -1282,9 +1282,11 @@ class WsConnection:
         from wsproto.connection import ConnectionState
         from wsproto.events import CloseConnection
 
-        if self.closed_code is None and self._ws.state == ConnectionState.OPEN:
-            self.closed_code = code
-            self._writer.write(self._ws.send(CloseConnection(code=code)))
-            await self._writer.drain()
-        self._writer.close()
+        try:
+            if self.closed_code is None and self._ws.state == ConnectionState.OPEN:
+                self.closed_code = code
+                self._writer.write(self._ws.send(CloseConnection(code=code)))
+                await self._writer.drain()
+        finally:      # a close frame that fails or is cut short still lets the socket go
+            self._writer.close()
 

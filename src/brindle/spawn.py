@@ -288,7 +288,11 @@ def _live() -> Deadline | None:
 
 
 def carry(fn: Callable[..., T]) -> Callable[..., T]:
-    """Run each joined pool task in its own copy of the submitting context."""
+    """Run each joined pool task in its own copy of the submitting context:
+    ``ThreadPoolExecutor`` threads don't copy the context, so a request's
+    reads fanned out to a pool would otherwise have none (its deadline
+    included; every copy shares the one Deadline, so stopping the request
+    stops them all). Do this for every task submitted."""
     context = contextvars.copy_context()
 
     def run(*args: Any, **kwargs: Any) -> T:
@@ -691,7 +695,8 @@ def left(seconds: float) -> float:
 def shell_line(command: str) -> list[str] | str:
     """What to start to run ``command``, a repo's own command line (a check,
     setup, teardown), in the platform's shell: /bin/sh, or cmd.exe on native
-    Windows. There it is one string: cmd reads the line itself, taking off the
+    Windows. Run such a line through this, never a /bin/sh list of your own.
+    On Windows it is one string: cmd reads the line itself, taking off the
     outer quotes (/s) and leaving the rest as written, where a list would have
     the command's own quotes escaped in a way cmd doesn't read.
 
@@ -804,6 +809,9 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
           **popen: Any) -> subprocess.Popen:
     """Start a process the caller looks after itself (a helper that outlives
     it, a server, a child it talks to over pipes) and return its Popen.
+
+    On Windows name a ``.cmd`` or ``.exe`` by its full path (resolve it through
+    PATHEXT first): a bare name can fail with WinError 2 (#610).
 
     Like an action it may wait for room before it starts: until the
     request's deadline (then Busy, and nothing was started), or with no

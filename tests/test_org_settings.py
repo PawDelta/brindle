@@ -36,6 +36,154 @@ def library(team, monkeypatch):
     return team
 
 
+@pytest.mark.variant("A save from an old settings page must not turn web search back on")
+def test_web_search_switch_saves_with_the_chat_version(library, monkeypatch):
+    from brindle.daemon import org_settings
+    from brindle.pro.chat_link import ChatError
+
+    key = "brindle_web_search"
+    chat = {"settings": {"team_chat": True, key: True}, "version": 7}
+
+    class Chat:
+        def settings(self):
+            return deepcopy(chat)
+
+        def put_settings(self, body):
+            if body["if_version"] != chat["version"]:
+                raise ChatError(409, "conflict")
+            chat["settings"][key] = body[key]
+            chat["version"] += 1
+
+    monkeypatch.setattr(org_settings, "_chat_api", lambda ent: Chat())
+    _, state = _send("GET", "/v1/org-settings")
+    edit = {"org_id": ORG, "actor_sub": state["actor_sub"], "name": key,
+            "previous": state["chat"]["version"], "value": "off"}
+    code, saved = _send("PUT", "/v1/org-settings", edit)
+    assert code == 200 and saved["chat"]["settings"][key] is False
+    assert _send("PUT", "/v1/org-settings", {**edit, "value": "on"})[0] == 409
+    assert chat["settings"][key] is False
+
+
+def test_disk_modes_replace_and_clear_with_chat_version(library, monkeypatch):
+    from brindle.daemon import org_settings
+    from brindle.pro.chat_link import ChatError
+
+    key = "agent_disk_access_exceptions"
+    chat = {"settings": {"team_chat": True}, "version": 7, key: [],
+            "agent_disk_conversation_ids": ["private"]}
+
+    class Chat:
+        def settings(self):
+            return deepcopy(chat)
+
+        def put_settings(self, body):
+            if body["if_version"] != chat["version"]:
+                raise ChatError(409, "conflict")
+            chat.update(version=chat["version"] + 1)
+            if key in body:
+                chat[key] = body[key]
+                chat["agent_disk_policy"] = {"mode": body["agent_disk_access_mode"],
+                                             "principals": body[key], "can_edit": True, "authority": "control"}
+            return {"settings": chat["settings"], "version": chat["version"]}
+
+    monkeypatch.setattr(org_settings, "_chat_api", lambda ent: Chat())
+    _, state = _send("GET", "/v1/org-settings")
+    entries = [{"kind": "person", "id": "member"}, {"kind": "team", "id": "ops"}]
+    edit = {"org_id": ORG, "actor_sub": state["actor_sub"], "name": key,
+            "previous": state["chat"]["version"], "value": entries}
+    code, saved = _send("PUT", "/v1/org-settings", edit)
+    assert code == 200 and saved["chat"][key] == entries
+    assert saved["chat"]["agent_disk_policy"]["mode"] == "selected"
+    assert "agent_disk_conversation_ids" not in saved["chat"]
+    assert _send("PUT", "/v1/org-settings", {**edit, "value": []})[0] == 409
+    assert chat[key] == entries
+    edit["previous"] = saved["chat"]["version"]
+    for invalid in ([{"kind": "role", "id": "admin"}], [{"kind": "team", "id": "*"}],
+                    entries * 2, [{"kind": "person", "id": str(i)} for i in range(51)]):
+        assert _send("PUT", "/v1/org-settings", {**edit, "value": invalid})[0] == 422
+    chat["settings"]["team_chat"] = False
+    code, cleared = _send("PUT", "/v1/org-settings", {**edit, "value": []})
+    assert code == 200 and cleared["chat"][key] == []
+    assert cleared["chat"]["agent_disk_policy"]["mode"] == "blocked"
+    edit.update(name="agent_disk_policy", previous=cleared["chat"]["version"])
+    for mode in ("selected", "everyone", "blocked"):
+        value = {"mode": mode, "principals": entries}
+        code, saved = _send("PUT", "/v1/org-settings", {**edit, "value": value})
+        assert code == 200 and saved["chat"]["agent_disk_policy"]["mode"] == mode
+        assert saved["chat"][key] == (entries if mode == "selected" else [])
+        edit["previous"] = saved["chat"]["version"]
+
+
+def test_disk_modes_member_reads_only_live_policy(library, monkeypatch):
+    from brindle.daemon import org_settings
+
+    login(library, team_claims(sub="member"))
+    license.clear_cache()
+    policy = {"mode": "selected", "principals": [{"kind": "team", "id": "ops", "label": "Ops"}],
+              "can_edit": False, "authority": "control"}
+    chat = {"version": 5, "agent_disk_policy": policy, "agent_disk_conversation_ids": ["dm"],
+            "agent_disk_access": {"org_id": ORG, "sub": "member", "allowed": True}}
+
+    class Chat:
+        def settings(self):
+            if switch:
+                login(library, team_claims(sub="other"))
+                license.clear_cache()
+            return chat
+
+        def put_settings(self, body):
+            chat["version"] += 1
+            policy.update(mode=body["agent_disk_access_mode"], principals=body["agent_disk_access_exceptions"])
+            return {"version": chat["version"], "settings": {}}
+
+    monkeypatch.setattr(org_settings, "_chat_api", lambda ent: Chat())
+    switch = False
+    code, result = _send("GET", "/v1/org-settings?disk=1")
+    assert code == 200 and result == {"org_id": ORG, "actor_sub": "member", "version": 5, "agent_disk_policy": policy}
+    edit = {"org_id": ORG, "actor_sub": "member", "name": "agent_disk_policy",
+            "previous": result["version"], "value": {"mode": "blocked", "principals": []}}
+    assert _send("PUT", "/v1/org-settings", edit)[0] == 403
+    assert chat["version"] == 5
+    # Custom control permissions are live and need not change the base membership role.
+    policy["can_edit"] = True
+    code, saved = _send("PUT", "/v1/org-settings", edit)
+    assert code == 200 and saved["version"] == 6 and saved["agent_disk_policy"]["mode"] == "blocked"
+    assert "agent_disk_conversation_ids" not in saved
+    login(library, team_claims(sub="member", features=["analysis_docs", "analysis_docs_team"]))
+    license.clear_cache()
+    assert _send("PUT", "/v1/org-settings", {**edit, "name": "team_chat", "value": "off"})[0] == 403
+    switch = True
+    assert _send("GET", "/v1/org-settings?disk=1")[0] == 409
+
+
+def test_policy_settings_identity_at_dispatch(library, monkeypatch):
+    from brindle.daemon import org_settings
+    from brindle.pro import analysis_docs, warm_token
+    from brindle.service.errors import ServiceError
+
+    holder = warm_token.WarmToken(library.store, library)
+    monkeypatch.setattr(auth, "_warm", holder)
+    holder.renew()
+    state = org_settings.read()
+    dispatch = analysis_docs.api
+
+    def swap_before_put(method, path, *args, **kwargs):
+        if method == "PUT":
+            login(library, team_claims(sub="second_admin", role="admin", plan="enterprise",
+                                       features=["analysis_docs", "analysis_docs_enterprise"]))
+            with auth.refresh_lock():
+                auth._note_signin()
+            holder.renew()
+        return dispatch(method, path, *args, **kwargs)
+
+    monkeypatch.setattr(analysis_docs, "api", swap_before_put)
+    with pytest.raises(ServiceError):
+        org_settings.save({"org_id": ORG, "actor_sub": state["actor_sub"], "name": "prompt_analysis",
+                           "previous": "enforced_off", "value": "enforced_on"})
+    assert library.changes == []
+    assert org_settings.read()["actor_sub"] == "second_admin"
+
+
 @pytest.mark.parametrize("concurrent", [False, True])
 @pytest.mark.variant("Enterprise and Team admins reach the setting through different gates")
 def test_admin_changes_one_setting_and_member_reads_lock(library, concurrent):

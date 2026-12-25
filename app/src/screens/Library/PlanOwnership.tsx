@@ -9,11 +9,12 @@
    in the view that holds the records (DocsView), by Library document: a card that changes column,
    or a board re-listed under a scope, keeps them. */
 
-import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { UNOWNED, type AnalysisDocDetail, type DaemonClient, type Job, type Plan, type PlanHandOver } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { speaksOwnership } from "../../api/engine";
 import type { DesignTaskDTO, PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, SharePersonDTO } from "../../api/schema";
+import { ReasonForm } from "../../components/ReasonForm";
 import { button, field, main, quiet } from "../../components/ui";
 import { libraryChanged, useLibraryChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
@@ -231,7 +232,7 @@ export function needsFooter(o: PlanOwnershipDTO, stage: string, request: CardReq
   return showsOwner(stage) && ownershipState(o) !== "shipped";
 }
 
-const nameOf = (p: { id: string; name?: string | null } | null | undefined, viewer?: Viewer) =>
+export const nameOf = (p: { id: string; name?: string | null } | null | undefined, viewer?: Viewer) =>
   !p ? "nobody" : viewer?.id && p.id === viewer.id ? "you" : p.name || "A teammate";
 
 const day = (at?: number | null) => (at ? new Date(at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null);
@@ -252,9 +253,9 @@ export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; 
   return (
     <span data-field="owner" data-state={state} data-owner={owner.id} data-mine={isMine(ownership, viewer) || undefined} data-member={owner.member === false ? "false" : undefined}
       className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-2">
-      <Face sub={owner.name || owner.id} />
+      <Face sub={owner.id} name={owner.name || owner.id} />
       <span>Owner: <b className="font-semibold text-ink">{nameOf(owner, viewer)}</b></span>
-      {owner.member === false && <span className="text-sap">(no longer in the organization)</span>}
+      {owner.member === false && <span className="text-ink-2">(no longer in the organization)</span>}
       {ownership.assigned && <span>· assigned by {nameOf(ownership.assigned.by, viewer)}</span>}
       {since && <span className="text-ink-3">· since {since}</span>}
     </span>
@@ -306,7 +307,7 @@ function OwnershipSignIn({ signIn }: { signIn(): Promise<Job> }) {
 
 /* The actions the server allows this viewer, each as the mock places them, and, on an approved or
    building plan, the line that says why it offers nothing. One request at a time per plan. */
-export function OwnershipActions({ docId, ownership, rev, means, approved, tasks }: {
+export function OwnershipActions({ docId, ownership, rev, means, approved, tasks, panelAsk }: {
   docId: string;
   ownership: PlanOwnershipDTO;
   /* The plan's tasks, which name the workers a release stopped. */
@@ -316,6 +317,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   means: Ownership;
   /* The plan is approved, building or shipped: its status lines show. Otherwise only its actions. */
   approved: boolean;
+  panelAsk?: ReactNode;
 }) {
   const { client, viewer, repo } = means;
   const { busy, refused, stopped } = means.request(docId);
@@ -323,7 +325,6 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   const [form, setForm] = useState<"assign" | "admin" | null>(null);
   const [people, setPeople] = useState<SharePersonDTO[] | "loading" | "failed" | null>(null);
   const [to, setTo] = useState("");
-  const [reason, setReason] = useState("");
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -374,7 +375,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
     : (Array.isArray(people) && people.find((p) => p.id === refusedTo)?.display_name) || "a teammate");
   const verb = refusedTo ? `assign to ${refusedName}` : "release";
   const without = `${refusedTo ? `Assign to ${refusedName}` : "Release"} without ${refused?.workers.length === 1 ? "it" : "them"}`;
-  const adminRelease = () => { if (reason.trim()) run("admin_release", () => client.adminReleasePlan(docId, reason.trim(), shown)); };
+  const adminRelease = (reason: string) => { if (reason) run("admin_release", () => client.adminReleasePlan(docId, reason, shown)); };
   const loadPeople = () => {
     setPeople("loading");
     client.designPeople(docId, {}, repo).then((got) => live.current && setPeople(got.people ?? []), () => live.current && setPeople("failed"));
@@ -395,7 +396,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   if (approved) {
     if (state === "awaiting-owner") lines.push({ state: "awaiting-owner", text: "Waiting for the owner's app to update before it can change hands." });
     else if (state === "unassigned" && !can.take && !can.build && !can.assign) lines.push({ state: "no-actions", text: "Someone with edit access can take this, or assign it to you." });
-    else if (state === "owned" && !mine) lines.push({ state: "owned-by-other", text: `${nameOf(owner, viewer)} owns this and has not started building.` });
+    else if (state === "owned" && !mine && panelAsk === undefined) lines.push({ state: "owned-by-other", text: `${nameOf(owner, viewer)} owns this and has not started building.` });
     else if ((state === "claimed" || state === "building") && !mine) lines.push({ state: "built-by-other", text: `${nameOf(owner, viewer)} is building this.` });
     else if (state === "claimed" && mine) lines.push({ state: "claimed-not-started", text: "Build claimed, not started. Press Build again to pick it up." });
     if (lastRelease && !owner) {
@@ -409,10 +410,11 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
 
   const others = Array.isArray(people) ? people.filter((p) => p.id !== owner?.id) : [];
   return (
-    <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-field="ownership-actions" data-state={state} data-busy={busy ?? undefined}>
+    <div className={`flex flex-wrap items-center gap-1.5 text-xs text-ink-2${panelAsk !== undefined ? " w-full" : ""}`}
+      data-field="ownership-actions" data-state={state} data-busy={busy ?? undefined}>
       {refused && (
         <span role="status" data-state="refused" data-code={refused.code} data-signed-out={refused.signedOut || undefined} data-workers={refused.workers.length ? refused.workers.join(" ") : undefined}
-          data-push={pushFailed(refused) ? "failed" : undefined} className="basis-full text-sap">
+          data-push={pushFailed(refused) ? "failed" : undefined} className="basis-full text-fail">
           {refusalText(refused)}
           {refused.signedOut && client.accountLogin && store && <OwnershipSignIn signIn={() => client.accountLogin!(false)} />}
           {/* The holder of a running build may release or assign it once its workers stop: offered from the refusal itself. */}
@@ -440,7 +442,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
           )}
           {stopped.trashed.length > 0 && (
             <>
-              <span data-field="work-trashed" data-workers={stopped.trashed.join(" ")} className="text-sap">Uncommitted edits couldn't be committed and went to the trash: {named(stopped.trashed)}.</span>
+              <span data-field="work-trashed" data-workers={stopped.trashed.join(" ")} className="text-fail">Uncommitted edits couldn't be committed and went to the trash: {named(stopped.trashed)}.</span>
               {/* brindle keeps trashed worktrees: the CLI puts one back by its entry, named here where the daemon said it. */}
               {restorable.map((id) => (
                 <span key={id} data-field="trash-restore-command" data-worker={id} className="text-ink-3">
@@ -455,7 +457,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
             </>
           )}
           {stopped.left.length > 0 && (
-            <span data-field="worktrees-left" className="text-sap">
+            <span data-field="worktrees-left" className="text-fail">
               Worktrees left in place, as something was still in them:
               {stopped.left.map((path) => <code key={path} data-path={path} className="ml-1 break-all">{path}</code>)}
             </span>
@@ -465,13 +467,14 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
       {lines.map((l) => <span key={l.state} data-state={l.state} className="basis-full">{l.text}</span>)}
       {can.take && btn("take", "Take it", take, true)}
       {can.build && buildRev != null && btn("build", "Build", build, mine || !can.take)}
+      {panelAsk}
       {can.release && btn("release", "Release", () => release())}
-      {can.assign && form !== "assign" && btn("assign", "Assign…", openAssign)}
-      {can.admin_release && form !== "admin" && btn("admin_release", "Release as admin…", () => { setForm("admin"); setReason(""); })}
-      {can.assign && form === "assign" && (
+      {panelAsk === undefined && can.assign && form !== "assign" && btn("assign", "Assign…", openAssign)}
+      {can.admin_release && form !== "admin" && btn("admin_release", "Release as admin…", () => setForm("admin"))}
+      {panelAsk === undefined && can.assign && form === "assign" && (
         <span className="flex basis-full flex-wrap items-center gap-1.5" data-field="assign-picker">
           {people === "failed" ? (
-            <span role="status" data-state="people-failed" className="text-sap">
+            <span role="status" data-state="people-failed" className="text-fail">
               Couldn't load your teammates.
               <button type="button" data-action="people-reload" className={`${quiet} ml-1`} onClick={loadPeople}>Try again</button>
             </span>
@@ -486,11 +489,9 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
         </span>
       )}
       {can.admin_release && form === "admin" && (
-        <span className="flex basis-full flex-wrap items-center gap-1.5" data-field="admin-release-form">
-          <input type="text" aria-label="Reason for the admin release" placeholder="Reason (required, audited)" className={`${field} min-w-0 flex-1`} value={reason} disabled={disabled} onChange={(e) => setReason(e.target.value)} />
-          <button type="button" data-action="admin-release-confirm" data-busy={busy === "admin_release" || undefined} disabled={disabled || !reason.trim()} className={main} onClick={adminRelease}>Release</button>
-          <button type="button" className={quiet} disabled={disabled} onClick={() => setForm(null)}>Cancel</button>
-        </span>
+        <ReasonForm label="Reason for the admin release" placeholder="Reason (required, audited)" required
+          submit="Release" field="admin-release-form" action="admin-release-confirm" disabled={disabled}
+          busy={busy === "admin_release"} onSubmit={adminRelease} onCancel={() => setForm(null)} />
       )}
     </div>
   );

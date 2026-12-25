@@ -6,15 +6,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, onAction, registerActionTypes, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
-import { subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
+import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
 import { OWNERSHIP_KINDS, describeItem, itemKey, kindLabel, prDecision } from "./items";
-import { activeRows } from "./queue";
+import { activeRows, chatNotifies, chatPaused, partOf } from "./queue";
 
 export interface InboxSink {
   /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action.
      `session`: the session (root id) whose item it is, for a sink whose click shows it. */
-  notify(title: string, body: string, link?: string, session?: string): void;
+  notify(title: string, body: string, link?: string, session?: string, current?: () => boolean): void;
   /* The tray / menu-bar badge (src-tauri set_inbox_count). */
   count(n: number): void;
 }
@@ -62,19 +63,68 @@ function savePrHistory(storageKey: string, history: string[]): void {
 
 export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   let seen: Set<string> | null = null;
+  let seenChat = false;
   const seenPrs = loadPrHistory(PR_OPENED_HISTORY_KEY);
   const seenDecisions = savedPrDecisions();
   let last: InboxItemDTO[] | null = null;
   let counted: number | null = null;
+  // Team chat's pause (card c2): the chat rows that arrived while paused, by key, raised when it ends.
+  const held = new Set<string>();
+  // The chat generation (store/chat.ts gen) they were held under.
+  let heldGen = store.getState().chat.gen;
+  let wake: ReturnType<typeof setTimeout> | undefined;
+  let wakeFor = 0;
+
+  let stopped = false;
+  const raise = (item: InboxItemDTO) => {
+    const body = describe(item);
+    const title = item.kind === "pr_ready" ? READY_TITLE : kindLabel(item);
+    if (!item.chat) {
+      sink.notify(title, body, item.kind === "pr_opened" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
+      return;
+    }
+    // Permission and a failed native toast can each outlive this account or membership.
+    const { chat } = store.getState();
+    const account = verifiedChatAccount(chat);
+    const { conv, org, root, seq } = item.chat;
+    if (!account || account.org !== org) return;
+    const membership = chat.rejoins.get(conv);
+    const key = itemKey(item);
+    sink.notify(title, body, undefined, item.root_id ?? undefined, () => {
+      const state = store.getState();
+      const now = state.chat;
+      if (stopped || !state.chatInboxSynced || !chatAccountFresh(now, account)
+        || now.removed.get(org)?.has(conv) || now.rejoins.get(conv) !== membership) return false;
+      const prefs = chatPrefs(state);
+      if (chatPaused(prefs) || (prefs.notify !== "all" && prefs.notify !== "mentions")) return false;
+      return activeRows(state.inbox, partOf(item), null, prefs).some((row) => row.items.some((live) =>
+        live.chat?.org === org && live.chat.conv === conv && itemKey(live) === key && live.kind === item.kind
+        && (live.chat.root ?? 0) === (root ?? 0) && live.chat.seq === seq
+        && !live.read && chatNotifies(live, prefs) && describe(live) === body));
+    });
+  };
 
   const check = () => {
     const state = store.getState();
-    const { inbox, synced } = state;
+    const { inbox, synced, chat } = state;
     if (!synced) return;
+    // A held key can recur for another person in the same organization.
+    if (state.chat.gen !== heldGen) {
+      heldGen = state.chat.gen;
+      held.clear();
+    }
+    const prefs = chatPrefs(state);
+    const canNotify = (item: InboxItemDTO) => {
+      if (!item.chat) return true;
+      if (!seenChat || !chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;
+      return (prefs.notify === "all" || prefs.notify === "mentions") && chatNotifies(item, prefs);
+    };
+    const paused = chatPaused(prefs);
     if (inbox !== last) {
       last = inbox;
       const keys = new Set(inbox.map(itemKey));
-      const active = new Set([...activeRows(inbox, "wait"), ...activeRows(inbox, "team")].flatMap((row) => row.items));
+      for (const key of held) if (!keys.has(key)) held.delete(key);
+      const active = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       let prsChanged = false;
       let decisionsChanged = false;
       for (const item of inbox) {
@@ -95,8 +145,9 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
-        if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing) {
-          sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
+        if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing && canNotify(item)) {
+          if (item.chat && paused) held.add(itemKey(item));
+          else raise(item);
         }
         // A failure card also establishes that the PR is already open.
         // Seed both histories on initial sync without announcing old items.
@@ -113,6 +164,21 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
       if (prsChanged) savePrHistory(PR_OPENED_HISTORY_KEY, [...seenPrs]);
       if (decisionsChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenDecisions]);
       seen = keys;
+      // The first owned read establishes which chat keys were already waiting.
+      seenChat = state.chatInboxSynced;
+    }
+    // The pause over: what arrived meanwhile and still shows, unread, is raised now. While it lasts, the
+    // badge and the Inbox still update, and a wake is set for its end.
+    if (held.size && !paused) {
+      const shown = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
+      for (const item of inbox) if (held.has(itemKey(item)) && shown.has(item) && item.read !== true && canNotify(item)) raise(item);
+      held.clear();
+    }
+    const until = held.size && paused ? (prefs.pauseUntil ?? 0) * 1000 : 0;
+    if (until !== wakeFor) {
+      clearTimeout(wake);
+      wakeFor = until;
+      wake = until ? setTimeout(check, Math.max(0, until - Date.now())) : undefined;
     }
     // The badge counts the app's own update item too (store/appUpdates.ts).
     const count = waitingCount(state);
@@ -123,10 +189,22 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   };
 
   check();
-  return subscribeInboxAttention(store, check);
+  const stop = subscribeInboxAttention(store, check);
+  return () => {
+    stopped = true;
+    stop();
+    clearTimeout(wake);
+  };
 }
 
 function describe(item: InboxItemDTO): string {
+  // A Team chat row: who, where, and the message's words.
+  if (item.chat) {
+    const c = item.chat;
+    const who = c.sender?.handle ? `@${c.sender.handle}` : c.sender?.kind === "brindle" ? "brindle" : "";
+    const where = c.conv_name ? `#${c.conv_name}` : "";
+    return [[who, where].filter(Boolean).join(" in "), item.excerpt || item.reason].filter(Boolean).join(": ");
+  }
   const who = item.agent_id ? `${item.agent_id}: ` : "";
   // An opened PR says which one, and where (the notification's "Open on GitHub" is its link).
   if (item.kind === "pr_opened") return `${who}${item.reason}${item.detail ? `: ${item.detail}` : ""}${item.url ? ` · ${item.url}` : ""}`;
@@ -179,10 +257,11 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
       // Without actions the notification still shows, as text.
     }));
   return {
-    notify(title, body, link, session) {
+    notify(title, body, link, session, current = () => true) {
       void permitted().then(async (ok) => {
         if (!ok) return;
         if (toast) {
+          if (!current()) return;
           try {
             await toast({ title, body, link, session });
             return;
@@ -190,8 +269,9 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
             // The plugin's notification still says it.
           }
         }
+        if (link) await listen();
+        if (!current()) return;
         if (link) {
-          await listen();
           api.sendNotification({ title, body, actionTypeId: PR_ACTIONS, extra: { url: link } });
         } else api.sendNotification({ title, body });
       });

@@ -31,9 +31,10 @@ import type { DaemonClient, KindPut, RulePackInfo, RoutingPut, RoutingScope, Wor
 import type { RoutingDTO } from "../../api/schema";
 import { openExternal } from "../../api/open";
 import { plain } from "../../api/wording";
+import { StateMark } from "../../components/StateMark";
 import { PageHeader } from "../../components/PageHeader";
 import { NO_REPO } from "../../components/RepoSelect";
-import { alert, button, card, field, h2, label, main, mono, pill, quiet, softCheck, softField } from "../../components/ui";
+import { button, card, field, h2, label, main, mono, notice as alert, quiet, softCheck, softField } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
 import {
   COST_MARK,
@@ -96,7 +97,7 @@ function withLinks(text: string): ReactNode[] {
 }
 
 /* A link-like action in running text. */
-const link = "text-branch underline underline-offset-2";
+const link = "text-ink underline underline-offset-2";
 
 /* What is open under a size row: its list, its fallbacks, or its Edit. */
 type Panel = "pick" | "fb" | "edit";
@@ -206,12 +207,12 @@ function Choices({ name, choices, current, skip = [], onPick, missing, onNavigat
             </span>
             <MadeBy c={c} />
           </span>
-          <span className="truncate text-xs text-sap">{c.why}</span>
+          <span className="truncate text-xs text-ink">{c.why}</span>
         </span>
       ) : (
         <button
           type="button"
-          className={`grid w-full grid-cols-[minmax(0,18rem)_minmax(0,1fr)] items-baseline gap-x-s2 rounded-md px-s1 py-0.5 text-left text-sm hover:bg-surface-2 ${c.id === current ? "bg-pass-soft" : ""}`}
+          className={`grid w-full grid-cols-[minmax(0,18rem)_minmax(0,1fr)] items-baseline gap-x-s2 rounded-md px-s1 py-0.5 text-left text-sm hover:bg-surface-2 ${c.id === current ? "bg-here" : ""}`}
           aria-current={c.id === current ? "true" : undefined}
           data-choice={c.id}
           onClick={() => onPick(c.id)}
@@ -255,10 +256,10 @@ function Choices({ name, choices, current, skip = [], onPick, missing, onNavigat
 /* What an automatic check found, under the row it's used in. */
 function Problems({ c }: { c: Choice }) {
   return (
-    <div className="flex flex-col gap-0.5 rounded-md bg-sap-soft px-s2 py-s1 text-sm" data-problems={c.id}>
+    <div className="flex flex-col gap-0.5 rounded-md bg-here-block px-s2 py-s1 text-sm" data-problems={c.id}>
       {c.problems.map((p) => (
         <p key={p} className="flex gap-1 text-ink">
-          <span className="text-sap" aria-hidden>
+          <span className="text-ink" aria-hidden>
             ✕
           </span>
           {p}
@@ -273,7 +274,7 @@ function Problems({ c }: { c: Choice }) {
 
 const ProblemsButton = ({ c, open, onToggle }: { c: Choice; open: boolean; onToggle(): void }) =>
   c.problems.length > 0 ? (
-    <button type="button" className={`${pill} text-sap`} aria-expanded={open} data-testid="problems" onClick={onToggle}>
+    <button type="button" className="inline-flex items-center gap-1.5 text-xs font-medium text-ink" aria-expanded={open} data-testid="problems" onClick={onToggle}>
       {problemCount(c.problems.length)} {open ? "▴" : "▾"}
     </button>
   ) : null;
@@ -365,7 +366,7 @@ function SizeRow({ size, state, choiceOf: info, choices, missing, panel, adding,
               {problems(c)}
               <span className="flex-1" />
               {mine ? (
-                <span className={`${pill} text-ink-3`}>your pick</span>
+                <span className="text-xs font-medium text-ink-3">your pick</span>
               ) : (
                 <span className="flex items-center">
                   <button type="button" className={quiet} aria-label={`Move ${c.label} earlier`} disabled={busy || i <= 1} onClick={() => put({ fallbacks: move(own, i, i - 1).slice(1) })}>
@@ -468,8 +469,8 @@ function SizeRow({ size, state, choiceOf: info, choices, missing, panel, adding,
               onClick={() => toggle("pick")}
             >
               <ChoiceName c={shown} />
-              {learned && <span className={`${pill} text-branch`} data-learned>learned</span>}
-              {standingIn && <span className={`${pill} text-pass`}>standing in</span>}
+              {learned && <span className="text-xs font-medium text-ink-2" data-learned>learned</span>}
+              {standingIn && <span className="text-xs font-medium text-ink-2">standing in</span>}
             </button>
           ) : (
             <button type="button" className={button} aria-label={`${name} runs on`} aria-expanded={panel === "pick"} onClick={() => toggle("pick")}>
@@ -508,7 +509,7 @@ function SizeRow({ size, state, choiceOf: info, choices, missing, panel, adding,
                   <Mark provider={c.provider} />
                   <span data-chain-label>{c.label}</span>
                   <EffortChip effort={c.effort} />
-                  {!c.ok && <span className={`${pill} text-sap`}>{shortWhy(c)}</span>}
+                  {!c.ok && <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink"><StateMark mark="stopped" label="Unavailable" />{shortWhy(c)}</span>}
                 </span>
               ))
             )}
@@ -772,7 +773,7 @@ function AgentForm({ editing, created, loading, roleUnknown, draft, setDraft, ru
           )}
           <div className="flex flex-wrap items-center justify-end gap-s1">
             {problem && draft.name.trim() && (
-              <span className="mr-auto text-xs text-sap" data-testid="form-problem">
+              <span className="mr-auto text-xs text-fail" data-testid="form-problem">
                 {problem}
               </span>
             )}
@@ -1207,7 +1208,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
           <ul>
             {needs.map((n) => (
               <li key={n.key} className="flex items-center gap-2.5 py-1.5 text-sm" data-need={n.key}>
-                <span className={`${pill} ${n.tone === "fail" ? "text-fail" : "text-sap"}`} aria-hidden />
+                <StateMark mark={n.tone === "fail" ? "stopped" : "waiting"} label={n.tone === "fail" ? "Failed" : "Waiting"} />
                 <span>
                   <span className="font-medium">{n.head}</span> <span className="text-ink-2">{n.body}</span>
                 </span>

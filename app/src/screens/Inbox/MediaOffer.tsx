@@ -19,6 +19,6 @@ export function MediaOffer({ client, refresh, offer, onOpenRules }: {
   return <div data-media-root className="contents">
     <AutomationOfferCard offer={offer} rules={data?.rules.length} busy={busy || answered}
       onAccept={() => void decide("accepted")} onDecline={() => void decide("declined")} onOpenRules={onOpenRules} />
-    {error && <p role="alert" className="text-sap">{error}</p>}
+    {error && <p role="alert" className="text-fail">{error}</p>}
   </div>;
 }

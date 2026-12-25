@@ -59,6 +59,11 @@ import { TerminalPanel, TerminalProvider, shellPlace } from "./components/Termin
 import { alert, button } from "./components/ui";
 import { escapeOwned } from "./escape";
 import { HOME, inLibrary, inProfileRail, inRail, libraryView, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
+import { ChannelView } from "./screens/Chat/ChannelView";
+import { ChannelsPage } from "./screens/Chat/ChannelsPage";
+import { DirectPeopleProvider } from "./screens/Chat/sidebarPeople";
+import { useChatSync } from "./screens/Chat/useChat";
+import { WorkRequestPage } from "./screens/Chat/WorkRequest";
 import { InboxScreen } from "./screens/Inbox";
 import { InboxDesign } from "./screens/Inbox/InboxDesign";
 import { KnowledgeScreen } from "./screens/Knowledge";
@@ -75,7 +80,7 @@ import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
-import { useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
+import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
 import { isPaused } from "./store/overview";
 import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
 import { OpenSessionContext, PanesReadyContext, type PanesReady, type VerifiedWorkerTarget } from "./store/panes";
@@ -221,10 +226,13 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           session={route.session}
           fromRepo={docsFrom?.repo ?? route.designRepo}
           onBackToSession={docsFrom && (() => navigate({ screen: "session", root: docsFrom.root, repo: docsFrom.repo, agent: docsFrom.root }))}
+          conv={route.conv} card={route.card} channelPlans={route.channelPlans}
+          onPickChannel={(channelPlans) => navigate({ ...route, channelPlans })}
+          onOpenTaskLink={(url) => navigate(deepLinkRoute(url, route))}
         />
       );
     case "shared-design":
-      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
+      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} fromWorkRequest={!!route.workRequest} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "doc-link":
       return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":
@@ -264,7 +272,13 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "new":
       return <NewSession key={`${route.repo ?? ""}|${route.add ?? ""}|${route.add ? visit : ""}`} client={client} onOpen={openSession} onStarted={(root, repo) => navigate({ screen: "session", root, repo, launched: true })} initialRepo={route.repo} add={route.add} pickFolder={pickFolder} refresh={refresh} onSignIn={() => navigate({ screen: "settings", section: "providers", ask: ++providerAsks })} />;
     case "inbox":
-      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
+      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} workRequest={route.workRequest} visit={visit} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
+    case "chat":
+      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} visit={visit} navigate={navigate} refresh={refresh} />;
+    case "channels":
+      return <ChannelsPage client={client} navigate={navigate} />;
+    case "chat-request":
+      return <WorkRequestPage key={route.request} client={client} request={route.request} navigate={navigate} />;
     case "session":
       return (
         <SessionScreen
@@ -327,6 +341,8 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     });
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(painted); };
   }, []);
+  // Team chat's conversation rows, kept in step with the daemon (Chat/useChat.ts).
+  useChatSync(client, store);
   // The Media switch is the engine's: ask it, so the sidebar follows `brindle media on|off` too.
   // (`brindle media on|off` from a terminal), and again whenever the window comes back to the front.
   useEffect(() => {
@@ -364,7 +380,9 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     }
     if (inLibrary(to) && (!from || !inLibrary(from))) libraryFrom.current = from && inProfileRail(from) ? from : null;
     setVisit((n) => n + 1);
-    setRoute(to);
+    setRoute(to.screen === "shared-design" && to.workRequest && !to.from && from
+      ? { ...to, from: from.screen === "inbox" ? { ...from, workRequest: to.workRequest } : from }
+      : to);
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
   const navigate = useCallback((to: Route) => {
@@ -455,7 +473,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // The sidebar stays mounted so Back restores its folds, scroll and split.
   const reading = shown.screen === "shared-design" || shown.screen === "doc-link" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryReading) || (shown.screen === "session" && shown.sheet?.kind === "visual");
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
-  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
+  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "chat" || shown.screen === "channels" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
   // Where a shell of the person's own starts: the open session's worktree, else the repo's root.
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
@@ -464,6 +482,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       <AppUpdateProvider updates={appUpdates}>
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
       <AppCovered.Provider value={held}>
+      <DirectPeopleProvider client={client}>
       <div className="relative flex h-full bg-canvas text-ink">
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
         <div className="contents" hidden={reading || mediaOpen} inert={held}>
@@ -535,6 +554,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
         {client && <Walkthrough autoStart={firstRun} onStep={showWalkthroughStep} onOpenChange={setWalkthroughOpen} />}
         <ReconnectOverlay phase={reconnect} focusBefore={focusBefore} onRetry={check} />
       </div>
+      </DirectPeopleProvider>
       </AppCovered.Provider>
       </AppUpdateProvider>
     </TerminalProvider>

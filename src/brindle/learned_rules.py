@@ -35,9 +35,16 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import shutil
+import stat
 import subprocess
+import threading
 import time
+import uuid
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -187,8 +194,12 @@ New findings:
 """
 
 
-def build_prompt(findings: list[Finding], known: list[LearnedRule]) -> str:
-    known_text = "\n".join(f"- key {r.key} (profile {r.profile}): {r.title}: {r.rule}" for r in known) or "(none)"
+def build_prompt(findings: list[Finding], known: list[LearnedRule], pooled: list[dict] | None = None) -> str:
+    """``pooled``: the repository's finding keys pooled from teammates' machines (Team chat, spec.md
+    5.17), given as known groups beside the local ones so the same problem gets the same key."""
+    lines = [f"- key {r.key} (profile {r.profile}): {r.title}: {r.rule}" for r in known]
+    lines += [f"- key {p['key']} (seen on teammates' machines): {p['summary']}" for p in pooled or []]
+    known_text = "\n".join(lines) or "(none)"
     found_text = "\n\n".join(f"[{f.id}] profile {f.profile}, branch {f.branch}:\n{f.text}" for f in findings)
     # The grouping call can leave the machine; findings recorded before
     # history rows were masked still hold whatever the reviewer quoted.
@@ -455,8 +466,12 @@ def refresh(db: DB, repo_root: str, call: ModelCall | None = None) -> Refresh:
             db.set_learned_rules_mark(repo_root, last)
         return Refresh(False, 0, [])
     known = db.learned_rules(repo_root)
+    team = _team(db, repo_root)
+    pooled = team.pooled() if team else []
     call = call or default_call(repo_root, db)
-    groups = parse_groups(call(build_prompt(findings, known)))
+    groups = parse_groups(call(build_prompt(findings, known, pooled)))
+    pooled_keys = {p["key"] for p in pooled}
+    filed: list[tuple[Finding, str, str | None]] = []   # each finding, its group's key, the pooled key it matched
 
     by_id = {f.id: f for f in findings}
     by_key = {r.key: r for r in known}
@@ -466,6 +481,9 @@ def refresh(db: DB, repo_root: str, call: ModelCall | None = None) -> Refresh:
     used: set[int] = set()
     for g in groups:
         base = by_key.get(g.key) if g.key else None
+        matched = g.key if g.key in pooled_keys else None
+        if matched and not g.title:
+            g.title = next(p["summary"] for p in pooled if p["key"] == matched)[:120]
         title = (base.title if base else g.title) or g.title
         rule_text = (base.rule if base else g.rule) or g.title
         checks = checks_of(base) if base else clean_checks(g.checks)
@@ -488,6 +506,7 @@ def refresh(db: DB, repo_root: str, call: ModelCall | None = None) -> Refresh:
                 branches.append(f.branch)
             r.findings, r.branches = json.dumps(ids), json.dumps(branches)
             touched[key] = r
+            filed.append((f, key, matched))
     suggested = []
     for r in touched.values():
         if r.status == "forming" and task_count(r) >= threshold:
@@ -495,6 +514,12 @@ def refresh(db: DB, repo_root: str, call: ModelCall | None = None) -> Refresh:
             suggested.append(r)
         db.save_learned_rule(r)
     db.set_learned_rules_mark(repo_root, last)
+    if team is not None:
+        try:
+            team.upload([(f, touched[key], matched) for f, key, matched in filed])
+            team.push_index()           # a pack edited since the last push
+        except Exception:  # noqa: BLE001 -- sharing with the team never fails the local grouping
+            log.warning("brindle: couldn't upload review findings to Team chat", exc_info=True)
     return Refresh(True, len(findings), suggested)
 
 
@@ -550,6 +575,7 @@ def accept(db: DB, repo_root: str, key: str, checkout: str | None = None) -> tup
     path = write_rule(checkout or repo_root, r)
     r.status, r.decided_at = "accepted", time.time()
     db.save_learned_rule(r)
+    push_index_quietly(db, repo_root)
     return r, path
 
 
@@ -572,12 +598,50 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+_pack_lock = threading.Lock()
+
+
+@contextmanager
+def _pack_writer(repo_root: str) -> Iterator[Path]:
+    """Serialize CLI and daemon writers on a stable lock separate from the replaced pack."""
+    from brindle import filelock
+    from brindle.config import brindle_home
+    from brindle.profiles import learned_pack_path
+
+    path = learned_pack_path(repo_root)
+    name = hashlib.sha256(os.fsencode(path.parent.resolve() / path.name)).hexdigest()
+    with _pack_lock, filelock.locked(brindle_home() / "locks" / f"learned-{name}.lock"):
+        yield path
+
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """``data`` as ``path``'s whole content, or the old file untouched: written to a file of its own in the
+    same folder, then moved over it, so a full disk or a stop mid-write never leaves half a pack."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = str(path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp"))      # its own name, never shared
+    try:
+        with open(tmp, "xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if path.exists():
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def write_rule(repo_root: str, r: LearnedRule) -> Path:
     """Add ``r`` to learned.md: its text as an entry of the pack's prose, its
     mechanical checks merged into the pack's frontmatter lists."""
-    from brindle.profiles import _frontmatter, _list, _without_comment, learned_pack_path
+    with _pack_writer(repo_root) as path:
+        return _write_rule(path, r)
 
-    path = learned_pack_path(repo_root)
+
+def _write_rule(path: Path, r: LearnedRule) -> Path:
+    from brindle.profiles import _frontmatter, _list, _without_comment
+
     old = path.read_bytes().decode("utf-8") if path.is_file() else ""
     eol = "\r\n" if "\r\n" in old else "\n"
     meta, body = _frontmatter(old.replace("\r\n", "\n"))
@@ -635,8 +699,7 @@ def write_rule(repo_root: str, r: LearnedRule) -> Path:
             header_lines.extend(f"  - {i}" for i in items)
         body = old.strip() or "Rules brindle learned from review findings that kept recurring in this repo:"
         text = "---\n" + "\n".join(header_lines) + "\n---\n" + body + "\n" + entry + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
+    _replace_file(path, text.encode("utf-8"))
     return path
 
 
@@ -671,3 +734,325 @@ def refresh_later(repo_root: str) -> None:
         spawn.detach([*brindle_invocation(), "_learn-rules", repo_root])
     except Exception:  # noqa: BLE001
         log.exception("brindle: couldn't start the learned-rules refresh")
+
+
+# -- Team chat (card r2): pooled findings and the rules index ---------------------------------------
+# docs/design/team-chat/spec.md 5.17 and server.md "Settle 7". Only with Team chat on for the signed-in
+# account on this machine (its device cache holds the person); nothing for a repository with no
+# address, and nothing from a private session's branch.
+
+FINDINGS_PER_CALL = 50
+SUMMARY_CHARS = 500
+INDEX_TEXT = 4000
+
+
+def finding_key(address: str, anchor: str) -> str:
+    """The pooled key of a problem: the same on every machine that sees it (spec.md 5.17)."""
+    return hashlib.sha256(f"v1\0{address}\0{anchor}".encode()).hexdigest()[:32]
+
+
+def _norm(title: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+
+
+def anchor_of(rule: LearnedRule) -> str:
+    """A group with a mechanical check, or an accepted rule, is anchored on its rule id; any other on
+    its normalised title."""
+    if rule.status == "accepted" or checks_of(rule):
+        return f"rule:{rule.key}"
+    return f"title:{_norm(rule.title)}"
+
+
+_REVIEWED_IN = re.compile(r"^Review of (?P<branch>\S+) \(workspace (?P<ws>\S+)\)")
+
+
+@contextmanager
+def _shareable(db: DB, ids: set[int], org: str) -> Iterator[set[int]]:
+    """The ids, of the findings' history rows ``ids``, of those known to come from a session that isn't
+    private. Each is traced from its own review: the reviewer that wrote it, else the agents of the
+    workspace it names, as long as that workspace (and agent) already existed when it was written. A
+    workspace id and a branch name are reused by later sessions, so a branch alone says nothing about a
+    review's owner. A finding whose owner can't be traced (its workspace removed since, a lead gone from
+    the chain, its row pruned) is not shareable. A session that started while Team chat was off for
+    ``org``, and that the person hasn't shared for its current activation, is private without a switch, as
+    the session uploader holds it (``session_log.started_before_chat``), finished or not, chat row or not."""
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
+    agents = {r["id"]: r for r in db.conn.execute(
+        "SELECT id, parent_id, workspace_id, created_at FROM agents")}
+    workspaces = {r["id"]: r for r in db.conn.execute("SELECT id, branch, created_at FROM workspaces")}
+    written = db.conn.execute(
+        "SELECT id, agent_id, ts, branch, result FROM history WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(ids)),)).fetchall()
+
+    def lineage(agent_id: str) -> set[str] | None:
+        """Every agent up to the root, or None for a missing ancestor or loop."""
+        node, seen = agent_id, set()
+        while node not in seen:
+            seen.add(node)
+            a = agents.get(node)
+            if a is None:
+                return None
+            if a["parent_id"] is None:
+                return seen
+            node = a["parent_id"]
+        return None
+
+    owners: dict[int, set[str]] = {}
+    for row in written:
+        traced = [row["agent_id"]] if row["agent_id"] in agents else []
+        m = _REVIEWED_IN.match(row["result"] or "")
+        ws = workspaces.get(m.group("ws")) if m else None
+        branch = row["branch"] or (m.group("branch") if m else None)
+        if ws is not None and ws["branch"] == branch and ws["created_at"] <= row["ts"]:
+            traced += [a["id"] for a in agents.values()
+                       if a["workspace_id"] == ws["id"] and a["created_at"] <= row["ts"]]
+        nodes = set()
+        for agent_id in traced:
+            path = lineage(agent_id)
+            if path is None:
+                break
+            nodes.update(path)
+        else:
+            if nodes:
+                owners[row["id"]] = nodes
+
+    # Hold the switches from the privacy read through this batch's dispatch. This runs in the detached
+    # ``brindle _learn-rules`` helper, so they are held across processes: a thread lock alone would let
+    # the daemon's or the CLI's switch commit between the read and the upload.
+    nodes = {node for path in owners.values() for node in path}
+    with session_log.privacy_locks(db, nodes):
+        on_since = chat_cache.person(db, org, "on_since")
+        private = set()
+        for node in nodes:
+            found = session_log.row(db, node)
+            a = agents[node]
+            if (found and found["private"]) or (a["parent_id"] is None and session_log.started_before_chat(
+                    found, org, on_since, a["created_at"])):
+                private.add(node)
+        yield {fid for fid, path in owners.items() if path.isdisjoint(private)}
+
+
+class Team:
+    """The machine's part of pooled findings and the rules index for one repository."""
+
+    def __init__(self, db: DB, repo_root: str, address: str, api, sub: str) -> None:
+        self.db, self.repo_root, self.address, self.api = db, repo_root, address, api
+        self.org, self.sub = api.org, sub       # the verified account this Team was made for
+
+    def linked(self) -> bool:
+        """Whether the verified account this Team was made for is still the one signed in here and the
+        one the cache is for, and a live channel of its org still links the repository: read again before
+        each call that reads or sends, since a grouping's model call can outlast the link or the sign-in
+        (another member of the same org included)."""
+        from brindle import chat_cache
+
+        return _same_account(self.db, self.org, self.sub) and chat_cache.repo_linked(
+            self.db, self.org, self.address)
+
+    def pooled(self) -> list[dict]:
+        """The keys teammates' machines have already pooled for this repository (request R1); empty
+        when the server can't be asked, or the repository is no longer linked."""
+        if not self.linked():
+            return []
+        try:
+            got = self.api.findings(self.address).get("findings") or []
+        except Exception:  # noqa: BLE001 -- the grouping goes on with the local groups alone
+            log.debug("brindle: couldn't read the pooled findings", exc_info=True)
+            return []
+        return [{"key": f["key"], "summary": _one_line(str(f.get("summary") or ""))[:SUMMARY_CHARS]}
+                for f in got if isinstance(f, dict) and isinstance(f.get("key"), str)
+                and re.fullmatch(r"[0-9a-f]{16,64}", f["key"])]
+
+    def upload(self, filed: list[tuple[Finding, LearnedRule, str | None]]) -> int:
+        """Upload the findings the grouping filed under a group, 50 a call: ``{key, branch, summary,
+        seen_at}``, only those known to come from a session that isn't private, and only while the
+        repository is still linked (checked before each call). Returns how many were sent. A group's title and rule were worded from findings beyond its own: the grouping copies one
+        wording to a group per profile, and a later match carries an existing group's wording to another
+        profile's. So the wording's sources are the findings of every group in the repository with the
+        same title, as titles are saved (masked); when any of them isn't known to be shareable, or the
+        group isn't saved to trace them by, a finding goes up in its own words."""
+        def as_saved(title: str) -> str:
+            return _norm(mask(title or ""))   # saved titles are masked: mask both sides so they compare alike
+
+        saved = {r.key: r for r in self.db.learned_rules(self.repo_root)}
+        worded: dict[str, set[int]] = {}
+        for r in saved.values():
+            worded.setdefault(as_saved(r.title), set()).update(i for i in _ids(r.findings) if isinstance(i, int))
+        grouped: dict[int, set[int] | None] = {}
+        for f, rule, _matched in filed:
+            own = saved.get(rule.key)
+            grouped[f.id] = None if own is None else (
+                worded.get(as_saved(own.title), set()) | worded.get(as_saved(rule.title), set())
+                | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id})
+        sent = 0
+        for start in range(0, len(filed), FINDINGS_PER_CALL):
+            batch = filed[start:start + FINDINGS_PER_CALL]
+            ids: set[int] = set()
+            for f, _, _ in batch:
+                ids.update(grouped[f.id] or {f.id})
+            with _shareable(self.db, ids, self.org) as shareable:
+                rows = []
+                for f, rule, matched in batch:
+                    if f.id not in shareable:
+                        continue
+                    sources = grouped[f.id]
+                    words = f"{rule.title}: {rule.rule}" if sources is not None and sources <= shareable else f.text
+                    rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
+                                 "summary": mask(_one_line(words))[:SUMMARY_CHARS], "seen_at": int(time.time())})
+                if not rows:
+                    continue
+                if not self.linked():
+                    break
+                self.api.upload_findings(self.address, rows)
+                sent += len(rows)
+        return sent
+
+    def push_index(self) -> bool:
+        """Push the repository's read-only rules index when its content changed and the repository is
+        still linked when it is sent (read after the index is built, which can outlast the link): True
+        when sent."""
+        from brindle import chat_cache
+
+        if not self.linked():
+            return False
+        index = rules_index(self.repo_root, self.address)
+        org = self.org
+        if chat_cache.person(self.db, org, f"index:{self.address}") == index["hash"]:
+            return False
+        if not self.linked():
+            return False
+        self.api.push_index(index)
+        chat_cache.set_person(self.db, org, f"index:{self.address}", index["hash"])
+        return True
+
+
+def _same_account(db: DB, org: str, sub: str) -> bool:
+    """Whether the verified signed-in account is still ``(org, sub)`` and the chat cache of ``org`` is
+    still that subject's. A sign-in that can't be read, or anything unknown, is not the same account."""
+    from brindle import chat_cache
+    from brindle.pro import chat_link
+
+    try:
+        return (chat_link.signed_in_account() == (org, sub)
+                and (chat_cache.person(db, org, "me") or {}).get("sub") == sub)
+    except Exception:  # noqa: BLE001 -- unknown is not the same account: nothing is read or sent
+        log.debug("brindle: couldn't confirm the Team chat account", exc_info=True)
+        return False
+
+
+def _team(db: DB, repo_root: str, api=None) -> Team | None:
+    """The repository's Team, bound to the verified signed-in org and subject, or None: Team chat off or
+    signed out here, a cache that is another member's, no address, or no live channel of the org that
+    links the repository (findings and the index go only where the person linked it)."""
+    from brindle import chat_cache
+
+    try:
+        from brindle.pro import chat_link
+
+        account = chat_link.signed_in_account()
+        if not account:
+            return None
+        org, sub = account
+        if api is not None and api.org != org:
+            return None
+        if not _same_account(db, org, sub):
+            return None
+        if api is None:
+            api = chat_link.ChatApi(org)
+            api.pinned_sub = sub        # its calls go out with this subject's credentials or not at all
+        address = chat_cache.repo_address(repo_root)
+        if not chat_cache.repo_linked(db, org, address):
+            return None
+    except Exception:  # noqa: BLE001 -- sharing with the team never fails the local grouping
+        log.debug("brindle: no Team chat for %s", repo_root, exc_info=True)
+        return None
+    return Team(db, repo_root, address, api, sub)
+
+
+def _index_packs(repo_root: str) -> Iterator[tuple[Path, str]]:
+    """Discover names with rglob, but open every component from the checkout without following links."""
+    from brindle import safe_dir
+    from brindle.config import CONFIG_DIR
+
+    folder = Path(repo_root) / CONFIG_DIR / "rules"
+    with ExitStack() as stack:
+        try:
+            root = stack.enter_context(safe_dir.open_root(repo_root))
+            config = stack.enter_context(root.child(CONFIG_DIR))
+            packs = stack.enter_context(config.child("rules"))
+            paths = sorted(folder.rglob("*.md"))
+        except OSError:
+            return
+        for path in paths:
+            relative = path.relative_to(folder)
+            try:
+                with ExitStack() as parents:
+                    parent = packs
+                    for part in relative.parent.parts:
+                        parent = parents.enter_context(parent.child(part))
+                    if not stat.S_ISREG(parent.lstat(path.name).st_mode):
+                        continue
+                    fd = parent.open(path.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+                    with os.fdopen(fd, encoding="utf-8") as stream:
+                        if stat.S_ISREG(os.fstat(fd).st_mode):
+                            yield relative, stream.read()
+            except (OSError, ValueError):
+                continue
+
+
+def rules_index(repo_root: str, address: str) -> dict:
+    """``{"repo", "hash", "rules"}``: the repository's rule packs and its learned rules, masked, for
+    the server's read-only index (``PUT …/chat/repos/index``)."""
+    from brindle.profiles import CONFIG_DIR, LEARNED_PACK, _frontmatter
+
+    rules: list[dict] = []
+    for path, text in _index_packs(repo_root):
+        name = path.with_suffix("").as_posix()
+        try:
+            _meta, body = _frontmatter(text)
+        except ValueError:
+            continue
+        if name != LEARNED_PACK:
+            if body.strip():
+                rules.append({"id": name[:200], "source": "pack", "text": mask(body.strip())[:INDEX_TEXT],
+                              "where": f"{CONFIG_DIR}/rules/{name}.md"})
+            continue
+        for line in body.splitlines():
+            if not line.startswith("- "):
+                continue
+            text = line[2:].strip()
+            key = re.search(r"rule (\w+)\)$", text)
+            reviews = re.search(r"from (\d+) reviews", text)
+            rules.append({"id": key.group(1) if key else hashlib.sha1(text.encode()).hexdigest()[:8],
+                          "source": "learned", "text": mask(text)[:INDEX_TEXT],
+                          **({"reviews": int(reviews.group(1))} if reviews else {})})
+    digest = hashlib.sha256(json.dumps({"repo": address, "rules": rules}, sort_keys=True).encode()).hexdigest()
+    return {"repo": address, "hash": digest, "rules": rules}
+
+
+def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
+    """A suggestion a person added with scope ``repo``: written to learned.md for them to commit
+    (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
+    its entry is named by the whole id, and one already in the pack is not added twice (a replay after
+    a stop between the write and the daemon's record of it)."""
+    now = time.time()
+    r = LearnedRule(repo_root=repo_root, key=suggestion, profile="team", title="suggested in Team chat",
+                    rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
+                    status="accepted", created_at=now, decided_at=now)
+    with _pack_writer(repo_root) as path:
+        if not (path.is_file() and f"; rule {suggestion})" in path.read_text(encoding="utf-8")):
+            _write_rule(path, r)
+    push_index_quietly(db, repo_root)
+    return path
+
+
+def push_index_quietly(db: DB, repo_root: str, api=None) -> bool:
+    """:meth:`Team.push_index` for a repository whose rules just changed; never raises."""
+    try:
+        team = _team(db, repo_root, api)
+        return team.push_index() if team else False
+    except Exception:  # noqa: BLE001 -- the local rule stands whatever the server says
+        log.warning("brindle: couldn't push the rules index to Team chat", exc_info=True)
+        return False

@@ -1,10 +1,13 @@
 import { Fragment } from "react";
-import { SETTINGS_TABS, type RailPage, type SettingsTab } from "../routes";
+import { SETTINGS_TABS, visibleSettingsTab, type RailPage, type SettingsTab } from "../routes";
 import { useAppState } from "../store/useStore";
+import { memberOrgId } from "../store/store";
+import { initials as personInitials } from "./PersonAvatar";
 import { useMediaEnabled } from "../media/enabled";
 import { ProfileAvatar } from "./ProfilePhoto";
 
 const ICONS: Record<SettingsTab, string> = {
+  notifications: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
   account: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 21v-2a7 7 0 0 1 14 0v2",
   usage: "M4 19h16M7 16V10M12 16V6M17 16v-4",
   general: "M12 3v3M12 18v3M3 12h3M18 12h3M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
@@ -31,9 +34,8 @@ export function AccountAvatar() {
   const account = useAppState((s) => s.account);
   const name = account?.signed_in ? account.name?.trim() : "";
   const email = account?.signed_in ? account.email?.trim() : "";
-  const initials = name
-    ? name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase()
-    : email?.split("@")[0]?.slice(0, 1).toUpperCase();
+  const letters = name ? personInitials(name) : email ? personInitials(email) : "";
+  const initials = letters === "?" ? "" : letters;
   return (
     <ProfileAvatar
       size={28}
@@ -52,14 +54,19 @@ const AGENTS_ICON = "M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20v-1a5 5 0 0 1 5-5h4a5
 
 /* `tab`: the open Settings tab, null while Agents (`page`) is open. Agents is a page of its
    own, listed under "brindle" after General. */
-export function SettingsRail({ tab, page = null, onTab, onPage, onBack }: { tab: SettingsTab | null; page?: RailPage | null; onTab(tab: SettingsTab): void; onPage?(page: RailPage): void; onBack(): void }) {
+export function SettingsRail({ tab: requested, page = null, onTab, onPage, onBack }: { tab: SettingsTab | null; page?: RailPage | null; onTab(tab: SettingsTab): void; onPage?(page: RailPage): void; onBack(): void }) {
   const account = useAppState((s) => s.account);
+  // Notifications are Team chat's (c2): shown while chat is on.
+  const chat = useAppState((s) => s.chat.on);
   const media = useMediaEnabled();
+  const visible = requested && visibleSettingsTab(requested, chat);
   // With Media off Automation is not offered, and the page falls back to General (SettingsScreen): so does the rail.
-  if (tab === "automation" && !media) tab = "general";
-  const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || (account?.signed_in && (account.role === "owner" || account.role === "admin"))) && (item.id !== "automation" || media));
+  const tab = visible === "automation" && !media ? "general" : visible;
+  const orgAdmin = account?.signed_in && (account.role === "owner" || account.role === "admin");
+  const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || orgAdmin || memberOrgId(account))
+    && (item.id !== "notifications" || chat) && (item.id !== "automation" || media));
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
+    <div className="ink-controls flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
       <button type="button" onClick={onBack} className="rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
         ← Sessions
       </button>
@@ -70,7 +77,7 @@ export function SettingsRail({ tab, page = null, onTab, onPage, onBack }: { tab:
       <div role="tablist" aria-label="Settings" aria-orientation="vertical" className="flex flex-col gap-px">
         {tabs.map((item, index) => (
           <Fragment key={item.id}>
-            {GROUPS[item.id] && <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-ink-3">{GROUPS[item.id]}</div>}
+            {(index === 0 ? "You" : item.id === "account" ? null : GROUPS[item.id]) && <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-ink-3">{index === 0 ? "You" : GROUPS[item.id]}</div>}
             {item.id === "organization" && <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-ink-3">{account?.orgs?.find(org => org.current)?.name ?? "Your organization"}</div>}
             {item.id === "about" && <div role="separator" className="mx-1 mb-1 mt-2 border-t border-line" />}
             <button
@@ -80,7 +87,7 @@ export function SettingsRail({ tab, page = null, onTab, onPage, onBack }: { tab:
               aria-selected={tab === item.id}
               aria-controls={`settings-panel-${item.id}`}
               tabIndex={tab === item.id || (tab === null && index === 0) ? 0 : -1}
-              className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${tab === item.id ? "bg-surface-2 font-medium text-ink shadow-[inset_2px_0_0_var(--pass)] [&_svg]:text-pass" : "text-ink-2"}`}
+              className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${tab === item.id ? "bg-here font-medium text-ink" : "text-ink-2"}`}
               onClick={() => onTab(item.id)}
               onKeyDown={(e) => {
                 if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -97,7 +104,7 @@ export function SettingsRail({ tab, page = null, onTab, onPage, onBack }: { tab:
               <button
                 type="button"
                 aria-current={page === "agents" ? "page" : undefined}
-                className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${page === "agents" ? "bg-surface-2 font-medium text-ink shadow-[inset_2px_0_0_var(--pass)] [&_svg]:text-pass" : "text-ink-2"}`}
+                className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] hover:bg-surface-2 hover:text-ink ${page === "agents" ? "bg-here font-medium text-ink" : "text-ink-2"}`}
                 onClick={() => onPage?.("agents")}
               >
                 <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">

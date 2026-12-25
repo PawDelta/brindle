@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fail on a POSIX-only import or name that src/ or tests/ uses unguarded.
+"""Fail on a POSIX-only import or name that src/ or tests/ uses unguarded, and on
+a call that skips the helper brindle has for Windows.
 
 Windows has no ``fcntl``, ``os.getuid`` or ``signal.SIGHUP``: an unguarded one
 fails there, and at the top of a test file it stops the whole file from being
@@ -9,7 +10,14 @@ Run ``uv run python scripts/check_posix_only.py``. Flagged:
 
 * importing a module in MODULES;
 * ``os.NAME`` or ``signal.NAME`` (or ``from os import NAME``) for a name in
-  NAMES.
+  NAMES;
+* in scripts/ too, a name in HELPERS (``os.kill``, ``fcntl.flock``) outside the
+  helper module that wraps it;
+* in scripts/ too, one of the SHIMS named bare in a literal command given to a
+  ``subprocess`` or ``spawn`` starter (without ``shell=True``): on Windows these
+  are often ``.cmd`` files, which a bare name doesn't start. A command held in
+  a variable isn't seen. A bare tmux pane id is not checked: it is a runtime
+  value. A private file made by ``chmod`` is check_private_files.py's.
 
 A use is fine when the script can see that it never runs on Windows:
 
@@ -54,6 +62,21 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN = "scripts/posix_only_known.txt"
 SCANNED = ("src", "tests")
+SCRIPTS = "scripts"     # checked for HELPERS and SHIMS only
+
+# What goes through a helper module: that module, and what to call instead.
+HELPERS = {
+    "os.kill": ("src/brindle/pidctl.py",
+                "brindle.pidctl: exists/probe to test a process (signal 0 is Ctrl-C on Windows), "
+                "terminate/kill/kill_tree to end one"),
+    "fcntl.flock": ("src/brindle/filelock.py", "brindle.filelock: locked(path) or held(file)"),
+}
+SHIMS = frozenset("npm npx pnpm yarn claude codex gemini opencode gcloud az".split())
+BARE = "bare "
+SHIM_HELP = ("resolve the program's full path first (shutil.which, which follows PATHEXT) "
+             "and pass that to brindle.spawn")
+STARTERS = {"subprocess": frozenset("run Popen call check_call check_output".split()),
+            "spawn": frozenset("start read action detach".split())}
 
 # Modules that CPython on Windows doesn't have.
 MODULES = frozenset("fcntl termios pty tty resource pwd grp syslog curses _curses".split())
@@ -217,13 +240,21 @@ class Scanner:
         self.marked = {token.start[0] for token in tokenize.generate_tokens(io.StringIO(source).readline)
                        if token.type == tokenize.COMMENT and MARKER.search(token.string)}
         tree = ast.parse(source, filename=path)
-        self.modules: dict[str, str] = {}     # the name bound here: "os" or "signal"
+        self.modules: dict[str, str] = {}     # the name bound here: "os", "signal", "fcntl", ...
+        self.starters: dict[str, str] = {}    # the name bound here: the starter it is
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     top = alias.name.split(".")[0]
-                    if top in NAMES and (alias.asname is None or alias.name == top):
+                    if top in {*NAMES, "fcntl", "subprocess"} and (alias.asname is None or alias.name == top):
                         self.modules[alias.asname or top] = top
+            elif isinstance(node, ast.ImportFrom):
+                if node.module in (None, "brindle"):
+                    self.modules.update((a.asname or a.name, "spawn") for a in node.names if a.name == "spawn")
+                module = (node.module or "").removeprefix("brindle.")
+                for alias in node.names:
+                    if alias.name in STARTERS.get(module, ()):
+                        self.starters[alias.asname or alias.name] = alias.name
         self.aliases: dict[str, ast.AST] = {}
         for node in tree.body:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
@@ -236,8 +267,26 @@ class Scanner:
         self.block(tree.body, NOTHING, False)
 
     def use(self, name: str, known: frozenset[str], *lines: int) -> None:
+        if HELPERS.get(name, ("",))[0] == self.path:
+            return
         if EVERY not in known and name not in known and not self.marked.intersection(lines):
             self.uses.append(Use(self.path, lines[0], name))
+
+    def command(self, node: ast.Call, known: frozenset[str]) -> None:
+        """Flag a starter given one of the SHIMS by its bare name."""
+        func = node.func
+        if isinstance(func, ast.Name):
+            starts = func.id in self.starters
+        else:
+            starts = (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                      and func.attr in STARTERS.get(self.modules.get(func.value.id, ""), ()))
+        argv = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "args"), None)
+        shell = any(k.arg == "shell" and isinstance(k.value, ast.Constant) and k.value.value for k in node.keywords)
+        if not starts or shell or not isinstance(argv, (ast.List, ast.Tuple)) or not argv.elts:
+            return
+        program = argv.elts[0]
+        if isinstance(program, ast.Constant) and program.value in SHIMS:
+            self.use(f"{BARE}{program.value}", known, node.lineno, argv.lineno)
 
     def block(self, statements: list[ast.stmt], known: frozenset[str], import_guard: bool) -> None:
         for statement in statements:
@@ -292,13 +341,15 @@ class Scanner:
             if top in MODULES and not import_guard:
                 self.use(top, known, node.lineno)
             for alias in node.names:
-                if alias.name in NAMES.get(top, ()) and not import_guard:
+                if (alias.name in NAMES.get(top, ()) or f"{top}.{alias.name}" in HELPERS) and not import_guard:
                     self.use(f"{top}.{alias.name}", known, alias.lineno, node.lineno)
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             module = self.modules.get(node.value.id)
-            if module and node.attr in NAMES[module]:
+            if module and (node.attr in NAMES.get(module, ()) or f"{module}.{node.attr}" in HELPERS):
                 self.use(f"{module}.{node.attr}", known, node.lineno, node.end_lineno or node.lineno)
         else:
+            if isinstance(node, ast.Call):
+                self.command(node, known)
             for _, value in ast.iter_fields(node):
                 if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
                     self.block(value, known, import_guard)
@@ -329,11 +380,19 @@ def scan(source: str, path: str = "<source>") -> list[Use]:
     return sorted(Scanner(source, path).uses)
 
 
+def helper(name: str) -> str:
+    """What to call instead of ``name``, if a helper does it."""
+    if name.startswith(BARE):
+        return SHIM_HELP
+    return f"use {HELPERS[name][1]}" if name in HELPERS else ""
+
+
 def find(root: Path) -> list[Use]:
     uses = []
-    for folder in SCANNED:
+    for folder in (*SCANNED, SCRIPTS):
         for path in sorted((root / folder).rglob("*.py")):
-            uses.extend(scan(path.read_text(encoding="utf-8-sig"), path.relative_to(root).as_posix()))
+            found = scan(path.read_text(encoding="utf-8-sig"), path.relative_to(root).as_posix())
+            uses.extend(u for u in found if folder != SCRIPTS or helper(u.name))
     return uses
 
 
@@ -369,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
     for key in sorted(new):
         where = ", ".join(str(u.line) for u in uses if u.key == key)
         print(f"NEW {key}: {found[key]} use(s) at line {where}; {known[key]} known")
+        if advice := helper(key.rpartition(":")[2]):
+            print(f"    {advice}")
     for key in sorted(stale.elements()):
         print(f"STALE {key}: no longer matches a use; delete one such line from {KNOWN}")
     if new:

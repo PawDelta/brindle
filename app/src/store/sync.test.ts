@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAppStore } from "./store";
 import { startSync } from "./sync";
+import { watchInbox } from "../screens/Inbox/notify";
 import { BASE_URL, FakeDaemon, flush, gatedConnect } from "../test/fakeDaemon";
 import { question, waiting, REPO, root, worker } from "../test/fixtures";
 import { DaemonClient, DaemonError } from "../api/client";
@@ -16,6 +17,171 @@ function setup() {
 }
 
 describe("startSync", () => {
+  const conversations = [{ conv: "c_general" }];
+  const original = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" }, conversations } as const;
+  const other = { ...original, me: { sub: "u_other", notify: "all" } } as const;
+  const signedOut = { on: false, why_off: "signed_out" };
+  const account = { signed_in: true, subject: original.me.sub, org_id: original.org };
+  const remote = { kind: "shared_doc_comment", doc: "ad_7", reason: "Comment", excerpt: "private excerpt" };
+  const mention = {
+    kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+    excerpt: "private excerpt", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 },
+  } as const;
+
+  it("seeds chat silently on the first owned Inbox read while announcing new non-chat rows", async () => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [mention] });
+    const store = createAppStore();
+    const bodies: string[] = [];
+    let badge = 0;
+    onTestFinished(watchInbox(store, { notify: (_, body) => bodies.push(body), count: (n) => { badge = n; } }));
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    onTestFinished(() => sync.stop());
+    await flush();
+    await sync.idle();
+    expect(store.getState()).toMatchObject({ synced: true, inbox: [] });
+
+    daemon.data.inbox = [mention, waiting];
+    store.dispatch({ type: "chat_state", state: original });
+    await sync.idle();
+    expect(badge).toBe(2);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toContain(mention.excerpt);
+
+    const key = "chat:c_general:5";
+    daemon.data.inbox = [mention, waiting, { ...mention, item_key: key, excerpt: "fresh mention", chat: { ...mention.chat, key, seq: 5 } }];
+    await sync.refresh();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain("fresh mention");
+  });
+
+  it("inbox_actor keeps local rows without showing another user's feed before the switch event", async () => {
+    const { daemon, store, sync } = setup();
+    store.dispatch({ type: "chat_state", state: original });
+    await flush();
+    await sync.idle();
+
+    daemon.data.chat = { state: other, messages: {}, threads: {}, pending: [], members: {}, people: [] };
+    daemon.data.inbox = [waiting, mention];
+    await sync.refresh();
+    expect(store.getState().inbox).toEqual([waiting]);
+
+    store.dispatch({ type: "chat_state", state: other });
+    await sync.idle();
+    expect(store.getState().inbox).toEqual([waiting, mention]);
+  });
+
+  it.each([
+    ["sign-out", original, signedOut],
+    ["same-org switch", original, other],
+    ["rejoin", original, original],
+    ["initial sign-out", null, signedOut],
+    ["connecting to known account", { on: true, org: "o_acme" }, other],
+  ] as const)("keeps local updates from a read spanning %s", async (change, start, next) => {
+    const { daemon, client, store, sync } = setup();
+    if (change === "connecting to known account") {
+      store.dispatch({ type: "account", account });
+      daemon.data.inbox = [waiting, remote];
+    }
+    if (start) store.dispatch({ type: "chat_state", state: start });
+    await flush();
+    await sync.idle();
+    const bodies: string[] = [];
+    let badge = 0;
+    onTestFinished(watchInbox(store, { notify: (_, body) => bodies.push(body), count: (n) => { badge = n; } }));
+    let finish!: (items: typeof daemon.data.inbox) => void;
+    vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    vi.spyOn(client, "snapshot").mockResolvedValueOnce([root]);
+    const fresh = { ...mention, excerpt: "current account" };
+    daemon.data.inbox = [fresh];
+    const read = sync.refresh();
+    if (change === "connecting to known account") expect(store.getState().inbox).toEqual([waiting, remote]);
+    if (change === "rejoin") store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
+    store.dispatch({ type: "chat_state", state: next });
+    if (change === "connecting to known account") expect.soft(store.getState().inbox).toEqual([waiting]);
+    let first: ReturnType<typeof store.getState> | undefined;
+    onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
+    finish([waiting, mention, remote]);
+    await read;
+    expect.soft(bodies.join(" ")).not.toContain("private excerpt");
+    expect.soft(badge).toBe(1);
+    expect.soft(first).toMatchObject({ workspaces: [root], inbox: change === "rejoin" ? [waiting, remote] : [waiting] });
+    if (!next.on) store.dispatch({ type: "chat_state", state: other });
+    await sync.idle();
+    expect(store.getState().inbox).toEqual([fresh]);
+    if (change === "rejoin") expect(bodies.join(" ")).toContain(fresh.excerpt);
+  });
+
+  it("reloads Library activity without chat rows when chat turns off for a signed-in account", async () => {
+    const { daemon, store, sync } = setup();
+    store.dispatch({ type: "account", account });
+    store.dispatch({ type: "chat_state", state: original });
+    daemon.data.inbox = [waiting, remote, mention];
+    await flush();
+    await sync.idle();
+    expect(store.getState().inbox).toEqual([waiting, remote, mention]);
+    const notice = { kind: "org_notice", notice_id: "n1", reason: "Notice" };
+    daemon.data.inbox.push(notice);
+    store.dispatch({ type: "chat_state", state: { on: false, org: original.org, why_off: "chat_off" } });
+    await sync.idle();
+    expect(store.getState().inbox).toEqual([waiting, remote, notice]);
+  });
+
+  it("discards account rows when workspaces finish after an account switch", async () => {
+    const { client, store, sync } = setup();
+    store.dispatch({ type: "chat_state", state: original });
+    await flush();
+    await sync.idle();
+    const local = { kind: "org_blocked", reason: "Blocked" };
+    vi.spyOn(client, "inbox").mockResolvedValueOnce([local, { kind: "org_notice", notice_id: "n1", reason: "Private" }]);
+    let finish!: (rows: typeof root[]) => void;
+    vi.spyOn(client, "snapshot").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const read = sync.refresh();
+    await flush();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_other", org_id: original.org } });
+    let first: ReturnType<typeof store.getState> | undefined;
+    onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
+    finish([root]);
+    await read;
+    expect(first).toMatchObject({ workspaces: [root], inbox: [local] });
+    expect(store.getState().inbox).toEqual([question]);
+  });
+
+  it.each(["removal", "inbox_reset"])("drops revoked excerpts from stale Inbox data after %s", async (mode) => {
+    const { daemon, client, store, sync } = setup();
+    const request = { kind: "chat_work_request", item_key: "chat-req:r", reason: "Work", inbox_group: "needs_you",
+      chat: { key: "chat-req:r", org: original.org, conv: "c_general", request: "r", waiting: true } };
+    daemon.data.inbox = [mention, request, waiting];
+    store.dispatch({ type: "chat_state", state: original });
+    await flush();
+    await sync.idle();
+    if (mode === "inbox_reset") {
+      expect(store.getState().inbox).toEqual(daemon.data.inbox);
+      store.dispatch({ type: "chat_state", state: signedOut });
+      store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
+      await sync.idle();
+      expect(store.getState().inbox).toEqual([request, waiting]);
+      return;
+    }
+    let finish!: (items: typeof daemon.data.inbox) => void;
+    vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("offline"));
+    const read = sync.refresh();
+    const remove = (org: string) => daemon.publish("chat.changed", { repo_root: REPO,
+      payload: { what: "conv", removed: true, org, conv: "c_general" } });
+    remove("o_elsewhere");
+    await flush();
+    expect(store.getState().inbox).toEqual(daemon.data.inbox);
+    remove(original.org);
+    await flush();
+    expect.soft(store.getState().inbox).toEqual([request, waiting]);
+    finish(daemon.data.inbox);
+    await read;
+    expect.soft(store.getState().inbox).toEqual([request, waiting]);
+    await sync.refresh();
+    expect(store.getState().error).toBeTruthy();
+    expect(store.getState().inbox).toEqual([request, waiting]);
+  });
+
   it.each(["plan offer", "visual answer", "visual dismiss", "visual read", "plan verdict"])("does not restore a settled %s from an older refresh", async (action) => {
     const { daemon, client, store, sync } = setup();
     await flush();
