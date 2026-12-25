@@ -149,7 +149,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
             Save
           </LoadingButton>
           {kept && (
-            <LoadingButton className={danger} disabled={busy} busy={busy} onClick={remove}>
+            <LoadingButton className={media ? danger : quiet} disabled={busy} busy={busy} onClick={remove}>
               Remove
             </LoadingButton>
           )}
