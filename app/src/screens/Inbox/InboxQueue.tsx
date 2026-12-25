@@ -656,7 +656,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       return;
     }
     const target = e.target as HTMLElement | null;
-    if (target && (target.matches?.("input:not([type=radio]), textarea, select") || target.isContentEditable)) return;
+    if (target && (target.matches?.("input:not([type=radio]), textarea, select") || target.isContentEditable || target.closest?.(".inbox-shelf"))) return;
     // Enter on a focused control is that control's own (Later opens its menu); only elsewhere is it the open row's action.
     if (e.key === "Enter" && target?.closest?.("button, a, summary, input, [role=menuitem], [role=tab]")) return;
     const at = order.findIndex((r) => rowPlace(r) === openKey);
@@ -928,7 +928,8 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
   return (
     <div className={`iq-item${isNew ? " new" : ""}${read ? " read" : ""}${open ? " open" : ""}${menu ? " hov" : ""}`} data-testid="inbox-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isNew || undefined} data-read={read || undefined} aria-label={title}>
-      <div className="iq-r" data-testid="row-summary" role="button" tabIndex={-1} aria-expanded={open} onClick={onToggle}>
+      <div className="iq-r" data-testid="row-summary" data-waiting-plan={agent.visual_kind === "plan" ? agent.visual_id : undefined}
+        role="button" tabIndex={-1} aria-expanded={open} onClick={onToggle}>
         <span className="iq-u">
           {row.part === "wait" ? <StateMark mark="waiting" label="Waiting on you" /> : isNew && <StateMark mark="waiting" label="Unread" />}
         </span>

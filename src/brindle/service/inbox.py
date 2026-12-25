@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_related, inbox_team, jobs, knowledge,
-                     permission_routing, permissions, prompt_answer, provider_switch, session_sync, sessions, tmux,
+                     paths, permission_routing, permissions, prompt_answer, provider_switch, session_sync, sessions, tmux,
                      view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
@@ -40,6 +40,7 @@ from brindle.service.dto import (
     PermissionDTO,
     PlanOfferDTO,
     PlanOfferMilestoneDTO,
+    WaitingApprovalDTO,
 )
 from brindle.service.errors import ServiceError
 
@@ -547,21 +548,21 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         notices = _org_notices(expected_org) if me is not None else []
     else:
         notices = _org_notices()
-    # Every repo's: the feed row for a plan the person was told about is hidden whichever repo is shown.
-    approvals = plans.approval_inbox_items(db, None, me)
-    team_items = _team_items(db, me, {i.doc for i in approvals if i.doc is not None}) + _unsent_items(db, me)
-    if scoped:
-        team_items = [i for i in team_items if i.chat is None or i.chat.org == expected_org]
-    team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
-    # Prefer the author's cross-device notice, which carries the reviewer and their note.
-    reviews = _review_items(db, repo_root, me) if me is not None else []
-    review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
-    visual_items, visual_questions = _visual_items(db, repo_root)
-    # Waiting approvals: add this repo's rows for the resolved feed owner before grouping.
-    # Keep the local plan id in waiting_approval.plan, the Library doc_id in item.doc,
-    # the session root_id in item.root_id, and the plan title in item.detail.
-    # Older desktops group these under From the team and can still show a fresh dot or toast.
-    # Desktops with the shelf suppress both for this kind.
+    # A Library sync can settle a wait between reads. Use the same local state for both sides of the handoff.
+    with db.snapshot():
+        # Keep the approval notices for every repo when deciding which feed progress to omit.
+        approvals = plans.approval_inbox_items(db, None, me)
+        waiting = _waiting_approval_items(db, repo_root, me)
+        progress_docs = {i.doc for i in (*approvals, *waiting) if i.doc is not None}
+        team_items = _team_items(db, me, progress_docs) + _unsent_items(db, me)
+        if scoped:
+            team_items = [i for i in team_items if i.chat is None or i.chat.org == expected_org]
+        team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
+        # Prefer the author's cross-device notice, which carries the reviewer and their note.
+        reviews = _review_items(db, repo_root, me) if me is not None else []
+        review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
+        waiting_plans = {i.waiting_approval.plan for i in waiting if i.waiting_approval is not None}
+        visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
@@ -570,7 +571,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
                  + _worker_consents(db, repo_root)
-                 + _org_blocks(db, repo_root) + notices + team_items)
+                 + _org_blocks(db, repo_root) + notices + team_items + waiting)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
@@ -820,7 +821,35 @@ def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return out
 
 
-def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], dict[str, str]]:
+def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None) -> list[InboxItemDTO]:
+    """Project the current waits into quiet, session-linked Inbox rows."""
+    from brindle import inbox_waiting
+
+    workspace_by_root: dict[str, str] = {}
+
+    def can_open(root_id: str) -> bool:
+        root = db.get_agent(root_id)
+        ws = db.get_workspace(root.workspace_id) if root else None
+        if (ws is None or (repo_root is not None and not paths.same(ws.repo_root, repo_root))
+                or identity_lock.locked_by(root_id)):
+            return False
+        workspace_by_root[root_id] = ws.id
+        return True
+
+    out = []
+    for plan in inbox_waiting.items(db, owner, can_open_session=can_open):
+        out.append(InboxItemDTO(
+            kind=inbox_team.WAITING_APPROVAL, reason="Approval requested", detail=plan.title,
+            doc=plan.doc_id, workspace_id=workspace_by_root[plan.root_id], root_id=plan.root_id, read=True,
+            waiting_approval=WaitingApprovalDTO(plan=plan.plan, version=plan.version, waiting_on=plan.waiting_on,
+                                                approved_by=plan.approved_by, asked_at=plan.asked_at,
+                                                holding_up=plan.holding_up),
+        ))
+    return out
+
+
+def _visual_items(db: DB, repo_root: str | None,
+                  waiting_plans: set[int | str]) -> tuple[list[InboxItemDTO], dict[str, str]]:
     """Unread visuals and the question occurrences they replace."""
     from brindle import plans, visuals
 
@@ -838,7 +867,7 @@ def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], di
                 if not repo_root or v["repo_root"] == repo_root]
     held = _held_plan_approvals(db) if any(v["kind"] == "plan" for v in pending) else set()
     for v in pending:
-        if v["id"] in held and v["id"] not in refused:
+        if (v["id"] in held or v["id"] in waiting_plans) and v["id"] not in refused:
             continue
         root = db.get_agent(v["root_id"])
         if root is None or identity_lock.locked_by(root.id):
@@ -1006,14 +1035,12 @@ def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
     return row["status"] != "open" or row["rev"] < (row["proposal_rev"] or 0)
 
 
-def _team_items(db: DB, owner: str | None, approved: set) -> list[InboxItemDTO]:
-    """The team feed's rows, but the feed's "1 of 2 signed off" for a document in ``approved``
-    (the docs of plans a notice says who approved which version of, plans.approval_inbox_items):
-    it would say it twice."""
+def _team_items(db: DB, owner: str | None, progress_docs: set) -> list[InboxItemDTO]:
+    """Omit aggregate sign-off progress already shown by the shelf or approval notices."""
     if owner is None:
         return []
     return [item for item in inbox_team.items(owner, db)
-            if not (item.kind == inbox_team.PROGRESS and item.doc in approved)
+            if not (item.kind == inbox_team.PROGRESS and item.doc in progress_docs)
             and (item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item))]
 
 

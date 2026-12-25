@@ -18,7 +18,7 @@
    brindle X" once. On the whole Inbox, a quiet line (StorageNudge.tsx)
    when brindle could give back over 5 GB of disk, to Settings › Storage. */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { AppUpdates } from "../../api/tauri";
@@ -72,6 +72,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;
   const inbox = useAppState((s) => s.inbox);
   const chat = useAppState((s) => s.chat);
+  const accountGeneration = useAppState((s) => s.chatAccount.generation);
   const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
   const account = JSON.stringify(verifiedChatAccount(chat));
   const { folded } = useRailWidth(960, "window");
@@ -107,13 +108,13 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   useEffect(() => forgetGone(inbox), [inbox]);
 
   const agents = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []), [workspaces]);
-  const rootFor = (i: InboxItemDTO) => i.root_id ?? (i.agent_id ? rootOf(agents, i.agent_id, hidden) : null);
+  const rootFor = useCallback((i: InboxItemDTO) => i.root_id ?? (i.agent_id ? rootOf(agents, i.agent_id, hidden) : null), [agents, hidden]);
 
   // On one session: the items of any of its agents (the whole tree), none from elsewhere.
   // A request the permission items hold is theirs, not a row of its own.
-  const inSession = (i: InboxItemDTO) => session === null || rootFor(i) === session;
-  const eligible = inbox.filter((i) => !actions.hidden.has(itemKey(i)) && !asks.held(i));
-  const here = eligible.filter(inSession);
+  const inSession = useCallback((i: InboxItemDTO) => session === null || rootFor(i) === session, [rootFor, session]);
+  const eligible = useMemo(() => inbox.filter((i) => !actions.hidden.has(itemKey(i)) && !asks.held(i)), [inbox, actions.hidden, asks.held]);
+  const here = useMemo(() => eligible.filter(inSession), [eligible, inSession]);
   const availableAsks = useMemo(() => asks.groups
     .map((g) => ({ ...g, items: g.items.filter((a) => !pastWorkers.includes(a.agent_id)) }))
     .filter((g) => g.items.length > 0), [asks.groups, pastWorkers]);
@@ -134,7 +135,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     const at = following !== undefined ? positions.get(following)! : previous !== undefined ? positions.get(previous)! + 1 : 0;
     queued.splice(at, 0, item);
   }
-  const shelf = here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval);
+  const shelf = useMemo(() => here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval), [here]);
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
      and what leaves the inbox meanwhile is forgotten, so it is new again if it returns. Only what this
@@ -312,8 +313,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           />
         )}
       </div>
-      {synced && <InboxShelf items={shelf} renderDetail={(item, mode, onClose) =>
-        <ShelfDetail item={item} items={shelf} mode={mode} onClose={onClose} ctx={ctx} />} />}
+      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue} renderDetail={(item) =>
+        <ShelfDetail item={item} ctx={ctx} />} />}
     </section>
   );
   return <div className="flex min-h-0 min-w-0 flex-1">
