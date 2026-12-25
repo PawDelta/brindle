@@ -68,7 +68,7 @@ it("confirms the daemon's current store after a refused Add and uses it on the n
     if (target.pathname === "/v1/media/server/session") {
       storeReads++;
       if (store === "team-b") await answer;
-      return Response.json({ available: true, connected: true, store });
+      return Response.json({ available: true, connected: true, store, enabled: true });
     }
     if (target.pathname === "/v1/media/sources" && init?.method === "POST") {
       const expected = target.searchParams.get("_media_store");
