@@ -472,6 +472,29 @@ def test_switch_and_store_are_one_stores_when_the_team_changes_during_the_read(a
     assert (answer["store"], answer["enabled"]) == (after or "local", enabled)
 
 
+def test_switch_and_store_read_stops_at_a_reply_too_long_for_a_switch(monkeypatch):
+    body = BytesIO(b'{"enabled": true}' + b" " * 2**22)
+
+    class Connection:
+        def __init__(self, *args, **options):
+            pass
+
+        def request(self, *args, **options):
+            pass
+
+        def getresponse(self):
+            return closing(SimpleNamespace(status=200, getheader=lambda name, default: default,
+                                           read=body.read, close=lambda: None))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(server_client.http.client, "HTTPSConnection", Connection)
+    with pytest.raises(server_client.ServiceError):
+        server_client.MediaServerClient("token").switch()
+    assert body.tell() < 2**20
+
+
 @pytest.mark.parametrize("why", [
     pytest.param("refused", marks=pytest.mark.variant("The server's refusal, which may quote the token, must not reach the answer.")),
     pytest.param("moving", marks=pytest.mark.variant("A store that moves on every read must end the read with the newest one.")),

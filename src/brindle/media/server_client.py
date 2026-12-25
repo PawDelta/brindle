@@ -229,6 +229,15 @@ def disconnect() -> None:
             marker.unlink()
 
 
+class _ShortReply(BytesIO):
+    """Ends a reply that outgrows what it is read for, so it can't fill the daemon's memory."""
+
+    def write(self, data) -> int:
+        if self.tell() + len(data) > _ERROR_LIMIT + 1:      # a refusal is read that far too
+            raise ValueError("The reply is too long")
+        return super().write(data)
+
+
 class MediaServerClient:
     def __init__(self, token: str, *, revision: str = ""):
         self._token = token
@@ -240,7 +249,7 @@ class MediaServerClient:
 
     def switch(self) -> bool:
         """This team's own switch, as its server has it."""
-        with BytesIO() as output:
+        with _ShortReply() as output:
             http_status, _ = self.request("GET", "/media/switch", "", None, "", output)
             if http_status >= 400:
                 raise self.response_error(http_status, output)

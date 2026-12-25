@@ -203,17 +203,12 @@ export async function changeMediaStore(
       const { enabled } = await client.setMediaSwitch(true, session.store);
       session = { ...session, enabled };
     } catch (error) {
-      if (error instanceof DaemonError && error.code === "media_store_changing") {
-        const current = await readSession(client).catch(() => undefined);
-        if (!current) {
-          hold(client, "unconfirmed");
-          throw error;
-        }
-        session = { ...current, enabled: null };
-      } else {
-        // The switch may have been saved even if its reply was lost.
-        const current = await readSession(client).then((answer) => complete(client, answer)).catch(() => undefined);
-        if (current) session = current.store === session.store ? current : { ...current, enabled: null };
+      // The store may be another one by now, or the switch saved even if its reply was lost.
+      const current = await readSession(client).then((answer) => complete(client, answer)).catch(() => undefined);
+      if (current) session = current;
+      else if (error instanceof DaemonError && error.code === "media_store_changing") {
+        hold(client, "unconfirmed");
+        throw error;
       }
     }
   }

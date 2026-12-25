@@ -326,6 +326,21 @@ it.each([true, false])("carries On into a replacement team on an old engine (wri
   expect(daemon.writes).toEqual(["team-b"]);
 });
 
+it("shows the switch of a team connected while an old engine's sign-in was carrying On to another", async () => {
+  const daemon = engine("team-a", { "team-a": true, "team-b": false, "team-c": true }, ({ method }) => {
+    if (method === "POST") daemon.store = "team-b";
+    if (method === "PUT") daemon.store = "team-c";      // another caller's sign-in: the write is refused
+  });
+  daemon.names = false;
+  const client = tauriClient();
+  await syncMediaStore(client);
+
+  const { session, switchState } = await signInToMediaServer(client, new AbortController().signal);
+  expect(session).toMatchObject({ store: "team-c", enabled: true });
+  expect([switchState, heldMediaStore(client), mediaEnabled()]).toEqual(["on", "team-c", true]);
+  expect(daemon.writes).toEqual([]);
+});
+
 it("keeps the confirmed result of a switch write sent before a failed store check", async () => {
   const sent = gate();
   const reply = gate();
