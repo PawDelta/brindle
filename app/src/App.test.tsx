@@ -147,7 +147,8 @@ describe("App", () => {
       const card = await screen.findByTestId("inbox-row");
       if (!holdRepos) await waitFor(() => expect(treeSession("sup1")).toBeTruthy());
       if (!card.dataset.open) fireEvent.click(within(card).getByTestId("row-summary"));
-      await act(async () => fireEvent.click(card.querySelector<HTMLButtonElement>("button[data-primary]")!));
+      if (!sessionLinked) await within(card).findByText("Workers run here.");
+      fireEvent.click(within(card).getByRole("button", { name: "Review in Library" }));
     }
     if (sessionLinked) await act(async () => releaseRepos());
     const words = (await screen.findByText("Workers run here.")).firstChild!;
@@ -159,7 +160,9 @@ describe("App", () => {
     } else {
       expect(screen.getByRole("region", { name: "Library" })).toBeTruthy();
     }
-    expect(daemon.requests.find((r) => r.path === "/shared-designs/lib-1")?.query.repo).toBe(OTHER);
+    const reads = daemon.requests.filter((r) => r.path === "/shared-designs/lib-1");
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((r) => r.query.repo === OTHER)).toBe(true);
     const range = document.createRange();
     range.setStart(words, 0);
     range.setEnd(words, 7);
