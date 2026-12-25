@@ -73,9 +73,13 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   const onPlanState = useCallback((plan: string, state: Plan["state"]) => setLocal((had) => (had?.plan === plan && had.state === state ? had : { plan, state })), []);
   const [lastRelease, setLastRelease] = useState<PlanLastReleaseDTO | null>(null);
   const localPlan = whose.kind === "author" ? whose.visual.id : null;
+  // The author's reader changes versions itself, so it says which is on screen; `version` is only where it opens.
+  const [shownVersion, setShownVersion] = useState<{ doc: string; archived: boolean } | null>(null);
+  const onArchived = useCallback((archived: boolean) => setShownVersion({ doc: docId, archived }), [docId]);
+  const archived = whose.kind === "author" && (shownVersion?.doc === docId ? shownVersion.archived : !!version);
   const owned = (reader: ReactNode) => draft ? reader : (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ReaderOwnership client={client} docId={docId} repo={repo} onActive={setOwnedHere} onLastRelease={setLastRelease}
+      <ReaderOwnership client={client} docId={docId} repo={repo} readOnly={archived} onActive={setOwnedHere} onLastRelease={setLastRelease}
         localState={local && local.plan === localPlan ? local.state : undefined} />
       <LastRelease.Provider value={lastRelease}>{reader}</LastRelease.Provider>
     </div>
@@ -101,7 +105,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   if (whose.kind === "author") {
     if (linked?.doc === docId) return <LinkedVisual key={`${docId}:${linked.id}`} client={client} root={whose.visual.session} id={linked.id} repo={draft?.repo ?? repo} back={() => setLinked(null)} />;
     const reader = <VisualLinkContext.Provider value={(id) => setLinked({ doc: docId, id })}>
-      <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !draft} onPlanState={onPlanState} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />
+      <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !draft} onPlanState={onPlanState} onArchived={onArchived} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />
     </VisualLinkContext.Provider>;
     // A plan shared from here that the Library of the org signed in now doesn't list: the author still
     // has it, and the prompt (shown only while they're in another org) switches back to the org it was shared under.

@@ -50,7 +50,11 @@ applies): an agent of the same user can end the daemon anyway, and refusing
 
 The job kill route accepts only a verified agent: on the Unix socket, or
 named over TCP on Windows with the token. The job claim
-transaction checks that this agent owns or supervises the job."""
+transaction checks that this agent owns or supervises the job.
+
+``POST /v1/plans/{id}/link`` is a person's route that also lets in one verified
+agent (``brindle plans link``), named as for job kill and, over TCP, with the
+token; the route lets it link only as a supervisor, into its own session."""
 
 from __future__ import annotations
 
@@ -99,6 +103,16 @@ def _hold_route(path: str) -> bool:
         or (path.startswith(JOBS_PREFIX + "/") and not path.endswith("/kill"))
         or path in (CREDENTIAL_PATH, FETCH_PATH)
     )
+
+
+PLAN_LINK_CALLER = "brindle.plan_link_caller"
+
+
+def _plan_link(scope: Scope) -> bool:
+    """``brindle plans link``: ``POST /v1/plans/{id}/link``."""
+    parts = scope["path"].split("/")
+    return (scope["type"] == "http" and scope.get("method") == "POST" and len(parts) == 5
+            and parts[1:3] == ["v1", "plans"] and bool(parts[3]) and parts[4] == "link")
 
 
 def _windows_stop(scope: Scope) -> bool:
@@ -192,6 +206,15 @@ class Guard:
                 named_over_tcp=peer.PEER_TCP in scope)
         else:
             refused = None
+        if refused and refused != CALLER_UNCHECKED and "origin" not in headers and _plan_link(scope):
+            callers = await asyncio.to_thread(peer.caller_agents, scope[peer.PEER_PID])
+            if len(callers) == 1:       # one verified agent: the route says what it may link
+                if peer.PEER_TCP in scope and not self._bearer_ok(headers):
+                    await _unauthorized(send)
+                    return
+                scope[PLAN_LINK_CALLER] = next(iter(callers))
+                await self.app(scope, receive, send)
+                return
         if scope["type"] == "websocket":
             if origin_ok and refused == CALLER_UNCHECKED:
                 if (await receive())["type"] == "websocket.connect":

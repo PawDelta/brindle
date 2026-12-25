@@ -29,6 +29,7 @@ import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
+import { libraryChanged } from "../../store/libraryReader";
 import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
@@ -131,6 +132,8 @@ function titleOf(row: Row): string {
   switch (row.kind) {
     case "question":
       return item.detail?.trim() || describeItem(item);
+    case "plan_ship_ready":
+      return item.title || "Plan";
     case "review_requested":
       return n > 1 ? `${n} plans from ${personName(item.from_person)}` : item.detail || "Plan";
     case "org_notice":
@@ -220,6 +223,10 @@ function ownershipMeta(item: InboxItemDTO): ReactNode[] {
     item.kind === "plan_admin_released" && item.excerpt && <span data-ownership-reason>“{item.excerpt}”</span>];
 }
 
+/* What was done against what the plan needs: its split's cards merged, of all. */
+const mergedOf = (item: InboxItemDTO) => item.total != null
+  && <span data-merged={item.merged ?? 0} data-total={item.total}>{item.merged ?? 0} of {item.total} merged</span>;
+
 function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   const item = row.items[0];
   if (OWNERSHIP_KINDS.includes(row.kind)) return ownershipMeta(item);
@@ -240,6 +247,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
     case "plan_approved":
       return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
+    case "plan_ship_ready":
+      return [<b>Ready to ship?</b>, mergedOf(item), session];
     case "access_requested":
       return [<><b>{personName(item.from_person)}</b> asked to {item.access_role}</>];
     case "signoff_progress": {
@@ -566,7 +575,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     if (key === "j" || key === "k") {
       const next = order[at < 0 ? 0 : Math.min(Math.max(at + (key === "j" ? 1 : -1), 0), order.length - 1)];
       if (next && next.key !== openKey) toggle(next);
-    } else if (key === "e" && row && canDone(row)) {
+    } else if (key === "e" && row && canDone(row) && !row.items.some((i) => actions.busy.has(itemKey(i)))) {
       done(row);
     } else if (key === "h" && row) {
       setMenu(row.key);
@@ -939,6 +948,7 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
       // Every plan card opens its reader, where Build is: no card builds on its own.
       return opensVisual(item) ? btn(isPlan(item) || PLAN_CARD_KINDS.includes(item.kind) ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
     case "proposed_checks":
+    case "plan_ship_ready":
       return btn("Review", onToggle);
     case "plan_offer":
     case "handover":
@@ -978,6 +988,7 @@ function RowBody(props: RowProps & { title: string }) {
   // A draft belongs to this question's request ID.
   if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox key={item.request_id ?? "question"} {...props} openSession={openSession} triage={triage} /></div>;
   if (row.kind === "shared_doc_comment") return <div className="iq-body" data-testid="row-body"><Threads {...props} triage={triage} /></div>;
+  if (row.kind === "plan_ship_ready") return <div className="iq-body" data-testid="row-body"><ShipReady {...props} openSession={openSession} /></div>;
   if (row.kind === "media_batch") return <div className="iq-body" data-testid="row-body">
     <MediaBatch item={item} client={props.client} refresh={refresh} />
     <div className="iq-acts">{triage}</div>
@@ -1101,6 +1112,40 @@ function RowBody(props: RowProps & { title: string }) {
         {triage}
       </div>
     </div>
+  );
+}
+
+/* "Ready to ship?": what was done against the plan, Mark shipped (the plan is marked, the row settles) and
+   Not yet (the Inbox's dismiss, which brings it back once more of the plan merges). */
+function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, settle, openSession, title }: RowProps & { openSession: ReactNode; title: string }) {
+  const item = row.items[0];
+  const ship = () => {
+    const plan = item.plan_id;
+    if (!plan) return;
+    actions.send(item, () => client.shipPlan(plan, "shipped"), () => {
+      settle({ what: "Marked shipped", text: title, where: "", back: false });
+      libraryChanged();    // the plan's card moves too
+      void refresh();
+    });
+  };
+  const busy = !!doing || actions.busy.has(itemKey(item));
+  const notDone = item.not_done ?? [];
+  return (
+    <>
+      <div className="iq-facts">{mergedOf(item)}</div>
+      {notDone.length > 0 && (
+        <div className="iq-people" data-testid="not-done">
+          {notDone.map((card, i) => <div key={i} className="todo"><i>○</i>{card} <span>not done</span></div>)}
+        </div>
+      )}
+      <div className="iq-acts">
+        <button type="button" className="btn btn-primary text-xs" data-primary data-action="ship" disabled={busy || !item.plan_id} onClick={ship}>Mark shipped <Kbd k="⏎" /></button>
+        {onDone && <button type="button" className="btn btn-quiet text-xs" data-action="not-yet" disabled={busy} onClick={onDone}>Not yet <Kbd k="E" /></button>}
+        {openSession}
+        <span className="grow" />
+        <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu" onClick={onLater}>Later <Kbd k="H" /></button>
+      </div>
+    </>
   );
 }
 

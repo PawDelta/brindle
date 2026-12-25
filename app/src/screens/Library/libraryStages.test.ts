@@ -37,6 +37,17 @@ it("a design's stage is read from its review and its plan's tasks; Needs you mar
   expect(stageCounts(docs, queue, records)).toEqual({ "needs-you": 2, drafting: 1, "in-review": 2, approved: 2, building: 3, shipped: 1 });
 });
 
+it("a plan marked shipped by hand is Shipped, shared or never shared", async () => {
+  // A shared plan: the block's mark wins over the claim still on it.
+  const marked = { ...owned("claimed"), moved: { stage: "shipped" as const, by: { id: "u_sam", name: "Sam" }, at: 2 } };
+  // A never-shared one has no detail to read: its listed draft's phase says it.
+  const draft = (id: string, phase: string): AnalysisDoc => ({ id, draft: { repo: "/r", session: "s", phase } });
+  const local = await loadRecords({ doc: async () => { throw new Error("a draft has no detail"); } }, [draft("local", "shipped"), draft("local-building", "building")]);
+  const records = new Map<string, DesignRecord>([...local, ["shared", { design: { rev: 1, ready: true, ownership: marked } }]]);
+
+  expect(["shared", "local", "local-building"].map((id) => stageOf(id, docQueue([]), records.get(id)))).toEqual(["shipped", "shipped", "drafting"]);
+});
+
 it("approval clears decision and extracted question counts for a shared plan with differing picks", () => {
   const doc: AnalysisDoc = { id: "plan", kind: "design", created_by: "author", open_questions: ["Where does the work run?", "How is it queued?"] };
   const decisions = [

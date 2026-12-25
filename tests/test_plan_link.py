@@ -1,0 +1,467 @@
+"""Linking a session to a plan, shipping one by hand, and the Inbox's "Ready to ship?"."""
+
+import asyncio
+import time
+
+import pytest
+from starlette.testclient import TestClient
+from typer.testing import CliRunner
+
+from brindle import cli, mcp_server, plan_docs, plans, repos, visual_offers, visuals
+from brindle import plan_ownership as po
+from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon import holds, peer, routes_read
+from brindle.daemon.app import build_app
+from brindle.db import Agent, Workspace
+from brindle.service import inbox
+from brindle.service.errors import ServiceError
+from test_plan_take import DOC, KEY, VIEW, Crash, board  # noqa: F401 - board is a fixture
+from test_plan_taken import approved_shared_plan, library, ownership  # noqa: F401 - library is a fixture
+from test_plans import AUTH, PLAN, TOKEN, session  # noqa: F401 - session is a fixture
+
+CARDS = [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]
+
+
+def supervisor(db, boss, agent_id: str) -> Agent:
+    """Another session in the same repository."""
+    agent = Agent(agent_id, boss.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%3", None,
+                  time.time(), headless=1)
+    db.add_agent(agent)
+    return agent
+
+
+def written_plan(db, root: Agent, *, build: bool = False) -> str:
+    """A never-shared plan approved (and, with ``build``, building) in ``root``'s session."""
+    visual_offers.person_spoke(db, root, "Make a planning doc.")
+    pid = plans.propose(db, root, PLAN, split=CARDS)["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    if build:
+        plans.build(db, pid, 1, approval=PERSON_IN_APP)
+    return pid
+
+
+def assign(monkeypatch, session_id: str, plan_id: str, card: str) -> None:
+    monkeypatch.setenv("BRINDLE_AGENT_ID", session_id)
+    asyncio.run(mcp_server.assign("developer", card, plan_worker=f"{plan_id}:{card}"))
+
+
+def task_of(db, plan_id: str, card: str) -> str | None:
+    row = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?", (plan_id, card)).fetchone()
+    return row["task_id"] if row else None
+
+
+def reach_goal(db, root_id: str) -> None:
+    """The session's goal reached: its one milestone's check has just passed."""
+    if not db.milestones(root_id):
+        if db.get_autopilot(root_id) is None:
+            db.add_autopilot(root_id, enabled=False)
+        db.set_milestones(root_id, [("Delivered", "true", None)])
+    db.record_check(db.milestones(root_id)[0].id, True, "ok")
+    db.update_autopilot(root_id, state="done")
+
+
+def ship_ready(db) -> list:
+    return [i for i in inbox.items(db, None, panes={}) if i.kind == "plan_ship_ready"]
+
+
+def refused(code: str, call) -> None:
+    with pytest.raises(ServiceError) as e:
+        call()
+    assert e.value.code == code
+
+
+def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypatch):
+    boss, started = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss)
+    assign(monkeypatch, "boss", pid, "schema")          # queued behind the unbuilt plan
+    queued = task_of(db, pid, "schema")
+    assert queued and not started
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        class Connection:
+            def __init__(self, seconds):
+                pass
+
+            def request(self, method, path, body, headers):
+                self.got = app.request(method, path, content=body, headers=headers)
+
+            def getresponse(self):
+                got = self.got
+                return type("Response", (), {"status": got.status_code, "read": lambda _: got.content})()
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(holds, "daemon_connection", Connection)
+        monkeypatch.setenv("BRINDLE_AGENT_ID", "other")
+        before = db.conn.execute("SELECT MAX(id) FROM inbox").fetchone()[0] or 0
+        first = CliRunner().invoke(cli.app, ["plans", "link", pid])
+        assert first.exit_code == 0, first.output
+        assert plans.get(db, pid)["root_id"] == "other" and plans.phase(db, pid) == "building"
+        # The old session's queued work doesn't start behind the new one's back, and its card is free.
+        assert not started and task_of(db, pid, "schema") is None
+        assert CliRunner().invoke(cli.app, ["plans", "link", pid]).exit_code == 0      # twice does no harm
+        # The session it went to is told, once: `--session` may name one that didn't run the command.
+        assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='other' AND id>?", (before,)).fetchone()[0] == 1
+        assign(monkeypatch, "other", pid, "schema")
+        assert started == ["schema"]
+
+        # Refused while its worker runs there: the command exits non-zero with the code.
+        monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+        back = CliRunner().invoke(cli.app, ["plans", "link", pid])
+        assert back.exit_code != 0 and po.TASK_RUNNING in back.output
+        assert plans.get(db, pid)["root_id"] == "other"
+
+
+@pytest.mark.parametrize("meanwhile, code", [
+    pytest.param("moved", po.CLAIMED, id="two-links-at-once"),
+    pytest.param("planning", po.SESSION_HAS_PLAN, id="target-holds-another-plan", marks=pytest.mark.variant(
+        "a session already holding a plan must refuse a second one, or that plan can never be built there")),
+])
+def test_a_never_shared_link_is_refused_and_leaves_the_plan(db, session, monkeypatch, meanwhile, code):
+    boss, _ = session
+    other, third = supervisor(db, boss, "other"), supervisor(db, boss, "third")
+    pid = written_plan(db, boss)
+    holder = "boss"
+    if meanwhile == "planning":
+        written_plan(db, other)
+    else:
+        real = po._attach
+
+        def second_link_first(db_, plan_id, root_id, **kw):
+            monkeypatch.setattr(po, "_attach", real)
+            real(db_, plan_id, third.id)                # the other link lands between our read and our write
+            real(db_, plan_id, root_id, **kw)
+
+        monkeypatch.setattr(po, "_attach", second_link_first)
+        holder = "third"
+    refused(code, lambda: po.link_session(db, pid, "other"))
+    assert plans.get(db, pid)["root_id"] == holder
+
+
+def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, session, monkeypatch):
+    boss, started = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss)
+
+    def listed_phase():
+        return [r["draft"]["phase"] for r in routes_read._local_plan_drafts(db, None, set(), set())
+                if r["doc_id"] == pid]
+
+    def shipped_at():
+        return db.conn.execute("SELECT shipped_at FROM plan_versions WHERE plan_id=?", (pid,)).fetchone()[0]
+
+    assign(monkeypatch, "boss", pid, "ui")              # queued behind the unbuilt plan
+    queued = task_of(db, pid, "ui")
+    assert po.ship(db, pid, "shipped")["phase"] == "shipped"
+    assert shipped_at() is not None
+    # Shipping approves no Build: what waited for one still waits, after a draft is discarded too.
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
+    assert not started and plans.holding(db, boss.id)["id"] == pid
+    assert listed_phase() == ["shipped"]               # its session is still there: it must not drop off the list
+    # So it still holds the session: no other plan is linked in behind it, and Build doesn't claim to have built it.
+    waiting = written_plan(db, supervisor(db, boss, "third"))
+    refused(po.SESSION_HAS_PLAN, lambda: po.link_session(db, waiting, boss.id))
+    refused("not_approved", lambda: plans.build(db, pid, 1, approval=PERSON_IN_APP))
+    assert po.ship(db, pid, "approved")["phase"] == "approved"
+    assert shipped_at() is None
+    assert plans.get(db, pid)["state"] == "open" and db.get_task(queued).state != "cancelled"
+
+    po.ship(db, pid, "shipped")
+    po.link_session(db, pid, "other")
+    assert plans.phase(db, pid) == "building" and not po.is_shipped(db, pid)
+
+    assign(monkeypatch, "other", pid, "schema")
+    assert started == ["schema"]
+    assert po.ship(db, pid, "shipped")["phase"] == "shipped"       # allowed while its build runs
+    assert po.ship(db, pid, "approved")["phase"] == "building"     # its work started
+
+    po.ship(db, pid, "shipped")
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    assign(monkeypatch, "other", pid, "ui")                 # waits behind the draft
+    assert started == ["schema"]
+    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
+    assert started == ["schema", "ui"]
+
+
+@pytest.mark.variant("milestone work on a card is the plan's work: running, it holds the plan in its session")
+def test_a_running_milestone_task_counts_as_the_plans_work(db, session, monkeypatch):
+    boss, started = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss)
+    db.add_autopilot("boss", enabled=False)
+    db.set_milestones("boss", [("Schema", None, None)])
+    asyncio.run(mcp_server.assign("developer", "work", milestone=1))    # queued behind the unbuilt plan
+    po.link_session(db, pid, boss.id)                                   # this session's Build: it goes on its card
+    assert started == ["work"]
+    assert plans._board(db, plans.get(db, pid))[0].get("task_id") == db.list_tasks()[0].id
+    refused(po.TASK_RUNNING, lambda: po.link_session(db, pid, "other"))
+    po.ship(db, pid, "shipped")
+    assert po.ship(db, pid, "approved")["phase"] == "building"
+
+
+@pytest.mark.variant("an older record marks a shipped plan on its build claim alone, with no `moved`")
+def test_a_plan_the_library_records_as_shipped_leaves_its_session_free(db, session, board):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    block = ownership("build")
+    po.import_plan(db, DOC, VIEW, {**block, "build": {**block["build"], "state": "shipped"}}, root_id=boss.id)
+    pid = written_plan(db, db.get_agent("other"))
+    assert po.link_session(db, pid, boss.id)["session"] == boss.id
+
+
+def test_linking_a_plan_approved_here_signs_it_before_the_claim(db, session, library, monkeypatch):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = approved_shared_plan(db, boss)
+    db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
+    monkeypatch.setattr(po, "_account", lambda client=None, store=None: ("me", None))
+    monkeypatch.setattr(po, "_detail", lambda doc_id, **kw: {})
+    monkeypatch.setattr(po, "_content", lambda view: None)
+    assert po.link_session(db, "doc", "other")["plan_id"] == pid    # the Library refuses an unsigned claim
+    assert plans.get(db, pid)["root_id"] == "other"
+
+
+@pytest.mark.variant("a never-shared plan with a private document id must not be sent to the Library")
+def test_a_private_library_copy_leaves_a_plan_unshared(db, session):
+    """The background save gives an approved plan a private document: shipping and linking it, by
+    either id, stay on this machine."""
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss)
+    db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
+
+    assert po.ship(db, pid, "shipped")["phase"] == "shipped"
+    assert po.ship(db, "doc_private", "approved")["phase"] == "approved"
+    assert po.link_session(db, pid, "other")["session"] == "other"
+    assert po.link_session(db, "doc_private", boss.id)["plan_id"] == pid
+    assert plans.get(db, pid)["root_id"] == boss.id
+
+
+@pytest.mark.parametrize("state", [
+    pytest.param(None, id="another-sessions-copy", marks=pytest.mark.variant(
+        "another session on this machine holds the copy: it moves, and is not imported a second time")),
+    pytest.param("taken", id="taken-copy", marks=pytest.mark.variant(
+        "the previous owner's machine links again: its taken copy comes back, not a second import")),
+])
+def test_linking_a_shared_plan_brings_the_copy_already_here(db, session, board, state):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    old = {**VIEW, "rev": 2, "markdown": VIEW["markdown"].replace("Presets per org", "Presets per team")}
+    pid = po.import_plan(db, DOC, old, ownership("build"), root_id=boss.id)
+    if state:
+        db.conn.execute("UPDATE plans SET state=? WHERE id=?", (state, pid))
+    got = po.link_session(db, DOC, "other")
+    assert (got["plan_id"], got["session"]) == (pid, "other")
+    assert db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 1
+    assert (plans.get(db, pid)["root_id"], plans.get(db, pid)["state"]) == ("other", "approved")
+    # The Library's newer text, adopted by the link, is the page the app opens.
+    assert "Presets per org" in visuals.page(db, pid, str(visuals.get(db, pid)["rev"])).read_text()
+
+
+def test_a_link_that_cannot_write_the_new_page_keeps_the_old_ones(db, session, board, monkeypatch):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = po.import_plan(db, DOC, {**VIEW, "rev": 2, "markdown": VIEW["markdown"] + "\n\nOlder."}, ownership("build"),
+                         root_id=boss.id)
+
+    def disk_full(*a):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(visuals, "_write_atomic", disk_full)
+    with pytest.raises(OSError):
+        po.link_session(db, DOC, "other")
+    assert plans.get(db, pid)["root_id"] == boss.id
+    assert "Older." in visuals.page(db, pid, "1").read_text()
+
+
+@pytest.mark.variant("a ship applied here while the link waits for its reply: the reply must not undo it")
+def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, session, board, monkeypatch):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+    real = po._server
+    mark = {"stage": "shipped", "by": {"id": "u_priya", "name": "Priya"}, "at": 9_000_000_000}
+
+    def shipped_before_the_reply_lands(*a, **kw):
+        block = real(*a, **kw)
+        po.apply_ownership(db, pid, {"moved": mark, "last_move": mark})
+        return block
+
+    monkeypatch.setattr(po, "_server", shipped_before_the_reply_lands)
+    refused(po.CONFLICT, lambda: po.link_session(db, DOC, "other"))
+    assert po.is_shipped(db, pid) and plans.get(db, pid)["root_id"] == boss.id
+
+
+@pytest.mark.parametrize("meanwhile, code, left", [
+    pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
+    pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
+])
+def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, monkeypatch, meanwhile, code, left):
+    boss, _ = session
+    other = supervisor(db, boss, "other")
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile == "draft" else None
+    real = po._server
+
+    def while_claiming(*a, **kw):
+        if pid:
+            db.conn.execute("UPDATE plans SET rev=rev+1, state='open' WHERE id=?", (pid,))     # a draft opens
+        else:
+            written_plan(db, other)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(po, "_server", while_claiming)
+    with pytest.raises(ServiceError) as e:
+        po.link_session(db, DOC, "other")
+    assert e.value.code == code and e.value.message.endswith(po.CLAIM_KEPT)    # the claim stays: say so
+    assert [tuple(r) for r in db.conn.execute("SELECT root_id, rev FROM plans")] == left
+
+
+@pytest.mark.parametrize("shared, here", [
+    pytest.param(True, False, id="shared"),
+    pytest.param(False, True, id="never-shared", marks=pytest.mark.variant(
+        "a plan already here moves without the Library: its repository is checked on its own path")),
+    pytest.param(True, True, id="shared-copy-here", marks=pytest.mark.variant(
+        "a shared plan with a copy here skips the checkout search: the copy's repository is checked")),
+])
+def test_a_link_into_a_session_of_another_repository_is_refused(db, session, board, tmp_path, shared, here):
+    boss, _ = session
+    path = str(tmp_path / "elsewhere")
+    db.add_workspace(Workspace("ws2", path, "elsewhere", "main", "main", None, path, None, "brindle-ws2", time.time()))
+    db.add_agent(Agent("elsewhere", "ws2", "supervisor", "claude", None, "interactive", "idle", "%5", None,
+                       time.time(), headless=1))
+    ref = DOC if shared else written_plan(db, boss)
+    if shared and here:
+        po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+    refused(po.NOT_CLONED, lambda: po.link_session(db, ref, "elsewhere"))
+    assert not [c for c in board.calls if c[0] == "POST"]       # nothing claimed
+
+
+@pytest.mark.variant("the plan's repository is one the session has attached, not the one it runs in")
+def test_a_shared_plan_of_an_attached_repository_is_imported_into_that_repository(db, session, board, tmp_path,
+                                                                                 monkeypatch):
+    boss, _ = session
+    lib = str(tmp_path / "lib")
+    (tmp_path / "lib").mkdir()
+    monkeypatch.setattr(repos, "attached", lambda db_, root_id: [repos.Attached("lib", lib)])
+    monkeypatch.setattr(po, "repo_key_of", lambda root, org, **kw: KEY if root == lib else None)
+    pid = po.link_session(db, DOC, boss.id)["plan_id"]
+    assert visuals.get(db, pid)["repo_root"] == lib
+
+
+@pytest.mark.variant("the Library account signed in now isn't the one that holds the build")
+def test_a_shared_plan_is_ready_to_ship_only_for_its_signed_in_owner(db, session, board, monkeypatch):
+    boss, _ = session
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+    reach_goal(db, "boss")
+    signed_in = {"sub": "u_priya"}
+    monkeypatch.setattr(inbox, "_my_sub", lambda: signed_in["sub"])
+
+    assert [i.plan_id for i in ship_ready(db)] == [pid]
+    signed_in["sub"] = "u_sam"
+    assert ship_ready(db) == []
+
+
+@pytest.mark.variant("a link stopped after the claim must finish on the next try, telling its supervisor once")
+def test_a_link_that_failed_after_the_claim_finishes_on_the_next_one(db, session, board, monkeypatch):
+    boss, _ = session
+    real = po.import_plan
+
+    def stops(*a, **kw):
+        raise Crash
+
+    monkeypatch.setattr(po, "import_plan", stops)
+    with pytest.raises(Crash):
+        po.link_session(db, DOC, boss.id)
+    assert db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 0
+    monkeypatch.setattr(po, "import_plan", real)
+    dispatch = plans._dispatch_approved_tasks
+    monkeypatch.setattr(plans, "_dispatch_approved_tasks", stops)     # and again, once the plan is in
+    with pytest.raises(Crash):
+        po.link_session(db, DOC, boss.id)
+    monkeypatch.setattr(plans, "_dispatch_approved_tasks", dispatch)
+    got = po.link_session(db, DOC, boss.id)
+    assert plans.get(db, got["plan_id"])["root_id"] == boss.id
+    assert [c for c in board.calls if c[0] == "POST"] == [("POST", f"/analysis-docs/{DOC}/design/ownership/build")] * 3
+    # Its supervisor heard of the link, once.
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=? AND body LIKE '%plan_worker=%'",
+                           (boss.id,)).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("caller, path, session_id, headers, status", [
+    pytest.param("boss", "link", "boss", {}, 200, id="a-supervisor-into-its-own-session", marks=pytest.mark.variant(
+        "the one agent request that must get through with no token")),
+    pytest.param("boss", "link", "other", {}, 403, id="a-supervisor-into-another-session", marks=pytest.mark.variant(
+        "a supervisor must not give a plan to a session other than its own")),
+    pytest.param("worker", "link", "boss", {}, 403, id="a-worker", marks=pytest.mark.variant(
+        "a worker must not link, even into its supervisor's session")),
+    pytest.param("boss", "ship", "boss", {}, 403, id="shipping-is-the-persons", marks=pytest.mark.variant(
+        "shipping is the person's move: an agent's no-token request to ship must be refused")),
+    pytest.param("boss", "link", "boss", {"origin": "https://evil.example"}, 403, id="a-browser",
+                 marks=pytest.mark.variant("the no-token door for an agent's link must still refuse a browser")),
+])
+def test_an_agent_may_only_link_as_a_supervisor_into_its_own_session(
+        db, session, monkeypatch, caller, path, session_id, headers, status):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    db.add_agent(Agent("worker", boss.workspace_id, "developer", "claude", "boss", "async", "idle", "%4", None,
+                       time.time(), headless=1))
+    pid = written_plan(db, boss)
+    monkeypatch.setattr(peer, "TCP_ONLY", False)
+    monkeypatch.setattr(peer, "agent_caller", lambda pid: f"the caller runs under brindle agent {caller}")
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: {caller})
+    app = build_app(TOKEN)
+
+    async def on_the_socket(scope, receive, send):
+        await app({**scope, peer.PEER_PID: 4242}, receive, send)
+
+    with TestClient(on_the_socket) as client:
+        got = client.post(f"/v1/plans/{pid}/{path}", json={"session": session_id, "to": "shipped"}, headers=headers)
+    assert got.status_code == status, got.text
+
+
+@pytest.mark.variant("a goal finished before the plan came to the session says nothing about the plan")
+def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db, session):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss, build=True)
+    reach_goal(db, "other")
+    po.link_session(db, pid, "other")
+    assert ship_ready(db) == []
+    reach_goal(db, "other")                            # a check passed since: the work may be this plan's
+    assert [i.plan_id for i in ship_ready(db)] == [pid]
+
+
+def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, session, monkeypatch):
+    pid = written_plan(db, session[0], build=True)
+    for card in ("schema", "ui"):
+        assign(monkeypatch, "boss", pid, card)
+
+    def ready():
+        return ship_ready(db)
+
+    def merge(card):
+        db.update_task(task_of(db, pid, card), state="merged")
+
+    built, board_of = [], plans._board
+    monkeypatch.setattr(plans, "_board", lambda *a: built.append(a) or board_of(*a))
+    assert ready() == [] and not built                 # no goal reached, cards unmerged: ruled out without a board
+    monkeypatch.setattr(plans, "_board", board_of)
+    reach_goal(db, "boss")                             # the goal is reached with nothing merged
+    (item,) = ready()
+    assert (item.plan_id, item.merged, item.total, item.not_done) == (pid, 0, 2, ["Schema", "UI"])
+    assert item.plan_version == 1
+
+    inbox.dismiss_item(db, item.to_json())             # Not yet
+    assert ready() == []
+    merge("schema")
+    assert [(i.merged, i.not_done) for i in ready()] == [(1, ["UI"])]
+
+    db.update_autopilot("boss", state="running")       # no reached goal: every card merged is enough
+    assert ready() == []
+    merge("ui")
+    assert [(i.merged, i.not_done) for i in ready()] == [(2, [])]
+    po.ship(db, pid, "shipped")
+    assert ready() == []

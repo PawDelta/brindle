@@ -130,7 +130,7 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
   { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened"] },
-  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
+  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_ship_ready", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
   { key: "media", label: "Encore", kinds: ["media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"] },

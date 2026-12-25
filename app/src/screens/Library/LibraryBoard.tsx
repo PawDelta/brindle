@@ -24,7 +24,7 @@ import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc,
 import { archiveCall, Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
-import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
+import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
 import { BoardTaskWindow, type TaskClient, type TaskDraft } from "./BoardTaskWindow";
 import { givenName, useWho } from "./people";
 
@@ -387,7 +387,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
     const stage = stageOf(d.id, queue, record);
     const approved = showsOwner(stage);
     return {
-      owner: approved ? <OwnerLine ownership={ownership} viewer={means.viewer} /> : undefined,
+      owner: approved ? <><OwnerLine ownership={ownership} viewer={means.viewer} /><ShippedBy ownership={ownership} viewer={means.viewer} /></> : undefined,
       mine: approved && isMine(ownership, means.viewer),
       footer: needsFooter(ownership, stage, means.request(d.id))
         ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,

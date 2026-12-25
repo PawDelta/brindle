@@ -27,12 +27,12 @@ import { givenName, useWho, type Who } from "./people";
 const stageOfDetail = (docId: string, detail: AnalysisDocDetail) => stageOf(docId, new Map(), detail);
 
 /* `accountLogin`, where the client has it: brindle's own sign-in, offered by a refusal that says the person is signed out. */
-export type OwnershipClient = Pick<DaemonClient, "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople"> & Partial<Pick<DaemonClient, "accountLogin">>;
+export type OwnershipClient = Pick<DaemonClient, "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople"> & Partial<Pick<DaemonClient, "accountLogin" | "movePlan">>;
 type ViewerClient = Pick<DaemonClient, "meta" | "account">;
 const METHODS = ["meta", "account", "takePlan", "assignPlan", "buildFromBoard", "releasePlan", "adminReleasePlan", "designPeople"] as const;
 
 export type Viewer = { id: string | null; org: string | null };
-export type Action = "take" | "assign" | "build" | "release" | "admin_release";
+export type Action = "take" | "assign" | "build" | "release" | "admin_release" | "move";
 /* What a release or an assign sent, so a refusal's choice (stop the workers, push or not) sends it again with that one change. */
 export type Sent = PlanHandOver & { to?: string };
 /* `workers`: the ids a 409 "unpushed" named. `message`: the daemon's own text (why a push failed).
@@ -121,6 +121,21 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
     return () => { live = false; };
   }, [capable, readViewer, learnViewer, changes]);
 
+  // A reply is only over the record it answered. Once another is read it is dropped, not just passed
+  // over: the old record can come back (a Shipped mark undone elsewhere) and must show as read.
+  useEffect(() => {
+    const stale = [...applied].filter(([docId, over]) => {
+      const block = recordedNow.current(docId);
+      return block && ownershipKey(block) !== over.base;
+    });
+    if (!stale.length) return;
+    setApplied((had) => {
+      const next = new Map(had);
+      for (const [docId, over] of stale) if (next.get(docId) === over) next.delete(docId);
+      return next;
+    });
+  });
+
   const current = (docId: string) => effectiveOwnership(appliedNow.current, docId, recordedNow.current(docId));
   const setRequest = (docId: string, r: CardRequest) => setRequests((had) => new Map(had).set(docId, r));
 
@@ -203,24 +218,32 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
   }, [capable, speaks, viewer, full, repo, applied, requests]);
 }
 
-/* What a change of ownership looks like: who owns it, how they got it, the claim, the last release
-   and the migration lock. A reply computed against another of these is stale. Progress counts and
-   `can` are not ownership. */
+/* What a change of ownership looks like: who owns it, how they got it, the claim, the last release,
+   the Shipped mark and the migration lock. A reply computed against another of these is stale.
+   Progress counts and `can` are not ownership. */
 export function ownershipKey(o?: PlanOwnershipDTO | null): string {
   if (!o) return "none";
-  return JSON.stringify([o.owner?.id ?? null, o.owner?.since ?? null, o.assigned?.at ?? null, o.build?.by.id ?? null, o.build?.at ?? null, o.last_release?.at ?? null, !!o.awaiting_owner_sync]);
+  return JSON.stringify([o.owner?.id ?? null, o.owner?.since ?? null, o.assigned?.at ?? null, o.build?.by.id ?? null, o.build?.at ?? null, o.last_release?.at ?? null, o.moved?.at ?? null, !!o.awaiting_owner_sync]);
 }
 
 /* The card's state, as the plan's table names them. */
 export type OwnershipState = "awaiting-owner" | "unassigned" | "owned" | "claimed" | "building" | "shipped";
 export function ownershipState(o: PlanOwnershipDTO): OwnershipState {
+  if (o.moved?.stage === "shipped") return "shipped";
   if (o.build) return o.build.state;
   if (o.awaiting_owner_sync) return "awaiting-owner";
   return o.owner ? "owned" : "unassigned";
 }
 
+/* The column the Library has the card in, which a move names as the one the viewer saw. */
+function columnOf(o: PlanOwnershipDTO): "approved" | "building" | "shipped" {
+  const state = ownershipState(o);
+  if (state === "shipped") return "shipped";
+  return state === "claimed" || state === "building" ? "building" : "approved";
+}
+
 export const isMine = (o: PlanOwnershipDTO | null | undefined, viewer: Viewer | undefined) =>
-  !!o?.owner && !!viewer?.id && o.owner.id === viewer.id && o.build?.state !== "shipped";
+  !!o?.owner && !!viewer?.id && o.owner.id === viewer.id && ownershipState(o) !== "shipped";
 
 /* Whether a card says anything about ownership beyond the actions `can` allows: only a plan that
    is approved, building or shipped (the stages that have an owner to show). */
@@ -230,7 +253,7 @@ export const showsOwner = (stage: string) => stage === "approved" || stage === "
    any other only an action it may take, a request out or a refusal. */
 export function needsFooter(o: PlanOwnershipDTO, stage: string, request: CardRequest): boolean {
   if (request.busy || request.refused || request.stopped) return true;
-  if (Object.values(o.can ?? {}).some(Boolean)) return true;
+  if (Object.values(o.can ?? {}).some((v) => (Array.isArray(v) ? v.length > 0 : v))) return true;
   return showsOwner(stage) && ownershipState(o) !== "shipped";
 }
 
@@ -265,6 +288,14 @@ export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; 
   );
 }
 
+/* Who marked the plan shipped, where someone did. */
+export function ShippedBy({ ownership, viewer }: { ownership: PlanOwnershipDTO; viewer: Viewer }) {
+  const who = useWho();
+  const moved = ownership.moved;
+  if (!moved) return null;
+  return <span data-field="shipped-by" data-by={moved.by.id} className="text-xs text-ink-3">Shipped by {nameOf(moved.by, viewer, who)}</span>;
+}
+
 /* What a refusal says, by its code: who has the plan where the server named them, the checkout a
    Build needs, the running workers; every other code shares one line. */
 export function refusalText(r: Refusal): string {
@@ -280,6 +311,7 @@ export function refusalText(r: Refusal): string {
     case "release_running": return r.message || "This build is already being released or assigned. Wait for that to finish.";
     case "built_elsewhere": return r.message || "A newer version of this plan is being built from another copy of it.";
     case "conflict":
+      if (r.action === "move") return "This card moved since you looked, so nothing was changed. Check it before trying again.";
       if (!r.changedHands) break;
       return r.holder ? `${r.holder} has this plan now, so nothing was changed. Check the card before trying again.`
         : "Nobody owns this plan now, so nothing was changed. Check the card before trying again.";
@@ -357,6 +389,8 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   const run = (action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent?: Sent) => means.run(docId, action, call, sent);
 
   const take = () => run("take", () => client.takePlan(docId));
+  const move = (to: "approved" | "shipped") => run("move", () => client.movePlan!(docId, to, columnOf(ownership)));
+  const movable = client.movePlan ? can.move ?? [] : [];
   const build = () => { if (buildRev != null) run("build", () => client.buildFromBoard(docId, buildRev)); };
   // The owner this card shows as the button is pressed: a release, an assign or an admin release names it, and
   // the Library refuses one whose plan someone else has by then (409 "conflict"). A refusal's choice sends the
@@ -392,8 +426,8 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   };
 
   const disabled = busy !== null;
-  const btn = (action: Action, label: string, onClick: () => void, primary = false) => (
-    <button type="button" data-action={action} data-busy={busy === action || undefined} disabled={disabled} className={primary ? main : button} onClick={onClick}>{label}</button>
+  const btn = (action: Action, label: string, onClick: () => void, primary = false, name: string = action) => (
+    <button type="button" data-action={name} data-busy={busy === action || undefined} disabled={disabled} className={primary ? main : button} onClick={onClick}>{label}</button>
   );
   const owner = ownership.owner;
   const lastRelease = ownership.last_release;
@@ -472,6 +506,8 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
       {lines.map((l) => <span key={l.state} data-state={l.state} className="basis-full">{l.text}</span>)}
       {can.take && btn("take", "Take it", take, true)}
       {can.build && buildRev != null && btn("build", "Build", build, mine || !can.take)}
+      {movable.includes("shipped") && btn("move", "Mark shipped", () => move("shipped"), false, "move-shipped")}
+      {movable.includes("approved") && btn("move", "Move back to Approved", () => move("approved"), false, "move-approved")}
       {panelAsk}
       {can.release && btn("release", "Release", () => release())}
       {panelAsk === undefined && can.assign && form !== "assign" && btn("assign", "Assign…", openAssign)}
@@ -507,10 +543,12 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
    same actions as the board's card. Reads the design's detail for the block; nothing on a daemon
    without the routes or a plan with no ownership block. `onActive` says whether it offers its Build, so the
    author's reader offers this Build and not its own. */
-export function ReaderOwnership({ client, docId, repo, onActive, localState, onLastRelease }: {
+export function ReaderOwnership({ client, docId, repo, readOnly = false, onActive, localState, onLastRelease }: {
   client: Partial<OwnershipClient & ViewerClient> & Pick<DaemonClient, "doc">;
   docId: string;
   repo?: string;
+  /* An archived version is on screen: who has the plan is shown, with no actions on the live plan. */
+  readOnly?: boolean;
   onActive?(active: boolean): void;
   /* The state of this machine's own copy of the plan, when it has one: the "taken" banner follows
      it (brindle closes a copy it no longer owns as `taken`). Without a copy, the server's block decides. */
@@ -521,7 +559,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   const who = useWho();
   const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; rev: number | null; stage: string; tasks?: DesignTaskDTO[] } | null>(null);
   const recorded = read?.docId === docId ? read.ownership : null;
-  const means = useOwnership(client, repo, () => recorded);
+  const means = useOwnership(client, repo, (id) => (id === docId ? recorded : null));
   // An action here asks the Library again (libraryChanged): this strip reads the plan again with it.
   const changes = useLibraryChanges();
   useEffect(() => {
@@ -533,7 +571,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   }, [client, docId, repo, !!means, changes]);
   const ownership = means?.effective(docId, recorded);
   // Active only while this strip offers a Build itself (as OwnershipActions does): otherwise the reader keeps its own.
-  const active = !!means && !!ownership && !!read && !!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null;
+  const active = !readOnly && !!means && !!ownership && !!read && !!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null;
   // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.
   useLayoutEffect(() => { onActive?.(active); }, [active, onActive]);
   const lastRelease = (means && ownership?.last_release) || null;
@@ -543,7 +581,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   const { viewer } = means;
   const approved = showsOwner(read.stage);
   const request = means.request(docId);
-  const footer = needsFooter(ownership, read.stage, request);
+  const footer = !readOnly && needsFooter(ownership, read.stage, request);
   if (!approved && !footer) return null;
   const author = ownership.author;
   const owner = ownership.owner;
@@ -565,6 +603,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
             </span>
           )}
           <OwnerLine ownership={ownership} viewer={viewer} />
+          <ShippedBy ownership={ownership} viewer={viewer} />
         </>
       )}
       {footer && <OwnershipActions key={docId} docId={docId} ownership={ownership} rev={read.rev} means={means} approved={approved} tasks={read.tasks} />}

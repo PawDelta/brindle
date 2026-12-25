@@ -35,17 +35,23 @@ VIA_BOARD = "board"
 
 # -- routes -------------------------------------------------------------------------------
 
-TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE, PROGRESS, SYNC = (
-    "take", "assign", "build", "release", "admin-release", "progress", "sync")
+TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE, PROGRESS, SYNC, MOVE = (
+    "take", "assign", "build", "release", "admin-release", "progress", "sync", "move")
 
 # The server's routes, under the design's existing prefix.
 SERVER_PATH = "/analysis-docs/{doc_id}/design/ownership/{action}"
 SERVER_METHOD = {TAKE: "POST", ASSIGN: "POST", BUILD: "POST", RELEASE: "POST", ADMIN_RELEASE: "POST",
-                 PROGRESS: "PUT", SYNC: "POST"}
+                 PROGRESS: "PUT", SYNC: "POST", MOVE: "POST"}
 # The daemon's routes for the app, addressed by Library document (the person may have no
 # local plan). Progress and sync have none: only brindle sends them.
 LOCAL_PATH = "/v1/library/designs/{doc_id}/ownership/{action}"
-LOCAL_ACTIONS = (TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE)
+LOCAL_ACTIONS = (TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE, MOVE)
+# The columns a move names: marked shipped by hand, or moved back.
+COLUMN_APPROVED, COLUMN_SHIPPED = "approved", "shipped"
+SESSION_HAS_PLAN = "session_has_plan"         # local only, 409: link into a session that holds another plan
+# Added to a link's refusal made after the Library accepted its build claim, which stays.
+CLAIM_KEPT = ("The Library already records you as building it: link it again once that is sorted out, or press "
+              "Release on its card in the Library.")
 
 # -- refusals -----------------------------------------------------------------------------
 # The server answers in its one error format, {"error": code, "error_description": text,
@@ -100,11 +106,12 @@ REFUSALS: dict[str, tuple[str, ...]] = {
     TAKE: (FORBIDDEN, TAKEN, CLAIMED, SHIPPED, NOT_APPROVED, AWAITING_OWNER_SYNC),
     ASSIGN: (FORBIDDEN, NOT_FOUND, TASK_RUNNING, SHIPPED, NOT_APPROVED, AWAITING_OWNER_SYNC, INVALID_WORKER,
              CONFLICT),
-    BUILD: (FORBIDDEN, CLAIMED, SHIPPED, STALE, NOT_A_VERSION, NOT_APPROVED, AWAITING_OWNER_SYNC),
+    BUILD: (FORBIDDEN, CLAIMED, STALE, NOT_A_VERSION, NOT_APPROVED, AWAITING_OWNER_SYNC),
     RELEASE: (FORBIDDEN, TASK_RUNNING, SHIPPED, NOT_SHARED, NOT_APPROVED, AWAITING_OWNER_SYNC, INVALID_WORKER),
-    ADMIN_RELEASE: (FORBIDDEN, SHIPPED, NOT_APPROVED, INVALID_REQUEST),
+    ADMIN_RELEASE: (FORBIDDEN, NOT_APPROVED, INVALID_REQUEST),
     PROGRESS: (FORBIDDEN, INVALID_WORKER),
     SYNC: (FORBIDDEN,),
+    MOVE: (FORBIDDEN, NOT_APPROVED, CLAIMED, CONFLICT, INVALID_REQUEST),
 }
 # Refusals the daemon gives before it calls the server, by local route.
 LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,),
@@ -348,7 +355,8 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
     return _reply(block, row["id"], row["root_id"])
 
 
-def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, org_id: str | None = None) -> str:
+def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, org_id: str | None = None,
+                link: bool = False, repo_root: str | None = None) -> str:
     """The local plan, already approved, for Library document ``doc_id``, held by the session
     whose root is ``root_id`` (the supervisor ``build_from_board`` created, launch deferred), in
     one transaction: its visual and row with ``origin``, its revision (source ``import``), its
@@ -356,7 +364,10 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     in ``org_id``) and the author's picks as its verdict and the author's votes. Each decision's pick is the
     option whose ``view["decisions"][i]["votes"]`` include ``ownership["author"]["id"]`` (the
     author's vote), never ``confirmed``, which is the viewer's own vote. The builder's import of
-    the same revision, still live (``_imported``), answers its plan. Returns the plan id."""
+    the same revision, still live (``_imported``), answers its plan. ``link``: the import of a
+    session linking the plan (``link_session``), refused when that session holds another, which is
+    told of the plan in the same transaction. ``repo_root``: the plan's repository, when it is one
+    the session has attached (None: the session's own). Returns the plan id."""
     import secrets
 
     from brindle import bus, plan_docs, plans, visuals
@@ -385,15 +396,18 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     vid, now = "v_" + secrets.token_hex(6), time.time()
     decision = {"approved": True, "picks": picks, "comments": [], "note": None, "at": now, "rev": 1,
                 "attachments": [], "answers": {}, "by": me, "via": VIA_BOARD}
-    path = visuals.page_path(ws.repo_root, root_id, vid, 1)
-    visuals._private_dir(visuals.store_root(ws.repo_root))
+    repo_root = repo_root or ws.repo_root
+    path = visuals.page_path(repo_root, root_id, vid, 1)
+    visuals._private_dir(visuals.store_root(repo_root))
     with db.tx() as c:
         again = _imported(c, doc_id, me, view["rev"])
         if again is not None:
             return again            # another Build imported it meanwhile
+        if link:    # again, under the write lock: the session may have taken a plan during the Library calls
+            _refuse_other_plan(db, root_id, None)
         visuals._write_atomic(path, plans._page(title, new["markdown"]).encode("utf-8"))
         try:
-            _insert_import(c, vid, doc_id, new, title, root_id, ws.repo_root, me, plan_docs.TEAMMATE + author, now,
+            _insert_import(c, vid, doc_id, new, title, root_id, repo_root, me, plan_docs.TEAMMATE + author, now,
                            decision=decision, origin=origin)
             c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at,"
                       " built_at, library_rev) VALUES (?,1,1,'building',?,?,?,?,?)",
@@ -407,15 +421,20 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
             c.executemany("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at)"
                           " VALUES (?,?,?,?,1,?)", [(vid, d, voter, o, now) for d, o in picks.items()])
             plan_docs.record_event(c, vid, f"built:{build.get('at')}", "built", me, now, rev=1, version=1)
-            review = json.loads(c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (vid,)).fetchone()[0])
-            review.update({k: ownership.get(k) for k in ("owner", "assigned", "build")})
+            held = json.loads(c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (vid,)).fetchone()[0])
+            review = {**held, **{k: ownership.get(k) for k in ("owner", "assigned", "build")},
+                      **{k: ownership[k] for k in ("moved", "last_move") if k in ownership}}
             c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), vid))
+            follow_mark(db, c, vid, held, review, now)
+            queued = _queue_linked(db, c, vid, root_id, ownership) if link else None
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-    bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root_id, agent_id=root_id, visual=vid,
+    bus.publish(db, "visual.published", repo_root=repo_root, root_id=root_id, agent_id=root_id, visual=vid,
                 rev=1)
     bus.publish_agent(db, "visual.plan_changed", root_id, visual=vid, rev=1)
+    if queued is not None:
+        _told(db, plans._row(db, vid), queued)
     return vid
 
 
@@ -721,18 +740,20 @@ def share_repo_key(p: dict, *, client=None, store=None) -> str | None:
         return None
 
 
-def _checkout(db, key: Any, org_id: str | None, *, client=None, store=None) -> str:
+def _checkout(db, key: Any, org_id: str | None, *, roots: list[str] | None = None, client=None, store=None) -> str:
     """The checkout on this machine whose repository key is the plan's ``key``, else 409
-    ``not_cloned``, before anything is claimed. When the org key can't be had, 503: brindle
-    can't tell whether a checkout matches, so it doesn't say to clone."""
+    ``not_cloned``, before anything is claimed. ``roots``: only these, the repositories of the
+    session being linked (None: any checkout, where a Build starts its session). When the org key
+    can't be had, 503: brindle can't tell whether a checkout matches, so it doesn't say to clone."""
     from pathlib import Path
 
     from brindle.pro.orgkey import OrgKeys, OrgKeyUnavailable
 
     if isinstance(key, str) and key:
         keys = OrgKeys(store=store, client=client)      # one fetch of the org key, whatever the checkouts
-        roots = sorted({r["repo_root"] for r in db.conn.execute("SELECT DISTINCT repo_root FROM workspaces")})
-        for root in roots:
+        known = roots if roots is not None else sorted(
+            r["repo_root"] for r in db.conn.execute("SELECT DISTINCT repo_root FROM workspaces"))
+        for root in known:
             try:
                 if Path(root).is_dir() and repo_key_of(root, org_id, client=client, store=store, keys=keys) == key:
                     return root
@@ -828,7 +849,7 @@ def _brief(db, plan_id: str, doc_id: str, block: dict, *, reply=None) -> None:
 # -- w7: a copy this machine no longer owns, giving up a build, the owner's first sync -------
 
 # The ownership block's fields a share keeps in plan_shares.review, beside the review state.
-OWNERSHIP_KEYS = ("owner", "assigned", "build", "last_release", "awaiting_owner_sync")
+OWNERSHIP_KEYS = ("owner", "assigned", "build", "last_release", "awaiting_owner_sync", "moved", "last_move")
 # plans.state of a copy a change of owner takes away: in review, approved, or building.
 LIVE = ("open", "redirected", "approved")
 # plan_history_events of a copy taken (event_key taken:<since>:<the state it left>, which is
@@ -1481,8 +1502,7 @@ def _told(db, p: dict, queued: int | None) -> None:
     try:
         agents.flush(db, root)
     except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
-        log.warning("brindle: couldn't tell %s what became of plan %s's release; it stays queued", root, p["id"],
-                    exc_info=True)
+        log.warning("brindle: couldn't tell %s about plan %s; it stays queued", root, p["id"], exc_info=True)
 
 
 # -- a release under way, and one left behind by a process that died ---------------------------
@@ -1908,32 +1928,35 @@ def release_build(db, plan_id: str, note: str | None = None, *, stop_workers: bo
 
 
 def _stamp(block: Any) -> float:
-    """When the ownership ``block`` last changed hands, as the server dates it: the latest of
-    the owner's ``since``, the assignment's, the last release's and the claim's ``at``."""
+    """When the ownership ``block`` last changed, as the server dates it: the latest of
+    the owner's ``since``, the assignment's, the last release's, the claim's and the last
+    move's ``at``."""
     if not isinstance(block, dict):
         return 0
     times = [part.get(field) for key, field in (("owner", "since"), ("assigned", "at"), ("last_release", "at"),
-                                                 ("build", "at"))
+                                                 ("build", "at"), ("last_move", "at"))
              if isinstance(part := block.get(key), dict)]
     return max((t for t in times if isinstance(t, (int, float)) and not isinstance(t, bool)), default=0)
 
 
-def _released_at(block: Any) -> float:
-    last = block.get("last_release") if isinstance(block, dict) else None
+def _at(block: Any, field: str) -> float:
+    """When the block's ``last_release`` or ``last_move`` (``field``) was made; 0: none."""
+    last = block.get(field) if isinstance(block, dict) else None
     at = last.get("at") if isinstance(last, dict) else None
     return at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
 
 
 def older(block: Any, stored: dict) -> bool:
     """Whether ``block`` was read before the ownership ``stored`` holds (``plan_shares.review``):
-    a sync's GET that a Release, Take or Assign applied here overtook. Such a block is never
-    applied: it would hand a released copy back, or a taken one to its old owner. Times are whole
-    seconds, so a block read in the second a release landed can date as late as it: the server
-    keeps ``last_release`` until the next one, so a block that carries an earlier release than
-    the one stored, or none, was read before it."""
+    a sync's GET that a Release, Take, Assign or ship applied here overtook. Such a block is never
+    applied: it would hand a released copy back, a taken one to its old owner, or undo a ship.
+    Times are whole seconds, so a block read in the second a release or a move landed can date as
+    late as it: the server keeps ``last_release`` and ``last_move`` until the next one, so a block
+    that carries an earlier one than the one stored, or none, was read before it."""
     if _stamp(block) < _stamp(stored):
         return True
-    return isinstance(block, dict) and "last_release" in block and _released_at(block) < _released_at(stored)
+    return isinstance(block, dict) and any(
+        field in block and _at(block, field) < _at(stored, field) for field in ("last_release", "last_move"))
 
 
 def _taken_text(plan_id: str, block: dict, held: list) -> str:
@@ -1993,6 +2016,7 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
         held = dict(review)
         review.update({k: block[k] for k in OWNERSHIP_KEYS if k in block})
         c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
+        follow_mark(db, c, plan_id, held, review, at)
         p = c.execute("SELECT p.state, p.root_id, p.rev, a.id AS supervisor"
                       " FROM plans p LEFT JOIN agents a ON a.id=p.root_id WHERE p.id=?", (plan_id,)).fetchone()
         if "owner" not in block or p is None:
@@ -2333,3 +2357,580 @@ def publish_progress(db, plan_id: str, *, client=None, store=None) -> bool:
     from brindle import plan_progress
 
     return plan_progress.publish_progress(db, plan_id, client=client, store=store)
+
+
+# -- shipped by hand, and "this session is building it" (brindle plans link / ship / unship) ----
+# A shared plan's Library record is the truth (server first, then here); a never-shared plan's
+# latest version state is. Every action is safe to repeat.
+
+
+def ref_id(ref: str) -> str:
+    """A ``<plan>`` as typed: a Library document link's last part, else as given."""
+    ref = ref.strip()
+    if "/" in ref:
+        ref = ref.split("?")[0].split("#")[0].rstrip("/").rsplit("/", 1)[-1]
+    return ref
+
+
+def _resolve(db, ref: str) -> tuple[str | None, str | None]:
+    """``(local plan id, Library doc id)`` of ``ref``: a plan here (its doc None when never
+    shared), else a document id with its newest local copy, if any. ``library_doc_id`` alone
+    doesn't make a plan shared: the background save gives one to a private copy too."""
+    ref = ref_id(ref)
+    shared = ("SELECT p.id, CASE WHEN p.origin IS NULL THEN s.doc_id ELSE COALESCE(s.doc_id, p.library_doc_id)"
+              " END AS doc FROM plans p LEFT JOIN plan_shares s ON s.plan_id=p.id WHERE p.id=?")
+    row = db.conn.execute(shared, (ref,)).fetchone()
+    if row is not None:
+        return row["id"], row["doc"]
+    if ref.startswith("v_") or not ref:
+        raise ServiceError(NOT_FOUND, "No plan with that id is on this machine. A plan written on another one "
+                           "can be linked once it is shared, by its Library document.", 404)
+    pid = _local(db, ref)
+    return pid, ref if pid is None or db.conn.execute(shared, (pid,)).fetchone()["doc"] else None
+
+
+def is_shipped(db, plan_id: str) -> bool:
+    """Whether the plan is marked shipped: its latest version's state, which holds the mark made
+    here and, through ``follow_mark``, the Library's."""
+    from brindle import plans
+
+    latest = db.latest_plan_version(plan_id)
+    return latest is not None and latest["state"] == plans.V_SHIPPED
+
+
+def _marked_shipped(review: dict) -> bool:
+    """Whether the Library's ownership fields mark the plan shipped."""
+    moved, build = review.get("moved"), review.get("build")
+    return (isinstance(moved, dict) and moved.get("stage") == COLUMN_SHIPPED
+            # an older record's mark
+            or isinstance(build, dict) and build.get("state") == COLUMN_SHIPPED)
+
+
+def _moved_back(review: dict) -> bool:
+    """Whether the last move by hand the Library records took the plan out of shipped."""
+    last = review.get("last_move")
+    return isinstance(last, dict) and last.get("stage") == COLUMN_APPROVED
+
+
+def _unshipped(db, plan_id: str, v: dict) -> str:
+    """The state a shipped version ``v`` goes back to."""
+    from brindle import plans
+
+    return plans.V_BUILDING if v["built_at"] is not None or _started(db, plan_id) else plans.V_APPROVED
+
+
+def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> None:
+    """The Library's shipped mark, on the latest version, in the transaction that stores its
+    ownership fields (``review``, over ``held``). A mark made here before the plan was shared stays
+    until the Library moves the plan."""
+    from brindle import plans
+
+    v = db.latest_plan_version(plan_id)
+    if v is None:
+        return
+    if _marked_shipped(review):
+        if v["state"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_PAUSED):
+            _mark_version(c, plan_id, v["version"], plans.V_SHIPPED, at)
+    elif v["state"] == plans.V_SHIPPED and (_marked_shipped(held) or _moved_back(review)):
+        _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), at)
+
+
+def move(db, doc_id: str, to: str, expected: str | None = None, *, client=None, store=None) -> dict:
+    """Mark the shared plan of ``doc_id`` shipped, or move it back (``to``), on the Library first
+    and then on the local copy. ``expected``: the column the person saw. Answers
+    ``PlanOwnershipReplyDTO``'s fields."""
+    from brindle import bus, plans
+
+    block = _server(MOVE, doc_id, {"to": to, "expected": expected}, client=client, store=store)
+    _apply(db, doc_id, block, client=client, store=store)
+    pid = _local(db, doc_id)
+    if pid is not None:
+        p = plans._row(db, pid)
+        bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=pid, rev=p["rev"])
+    return _reply(block)
+
+
+def ship(db, ref: str, to: str, *, client=None, store=None) -> dict:
+    """``PlanShipReplyDTO``'s fields: ``ref``'s plan marked shipped or moved back. A shared plan
+    goes through the Library (``move``); a never-shared one is this machine's person's alone."""
+    from brindle import plans
+
+    if to not in (COLUMN_APPROVED, COLUMN_SHIPPED):
+        raise ServiceError(INVALID_REQUEST, "A plan is moved to \"shipped\" or back to \"approved\".", 422)
+    pid, doc_id = _resolve(db, ref)
+    if doc_id:
+        block = move(db, doc_id, to, client=client, store=store)["ownership"]
+        phase = "shipped" if _marked_shipped(block) else "building" if block.get("build") else "approved"
+        return {"plan_id": pid, "phase": phase, "ownership": block}
+    _ship_here(db, pid, to)
+    return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
+
+
+def _mark_version(c, plan_id: str, version: int, state: str, at: float) -> None:
+    """The one writer of a version's shipped mark, on or off: ``state``, with shipped_at set to
+    ``at`` when that is shipped, else cleared."""
+    from brindle import plans
+
+    c.execute("UPDATE plan_versions SET state=?, shipped_at=? WHERE plan_id=? AND version=?",
+              (state, at if state == plans.V_SHIPPED else None, plan_id, version))
+
+
+def _ship_here(db, plan_id: str, to: str) -> None:
+    """Ship or unship never-shared plan ``plan_id``, in one transaction: its latest version's
+    mark alone, so an approved plan not yet built keeps its queued work waiting. Already so:
+    nothing is written."""
+    from brindle import bus, plan_docs, plans, visuals
+
+    visuals.require_enabled()
+    visuals._unlocked(plans._row(db, plan_id)["root_id"])
+    with plan_docs.revision_guard(db, plan_id), db.tx() as c:
+        p = plans._row(db, plan_id)
+        v = _require_approved(db, p)
+        if (v["state"] == plans.V_SHIPPED) == (to == COLUMN_SHIPPED):
+            return
+        state = plans.V_SHIPPED if to == COLUMN_SHIPPED else _unshipped(db, plan_id, v)
+        _mark_version(c, plan_id, v["version"], state, time.time())
+    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=plan_id, rev=p["rev"])
+
+
+SHIP_READY = "plan_ship_ready"      # the Inbox kind of "Ready to ship?"
+
+
+def _cards_done(db, p: dict) -> bool:
+    """Whether every card of plan ``p``'s split could be merged: each has a merged task, a direct
+    completion or a previous builder's merge. Cheaper than the board, which has the last word."""
+    from brindle import plans
+
+    done = {r["worker_id"] for r in db.conn.execute(
+        "SELECT l.worker_id FROM (SELECT plan_id, worker_id, task_id FROM plan_tasks UNION ALL"
+        " SELECT plan_id, worker_id, task_id FROM plan_milestone_tasks) l JOIN tasks t ON t.id=l.task_id"
+        " WHERE l.plan_id=? AND t.state='merged'", (p["id"],))}
+    done |= set(plans.direct_completion_records(db, p)) | inherited_done(db, p["id"], p["split"])
+    return bool(p["split"]) and all(w["id"] in done for w in p["split"])
+
+
+def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
+    """The Inbox's "Ready to ship?" (InboxItemDTO, kind ``plan_ship_ready``), worked out on each
+    read: one per approved plan not yet shipped whose session reached its goal since it began
+    building the plan (a check passed since: a goal finished before says nothing about this plan),
+    or whose split is all merged. A shared plan's only on the machine that holds its build, signed in as its owner
+    ``me``. Not yet dismisses the item under its merged count (service.inbox._dismiss_key)."""
+    from brindle import plan_progress, plans, visuals
+    from brindle.service.dto import InboxActionDTO, InboxItemDTO
+
+    if not visuals.enabled():
+        return []
+    out = []
+    for r in db.conn.execute(
+            "SELECT p.id, p.root_id, v.title, s.doc_id, s.owner FROM plans p JOIN visuals v ON v.id=p.id"
+            " JOIN agents a ON a.id=p.root_id LEFT JOIN plan_shares s ON s.plan_id=p.id"
+            " WHERE p.state IN ('open','approved') AND a.dismissed_at IS NULL ORDER BY p.created_at").fetchall():
+        p = plans._row(db, r["id"])
+        latest = db.latest_plan_version(p["id"])
+        if (latest is None or latest["state"] not in (plans.V_APPROVED, plans.V_BUILDING)
+                or plans._draft_open(p, latest) or is_shipped(db, p["id"])
+                or (r["doc_id"] and (me is None or r["owner"] != me or not _holds_build(db, p["id"])))):
+            continue
+        root = db.get_agent(r["root_id"])
+        ws = db.get_workspace(root.workspace_id)
+        if ws is None or (repo_root and ws.repo_root != repo_root):
+            continue
+        goal = db.get_autopilot(root.id)
+        since = latest["built_at"] or latest["approved_at"] or 0
+        reached = (goal is not None and goal.state == "done"
+                   and any((m.checked_at or 0) >= since for m in db.milestones(root.id)))
+        built = plan_progress._built_plan(db, p)
+        if not reached and not _cards_done(db, built):
+            continue
+        cards = plans._board(db, built)
+        not_done = [w.get("title") or w["id"] for w in cards if w["state"] != "merged"]
+        if not (reached or (cards and not not_done)):
+            continue
+        merged, total = len(cards) - len(not_done), len(cards)
+        out.append(InboxItemDTO(
+            kind=SHIP_READY, reason="ready to ship?", plan_id=p["id"], doc_id=r["doc_id"], title=r["title"],
+            merged=merged, total=total, not_done=not_done, plan_version=latest["version"],
+            detail=f"{merged} of {total} merged" + (f"; not done: {', '.join(not_done)}" if not_done else ""),
+            agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id,
+            action=InboxActionDTO(method="POST", path=f"/v1/plans/{p['id']}/ship")))
+    return out
+
+
+def _require_approved(db, p: dict) -> dict:
+    """Never-shared plan ``p``'s latest version, when its current revision is approved (a draft
+    open on it, or a plan cancelled, is not)."""
+    from brindle import plans
+
+    v = db.latest_plan_version(p["id"])
+    if (p["state"] not in ("open", "approved", plans.CLOSED) or v is None or plans._draft_open(p, v)
+            or v["state"] not in (plans.V_APPROVED, plans.V_BUILDING, plans.V_SHIPPED)):
+        raise ServiceError(NOT_APPROVED, "This plan's current revision isn't approved.", 409)
+    return v
+
+
+# Every task on a plan's cards, explicit assignments and milestone work (plans.card_task_link).
+_CARD_TASKS = ("SELECT worker_id, task_id FROM plan_tasks WHERE plan_id=:plan"
+               " UNION SELECT worker_id, task_id FROM plan_milestone_tasks WHERE plan_id=:plan")
+
+
+def _started(db, plan_id: str) -> bool:
+    """Whether any work of the plan has started here: a worker's task, or a card the supervisor
+    completed itself."""
+    from brindle import plans, tasks
+
+    if plans.direct_completion_records(db, plans._row(db, plan_id)):
+        return True
+    for r in db.conn.execute(_CARD_TASKS, {"plan": plan_id}).fetchall():
+        task = db.get_task(r["task_id"])
+        if task is not None and task.state not in ("pending", tasks.UNANSWERED, "cancelled"):
+            return True
+    return False
+
+
+def _running(db, plan_id: str) -> list[str]:
+    """The split workers of the plan with a worker running (or starting) on them."""
+    from brindle import plans, tasks
+
+    out = []
+    for r in db.conn.execute(_CARD_TASKS, {"plan": plan_id}).fetchall():
+        task = db.get_task(r["task_id"])
+        if task is None:
+            continue
+        state = plans._task_state(db, task)
+        if state in RUNNING or (state == "queued" and task.state not in ("pending", tasks.UNANSWERED)):
+            out.append(r["worker_id"])
+    return list(dict.fromkeys(out))
+
+
+def _refuse_other_plan(db, root_id: str, plan_id: str | None) -> None:
+    """Refuse when session ``root_id`` holds a plan other than ``plan_id``: one not yet shipped,
+    or one marked shipped before its Build, which the session's queued work still waits behind."""
+    from brindle import plans, sessions
+
+    other = next((i for i in sessions.live_plans(db, root_id)
+                  if i != plan_id and (plans._row(db, i)["state"] in plans.HOLDING or not is_shipped(db, i))), None)
+    if other is not None:
+        raise ServiceError(SESSION_HAS_PLAN, f"Session {root_id} already holds plan {other}.", 409)
+
+
+def _refuse_busy_holder(db, plan_id: str, root_id: str) -> None:
+    """Refuse to move plan ``plan_id`` into ``root_id`` while a worker runs on it elsewhere."""
+    from brindle import plans
+
+    holder = plans._row(db, plan_id)["root_id"]
+    running = _running(db, plan_id) if holder != root_id else []
+    if running:
+        raise ServiceError(TASK_RUNNING, f"Session {holder} has a worker running on this plan "
+                           f"({', '.join(running)}): stop it first.", 409)
+
+
+def _session_repos(db, root_id: str) -> list[str]:
+    from brindle import repos
+
+    return [root for _, root in repos.session_roots(db, root_id)]
+
+
+def _refuse_other_repo(db, plan_id: str, root_id: str) -> None:
+    """Refuse to link plan ``plan_id``, here already, to a session not working in its repository."""
+    row = db.conn.execute("SELECT repo_root FROM visuals WHERE id=?", (plan_id,)).fetchone()
+    if row["repo_root"] not in _session_repos(db, root_id):
+        raise ServiceError(NOT_CLONED, f"This plan is for {row['repo_root']}: link it to a session there.", 409)
+
+
+def _refuse_open_draft(db, p: dict, v: dict | None) -> None:
+    """Refuse to link a plan under revision here: the link would build over the draft."""
+    from brindle import plans
+
+    if p["state"] in plans.HOLDING and plans._draft_open(p, v):
+        raise ServiceError(NOT_APPROVED, "A new draft of this plan is open here: finish or discard it first.", 409)
+
+
+def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None) -> int:
+    """The message telling the supervisor a link gives plan ``plan_id`` to (``--session`` may name
+    another one), queued in the transaction that moves or imports it."""
+    from brindle import plans
+
+    text = (f"Plan {plan_id} is now linked to this session: you are building it. Read it with read_plan, and link "
+            f"each task to its card with plan_worker={plan_id}:<card>.")
+    done = _done(db, plan_id, block)
+    if done:
+        text += " Already merged: " + ", ".join(done) + "."
+    return plans._queue_message(c, root_id, text, plan_id=plan_id)
+
+
+def _moved_meanwhile(holder: str) -> ServiceError:
+    return ServiceError(CLAIMED, f"Session {holder} linked this plan just now.", 409,
+                        holder={"id": holder, "name": f"session {holder}"}, since=None)
+
+
+def _copy(db, doc_id: str, me: str, root_id: str) -> str | None:
+    """Account ``me``'s local copy of the plan of ``doc_id`` that a link brings into ``root_id``:
+    one it holds already, else a live one, one taken from this person, or an approved one whose
+    session ended. None: the plan is imported."""
+    from brindle import plans
+
+    for row in db.conn.execute(
+            "SELECT p.id, p.state FROM plans p JOIN plan_shares s ON s.plan_id=p.id WHERE s.doc_id=? AND s.owner=?"
+            " AND p.state IN ('open','redirected','approved',?,?)"
+            " ORDER BY (p.root_id=?) DESC, p.state=?, p.created_at DESC, p.rowid DESC",
+            (doc_id, me, TAKEN, plans.CLOSED, root_id, plans.CLOSED)).fetchall():
+        if row["state"] != plans.CLOSED or any(
+                v["state"] not in (plans.V_ASKING, plans.V_ARCHIVED) for v in db.plan_versions(row["id"])):
+            return row["id"]
+    return None
+
+
+def _done(db, plan_id: str, block: dict | None) -> list[str]:
+    """The split workers already merged: those the Library's last release names, and those
+    merged here."""
+    from brindle import plans
+
+    last = (block or {}).get("last_release") or {}
+    named = [w for w in last.get("done") or [] if isinstance(w, str)]
+    here = [w["id"] for w in plans._board(db, plans._row(db, plan_id)) if w["state"] == "merged"]
+    return list(dict.fromkeys([*named, *here]))
+
+
+def link_session(db, ref: str, session: str, *, client=None, store=None) -> dict:
+    """"This session is building it": the plan ``ref`` names (a local plan id, a Library document
+    id or link) attached to the session of agent ``session``, approved and building there. A
+    shared plan is claimed on the Library as the board's Build claims it, then brought from
+    wherever this machine holds it, or imported; a never-shared one moves here. A repeat
+    changes nothing, or finishes the local step an earlier link didn't. Answers
+    ``PlanLinkReplyDTO``'s fields."""
+    from brindle import autopilot, visuals
+
+    visuals.require_enabled()
+    agent = db.get_agent(session)
+    root = db.get_agent(autopilot.root_of(db, agent.id)) if agent else None
+    if root is None or root.dismissed_at is not None or db.get_workspace(root.workspace_id) is None:
+        raise ServiceError(NOT_FOUND, f"There is no open session {session} to link a plan to.", 404)
+    visuals._unlocked(root.id)
+    pid, doc_id = _resolve(db, ref)
+    if doc_id:
+        return _link_shared(db, doc_id, root.id, client=client, store=store)
+    return _link_here(db, pid, root.id)
+
+
+def _link_here(db, plan_id: str, root_id: str) -> dict:
+    """``link_session`` of a never-shared plan: the move is one transaction, made only while the
+    session holding it is still the one seen here."""
+    from brindle import plans, visuals
+
+    p = plans._row(db, plan_id)
+    _require_approved(db, p)
+    visuals._unlocked(p["root_id"])
+    _refuse_other_plan(db, root_id, plan_id)
+    _refuse_other_repo(db, plan_id, root_id)
+    _refuse_busy_holder(db, plan_id, root_id)
+    _attach(db, plan_id, root_id, seen=p["root_id"])
+    return {"plan_id": plan_id, "rev": plans._row(db, plan_id)["rev"], "done": _done(db, plan_id, None),
+            "session": root_id}
+
+
+def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> dict:
+    """``link_session`` of a shared plan: every check, then the Library's build claim (nothing
+    local before it is accepted), then the local copy moved or imported."""
+    from brindle import plans, visuals
+
+    me, org = _account(client, store)
+    if me is None:
+        raise _signed_out()
+
+    def holder() -> str | None:
+        copy = _copy(db, doc_id, me, root_id)
+        return plans._row(db, copy)["root_id"] if copy else None
+
+    seen = holder()
+    with _building(db, doc_id):
+        pid = _copy(db, doc_id, me, root_id)
+        now = holder()
+        if now not in (seen, root_id):
+            raise _moved_meanwhile(now)         # two links at once: the first wins
+        _refuse_other_plan(db, root_id, pid)
+        if pid is not None:
+            p = plans._row(db, pid)
+            visuals._unlocked(p["root_id"])
+            _refuse_other_repo(db, pid, root_id)
+            _refuse_busy_holder(db, pid, root_id)
+            _refuse_open_draft(db, p, db.latest_plan_version(pid))
+        view = _read_design(doc_id, client=client, store=store)
+        if type(view.get("rev")) is not int:
+            raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
+        _content(view)                          # an unreadable revision stops here, before the claim
+        detail = _detail(doc_id, client=client, store=store)
+        view = {**view, "title": detail.get("title")}
+        repo_root = None
+        if pid is None:
+            repo_root = _checkout(db, detail.get("repo_key"), org, roots=_session_repos(db, root_id), client=client,
+                                  store=store)
+        else:      # approved here and not signed on the Library yet: signed first, as its own Build does
+            row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()
+            if (_approved_version(db, pid)[1] == view["rev"]
+                    and _sign_off_owed(db, pid, _loads(row["review"]), row["owner"], view["rev"])):
+                try:
+                    _sign_approval(db, p, doc_id, view["rev"], client=client, store=store)
+                except Exception:  # noqa: BLE001 - the build route answers for itself
+                    log.info("brindle: couldn't sign plan %s's approval before linking it", pid, exc_info=True)
+        block = _server(BUILD, doc_id, {"rev": view["rev"]}, client=client, store=store)
+        imported = pid is None
+        try:
+            if imported:
+                pid = import_plan(db, doc_id, view, block, root_id=root_id, org_id=org, link=True,
+                                  repo_root=repo_root)
+            else:
+                _attach(db, pid, root_id, view=view, block=block)
+        except ServiceError as e:
+            if e.code == CLAIMED:       # another link of this account won: the claim is that session's
+                raise
+            raise ServiceError(e.code, f"{e.message} {CLAIM_KEPT}", e.http_status, **e.extra) from e
+        if imported:
+            plans._dispatch_approved_tasks(db, root_id)
+    return {"plan_id": pid, "rev": view["rev"], "done": _done(db, pid, block), "session": root_id}
+
+
+def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: dict | None = None,
+            seen: str | None = None) -> None:
+    """Local plan ``plan_id``, approved and building, in session ``root_id``, in one transaction:
+    handover's plan move from the session holding it (whose queued work behind it is held for its
+    supervisor, and whose unmerged cards can be assigned again), the version building (the
+    Library's revision ``view`` adopted when this copy has another), the Library's ``block`` kept,
+    and a ``taken`` copy brought back. A session it moves to is told in the same transaction.
+    ``seen``: refuse when the holder is no longer that session; refused too while a draft is open,
+    or when ``block`` is older than what this copy holds (the plan was shipped, say, while the
+    link waited for it). A failure leaves the plan, its pages included, where it was.
+    Writes nothing that already holds."""
+    from brindle import agents, bus, plan_docs, plans, sessions
+
+    at = time.time()
+    new = _content(view) if view is not None else None
+    queued = linked = None
+    with sessions.pages_put_back() as pages, plan_docs.revision_guard(db, plan_id), db.tx() as c:
+        p = plans._row(db, plan_id)
+        old = p["root_id"]
+        if seen is not None and old != seen and old != root_id:
+            raise _moved_meanwhile(old)
+        v = db.latest_plan_version(plan_id)
+        _refuse_open_draft(db, p, v)    # again: one may have been opened during the Library calls
+        if block is not None:
+            share = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+            if older(block, _loads(share["review"])):
+                raise ServiceError(CONFLICT, "This plan changed on the Library while it was being linked.", 409)
+        repo_root = c.execute("SELECT repo_root FROM visuals WHERE id=?", (plan_id,)).fetchone()["repo_root"]
+        held: list = []
+        if old != root_id:
+            _refuse_other_plan(db, root_id, plan_id)
+            _refuse_busy_holder(db, plan_id, root_id)
+            held = plans._hold_for_supervisor(c, old, plan_id, at)
+            for links in ("plan_tasks", "plan_milestone_tasks"):
+                c.execute(f"DELETE FROM {links} WHERE plan_id=? AND task_id IN"
+                          " (SELECT id FROM tasks WHERE state<>'merged')", (plan_id,))
+        rev = p["rev"]
+        stale = view is not None and (v is None or v["library_rev"] != view["rev"] or plans._draft_open(p, v))
+        if stale and v is not None and not plans._draft_open(p, v) and (
+                p["markdown"], p["split"], p["decisions"]) == (new["markdown"], new["split"], new["decisions"]):
+            c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=? AND version=?",
+                      (view["rev"], plan_id, v["version"]))
+            stale = False
+        title = None
+        if stale:
+            rev, title = _adopt(db, c, p, view, new, block, at)
+        else:
+            if v["state"] != plans.V_BUILDING:
+                _mark_version(c, plan_id, v["version"], plans.V_BUILDING, at)
+            if old != root_id or v["built_at"] is None:     # when the session building it now began
+                c.execute("UPDATE plan_versions SET built_at=? WHERE plan_id=? AND version=?",
+                          (at, plan_id, v["version"]))
+        latest = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=?", (plan_id,)).fetchone()[0]
+        c.execute("UPDATE plan_versions SET state=?, archived_at=? WHERE plan_id=? AND version<? AND state<>?",
+                  (plans.V_ARCHIVED, at, plan_id, latest, plans.V_ARCHIVED))
+        if p["state"] != "approved":
+            if p["state"] == TAKEN:
+                plan_docs.record_event(c, plan_id, f"{RETURNED}:{int(at)}", RETURNED, plan_docs.PERSON, at, rev=rev)
+            c.execute("UPDATE plans SET state='approved', updated_at=? WHERE id=?", (at, plan_id))
+        if block is not None:
+            _keep_block(db, c, p, block, at)
+        if old != root_id:
+            sessions._move_plan(c, plan_id, old, root_id)
+            holder = db.get_agent(old)
+            if holder is not None and holder.dismissed_at is None:
+                text = f"Plan {plan_id} was linked to session {root_id}, which is building it now."
+                if held:
+                    text += (" The tasks you assigned behind it are held: decide each with start_now or "
+                             "cancel_task: " + ", ".join(t["id"] for t in held) + ".")
+                queued = plans._queue_message(c, old, text, plan_id=plan_id)
+            sessions._move_pages(old, root_id, [(plan_id, repo_root)], pages)
+            linked = _queue_linked(db, c, plan_id, root_id, block)
+        # Milestone work the session queued before the plan was building there, as a Build links it.
+        plans._link_queued_milestones(db, c, root_id)
+        if title is not None:   # last: its page is written where the session's pages now are
+            _show_adopted(c, plan_id, root_id, repo_root, title, new["markdown"], at)
+    bus.publish_agent(db, "visual.plan_changed", root_id, visual=plan_id, rev=rev)
+    if old != root_id:
+        bus.publish(db, "visual.removed", repo_root=repo_root, root_id=old, visual=plan_id)
+    if queued is not None:
+        bus.publish_agent(db, "message.queued", old, message_id=queued, sender_id=None)
+        try:
+            agents.flush(db, old)
+        except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
+            log.warning("brindle: couldn't tell %s that plan %s moved; it stays queued", old, plan_id, exc_info=True)
+    if linked is not None:
+        _told(db, plans._row(db, plan_id), linked)
+    plans._dispatch_approved_tasks(db, root_id)
+
+
+def _adopt(db, c, p: dict, view: dict, new: dict, block: dict, at: float) -> tuple[int, str]:
+    """The Library's revision ``view`` as the copy's newest, building version (it was written
+    while another machine held the plan), in the caller's transaction. Returns the local rev and
+    its title; the caller writes its page (``_show_adopted``)."""
+    from brindle import plan_docs, plans
+    from brindle.pro import shared_docs
+
+    rev = db.next_plan_rev(c, p["id"])
+    author = plan_docs.TEAMMATE + ((block.get("author") or {}).get("id") or "")
+    title = view.get("title") or plans._title(new["markdown"]) or _title_of(db, p)
+    plan_docs.insert_revision(c, p["id"], rev, author, IMPORT, new["lede"], new["sections"], new["markdown"],
+                              new["decisions"], new["split"], new["ask"], [s["id"] for s in new["sections"]], at,
+                              title=title)
+    c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at, built_at,"
+              " library_rev) SELECT ?, 1 + COALESCE(MAX(version), 0), ?, ?, ?, ?, ?, ?, ? FROM plan_versions"
+              " WHERE plan_id=?", (p["id"], rev, plans.V_BUILDING, author, at, at, at, view["rev"], p["id"]))
+    c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=? WHERE id=?",
+              (rev, new["markdown"], json.dumps(new["decisions"]), json.dumps(new["split"]), new["ask"], p["id"]))
+    c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=?", (view["rev"], rev, p["id"]))
+    shared_docs._remember(db, p["id"], view, connection=c)
+    return rev, title
+
+
+def _show_adopted(c, plan_id: str, root_id: str, repo_root: str, title: str, markdown: str, at: float) -> None:
+    """The adopted text as the plan's next page, in the session holding it, in the caller's
+    transaction."""
+    from brindle import plans, visuals
+
+    shown = 1 + c.execute("SELECT rev FROM visuals WHERE id=?", (plan_id,)).fetchone()[0]
+    title = title[:visuals.MAX_TITLE]
+    path = visuals.page_path(repo_root, root_id, plan_id, shown)
+    visuals._private_dir(visuals.store_root(repo_root))
+    visuals._write_atomic(path, plans._page(title, markdown).encode("utf-8"))
+    c.execute("UPDATE visuals SET rev=?, title=?, updated_at=? WHERE id=?", (shown, title, at, plan_id))
+
+
+def _keep_block(db, c, p: dict, block: dict, at: float) -> None:
+    """A build claim's ``block`` on copy ``p``, in the caller's transaction: its ownership fields,
+    the claim in its history, and, on an imported copy, the work the builder before merged."""
+    from brindle import plan_docs
+
+    share = c.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+    held = _loads(share["review"])
+    review = {**held, **{k: block[k] for k in OWNERSHIP_KEYS if k in block}}
+    c.execute("UPDATE plan_shares SET review=?, approve_wanted=NULL WHERE plan_id=?",
+              (json.dumps(review, sort_keys=True), p["id"]))
+    follow_mark(db, c, p["id"], held, review, at)
+    build = block.get("build") or {}
+    plan_docs.record_event(c, p["id"], f"built:{build.get('at')}", "built", share["owner"], at, rev=p["rev"])
+    row = c.execute("SELECT origin FROM plans WHERE id=?", (p["id"],)).fetchone()
+    done = (block.get("last_release") or {}).get("done")
+    if row["origin"] and done:
+        origin = _loads(row["origin"])
+        origin["done"] = list(dict.fromkeys([*(origin.get("done") or []), *done]))
+        c.execute("UPDATE plans SET origin=? WHERE id=?", (json.dumps(origin), p["id"]))

@@ -131,6 +131,8 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   startPlanDraft?: Call<"startPlanDraft">;
   discardPlanDraft?: Call<"discardPlanDraft">;
   planVersion?: Call<"planVersion">;
+  /* Move back a never-shared plan marked shipped. */
+  shipPlan?: Call<"shipPlan">;
   withdrawPlanApproval?: Call<"withdrawPlanApproval">;
   keepVisual?: Call<"keepVisual">;
   unkeepVisual?: Call<"unkeepVisual">;

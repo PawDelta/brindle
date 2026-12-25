@@ -29,6 +29,9 @@ export interface InboxActions {
   run(item: InboxItemDTO, action: InboxAction, body?: Record<string, unknown>, acked?: (ok: boolean) => void): void;
   /* The same (kept for the callers that say so). */
   now(item: InboxItemDTO, action: InboxAction, body?: Record<string, unknown>): void;
+  /* An item settled by its own request: pending, as `run` is, until it answers, so a row
+     closed and reopened meanwhile can't send it twice or be dismissed. */
+  send(item: InboxItemDTO, request: () => Promise<unknown>, acked: () => void): void;
   /* Keys of items whose current version is hidden while the daemon catches up. */
   hidden: ReadonlySet<string>;
   busy: Set<string>;
@@ -116,9 +119,26 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
     setNotes((n) => ({ ...n, [itemKey(item)]: { text, failed } }));
   }, []);
 
+  const send = useCallback<InboxActions["send"]>((item, request, acked) => {
+    const key = itemKey(item);
+    const chosen = itemDecision(item);
+    if (store.getState().inboxActions.get(key)?.phase === "pending") return;
+    dismiss(key);
+    store.dispatch({ type: "inbox_action", key, entry: { decision: chosen, phase: "pending", hide: false } });
+    void request().then(() => {
+      store.dispatch({ type: "inbox_action", key, entry: {
+        decision: chosen, phase: "settled", after: snapshotTicket(), until: "snapshot",
+      } });
+      acked();
+    }, (e: unknown) => {
+      store.dispatch({ type: "inbox_action", key, entry: null });
+      report(item, e instanceof Error ? e.message : String(e));
+    });
+  }, [store, dismiss, report]);
+
   const hidden = useMemo(() => {
     return new Set(inbox.filter((item) => inboxActionHidden(entries, item)).map(itemKey));
   }, [inbox, entries]);
   const busy = useMemo(() => new Set([...entries].filter(([, entry]) => entry.phase === "pending").map(([key]) => key)), [entries]);
-  return { run, now: run, hidden, busy, notes, dismiss, settle, report };
+  return { run, now: run, send, hidden, busy, notes, dismiss, settle, report };
 }

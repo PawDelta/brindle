@@ -3900,6 +3900,14 @@ export class FakeDaemon {
         this.publish("inbox.changed", {});
         return json({ read: [...keys] });
       }
+      if ((m = path.match(/^\/plans\/([^/]+)\/ship$/))) {
+        // A shipped plan stops being asked about.
+        const planId = m[1];
+        if (!d.inbox.some((i) => i.kind === "plan_ship_ready" && i.plan_id === planId)) return error("not_found", `no plan ${planId}`, 404);
+        d.inbox = d.inbox.filter((i) => !(i.kind === "plan_ship_ready" && i.plan_id === planId));
+        this.publish("inbox.changed", {});
+        return json({ plan_id: planId, phase: fields.to, ownership: null });
+      }
       if ((m = path.match(/^\/inbox\/([^/]+)\/permission$/))) return this.answerPermission(m[1], fields);
       if ((m = path.match(/^\/inbox\/([^/]+)\/([^/]+)$/))) {
         const [id, action] = [m[1], m[2]];

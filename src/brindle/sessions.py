@@ -21,7 +21,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -318,6 +318,20 @@ def handover_prompt(db: DB, old_root: Agent, note: str | None) -> str:
     )
 
 
+def _move_plan(c, plan_id: str, old_root_id: str, new_root_id: str, *, repo_root: str | None = None) -> None:
+    """Plan ``plan_id``'s rows from session ``old_root_id`` to ``new_root_id``, in the caller's
+    transaction (a handover, a find, or ``plan_ownership.link_session``). One that closed with its
+    session is open again."""
+    c.execute("UPDATE plans SET root_id=?, state=CASE WHEN state!='closed' THEN state "
+              "WHEN rev=0 THEN 'writing' WHEN json_extract(decision, '$.approved')=0 THEN 'redirected' "
+              "ELSE 'open' END WHERE id=?", (new_root_id, plan_id))
+    c.execute("UPDATE visuals SET root_id=?, repo_root=COALESCE(?, repo_root) WHERE id=?",
+              (new_root_id, repo_root, plan_id))
+    # A plan's verdicts and notices queued for the old supervisor would reach nobody.
+    c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND sender_id IS NULL AND delivered_at IS NULL "
+              "AND instr(body, ?) > 0", (new_root_id, old_root_id, plan_id))
+
+
 def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = None,
                 repo_root: str | None = None) -> list[tuple[str, str]]:
     """Move session ``old_root_id``'s live plans to ``new_root_id``, in the
@@ -363,14 +377,7 @@ def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = 
         c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? "
                   "OR offer=?)", (old_offer["offer"], new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
     for moved_id, _repo in moved:
-        c.execute("UPDATE plans SET root_id=?, state=CASE WHEN state!='closed' THEN state "
-                  "WHEN rev=0 THEN 'writing' WHEN json_extract(decision, '$.approved')=0 THEN 'redirected' "
-                  "ELSE 'open' END WHERE id=?", (new_root_id, moved_id))
-        c.execute("UPDATE visuals SET root_id=?, repo_root=COALESCE(?, repo_root) WHERE id=?",
-                  (new_root_id, repo_root, moved_id))
-        # A plan's verdicts and notices queued for the old supervisor would reach nobody.
-        c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND sender_id IS NULL AND delivered_at IS NULL "
-                  "AND instr(body, ?) > 0", (new_root_id, old_root_id, moved_id))
+        _move_plan(c, moved_id, old_root_id, new_root_id, repo_root=repo_root)
     # The one revision a draft or a Redirect allows: the new supervisor writes it now.
     if (plan_id is None or moves_draft) and c.execute(
             "UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
@@ -405,6 +412,22 @@ def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]]
             log.warning("brindle: plan %s's pages couldn't move from %s to %s: %s", plan_id, src, dst, e)
             continue
         done.append((src, dst))
+
+
+@contextmanager
+def pages_put_back() -> Iterator[list[tuple[Path, Path]]]:
+    """The ``done`` list for :func:`_move_pages`: when the block fails, its rows rolled back, the
+    pages moved go back too. Enter it before the transaction."""
+    done: list[tuple[Path, Path]] = []
+    try:
+        yield done
+    except BaseException:
+        for src, dst in reversed(done):
+            try:
+                dst.rename(src)
+            except OSError:     # the failure that brought us here is the one to report
+                log.warning("brindle: couldn't move a plan's pages back from %s to %s", dst, src, exc_info=True)
+        raise
 
 
 # The note on a goal handed to another session: it is no longer this one's.

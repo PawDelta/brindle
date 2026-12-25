@@ -35,8 +35,8 @@ export function stateWords(state: VersionState, gate?: PlanGateDTO | null): stri
   }
 }
 
-/* A version out for approval, approved or building: its text is frozen, and the engine refuses an
-   edit, an accepted suggestion or a restore on it (`frozen`). Changing it starts a new draft. */
+/* A version out for approval, approved, building or shipped: its text is frozen, and the engine refuses
+   an edit, an accepted suggestion or a restore on it (`frozen`). Changing it starts a new draft. */
 export const isFrozen = (plan: Plan): boolean => plan.phase === "asking" || plan.phase === "approved" || plan.phase === "building" || plan.phase === "shipped";
 
 /* A draft opened after a version (choosing Editing on it starts one): Discard draft sits beside

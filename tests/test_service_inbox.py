@@ -10,6 +10,7 @@ from brindle import bus, identity_lock, workspaces
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import status as org_status
 from brindle.service import inbox
+from brindle.service.dto import InboxItemDTO
 from test_plans import asked
 
 
@@ -740,6 +741,20 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
 class _Done:
     def done(self):
         return True
+
+
+@pytest.mark.variant("the plan is split again with nothing newly merged: a dismissal keyed on the merged count alone would hide the new reminder")
+def test_not_yet_does_not_hide_a_later_ship_reminder_at_the_same_merged_count(db, monkeypatch):
+    def ready(*not_done):
+        return InboxItemDTO(kind="plan_ship_ready", reason="ready to ship?", plan_id="v_1",
+                            merged=3, total=3 + len(not_done), not_done=list(not_done))
+
+    shown = [ready("a", "b", "c")]
+    monkeypatch.setattr(inbox, "_ship_ready_items", lambda db, repo_root, me: list(shown))
+    inbox.dismiss_item(db, shown[0].to_json())                  # Not yet, at 3 of 6
+    assert inbox.items(db, None, panes={}) == []
+    shown[:] = [ready("a", "b", "c", "d")]                      # a new split: 3 of 7
+    assert [i.plan_id for i in inbox.items(db, None, panes={})] == ["v_1"]
 
 
 

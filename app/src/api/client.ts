@@ -938,6 +938,8 @@ export interface LocalPlanDraft {
   shared?: boolean;
   /* The org it was shared under (plan_shares.org_id), when known: the one to switch back to. */
   org?: string;
+  /* The plan's phase, where the daemon says it: "shipped" once it was marked shipped. */
+  phase?: string;
 }
 
 export interface AnalysisDoc {
@@ -3242,6 +3244,18 @@ export class DaemonClient {
   /* `expectedOwner` as a release's (PlanHandOver). */
   adminReleasePlan(docId: string, reason: string, expectedOwner?: string) {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/admin-release`, { reason, ...(expectedOwner ? { expected_owner: expectedOwner } : {}) });
+  }
+
+  /* Mark a shared plan shipped, or move it back to Approved. `expected`: the column the card showed;
+     the Library refuses 409 "conflict", with the block now, when the card is elsewhere by then. */
+  movePlan(docId: string, to: "approved" | "shipped", expected?: string) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/move`, { to, ...(expected ? { expected } : {}) });
+  }
+
+  /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's
+     "Ready to ship?", and Move back in the reader of a never-shared one. */
+  shipPlan(planId: string, to: "approved" | "shipped") {
+    return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to });
   }
 
   setDesignReviewer(id: string, sub: string, required: boolean, repo?: string) {

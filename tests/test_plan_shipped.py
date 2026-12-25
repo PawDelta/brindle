@@ -4,6 +4,7 @@ import pytest
 from typer.testing import CliRunner
 
 from brindle import autopilot, cli, mcp_server, plan_completion, plan_docs, plans, tasks, visual_offers
+from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.service.errors import ServiceError
 from test_plans import PLAN, _shared, git_session, session  # noqa: F401 - fixtures
@@ -22,6 +23,7 @@ def building(db, session):
     return pid
 
 
+@pytest.mark.variant("Every card merged and every milestone passed must not ship the plan: only a person does.")
 def test_only_merged_work_finishes_cards_and_nothing_ships_the_plan(db, building, session):
     boss, _ = session
     db.set_milestones(boss.id, [("Another title", "check one", None), ("Second", "integration check", None)])
@@ -39,6 +41,33 @@ def test_only_merged_work_finishes_cards_and_nothing_ships_the_plan(db, building
     assert plans.phase(db, building) == "building"
     _shared(db, building, {})
     assert plans.library_progress(db, p)["plan_phase"] == "building"
+
+
+def moved(stage: str, at: int) -> dict:
+    """The ownership fields the Library answers after a move by hand to ``stage``."""
+    mark = {"stage": stage, "by": {"id": "me", "name": "Me"}, "at": at}
+    return {"moved": mark if stage == "shipped" else None, "last_move": mark}
+
+
+def test_a_shared_plans_version_follows_the_librarys_shipped_mark(db, building):
+    _shared(db, building, {})
+    po.apply_ownership(db, building, moved("shipped", 100))
+    assert plans.phase(db, building) == "shipped"
+    po.apply_ownership(db, building, moved("approved", 200))
+    assert plans.phase(db, building) == "building"
+
+
+@pytest.mark.parametrize("read", [
+    pytest.param({}, id="earlier", marks=pytest.mark.variant(
+        "A sync's read made before the ship lands after it: it must not take the mark back.")),
+    pytest.param({"assigned": {"by": {"id": "me", "name": "Me"}, "at": 100}}, id="same-second", marks=pytest.mark.variant(
+        "Times are whole seconds: a read of another change made in the ship's second dates as late as the ship.")),
+])
+def test_a_read_from_before_the_ship_does_not_undo_it(db, building, read):
+    _shared(db, building, {})
+    po.apply_ownership(db, building, moved("shipped", 100))
+    po.apply_ownership(db, building, {"moved": None, "last_move": None, **read})
+    assert po.is_shipped(db, building)
 
 
 @pytest.mark.variant("An approved final audit must not ship a plan whose cards are still queued.")

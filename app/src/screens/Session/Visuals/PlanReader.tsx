@@ -73,6 +73,7 @@ import { planAfterWrite, planSource, type DocSource } from "./docSource";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
+import { libraryChanged } from "../../../store/libraryReader";
 import { PlanDraftScope, clearSentReply, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
 import { DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
 import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedMention } from "./Mentions";
@@ -347,10 +348,12 @@ export function ModePicker({ modes, current, allowed, onPick, draft }: { modes: 
   return draft ? <span className="inline-flex items-center gap-1.5">{group}{draft.node}</span> : group;
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, onPlanState }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, onPlanState, onArchived }: {
   client: Client;
   /* The plan's state as last read (a copy that changed hands reads `taken`), for the Library's ownership strip. */
   onPlanState?(plan: string, state: Plan["state"]): void;
+  /* Whether an earlier version is on screen, for the same strip: it has no actions over one. */
+  onArchived?(archived: boolean): void;
   /* The plan's Build is offered elsewhere on the page (the Library's ownership strip): no Build button of its own. */
   buildElsewhere?: boolean;
   /* The design's work items, when it was opened from the Library. */
@@ -418,6 +421,9 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   const [viewing, setViewing] = useState<{ plan: string; version: number; doc: PlanVersion | null; error: string | null } | null>(
     initialVersion != null ? { plan: visual.id, version: initialVersion, doc: null, error: null } : null);
   const viewed = viewing?.plan === visual.id ? viewing : null;
+  // Before paint, so the strip's actions are never shown over an earlier version's text.
+  const archived = !!viewed;
+  useLayoutEffect(() => { onArchived?.(archived); }, [archived, onArchived]);
   const pickVersion = useCallback((version: number | null) => {
     setViewing(version == null ? null : { plan: visual.id, version, doc: null, error: null });
   }, [visual.id]);
@@ -735,7 +741,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const threads = useMemo(() => plan.threads ?? [], [plan.threads]);
   const sharedFiles = useMemo(() => overlaps(plan), [plan]);
   const [picks, setPicks] = useState<Record<string, string>>({});
-  const [sending, setSending] = useState<"approve" | "changes" | "cancel" | Step | null>(null);
+  const [sending, setSending] = useState<"approve" | "changes" | "cancel" | "move-back" | Step | null>(null);
   /* The plan whose discarded draft the Library (an older one) still holds open, until a new draft is started. */
   const [draftKeptThere, setDraftKeptThere] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1402,8 +1408,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const version = reviewVersion;
     const shown = { rev: plan.rev, on_screen_version: receivedPlan.version?.version ?? null };
     const now = await send(async () => {
-      // An approved version takes no verdict: what was written goes back on a new draft of it.
-      const redraft = !followUp && !ended && receivedPlan.phase === "approved" && !!client.startPlanDraft;
+      // An approved or shipped version takes no verdict: what was written goes back on a new draft of it.
+      const redraft = !followUp && !ended && (receivedPlan.phase === "approved" || receivedPlan.phase === "shipped") && !!client.startPlanDraft;
       const rev = redraft ? (await client.startPlanDraft!(plan.id, shown)).plan.rev : plan.rev;
       return client.decidePlan!(plan.id, {
         rev, approved: false, comments: [], note: "",
@@ -1706,7 +1712,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : plan.state === "cancelled" ? "Closed before building. Its tasks wait for brindle"
     : frozen && gate ? gate.required ? `${versionLabel} · ${gate.signed} of ${plural(gate.required, "approval")}` : versionLabel
     : gate && useLiveReview && open ? "Draft · approvals open once you ask for approval"
-    : !open ? (plan.state === "approved" ? "Its workers are building it" : "brindle is revising it")
+    : !open ? (phase === "shipped" ? "Marked shipped" : plan.state === "approved" ? "Its workers are building it" : "brindle is revising it")
     : gate && gate.state !== "ready" ? "The build requires approval" : undefined;
   const changedAt = Math.max(plan.created_at, ...(plan.revisions ?? []).map((r) => r.at));
   const byline = `${versionLabel} · changed ${ago(changedAt)}`;
@@ -1812,6 +1818,25 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         onClick={() => void askForApproval()}>Ask for approval</LoadingButton>}
       discard={discardDraft && <LoadingButton className={button} busy={sending === "discard"} disabled={!!historical || busy} data-testid="plan-discard-draft"
         data-again="discard" onClick={() => void discardDraft()}>Discard draft</LoadingButton>} />
+  );
+  // Marked shipped, never shared: moved back from here (a shared plan's is on its ownership strip).
+  const moveBack = async () => {
+    if (historical || readOnly || !client?.shipPlan) return;
+    failedControl.current = "move-back";
+    setSending("move-back");
+    const now = await send(async () => {
+      await client.shipPlan!(receivedPlan.id, "approved");
+      return client.plan(receivedPlan.id);
+    });
+    if (alive.current) setSending(null);
+    if (now) libraryChanged();    // the plan's card moves too
+  };
+  const shippedBanner = builds && !teammate && !receivedPlan.shared && phase === "shipped" && client?.shipPlan && (
+    <div className="flex flex-wrap items-center gap-2 font-sans text-[12.5px] text-ink-2">
+      <span>Marked shipped.</span>
+      <LoadingButton className={button} busy={sending === "move-back"} disabled={!!historical || busy} data-testid="plan-move-back"
+        data-again="move-back" onClick={() => void moveBack()}>Move back</LoadingButton>
+    </div>
   );
   // An earlier version, read-only: what it is, and the way back to the current revision.
   const readOnlyStatus = readOnly && versions && (
@@ -2267,6 +2292,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         byline={byline} reference={plan.reference} state={plan.state} held={policyHeld ? "policy" : undefined}
         bare={stage !== "Changes requested"} />
       {pausedBanner}
+      {shippedBanner}
       {gateNotes}
     </div>;
     const teammateBar = teammate && (
@@ -2493,6 +2519,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 state={plan.state} held={policyHeld ? "policy" : undefined} />
               {plan.team_ended && <p className="m-0 text-[12.5px] text-ink-2" data-testid="plan-team-ended">Your Team plan ended, so this is now a personal plan.</p>}
               {pausedBanner}
+              {shippedBanner}
               {gateNotes}
               {plan.ask && briefOpen && (
                 <p id="plan-ask" className="m-0 flex flex-wrap items-baseline gap-x-2 border-l-2 border-line-strong pl-3 text-[12.5px] text-ink-2" data-testid="plan-ask">
