@@ -441,6 +441,16 @@ def test_an_unread_follow_up_is_not_repeated(db, sent_back):
 @pytest.mark.variant("review: the plan moved to a new session, then the file was refused as another session's")
 def test_a_file_attached_before_the_plan_moved_reaches_its_new_session(db, sent_back, monkeypatch, tmp_path):
     root, pid = sent_back
+    folder = Path(db.get_workspace(root.workspace_id).path) / ".brindle" / "attachments"
+    folder.mkdir(parents=True)
+    (folder / "before.png").write_bytes(b"sent before")
+    (folder / "gone.png").write_bytes(b"deleted since")
+    again = plan_reattach.for_send_back(db, pid, {"rev": 1, "approved": False, "follow_up": True})
+    plans.decide(db, pid, again["rev"], False, attachments=[str(folder / "before.png"), str(folder / "gone.png")],
+                 approval=PERSON_IN_APP)
+    (folder / "gone.png").unlink()          # it doesn't hold up the rest
+    db.conn.execute("UPDATE agents SET status='paused' WHERE id=?", (root.id,))
+    db.conn.commit()
     monkeypatch.setattr(plan_reattach, "_owner", lambda *args, **kwargs: "new")
 
     def start_session(db_, repo_root, **kwargs):
@@ -452,8 +462,6 @@ def test_a_file_attached_before_the_plan_moved_reaches_its_new_session(db, sent_
         return "fresh"
 
     monkeypatch.setattr(plan_ownership, "_start_session", start_session)
-    folder = Path(db.get_workspace(root.workspace_id).path) / ".brindle" / "attachments"
-    folder.mkdir(parents=True)
     (folder / "shot.png").write_bytes(b"a picture")
     outside = tmp_path / "elsewhere.png"
     outside.write_bytes(b"not attached")
@@ -463,8 +471,9 @@ def test_a_file_attached_before_the_plan_moved_reaches_its_new_session(db, sent_
         assert refused.status_code == 400 and plans.get(db, pid)["root_id"] == root.id
         got = client.post(f"/v1/plans/{pid}/decide", json={**body, "attachments": [str(folder / "shot.png")]})
     assert got.status_code == 200, got.text
-    [copied] = (tmp_path / "fresh" / ".brindle" / "attachments").iterdir()
-    assert copied.read_bytes() == b"a picture" and str(copied) in unread(db, "fresh")[-1]
+    copied = list((tmp_path / "fresh" / ".brindle" / "attachments").iterdir())
+    assert sorted(f.read_bytes() for f in copied) == [b"a picture", b"sent before"]
+    assert all(str(f) in unread(db, "fresh")[-1] for f in copied)
 
 
 @pytest.mark.parametrize("bad", [{"note": 5}, {"note": False}, {"comments": 5}, {"comments": {}}, {"rev": True},

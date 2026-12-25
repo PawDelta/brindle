@@ -2316,9 +2316,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     files = plan_docs._attachments(db, p, attachments)
     at = time.time()
     verdict = {"approved": bool(approved), "picks": picks, "comments": comments, "note": note, "at": at, "rev": rev,
-               "attachments": [f["name"] for f in files], "refs": [f["ref"] for f in files],
+               "attachments": [f["name"] for f in files], "files": plan_docs._file_paths(db, p, files),
                "answers": {d: a["text"] for d, a in own.items()}}
-    refs = verdict["refs"]
     record = json.dumps(verdict)
     answer = json.dumps({"option": "approve" if approved else "redirect", "note": note, "at": at, "rev": rev})
     state = "approved" if approved else "redirected"
@@ -2370,13 +2369,14 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                 allowed = plan_answers.choices(c, p)
                 picks = {**{d: o for d, o in earlier["picks"].items() if o in allowed.get(d, ())}, **picks}
                 own = plan_answers.chosen(c, p, picks)
+                files = [*plan_docs._attachments_again(db, p, earlier.get("files", [])), *files]
                 verdict |= {"picks": picks, "answers": {d: a["text"] for d, a in own.items()},
                             "comments": [*earlier["comments"], *comments],
                             "note": "\n\n".join(n for n in (earlier["note"], note) if n) or None,
                             "attachments": [*earlier["attachments"], *verdict["attachments"]],
-                            "refs": [*earlier.get("refs", []), *verdict["refs"]]}
+                            "files": plan_docs._file_paths(db, p, files)}
                 record = json.dumps(verdict)
-                comments, note, refs = verdict["comments"], verdict["note"], verdict["refs"]
+                comments, note = verdict["comments"], verdict["note"]
             claimed = c.execute(
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
                 " AND NOT EXISTS (SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND state<>?)",
@@ -2388,7 +2388,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             if earlier:
                 doc.insert(0, "They sent it back before, and it wasn't revised. All they asked for, then and now, "
                               "is here.")
-                if "refs" in earlier:       # else recorded before files were kept: only its message names them
+                if "files" in earlier:      # else recorded before files were kept: only its message names them
                     plan_followup.drop_unread(c, p["id"])
             if not approved and not doc and not comments and not note:
                 # Questions take a separate delivery path. A redirect can follow the
@@ -2402,7 +2402,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                 if questions:
                     refs = ", ".join(f"#{row['thread']}" for row in questions)
                     doc.append(f"Questions on {refs} are handled separately. Ask what to change if unclear.")
-            text = _message(p, approved, picks, comments, note, titles, doc, refs,
+            text = _message(p, approved, picks, comments, note, titles, doc, [f["ref"] for f in files],
                             drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]))
             plan_docs.record_event(c, p["id"], f"verdict:{rev}", "sign_off" if approved else "changes",
                                    plan_docs.PERSON, at, rev=rev)
