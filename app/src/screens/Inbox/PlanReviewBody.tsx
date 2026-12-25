@@ -1,34 +1,359 @@
-import type { ReactNode } from "react";
-import type { DaemonClient } from "../../api/client";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { DaemonClient, SharedDesign } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import type { InboxItemDTO } from "../../api/schema";
+import { Diagram } from "../Session/Visuals/DocDiagram";
+import type { LiveReviewState } from "../Session/Visuals/DocPresence";
+import { DocText } from "../Session/Visuals/DocText";
+import { LibraryNetworkNote, libraryNetwork } from "../Session/Visuals/LibraryNetwork";
+import { useDoc } from "../Session/Visuals/PlanReader";
+import { planAfterWrite, sharedPlanUnavailable, sharedSource } from "../Session/Visuals/docSource";
+import { authorChoice, ownRequestState, reviewMoved, reviewRefusal, sharedReviewRights, validOption } from "../Session/Visuals/planReview";
+import { useInboxDraft } from "./inboxDrafts";
 import { itemKey } from "./items";
+
+const DocPresence = lazy(() => import("../Session/Visuals/DocPresence").then(m => ({ default: m.DocPresence })));
+const button = "btn btn-secondary text-xs";
+const quiet = "btn btn-quiet text-xs";
+const primary = "btn btn-primary text-xs";
+const SUMMARY_SECTIONS = new Set(["goals", "proposed-design", "risks"]);
+type Verdict = "approved" | "changes_requested";
 
 export interface PlanReviewBodyProps {
   items: readonly InboxItemDTO[];
   senderName: string;
-  client: Pick<DaemonClient, "sharedDesign" | "writeSharedDesign">;
+  client: Pick<DaemonClient, "sharedDesign" | "writeSharedDesign"> & Partial<Pick<DaemonClient, "visualLive" | "onBus">>;
   repoOf(item: InboxItemDTO): string | null;
   onOpen?(item: InboxItemDTO): void;
-  onReviewed(verdict: "approved" | "changes_requested"): void;
+  onReviewed(verdict: Verdict): void;
   triage: ReactNode;
+  inactive?: boolean;
 }
 
 export function decisionCount(item: InboxItemDTO) {
   return item.decision_count != null && <span data-decision-count={item.decision_count}>{item.decision_count} {item.decision_count === 1 ? "decision" : "decisions"}</span>;
 }
 
-/** The current review summary, with a seam for reading and reviewing a plan here. */
-export function PlanReviewBody({ items, senderName, onOpen, triage }: PlanReviewBodyProps) {
-  const item = items[0];
-  return (
-    <>
-      {items.length > 1
-        ? <div className="iq-people">{items.map((i) => <div key={itemKey(i)}><i>○</i>{i.detail || "Plan"} {decisionCount(i)} <button type="button" className="btn btn-quiet text-xs" disabled={i.doc == null || !onOpen} onClick={() => onOpen?.(i)}>Review</button></div>)}</div>
-        : <div className="iq-facts"><span>plan</span>{decisionCount(item)}{item.from_person && <span>from {senderName}</span>}</div>}
-      <div className="iq-acts">
-        {items.length === 1 && <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !onOpen} onClick={() => onOpen?.(item)}>Review <kbd>⏎</kbd></button>}
-        {triage}
+export function PlanReviewBody({ items, repoOf, ...props }: PlanReviewBodyProps) {
+  const [selected, setSelected] = useState<string>();
+  const item = items.length === 1 ? items[0] : items.find(i => itemKey(i) === selected);
+  return <>
+    {items.length > 1 && <div className="iq-people">{items.map(i => <div key={itemKey(i)}>
+      {i.detail || "Plan"} {decisionCount(i)}
+      <button type="button" className={quiet} disabled={i.doc == null} aria-expanded={i === item}
+        onClick={() => setSelected(i === item ? undefined : itemKey(i))}>Review</button>
+    </div>)}</div>}
+    {item?.doc != null
+      ? <InlinePlanReview key={JSON.stringify([itemKey(item), item.doc, repoOf(item)])} item={item} repo={repoOf(item) ?? undefined} {...props} />
+      : <div className="iq-acts">{item && decisionCount(item)}{props.triage}</div>}
+  </>;
+}
+
+type Point = { title: string; text: string };
+type Submission = { id: string; rev: number; me: string; verdict: Verdict };
+
+function InlinePlanReview({ item, client, repo, senderName, onOpen, onReviewed, triage, inactive }: Omit<PlanReviewBodyProps, "items" | "repoOf"> & {
+  item: InboxItemDTO; repo?: string;
+}) {
+  const id = String(item.doc);
+  const source = useMemo(() => sharedSource(client, id, repo), [client, id, repo]);
+  const [readFailure, setReadFailure] = useState<unknown>(null);
+  const observe = useCallback((read: () => void) => {
+    const stop = client.onBus?.(event => {
+      if (event.kind === "inbox.changed" || event.kind === "resnapshot") read();
+    });
+    window.addEventListener("online", read);
+    return () => { stop?.(); window.removeEventListener("online", read); };
+  }, [client]);
+  const { doc, error: readError, writes } = useDoc(source, `${item.plan_version ?? ""}:${item.request_id ?? ""}:${inactive}`, setReadFailure, observe);
+  const lastDoc = useRef<SharedDesign | null>(null);
+  if (doc) lastDoc.current = doc;
+  const [liveRead, setLiveRead] = useState<{ rev: number; me: string; review: LiveReviewState } | null>(null);
+  const docRev = doc?.rev;
+  const viewer = doc?.me;
+  const onLive = useCallback((review: LiveReviewState | null) => {
+    setLiveRead(review && docRev != null && viewer ? { rev: docRev, me: viewer, review } : null);
+  }, [docRev, viewer]);
+  const live = liveRead && liveRead.rev === docRev && liveRead.me === viewer ? liveRead.review : null;
+  const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [pending, setPending] = useState<Submission | null>(null);
+  const [confirmed, setConfirmed] = useState<Submission | null>(null);
+  const [denied, setDenied] = useState<Submission | null>(null);
+  const settled = useRef<string | null>(null);
+  const attempt = useRef<{ payload: string; submission: Submission } | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const needsFrozen = !!(doc?.gate?.live || doc?.live || live);
+  const frozen = live?.state.lock === "sign_off" && live.frozenTexts ? live.state.version : null;
+  const reviewRev = frozen?.id ?? doc?.rev;
+  const request = doc && reviewRev != null ? ownRequestState(doc, reviewRev) : undefined;
+  const signed = needsFrozen ? !!doc && !!frozen?.signOffs.includes(doc.me) : doc?.signed_off === true;
+  const receipt = pending && doc?.me === pending.me && doc.outbox?.find(entry => entry.client_id === pending.id);
+  const queuedReview = doc?.outbox?.some(entry => entry.body.rev === reviewRev &&
+    (entry.tail === "/sign-offs" || (entry.tail === "/comments" && entry.body.request_changes)) &&
+    (entry.state === "waiting" || entry.state === "sending" || entry.state === "waiting_on_text" || entry.state === "unconfirmed"));
+  const requested = request === "changes_requested" || !!doc?.gate?.reviewers?.some(row =>
+    row.sub === doc.me && row.status === "changes_requested");
+  const previousReview = useRef<{ me: string; rev: number } | null>(null);
+  const [changed, setChanged] = useState(false);
+  useEffect(() => {
+    if (!doc || reviewRev == null) return;
+    if (previousReview.current?.me === doc.me && previousReview.current.rev !== reviewRev) setChanged(true);
+    previousReview.current = { me: doc.me, rev: reviewRev };
+  }, [doc, reviewRev]);
+  useEffect(() => {
+    if (!pending || !doc || doc.me !== pending.me || reviewRev !== pending.rev || confirmed?.id === pending.id) return;
+    if ((receipt && receipt.state === "sent") ||
+        (pending.verdict === "approved" ? signed : request === "changes_requested")) {
+      setPending(null);
+      setConfirmed(pending);
+    }
+  }, [confirmed, doc, pending, receipt, request, reviewRev, signed]);
+  useEffect(() => {
+    if (!confirmed || confirmed.id === settled.current || confirmed.rev !== reviewRev || confirmed.me !== doc?.me) return;
+    settled.current = confirmed.id;
+    onReviewed(confirmed.verdict);
+  }, [confirmed, doc?.me, onReviewed, reviewRev]);
+
+  async function write(send: () => Promise<SharedDesign>, submission?: Submission) {
+    if (!doc || readError || checking || !writes.begin()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await send();
+      const next = planAfterWrite(doc, result, doc.me) as SharedDesign | null;
+      writes.end(next);
+      if (!mounted.current) return;
+      if (!next) {
+        setError(new Error("The Library did not confirm this for your account. Your draft is kept."));
+        return;
+      }
+      if (submission) setPending(submission);
+    } catch (e) {
+      writes.end(null, ok => { if (mounted.current && ok) setChecking(false); });
+      if (mounted.current) {
+        setError(e);
+        setChecking(true);
+        if (submission && e instanceof DaemonError && e.status === 403) setDenied(submission);
+      }
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  const net = libraryNetwork(readError ? readFailure : error);
+  const failedDelivery = receipt && receipt.state === "refused";
+  const refused = denied?.rev === reviewRev && denied?.me === doc?.me ? denied?.verdict
+    : failedDelivery && receipt.code === "forbidden" && pending && pending.rev === reviewRev ? pending.verdict : undefined;
+  const stillPending = !!pending && !failedDelivery && doc?.me === pending.me && reviewRev === pending.rev;
+  const done = confirmed?.rev === reviewRev && confirmed?.me === doc?.me ? confirmed?.verdict : null;
+  const state = signed || done === "approved" ? "Approved"
+    : requested || done === "changes_requested" ? "Changes requested"
+    : doc?.state === "cancelled" || doc?.state === "superseded" ? "Review withdrawn"
+    : doc && (doc.state !== "open" || doc.gate?.state === "closed") ? "Review closed"
+    : doc && needsFrozen && !frozen ? "Waiting for a version to review"
+    : stillPending || queuedReview ? "Waiting for the Library to confirm your review"
+    : inactive ? "This review is no longer waiting on you." : null;
+  const writable = !!doc && !readError && !state && !checking;
+  const content = doc ?? lastDoc.current;
+
+  return <div className="iq-plan-review">
+    <header className="iq-plan-heading">
+      <div className="min-w-0">
+        <h3 className="m-0 text-sm font-semibold">{doc?.title || item.detail || "Plan"}</h3>
+        <div className="iq-facts">{decisionCount(item)}{reviewRev != null && <span>Version {reviewRev}</span>}</div>
       </div>
-    </>
-  );
+      {onOpen && <button type="button" className={quiet} onClick={() => onOpen(item)}>Review in Library</button>}
+    </header>
+    {doc && needsFrozen && client.visualLive && <Suspense fallback={null}>
+      <DocPresence client={client as Required<Pick<DaemonClient, "visualLive">>} visual={id} isAuthor={false}
+        name="" mode="viewing" stripHost={null} onState={onLive} />
+    </Suspense>}
+    {net ? <LibraryNetworkNote state={net} className="iq-acts text-xs text-ink-2" buttonClassName={quiet} onTryAgain={writes.readAgain} />
+      : readError ? <p role="alert">{sharedPlanUnavailable(readFailure) ?? readError} <button type="button" className={quiet} onClick={writes.readAgain}>Read again</button></p>
+      : error && (!reviewMoved(error) || checking) ? <p role="alert">{reviewRefusal(error)}</p> : null}
+    {(changed || (!!error && reviewMoved(error) && !checking)) && <p role="status">The review changed. Check the plan before sending your feedback.</p>}
+    {failedDelivery && <p role="alert">{receipt.code === "forbidden" ? "The Library refused this for your account." : "The Library refused this review."} Your draft is kept.</p>}
+    {state && <p role="status" data-state={inactive ? "inactive" : undefined}>{state}</p>}
+    {(stillPending || queuedReview) &&
+      <button type="button" className={quiet} onClick={writes.readAgain}>Check delivery</button>}
+    {busy && <p role="status">Sending…</p>}
+    {!doc && !readError && <p role="status">Loading plan…</p>}
+    {content && <ReviewContent key={content.me} visible={!!doc} plan={content} reviewRev={reviewRev ?? content.rev}
+      frozenTexts={frozen ? live?.frozenTexts : null} senderName={senderName}
+      item={item} busy={busy} writable={writable} triage={triage} confirmed={done} refused={refused}
+      onVote={(decision, option) => { if (doc && writable) void write(() => source.vote(doc.rev, decision, option)); }}
+      onVerdict={(verdict, text) => {
+        if (!doc || !writable || reviewRev == null) return;
+        const payload = JSON.stringify([doc.me, reviewRev, verdict, text]);
+        const submissionId = !failedDelivery && attempt.current?.payload === payload ? attempt.current.submission.id : crypto.randomUUID();
+        const submission = { id: submissionId, rev: reviewRev, me: doc.me, verdict };
+        attempt.current = { payload, submission };
+        void write(() => verdict === "approved"
+          ? source.signOff!(doc.rev, frozen?.id, submissionId)
+          : source.requestChanges!(reviewRev, { kind: "section", section: "lede" }, text, submissionId), submission);
+      }} />}
+    {!doc && <div className="iq-acts">{triage}</div>}
+  </div>;
+}
+
+function ReviewContent({ visible, plan, reviewRev, frozenTexts, senderName, item, busy, writable, triage, confirmed, refused, onVote, onVerdict }: {
+  visible: boolean;
+  plan: SharedDesign; reviewRev: number; frozenTexts?: Map<string, string> | null; senderName: string; item: InboxItemDTO;
+  busy: boolean; writable: boolean; triage: ReactNode; confirmed: Verdict | null | undefined; refused?: Verdict;
+  onVote(decision: string, option: string): void; onVerdict(verdict: Verdict, text: string): void;
+}) {
+  const [editing, setEditing] = useState<{ section: string; title: string; rev: number } | null>(null);
+  const [comments, setComments] = useState<Record<string, Point>>({});
+  const [requesting, setRequesting] = useState(false);
+  const [warning, setWarning] = useState(false);
+  const messageBox = useRef<HTMLDivElement>(null);
+  const draftRevision = useRef(reviewRev);
+  const message = useInboxDraft({ item: JSON.stringify([itemKey(item), plan.me, "review"]), revision: draftRevision.current });
+  const rights = sharedReviewRights(plan);
+  const canComment = writable && rights.comment && !busy;
+  useEffect(() => {
+    if (requesting) messageBox.current?.querySelector("textarea")?.focus();
+  }, [requesting]);
+  useEffect(() => {
+    if (confirmed === "changes_requested") message.clear();
+  }, [confirmed, message.clear]);
+  if (!visible) return null;
+  const points = [
+    ...plan.decisions.flatMap(decision => {
+      const vote = validOption(decision, decision.confirmed);
+      const option = decision.options.find(o => o.id === vote)?.label ?? decision.answers?.find(a => a.id === vote)?.text;
+      return option ? [{ title: decision.title, text: `Your vote: ${option}` }] : [];
+    }),
+    ...Object.values(comments),
+  ];
+  const earlier = plan.threads?.filter(t => t.author === "person" && !t.question && t.rev < reviewRev) ?? [];
+  const change = plan.revisions?.find(r => r.rev === reviewRev)?.changed?.map(id => plan.sections.find(s => s.id === id)?.title ?? id);
+  const previous = Math.max(0, ...(plan.revisions ?? []).filter(r => r.rev < reviewRev).map(r => r.rev), ...earlier.map(t => t.rev));
+  const heading = (section: string, title: string) => <div className="iq-plan-section-heading">
+    <h4>{title}</h4>
+    {rights.comment && writable && editing?.section !== section && <button type="button" className={quiet}
+      disabled={!!editing || busy} onClick={() => setEditing({ section, title, rev: reviewRev })}>{comments[section] ? "Edit comment" : "Comment"}</button>}
+  </div>;
+  const note = (section: string, title: string) => <>
+    {editing?.section === section && <ReviewComment key={section} previous={comments[section]?.text}
+      draftKey={{ item: JSON.stringify([itemKey(item), plan.me, section]), revision: editing.rev }}
+      onAdd={text => { setComments(old => ({ ...old, [section]: { title, text } })); setEditing(null); }}
+      onCancel={() => setEditing(null)} />}
+    {comments[section] && <div className="iq-plan-point">
+      <p className="whitespace-pre-wrap">{comments[section].text}</p>
+      {canComment && !editing && <button type="button" className={quiet} onClick={() => setComments(old => {
+        const next = { ...old };
+        delete next[section];
+        return next;
+      })}>Remove</button>}
+    </div>}
+  </>;
+  const section = (id: string, title: string, content: ReactNode) => <section key={id} className="iq-plan-section">
+    {heading(id, title)}{content}{note(id, title)}
+  </section>;
+  const textOf = (id: string, text: string) => frozenTexts?.get(id) ?? text;
+  const drawSection = (part: SharedDesign["sections"][number], i: number) => section(part.id, part.title,
+    part.kind === "svg" || part.kind === "mermaid"
+      ? <Diagram section={{ ...part, markdown: textOf(part.id, part.markdown) }} figure={i + 1} source={{ title: plan.title, rev: reviewRev }} />
+      : <DocText body={textOf(part.id, part.markdown)} />);
+  const removed = editing && !((editing.section === "lede" && (textOf("lede", plan.lede) || !plan.sections.length)) ||
+    (editing.section === "ask" && plan.ask) ||
+    plan.sections.some(part => part.id === editing.section) || plan.decisions.some(decision => `decision:${decision.id}` === editing.section));
+  return <>
+    <div className="iq-plan-content">
+      {previous > 0 && (!!change?.length || !!earlier.length) && <section className="iq-plan-section iq-plan-point">
+        <h4>What changed since version {previous}</h4>
+        {!!change?.length && <ul>{change.map((text, i) => <li key={i}>{text}</li>)}</ul>}
+        {!!earlier.length && <><h5>Your earlier points</h5>{earlier.map(t => <p className="whitespace-pre-wrap" key={t.id}>{t.text}</p>)}</>}
+      </section>}
+      {plan.decisions.map(decision => {
+        const id = `decision:${decision.id}`;
+        const author = authorChoice(decision, plan.author) ?? validOption(decision, decision.mine);
+        const vote = validOption(decision, decision.confirmed);
+        const options = [...decision.options, ...(decision.answers ?? []).map(a => ({ id: a.id, label: a.text, detail: null }))];
+        return section(id, decision.title, <>
+          {decision.challenge && <p>{decision.challenge}</p>}
+          <div className="iq-plan-options" role="radiogroup" aria-label={decision.title}>
+            {options.map(option => <label key={option.id} className="iq-plan-option" data-voted={(vote ?? author) === option.id || undefined}>
+              <input type="radio" name={JSON.stringify([itemKey(item), id])} checked={vote === option.id} disabled={!canComment}
+                onChange={() => onVote(decision.id, option.id)} />
+              <span>{option.label}{option.detail && <small className="block">{option.detail}</small>}</span>
+              {author === option.id && <small>{senderName}’s pick</small>}
+              {vote === option.id && <small>Your vote</small>}
+            </label>)}
+          </div>
+        </>);
+      })}
+      {textOf("lede", plan.lede) && section("lede", "Overview", <DocText body={textOf("lede", plan.lede)} />)}
+      {plan.sections.map((part, i) => SUMMARY_SECTIONS.has(part.id) ? drawSection(part, i) : null)}
+      <details>
+        <summary>Plan details</summary>
+        {plan.ask && section("ask", "The brief", <DocText body={plan.ask} />)}
+        {plan.sections.map((part, i) => !SUMMARY_SECTIONS.has(part.id) ? drawSection(part, i) : null)}
+        {!plan.lede && !plan.sections.length && section("lede", "Plan", <DocText body={plan.markdown} />)}
+      </details>
+      {removed && section(editing.section, editing.title, <p>This section was removed from the plan.</p>)}
+      {requesting && !confirmed && <section className="iq-plan-draft">
+        <h4>To {senderName}</h4>
+        {points.map(({ title, text }, i) => <div key={i} className="iq-plan-point">
+          <small>{title}</small><p className="whitespace-pre-wrap">{text}</p>
+        </div>)}
+        <div className="iq-box" ref={messageBox}><textarea {...message.textarea} aria-label="Review message"
+          placeholder={points.length ? "Add a message (optional)" : "What should change?"} /></div>
+        {warning && <p role="alert">There’s nothing to send. Add a message, vote, or comment first.</p>}
+      </section>}
+    </div>
+    <div className="iq-acts iq-plan-actions">
+      {requesting && !confirmed ? <>
+        <button type="button" className={primary} data-primary disabled={!canComment || !!editing || refused === "changes_requested"} onClick={() => {
+          const text = [...points.map(p => `${p.title}\n${p.text}`), message.text.trim()].filter(Boolean).join("\n\n");
+          if (!text) {
+            setWarning(true);
+            messageBox.current?.querySelector("textarea")?.focus();
+          } else {
+            setWarning(false);
+            onVerdict("changes_requested", text);
+          }
+        }}>Send</button>
+        <button type="button" className={quiet} disabled={busy} onClick={() => setRequesting(false)}>Cancel</button>
+      </> : <>
+        {rights.signOff && <button type="button" className={primary} disabled={!writable || busy || !!editing || refused === "approved"}
+          onClick={() => onVerdict("approved", "")}>Approve</button>}
+        {rights.comment && <button type="button" className={button} disabled={!canComment || !!editing} onClick={() => setRequesting(true)}>Request changes</button>}
+      </>}
+      {editing && <span className="text-xs text-ink-3">Add or cancel your comment first.</span>}
+      {triage}
+    </div>
+  </>;
+}
+
+function ReviewComment({ draftKey, previous, onAdd, onCancel }: {
+  draftKey: Parameters<typeof useInboxDraft>[0]; previous?: string; onAdd(text: string): void; onCancel(): void;
+}) {
+  const draft = useInboxDraft(draftKey);
+  const [edited, setEdited] = useState(false);
+  const text = edited || draft.text ? draft.text : previous ?? "";
+  const editor = useRef<HTMLDivElement>(null);
+  useEffect(() => { editor.current?.querySelector("textarea")?.focus(); }, []);
+  return <form onSubmit={event => {
+    event.preventDefault();
+    if (text.trim()) {
+      onAdd(text.trim());
+      draft.clear();
+    }
+  }}>
+    <div className="iq-box" ref={editor}><textarea {...draft.textarea} aria-label="Your comment" value={text}
+      onChange={event => { setEdited(true); draft.textarea.onChange?.(event); }} /></div>
+    <div className="iq-acts">
+      <button type="submit" className={button} disabled={!text.trim()}>Add comment</button>
+      <button type="button" className={quiet} onClick={() => { draft.clear(); onCancel(); }}>Cancel</button>
+    </div>
+  </form>;
 }

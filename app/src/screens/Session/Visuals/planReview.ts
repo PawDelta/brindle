@@ -1,0 +1,39 @@
+import type { Plan, SharedDesign } from "../../../api/client";
+import { DaemonError } from "../../../api/errors";
+import type { PlanDecisionDTO } from "../../../api/schema";
+import { planReviewMessage } from "../../../api/wording";
+import { message } from "./chrome";
+
+export function reviewMoved(error: unknown): boolean {
+  return error instanceof DaemonError && error.status === 409 &&
+    ["stale", "decided", "conflict", "withdrawn"].includes(error.code);
+}
+
+export function reviewRefusal(error: unknown): string {
+  const why = planReviewMessage(message(error));
+  if (!(error instanceof DaemonError)) return `Couldn't send: ${why}`;
+  if (error.code === "gate_unverified") return why;
+  if (reviewMoved(error)) return "This plan changed since you opened it (a new revision, or it was already decided). It is being read again.";
+  if (error.status === 403 && error.code !== "locked") return `The Library refused this for your account: ${why}`;
+  return `Couldn't send: ${why}`;
+}
+
+export function sharedReviewRights(plan: SharedDesign) {
+  return { comment: plan.can_comment === true, suggest: plan.can_suggest === true, signOff: plan.can_sign_off === true };
+}
+
+export function validOption(decision: PlanDecisionDTO, option: string | null | undefined) {
+  return option && (decision.options.some(o => o.id === option) || decision.answers?.some(a => a.id === option)) ? option : undefined;
+}
+
+export function authorChoice(decision: PlanDecisionDTO, author: string | null | undefined) {
+  const option = author && Object.keys(decision.votes ?? {}).find(id => decision.votes?.[id]?.includes(author));
+  return validOption(decision, option);
+}
+
+export function ownRequestState(plan: Plan, rev: number) {
+  const active = plan.gate?.change_request_threads;
+  if (plan.threads?.some(t => t.author === "person" && active?.includes(t.id))) return "changes_requested";
+  if (plan.outbox?.some(item => item.tail === "/comments" && item.body.request_changes && item.body.rev === rev &&
+      (item.state === "waiting" || item.state === "sending" || item.state === "waiting_on_text"))) return "pending";
+}

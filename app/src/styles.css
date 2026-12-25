@@ -545,6 +545,23 @@ body {
 .iq-box textarea::placeholder { color: var(--ink-3); }
 .iq-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .iq-acts .grow { flex: 1; }
+.iq-plan-review { min-width: 0; }
+.iq-plan-heading, .iq-plan-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.iq-plan-heading { position: sticky; z-index: 1; top: 0; padding-block: 8px; background: var(--here-block); }
+.iq-plan-section-heading { justify-content: flex-start; }
+.iq-plan-content { max-height: 58vh; overflow: auto; }
+.iq-plan-content > * { max-width: 640px; }
+.iq-plan-section { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.iq-plan-review h4, .iq-plan-review h5 { margin: 0; font-size: 13px; font-weight: 600; }
+.iq-plan-review summary { width: max-content; padding-block: 10px; cursor: pointer; font-size: 13px; }
+.iq-plan-options, .iq-plan-draft { display: grid; gap: 6px; }
+.iq-plan-option { display: flex; align-items: baseline; gap: 8px; border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font-size: 13px; }
+.iq-plan-option[data-voted] { border-color: var(--line-strong); background: var(--canvas-2); }
+.iq-plan-option small, .iq-plan-point small { color: var(--ink-3); }
+.iq-plan-option span { flex: 1; min-width: 0; }
+.iq-plan-draft { padding: 10px; background: var(--canvas-2); border: 1px solid var(--line); border-radius: 6px; }
+.iq-plan-point { padding: 8px 10px; background: var(--canvas-2); border-radius: 6px; overflow-wrap: anywhere; }
+.iq-plan-actions { position: sticky; z-index: 1; bottom: 0; padding-block: 8px; border-top: 1px solid var(--line); background: var(--here-block); }
 .iq kbd, .iq-keys kbd { font: 500 10px/14px var(--mono); min-width: 16px; padding: 0 4px; text-align: center; border-radius: 3px; border: 1px solid var(--line-strong); color: var(--ink-3); }
 .iq-acts .btn-primary kbd { border-color: color-mix(in srgb, var(--pass) 40%, transparent); color: inherit; }
 .iq-quote { max-width: 72ch; padding: 1px 0 1px 10px; border-left: 2px solid var(--line-strong); font-size: 12.5px; line-height: 1.5; color: var(--ink-3); }

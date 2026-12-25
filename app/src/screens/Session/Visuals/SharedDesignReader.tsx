@@ -13,6 +13,7 @@ import { designLinkTarget } from "./ShareLink";
 import { ReaderClientContext, reviewChannel, type DesignReaderClient } from "./readerClient";
 import { BackButton, useEscBack } from "./chrome";
 import { sharedPlanUnavailable, sharedSource } from "./docSource";
+import { sharedReviewRights } from "./planReview";
 import { ReaderBar } from "./DocBar";
 import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
@@ -128,7 +129,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   const current = allowed(mode) ? mode : "viewing";
   const teammate: Teammate | undefined = shown ? {
     me: shown.me,
-    rights: { comment: shown.can_comment ?? false, suggest: shown.can_suggest ?? false, signOff: shown.can_sign_off ?? false },
+    rights: sharedReviewRights(shown),
     signOff: shown.sign_off,
     signOffs: shown.sign_offs,
     signedOff: shown.signed_off ?? false,

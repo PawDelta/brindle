@@ -257,6 +257,61 @@ describe("the Inbox queue", () => {
     expect(screen.getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question"]);
   });
 
+  it("keeps the open review draft when the same account's feed clears the request", async () => {
+    const design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, store, sync } = mount([review], {}, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
+    const reviewRow = within(await opened("review_requested"));
+    fireEvent.click(await reviewRow.findByRole("button", { name: "Request changes" }));
+    fireEvent.change(reviewRow.getByRole("textbox", { name: "Review message" }), { target: { value: "Specify the size limit." } });
+    daemon.data.inbox = [];
+    await act(async () => sync.refresh());
+
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
+    expect((reviewRow.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_other" } } }));
+    expect(row("review_requested")).toBeNull();
+    sync.stop();
+  });
+
+  it("shows a re-requested plan after the cleared request's receipt", async () => {
+    let design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, sync } = mount([review], {}, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      client.writeSharedDesign = async (_doc, _tail, body) => {
+        if (body.rev === design.rev) design = { ...design, signed_off: true };
+        return design;
+      };
+      return client;
+    });
+    const first = within(await opened("review_requested"));
+    const approve = await first.findByRole("button", { name: "Approve" });
+    await act(async () => fireEvent.click(approve));
+    expect(row("review_requested")).toBeNull();
+    daemon.data.inbox = [];
+    await act(async () => sync.refresh());
+
+    design = { ...design, rev: 3, signed_off: false,
+      threads: [{ id: 1, kind: "comment", author: "person", at: 2, rev: 2, status: "resolved",
+        text: "Specify the size limit.", anchor: { kind: "section", section: "lede" } }] };
+    daemon.data.inbox = [review];
+    await act(async () => sync.refresh());
+    const second = within(await opened("review_requested"));
+    expect(await second.findByText("Specify the size limit.")).toBeTruthy();
+    expect((second.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+    sync.stop();
+  });
+
   it("puts each row in its part, threads on one design in one row, sign-off progress as dots", async () => {
     mount([{ ...progress, from_person: { sub: "u_chen", name: null }, signoff: { ...progress.signoff!, waiting: [{ sub: "u_sam", name: null }, { sub: "unknown", name: null }] } },
       { ...comment(11, "u_chen", "c:11"), from_person: { sub: "u_chen", name: null } }, review, asked, comment(12, "u_sam", "c:12"),
@@ -394,7 +449,8 @@ describe("the Inbox queue", () => {
         anchor: { kind: "text", quote: "Set a cap" }, replies: [{ id: 1, at: 1, author: "teammate:u_chen", author_name: "Chen Wei", text: "Yes." }] }],
     } as SharedDesignDTO);
     const openRow = await opened("shared_doc_comment");
-    const thread = await within(openRow).findByTestId("thread");
+    await waitFor(() => expect(within(openRow).getAllByTestId("thread-msg")).toHaveLength(2));
+    const thread = within(openRow).getByTestId("thread");
     const [author, reply] = within(thread).getAllByTestId("thread-msg");
     expect(author.dataset.author).toBe("brindle");
     expect(author.querySelector('[data-avatar="brindle"]')).toBeTruthy();
