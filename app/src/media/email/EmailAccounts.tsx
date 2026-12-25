@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PlusIcon } from "../../components/icons";
 import { danger } from "../../components/ui";
@@ -177,7 +177,9 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
   // Only what the person has typed and not saved: the rest is read from the account, so a save or a reload
   // never overwrites a field they are in.
   const [typed, setTyped] = useState<Partial<Sender>>({});
-  const sender: Sender = { name: account.senderName, email: account.senderEmail, replyTo: account.replyTo, ...typed };
+  const stored: Sender = { name: account.senderName, email: account.senderEmail, replyTo: account.replyTo };
+  const sender: Sender = { ...stored, ...typed };
+  const saving = useRef<Sender | null>(null); // the last one sent, until it is read back
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -193,8 +195,14 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
     try { return await onChanged(await client.updateMediaEmailAccount(account.id, changes)); } catch (e) { setError(failure(e)); return false; } finally { setBusy(false); }
   };
   const saveSender = () => {
-    if (sender.name === account.senderName && sender.email === account.senderEmail && sender.replyTo === account.replyTo) return;
+    const known = saving.current ?? stored;
+    if (sender.name === known.name && sender.email === known.email && sender.replyTo === known.replyTo) {
+      if (!saving.current) setTyped({}); // typed and undone: follow the account again
+      return;
+    }
+    saving.current = sender;
     void change({ senderName: sender.name, senderEmail: sender.email, replyTo: sender.replyTo }).then((shown) => {
+      if (saving.current === sender) saving.current = null;
       // Saved and read back: let go of what hasn't been typed over since.
       if (shown) setTyped((now) => Object.fromEntries(Object.entries(now).filter(([field, value]) => value !== sender[field as keyof Sender])));
     });
