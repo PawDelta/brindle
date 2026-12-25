@@ -384,7 +384,7 @@ def test_teammates_text_cannot_close_the_data_wrapper_of_a_library_search_reques
 
 def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "the plan",
-            "library": {"doc": "doc_plan", "title": "Billing plan", "kind": "plan"}}
+            "library": {"doc": "doc_plan", "title": "Billing plan", "kind": "plan", "stage": "approved"}}
     api = LibraryApi(convs={CONV: [plan]})
     signed_in(monkeypatch, api)
     synced(db, CONV, [plan])
@@ -393,9 +393,7 @@ def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     links = client.get("/v1/chat/library/doc_plan/links")
     assert links.status_code == 200
     (shown,) = links.json()["links"]
-    assert shown["access"] is False
-    assert (shown["title"], shown["kind"]) == ("Billing plan", "plan")       # from the message's snapshot
-    assert set(shown) <= {"doc", "title", "kind", "stage", "access"}          # title and kind, no content
+    assert shown == {"doc": "doc_plan", "title": "Billing plan", "kind": "plan", "access": False}
     assert links.json().get("review") is None
 
     review = {"rev": 2, "reviewers": [{"sub": api.sub, "required": True}],
