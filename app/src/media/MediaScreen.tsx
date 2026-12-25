@@ -283,7 +283,9 @@ function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[
     known.delete(match.account_id);
     // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking
     // the account, which signing in again ends.
-    return { ...a, serverId: match.account_id, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
+    // The account may have been renamed on its network since the engine's list was read.
+    const handle = accountIdentity(a.platform, a.handle) === accountIdentity(match.platform, match.handle) ? a.handle : match.handle;
+    return { ...a, handle, name: a.name === a.handle ? handle : a.name, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
   });
   for (const a of known.values()) {
     if (!NETWORKS.includes(a.platform)) continue;

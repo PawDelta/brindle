@@ -155,6 +155,14 @@ it("drops a finished login's status once the account needs signing in again", as
   daemon.mediaOfficialUnavailable = true;
   await visit("unknown");
   expect(screen.queryByRole("status")).toBeNull();
+
+  // Renamed on its network: its own row takes the new handle, though the account list still has the old one.
+  daemon.mediaOfficialUnavailable = false;
+  daemon.mediaOfficial = [{ account_id: "server", platform: "bluesky", handle: "@renamed", status: "connected" }];
+  fireEvent.click(screen.getByRole("button", { name: /^Calendar/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
+  await screen.findByRole("region", { name: "@renamed details" });
+  expect(within(screen.getByRole("region", { name: "Bluesky" })).queryByRole("button", { name: /@own/ })).toBeNull();
 });
 
 it("opens Set up with a disconnected handle and leaves it disconnected if sign-in is unavailable", async () => {
