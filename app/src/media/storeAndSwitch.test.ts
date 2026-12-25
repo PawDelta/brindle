@@ -235,6 +235,31 @@ it.each(["before", "after"] as const)("frees the sign-in at once when it is canc
   expect(mediaStoreChanging(client)).toBe(false);
 });
 
+it.each(["before", "during"] as const)("doesn't send an Off pressed %s an exchange that overtakes the first check to the team it connects", async (when) => {
+  const check = gate();
+  const exchanging = gate();
+  const reply = gate();
+  let checks = 0;
+  const daemon = engine("team-a", { "team-a": true, "team-b": true }, ({ method, path }) => {
+    if (path !== "/v1/media/server/session") return;
+    if (method === "POST") { daemon.store = "team-b"; exchanging.open(); return reply.opened; }
+    if (++checks === 1) return check.opened;
+  });
+  const client = tauriClient();
+  const pending = syncMediaStore(client);
+  const early = when === "before" ? setMediaEnabled(false, client) : undefined;
+  const exchange = signInToMediaServer(client, new AbortController().signal);
+  await exchanging.opened;
+  const off = early ?? setMediaEnabled(false, client);
+  reply.open();
+  await exchange;
+  expect(await off).toBe(false);
+  check.open();
+  await pending;
+  expect(daemon.writes).toEqual([]);
+  expect([daemon.switches["team-b"], mediaEnabled()]).toEqual([true, true]);
+});
+
 it("publishes a replacement store and its own switch together when a change's reply is lost", async () => {
   const daemon = engine("team", { team: false, replacement: true }, ({ method }) => {
     if (method !== "DELETE") return;

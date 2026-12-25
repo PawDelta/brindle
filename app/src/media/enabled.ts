@@ -20,6 +20,8 @@ type Media = {
   writes: number;
   revision: number;
   failedChecks: number;
+  /* Sign-ins and disconnects sent. */
+  changes: number;
   /* The newest press of the switch, until it is applied. */
   click?: Click;
   clicks: Promise<unknown>;
@@ -35,7 +37,7 @@ let offered = false;
 function mediaOf(client: DaemonClient): Media {
   let media = clients.get(client);
   if (!media) {
-    media = { known: heldMediaStore(client) !== undefined, reads: 0, writes: 0, revision: 0, failedChecks: 0, clicks: Promise.resolve() };
+    media = { known: heldMediaStore(client) !== undefined, reads: 0, writes: 0, revision: 0, failedChecks: 0, changes: 0, clicks: Promise.resolve() };
     clients.set(client, media);
   }
   return media;
@@ -173,6 +175,7 @@ export async function changeMediaStore(
   const enable = click && !click.failed ? click.on : mediaEnabled();
   let writes = media.writes;
   media.reads++;
+  media.changes++;
   hold(client, "changing");
   let session: MediaServerSession;
   let legacy = false;
@@ -227,7 +230,8 @@ export async function changeMediaStore(
 }
 
 /* Flip the switch of the store the person sees, in the order of their presses, and show what it answers. A press whose
-   store is gone by its turn is not sent. One made before the daemon first named its store is for the one it names.
+   store is gone by its turn is not sent. One made before the daemon first named its store is for the one it names, unless
+   a sign-in or disconnect came between.
    Without a client (the demo) only the app's copy changes. */
 export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boolean> {
   if (!client) {
@@ -240,6 +244,7 @@ export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boo
   // A failed check also invalidates presses still queued behind an earlier write.
   const failedChecks = media.failedChecks;
   const pressed = media.known ? media.revision : undefined;
+  const changes = media.held === "changing" ? undefined : media.changes;
   media.click = click;
   const write = media.clicks.then(() => apply(client));
   media.clicks = write;
@@ -252,7 +257,7 @@ export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boo
     }
     const { revision } = media;
     let own: boolean | undefined;
-    if (canApply() && (pressed === undefined || pressed === revision)) {
+    if (canApply() && (pressed === undefined ? changes === media.changes : pressed === revision)) {
       try {
         const { enabled } = await daemon.setMediaSwitch(on);      // names the store on show: nothing ran in between
         media.writes++;
