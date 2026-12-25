@@ -24,16 +24,17 @@
    initials and usage and opens Account › Usage; the Library button and the terminal switch sit
    beside it. Open, the Library takes this column for its own navigation (LibraryRail), as
    Settings does (SettingsRail), each with "← Sessions". Updates live in the Inbox and Settings › About. There is no right-hand panel: this is
-   where brindle's layer lives. The site's surfaces, purple (branch) only
-   as the accent (styles.css .side-*). */
+   where brindle's layer lives. The sidebar uses the app's selected-row tint
+   and ink focus ring (styles.css .side-*). */
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
-import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
-import { GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
+import { BellOffIcon, GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import { StateMark, stateAppearance, type DotTone } from "./StateMark";
 import { useMediaEnabled } from "../media/enabled";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
@@ -42,7 +43,7 @@ import { useLibraryChanges } from "../store/libraryReader";
 import { docQueue, stageCounts } from "../screens/Library/libraryStages";
 import { ProfilePhotoSheet } from "./ProfilePhoto";
 import { AccountAvatar, SettingsRail } from "./SettingsRail";
-import { pruneShown, seenKey } from "../screens/Inbox/items";
+import { pruneAside, pruneShown, seenKey } from "../screens/Inbox/items";
 import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
@@ -54,10 +55,15 @@ import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
+import { chatDraftKey, convMark } from "../store/chat";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
+import { PersonAvatar } from "./PersonAvatar";
 import { ProductSwitch } from "./ProductSwitch";
 import { Preflight } from "./Preflight";
+import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
+import { convTitle, useDirectPeople } from "../screens/Chat/sidebarPeople";
+import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
@@ -89,10 +95,11 @@ let usageAsks = 0;
 function UsageReading({ reading, warning, failed, checking }: { reading?: WeeklyReading; warning: boolean; failed: boolean; checking: boolean }) {
   return (
     <span
-      className={`min-w-0 truncate font-mono text-[11.5px] ${warning ? "text-sap" : "text-ink-3"}`}
+      className="min-w-0 truncate font-mono text-[11.5px] text-ink-3 data-[warning=true]:text-ink"
       data-testid="profile-usage"
       data-provider={reading?.provider}
       data-state={reading ? "reading" : checking ? "checking" : failed ? "failed" : "none"}
+      data-warning={warning || undefined}
     >
       {reading ? (
         <>
@@ -137,16 +144,37 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
         data-walkthrough="profile"
         aria-current={settingsTab(route) ? "page" : undefined}
         title={account?.signed_in ? name || email || "Signed in" : "Sign in"}
-        className="relative flex min-w-0 items-center gap-2 rounded-full border border-line py-0.5 pl-0.5 pr-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-branch"
+        className="relative flex min-w-0 items-center gap-2 rounded-full border border-line py-0.5 pl-0.5 pr-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink"
         onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}
       >
         <AccountAvatar />
-        {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-6 top-0 size-1.5 rounded-full bg-sap ring-2 ring-canvas-2" />}
+        {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-6 top-0 size-1.5 rounded-full bg-ink ring-2 ring-canvas-2" />}
         <UsageReading reading={reading} warning={warning} failed={failed} checking={checking} />
       </button>
-      <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-[3px] top-1/2 size-7 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-branch" onClick={() => setEditing(true)} />
+      <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-[3px] top-1/2 size-7 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
       {editing && client && <ProfilePhotoSheet client={client} onClose={() => setEditing(false)} />}
     </>
+  );
+}
+
+/* The foot's Paused marker, beside the person's name while notifications are paused (`pause_until` in the future). */
+function PauseMarker() {
+  const pausedUntil = useAppState((s) => s.chat.me?.pause_until ?? null);
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    if (!pausedUntil) return;
+    const left = pausedUntil * 1000 - Date.now();
+    if (left <= 0) return;
+    // Nothing else re-renders an idle app at expiry, so the marker would stay: re-render then.
+    const id = setTimeout(() => rerender((n) => n + 1), left + 50);
+    return () => clearTimeout(id);
+  }, [pausedUntil]);
+  if (!pausedUntil || pausedUntil * 1000 <= Date.now()) return null;
+  return (
+    <span className="inline-flex flex-none items-center gap-1 rounded-[var(--r-sm)] bg-surface-2 px-2 py-px text-[11px] font-semibold text-ink-2" data-paused title="Notifications are paused. Turn this off in Settings." aria-label="Notifications are paused">
+      <BellOffIcon size={12} />
+      <span className="hidden @[200px]/foot:inline">Paused</span>
+    </span>
   );
 }
 
@@ -166,7 +194,7 @@ function LibraryButton({ open, waiting, onToggle }: { open: boolean; waiting: nu
       onClick={onToggle}
     >
       <LibraryIcon size={14} />
-      {needs && <span className="absolute right-0.5 top-0.5 size-[7px] rounded-full bg-branch ring-2 ring-canvas-2" data-testid="library-dot" aria-hidden />}
+      {needs && <span className="absolute right-0.5 top-0.5 size-[7px] rounded-full bg-ink ring-2 ring-canvas-2" data-testid="library-dot" aria-hidden />}
     </button>
   );
 }
@@ -181,7 +209,7 @@ function useInboxAttention<T>(select: (state: AppState) => T): T {
    so the column narrows to the mark, the Inbox and Settings, and at its foot
    the terminal switch and the profile. The full sidebar comes back with the
    first project or practice run. */
-const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch";
+const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const total = useInboxAttention(waitingCount);
@@ -202,7 +230,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
       {terminals && (
         <button
           type="button"
-          className={`inline-flex h-[22px] items-center rounded-[var(--r)] border px-2 font-mono text-[11.5px] disabled:opacity-50 ${terminals.open ? "border-branch text-branch" : "border-line text-ink-2 hover:text-ink"}`}
+          className={`inline-flex h-[22px] items-center rounded-[var(--r)] border px-2 font-mono text-[11.5px] disabled:opacity-50 ${terminals.open ? "border-line-strong bg-here text-ink" : "border-line text-ink-2 hover:text-ink"}`}
           aria-label="Terminal"
           aria-pressed={terminals.open}
           disabled={!terminals.here}
@@ -212,7 +240,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
           &gt;_
         </button>
       )}
-      <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-branch" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}>
+      <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-ink" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}>
         <AccountAvatar />
       </button>
     </aside>
@@ -223,10 +251,8 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
 const inTerminal = (target: EventTarget | null) => target instanceof Element && target.closest(".xterm") !== null;
 const onMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
-/* The mockup's rows: the keyboard's cursor (a tone, not a box; the branch
-   ring comes back while the list has keyboard focus), the repo heading, the
-   foot's links. */
-const CURSOR = "bg-surface-2 in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-branch";
+/* Show the cursor's ink ring while the list has keyboard focus. */
+const CURSOR = "in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-ink";
 const REPO_HEADING = "px-s1 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3";
 
 /* The split: how tall the session's context is, kept for next time. */
@@ -285,10 +311,10 @@ export function NeedsYou({ count, className = "" }: { count: number; className?:
   );
 }
 
-/* The mockup's dot for a CLI status: work, wait, done, idle, fail, paused. */
-export type DotTone = "work" | "wait" | "done" | "idle" | "fail" | "paused";
+export { StateMark as Dot, type DotTone };
 
 export function dotTone(status: CliStatus, agentStatus: string): DotTone {
+  if (agentStatus === "paused") return "paused";
   if (status.style === "busy") return "work";
   if (status.style === "alert") return agentStatus === "failed" ? "fail" : "wait";
   if (status.style === "bad") return "fail";
@@ -296,8 +322,6 @@ export function dotTone(status: CliStatus, agentStatus: string): DotTone {
   if (status.glyph === "‖") return "paused";
   return "idle";
 }
-
-export const Dot = ({ tone, className = "" }: { tone: DotTone; className?: string }) => <span className={`side-dot ${className}`} data-tone={tone} aria-hidden />;
 
 /* The agent's state in plain words (C2b: the tree says what the agent is
    doing, never that it needs a person; that is the Inbox's): a worker
@@ -331,10 +355,13 @@ const sizeOf = (weight: string | null | undefined): string | null => (weight ? w
 
 /* The stage word and colour a row shares with the milestones view; none when at rest. */
 type RowStage = "code" | "checks" | "review" | "done";
-const STAGE_CLASS: Record<RowStage, string> = { code: "working", checks: "checks", review: "review", done: "done" };
+const STATE_BY_TONE: Record<DotTone, string> = {
+  work: "working", wait: "waiting", fail: "stopped", done: "done", paused: "paused", idle: "idle",
+};
 
 function stageOf(tone: DotTone, a: { mode: string }, reviewState?: string | null): RowStage | null {
   if (tone === "done") return "done";
+  if (tone === "paused" || tone === "fail" || tone === "wait") return null;
   if (a.mode === "review") return tone === "work" ? "review" : null;
   if (reviewState?.startsWith("reviewer")) return "review";
   if (reviewState?.startsWith("checks") || reviewState?.startsWith("waiting for checks")) return "checks";
@@ -358,6 +385,9 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
   const model = modelOf(a);
   const tone = dotTone(status, a.status);
   const stage = stageOf(tone, a, node.workspace.review_state);
+  const word = stage ?? (tone === "paused" ? "paused" : plainLabel(status, a.status));
+  const state = stage ?? (a.status === "pending" && tone === "idle" ? "pending" : STATE_BY_TONE[tone]);
+  const appearance = stateAppearance(state);
   const info = [`id: ${a.id}`, `role: ${role}`, `profile: ${a.profile}`, `branch: ${node.workspace.branch}`, `milestone: ${a.milestone ?? ""}`].join("\n");
   return (
     <li className="session-tree-node">
@@ -369,22 +399,22 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
         treeAgent={a.id}
         row={key}
         title={`${a.id} · ${status.glyph} ${status.label} · ${name} · ${a.profile} · ${a.model || model || "no model"} · ${node.workspace.branch}${size ? ` · job size: ${a.weight}` : ""}${a.milestone ? ` · milestone: ${a.milestone}` : ""} (double-click to copy its info)`}
-        className={`flex w-full items-center gap-s1 rounded-r-md py-[3px] pr-s1 text-left hover:bg-surface ${active ? "bg-branch-soft" : ""} ${cursor === key ? CURSOR : ""}`}
+        className={`flex w-full items-center gap-s1 rounded-r-md py-[3px] pr-s1 text-left ${active || cursor === key ? "bg-here" : "hover:bg-surface"} ${cursor === key ? CURSOR : ""}`}
         onOpen={() => {
           setCursor(key);
           navigate({ screen: "session", root, repo, agent: a.id });
         }}
       >
-        <Dot tone={tone} className={stage ? `st-${STAGE_CLASS[stage]}` : ""} />
+        <StateMark {...appearance} label={appearance.mark === "none" ? undefined : word} />
         {isBrindle && <BrindleAvatar small />}
         <span className="min-w-0 flex-1 truncate text-xs text-ink">
-          <span className="text-ink-3" data-testid="agent-role" data-role={role} data-size={size ? a.weight! : undefined} data-model-name={model || undefined}>
+          <span className="text-ink-2" data-testid="agent-role" data-role={role} data-size={size ? a.weight! : undefined} data-model-name={model || undefined}>
             {name}
-            {model && <span className="text-ink-3">{` · ${model}`}</span>}
+            {model && <span>{` · ${model}`}</span>}
           </span>
         </span>
-        <span className={`max-w-[50%] shrink truncate text-[11px] ${stage ? `st-${STAGE_CLASS[stage]} stage-word` : "text-ink-3"}`} data-testid="agent-status" data-state={stage ?? undefined}>
-          {stage ?? plainLabel(status, a.status)}
+        <span className={`max-w-[50%] shrink truncate text-[11px] ${appearance.wordClass}`} data-testid="agent-status" data-state={state}>
+          {word}
         </span>
       </SessionGoal>
       {node.children.length > 0 && (
@@ -456,6 +486,7 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
   // The supervisor's own agent is the live feed (the snapshot); the session row only changes on the slower sessions feed.
   const live = supervisor && alive !== false ? supervisor.status : null;
   if (live === "waiting") return "Waiting";
+  if ((live ?? session.status) === "pending") return "Pending";
   switch (goal?.stage) {
     case "working": return "Working";
     case "checks": return "Checking";
@@ -467,34 +498,20 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
   return busy(live ?? session.status) ? "Working" : "Idle";
 }
 
-function sessionStageClass(word: string) {
-  switch (word) {
-    case "Resuming": return "st-resuming";
-    case "Waiting": return "st-waiting";
-    case "Working": return "st-working";
-    case "Checking": return "st-checks";
-    case "Reviewing": return "st-review";
-    case "Merging": return "st-merging";
-    case "Done": return "st-done";
-    default: return "text-ink-3";
-  }
-}
-
 function SessionStatus({ word }: { word: string }) {
-  const stageClass = sessionStageClass(word);
   return (
-    <span className={`max-w-[50%] shrink truncate text-[11px] ${stageClass}${stageClass === "text-ink-3" ? "" : " stage-word"}`} data-testid="session-status" data-state={word.toLowerCase()}>
+    <span className={`max-w-[50%] shrink truncate text-[11px] ${stateAppearance(word.toLowerCase()).wordClass}`} data-testid="session-status" data-state={word.toLowerCase()}>
       {word}
     </span>
   );
 }
 
 const PR_LINE: Record<string, { word: string; tone: string }> = {
-  ci: { word: "In CI", tone: "text-sap" },
+  ci: { word: "In CI", tone: "text-work" },
   ready: { word: "Ready to merge", tone: "text-pass" },
-  failed: { word: "CI failed", tone: "text-fail" },
-  fixing: { word: "Fixing CI", tone: "text-sap" },
-  pushing: { word: "Fix ready, pushing", tone: "text-sap" },
+  failed: { word: "CI failed", tone: "text-ink" },
+  fixing: { word: "Fixing CI", tone: "text-work" },
+  pushing: { word: "Fix ready, pushing", tone: "text-work" },
 };
 
 /* A session with an open PR: a small line under its goal, "PR #391 · In CI, 14 of 18". Unknown
@@ -509,13 +526,12 @@ function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | nu
   const status = known ? ` · ${known.word}${pr.state === "ci" && pr.total ? `, ${pr.done} of ${pr.total}` : ""}` : "";
   return (
     <div
-      className={`max-w-full cursor-pointer truncate py-px pb-[5px] pl-[34px] pr-s1 text-left text-[11.5px] ${known?.tone ?? "text-ink-3"}`}
+      className="max-w-full cursor-pointer truncate py-px pb-[5px] pl-[34px] pr-s1 text-left text-[11.5px] text-ink-3"
       data-testid="session-pr"
       data-state={state}
       title={pr.state === "failed" && pr.failed_checks?.length ? `Failed: ${pr.failed_checks.join(", ")}` : undefined}
       onClick={onOpen}
     >
-      {state === "fixing" && <span aria-hidden="true" data-pr-pulse className="mr-1 inline-block size-1.5 rounded-full bg-current motion-safe:animate-pulse" />}
       <button
         type="button"
         className="hover:underline focus-visible:-outline-offset-2"
@@ -527,7 +543,7 @@ function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | nu
       >
         PR #{pr.number}
       </button>
-      {status}
+      <span className={known?.tone}>{status}</span>
     </div>
   );
 }
@@ -542,6 +558,7 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
   const resuming = session.status === "resuming";
   const tree = useMemo(() => sessionTree(workspaces, root, hidden), [workspaces, root, hidden]);
   const word = sessionStatusWord(session, goal, tree?.agent, alive[root]);
+  const appearance = stateAppearance(word.toLowerCase());
   const members = useMemo(() => agentIds(tree), [tree]);
   const open = route.screen === "session" && route.root === root;
   const key = `session:${root}`;
@@ -556,16 +573,17 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
   const done = goalDone(goal) || (goal === null && idle);
   return (
     <li className="flex flex-col gap-px" data-testid={`tree-session-${root}`} data-session={root}>
-      <div className={`session-root-row group flex items-center rounded-md ${open ? "bg-branch-soft" : "hover:bg-surface/60"}`} data-connected={!folded && !!tree?.children.length}>
+      <div className={`session-root-row group flex items-center rounded-md ${open || cursor === key ? "bg-here" : "hover:bg-surface/60"}`} data-connected={!folded && !!tree?.children.length}>
         <button
           type="button"
-          className={`session-root-dot ${sessionStageClass(word)}${resuming ? " motion-safe:animate-pulse" : ""}`}
-          data-tone={resuming ? "work" : undefined}
+          className="session-root-dot"
           data-state={word.toLowerCase()}
           aria-label={folded ? `Show ${root}'s agents` : `Hide ${root}'s agents`}
           aria-expanded={!folded}
           onClick={toggle}
-        />
+        >
+          <StateMark {...appearance} label={appearance.mark === "none" ? undefined : word} />
+        </button>
         <SessionGoal
           text={goal?.goal || session.goal}
           enterCopies={false}
@@ -576,8 +594,8 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
           title={`${root} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
           onOpen={openSession}
         >
-          <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-3">No goal set</span>}</span>
-          <span className="shrink-0 text-[11px] text-ink-3" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
+          <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
+          <span className="shrink-0 text-[11px] text-ink-2" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
           <SessionStatus word={word} />
         </SessionGoal>
         {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
@@ -624,7 +642,7 @@ function ResumeButton({ client, root, repo, navigate, refresh }: { client: Daemo
       {(recovery.notice?.failed || recovery.preflight) && (
         <div className="order-last basis-full pl-s3">
           {recovery.notice?.failed && (
-            <p role="alert" className="text-xs text-sap">
+            <p role="alert" className="text-xs text-fail">
               {recovery.notice.text}
             </p>
           )}
@@ -654,20 +672,24 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
   const goal = useRowGoal(repo, root);
   const done = goalDone(goal);
   const word = sessionStatusWord(session, goal);
+  const appearance = stateAppearance(word.toLowerCase());
   return (
     <li className="group flex flex-wrap items-start gap-0.5 pr-[18px]">
       <button
         type="button"
-        className={`flex min-w-0 flex-1 items-start gap-s1 rounded-md px-s1 py-[5px] text-left opacity-[var(--dim)] hover:opacity-100 ${open ? "bg-branch-soft opacity-100" : ""} ${cursor === key ? CURSOR : ""}`}
+        className={`flex min-w-0 flex-1 items-start gap-s1 rounded-md px-[6px] py-[5px] text-left hover:opacity-100 ${open || cursor === key ? "bg-here" : ""} ${cursor === key ? CURSOR : ""}`}
+        aria-current={open ? "page" : undefined}
         data-tree-session={root}
         data-row={key}
         title={`${root} · ${session.status}`}
         onClick={openSession}
       >
-        <Dot tone="paused" className={`mt-[6px] ${sessionStageClass(word)}`} />
+        <span className="mt-[3px] grid w-3 shrink-0 place-items-center">
+          <StateMark {...appearance} label={appearance.mark === "none" ? undefined : word} />
+        </span>
         <span className="min-w-0 flex-1">
-          <span title={session.name || session.goal || undefined} className="block truncate text-[13px] leading-[1.35] text-ink-3">{session.name || session.goal || <span className="italic">No goal set</span>}</span>
-          <span className="block truncate text-[11.5px] text-ink-3">
+          <span title={session.name || session.goal || undefined} className="block truncate text-[13px] leading-[1.35] text-ink-2">{session.name || session.goal || <span className="italic">No goal set</span>}</span>
+          <span className="block truncate text-[11.5px] text-ink-2">
             <span className="font-mono text-[11px]">{root}</span> · {session.status}
             {age !== "just now" && ` ${age}`}
           </span>
@@ -686,7 +708,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
    the Inbox page's. "empty" when nothing waits. The app's own update item
    counts too (store/appUpdates.ts). */
 function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  // Only waits count; what the team did that stops nothing is a dot beside the count.
+  // Count waits and announce unread team activity separately.
   const total = useInboxAttention(waitingCount);
   const news = useInboxAttention(teamNews);
   const on = route.screen === "inbox";
@@ -695,7 +717,9 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   const inbox = useAppState((s) => s.inbox);
   const synced = useAppState((s) => s.synced);
   useEffect(() => {
-    if (synced) pruneShown(inbox.map(seenKey));
+    if (!synced) return;
+    pruneShown(inbox.map(seenKey));
+    pruneAside(inbox.map(seenKey));
   }, [inbox, synced]);
   const last = useRef(total);
   const [pulse, setPulse] = useState(0);
@@ -706,20 +730,153 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   return (
     <button
       type="button"
-      className={`mx-1 flex items-center gap-s1 rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] ${on ? "bg-surface-2" : "hover:bg-surface-2"} ${total > 0 ? "font-semibold text-ink" : "font-medium text-ink-3"}`}
+      className={`mx-1 flex items-center gap-s1 rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] ${on ? "bg-here text-ink" : "hover:bg-surface-2"} ${total > 0 ? "font-semibold text-ink" : on ? "font-medium" : "font-medium text-ink-3"}`}
+      aria-label={["Inbox", total > 0 && `${total} needing you`, news && "New from the team"].filter(Boolean).join(", ")}
       aria-current={on ? "page" : undefined}
       data-testid="inbox-link"
       data-walkthrough="inbox"
       onClick={() => navigate({ screen: "inbox" })}
     >
       <span className="flex-1">Inbox</span>
-      {news && <span className="side-new" title="New from the team" data-testid="inbox-news" />}
       {total > 0 ? (
-        <span key={pulse} className="side-nb" data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-label={`${total} needing you`}>
+        <span key={pulse} className="side-nb" data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-hidden>
           {total}
         </span>
       ) : null}
     </button>
+  );
+}
+
+/* Addresses whose suggested channel the person turned down ("Not now"): not suggested again on this machine. */
+const DISMISSED_KEY = "brindle.chat.suggestionsDismissed";
+function readDismissed(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((r): r is string => typeof r === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/* Team chat's groups (card c1; spec.md UC-10, UC-11, UC-35, UC-70): Channels and Direct messages, each
+   opening its conversation, with a create control, and a card suggesting a channel for a project of this
+   machine's that no channel links yet. Nothing shows while chat is off. Each row carries its unread mark
+   (c2, store/chat.ts convMark). */
+function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "navigate"> & {
+  repos: { name: string; repo_root: string; demo?: boolean }[] | null;
+}) {
+  const peopleFor = useDirectPeople();
+  const client = useContext(DaemonContext);
+  const store = useStore();
+  const on = useAppState((s) => s.chat.on);
+  const unavailable = useAppState((s) => s.chat.link === "unavailable");
+  const gen = useAppState((s) => s.chat.gen);
+  const org = useAppState((s) => s.chat.org);
+  const sub = useAppState((s) => s.chat.me?.sub);
+  const currentAccount = useCallback(() => {
+    const chat = store.getState().chat;
+    return chat.on && chat.gen === gen && chat.org === org && chat.me?.sub === sub;
+  }, [store, gen, org, sub]);
+  const order = useAppState((s) => s.chat.order);
+  const convs = useAppState((s) => s.chat.convs);
+  const settings = useAppState((s) => s.chat.settings);
+  const [creating, setCreating] = useState<null | { direct: boolean; suggested?: { name: string; repo: string; address: string } }>(null);
+  const activeSheet = useRef(creating);
+  useLayoutEffect(() => {
+    activeSheet.current = creating;
+    return () => { activeSheet.current = null; };
+  }, [creating]);
+  const [dismissed, setDismissed] = useState(readDismissed);
+  // Each checkout's chat address (UC-70 suggests per root Git address): asked while chat is on, and again
+  // when the projects change; an answer for an earlier list is dropped.
+  const [addresses, setAddresses] = useState<Record<string, string>>({});
+  const roots = (repos ?? []).map((r) => r.repo_root).join("\n");
+  useEffect(() => {
+    if (!on || !client || !org || !sub || !currentAccount()) return;
+    let current = true;
+    client.chatRepos({ org, sub }).then(
+      (got) => { if (current && currentAccount()) setAddresses(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))); },
+      () => { if (current && currentAccount()) setAddresses({}); });
+    return () => { current = false; };
+  }, [client, on, roots, org, sub, currentAccount]);
+  const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
+  // A server with no Team chat: only what this machine already holds is listed, and nothing can be made.
+  if (!on || (unavailable && rows.length === 0)) return null;
+  const channels = rows.filter((r) => r.type === "channel");
+  const direct = rows.filter((r) => r.type !== "channel" && r.type !== "session");
+  // A channel links addresses: any checkout of a linked address is linked, and an address is suggested once.
+  const linked = new Set(rows.flatMap((r) => (r.links ?? []).map((l) => l.address)));
+  const unlinked = (repos ?? []).filter((r) => !r.demo)
+    .map((r) => ({ ...r, address: addresses[r.repo_root] }))
+    .find((r) => r.address && !linked.has(r.address) && !dismissed.includes(r.address));
+  const canPrivate = settings?.private_channels !== false;
+  const open = (conv: string) => navigate({ screen: "chat", conv });
+  const dismiss = (repo: string) => {
+    const next = [...dismissed, repo];
+    setDismissed(next);
+    try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* kept for this launch only */ }
+  };
+  const row = (r: (typeof rows)[number]) => {
+    const current = route.screen === "chat" && route.conv === r.conv;
+    // c2's marks (UC-60, UC-61): a bold name for unread messages, a small number for a mention or an unread
+    // direct message; a muted conversation shows only a mention.
+    const mark = convMark(r);
+    const people = r.type === "dm" ? peopleFor(r) : undefined;
+    const label = convTitle(r, people);
+    return (
+      <li key={r.conv}>
+        <button type="button" data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
+          className={`mx-1 flex min-h-[30px] w-[calc(100%-8px)] items-center gap-2 rounded-[var(--r)] px-2 py-1 text-left text-sm leading-[22px] ${current ? "bg-here font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}>
+          {r.type === "channel" ? <span className="w-5 shrink-0 text-center font-mono text-ink-3" aria-hidden="true">#</span> : people?.length ? (
+            <span className="flex shrink-0 gap-0.5">
+              {people.slice(0, 2).map((p) => <PersonAvatar key={p.sub} name={p.name || p.handle || ""} sub={p.sub ?? undefined} quiet size="sm" />)}
+            </span>
+          ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
+          <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
+          {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
+          {r.muted && r.type === "channel" && <span className="shrink-0 text-xs text-ink-3">Muted</span>}
+        </button>
+      </li>
+    );
+  };
+  const heading = (label: string, add: string, onAdd: () => void, current = false) => (
+    <div className="flex min-h-6 shrink-0 items-center pb-0.5 pl-2 pr-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+      {label}
+      {client && org && sub && !unavailable && <button type="button" className={`ml-auto inline-flex size-[22px] items-center justify-center rounded-sm text-base font-normal hover:bg-surface-2 hover:text-ink ${current ? "bg-[var(--here,var(--surface-2))] text-ink" : "text-ink-3"}`} aria-label={add} title={add} aria-current={current ? "page" : undefined} onClick={onAdd}>+</button>}
+    </div>
+  );
+  return (
+    <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
+      {(!unavailable || channels.length > 0) && <>
+        {heading("Channels", "Find or create a channel", () => { setCreating(null); navigate({ screen: "channels" }); }, route.screen === "channels")}
+        <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
+      </>}
+      {unlinked?.address && client && !unavailable && (
+        <SuggestedChannel address={unlinked.address} name={channelName(unlinked.name)}
+          onCreate={() => setCreating({ direct: false, suggested: { name: channelName(unlinked.name), repo: unlinked.repo_root, address: unlinked.address! } })}
+          onDismiss={() => dismiss(unlinked.address!)} />
+      )}
+      {(!unavailable || direct.length > 0) && <>
+        {channels.length > 0 && <div className="h-3.5 shrink-0" aria-hidden="true" />}
+        {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
+        <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
+      </>}
+      <div className="mx-2 h-px shrink-0 bg-line" role="separator" />
+      {creating && client && org && sub && (
+        <CreateChannel client={client} account={{ org, sub }} currentAccount={currentAccount}
+          canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
+          onClose={() => setCreating(null)}
+          onCreated={(conv) => {
+            // Starting a DM can return an existing pair whose unread state has since changed.
+            const row = creating.direct ? { ...conv, ...store.getState().chat.convs[conv.conv] } : conv;
+            store.dispatch({ type: "chat_conv", conv: conv.conv, row });
+            // A dismissed sheet still created the conversation, but no longer owns navigation.
+            if (activeSheet.current !== creating || !currentAccount()) return;
+            setCreating(null);
+            open(conv.conv);
+          }} />
+      )}
+    </div>
   );
 }
 
@@ -781,6 +938,9 @@ const sheetOnly = (a: Extract<Route, { screen: "session" }>, b: Extract<Route, {
 
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
+  const chat = useAppState((s) => s.chat.on);
+  // Drop open creation forms and project suggestions together on an account change.
+  const chatAccount = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const railOpen = inProfileRail(route);
   const libraryOpen = inLibrary(route);
   const media = useMediaEnabled();
@@ -982,30 +1142,31 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
+      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />
       <div className="side-h shrink-0">
         Sessions
         {runningAgents > 0 && (
           <span
-            className="ml-auto inline-flex h-[18px] items-center gap-1 rounded-full bg-pass-soft px-1.5 font-mono text-[11px] font-bold leading-none text-pass"
+            className="ml-auto inline-flex h-[18px] items-center gap-1 rounded-full bg-surface-2 px-1.5 font-mono text-[11px] font-bold leading-none text-work"
             title={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
             aria-label={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
           >
-            <span className="size-1.5 rounded-full bg-pass" aria-hidden="true" />
+            <StateMark {...stateAppearance("working")} />
             {runningAgents}
           </span>
         )}
       </div>
-      <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-branch" tabIndex={0} onKeyDown={keys}>
+      <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-ink" tabIndex={0} onKeyDown={keys}>
         {/* A close the engine refused: the session is back in its place, and this says why. */}
         {closeError && (
-          <p className="px-s1 text-xs text-sap" data-testid="close-error">
+          <p className="px-s1 text-xs text-fail" data-testid="close-error">
             {closeError}
           </p>
         )}
         {repos === null ? (
-          <p className={`px-s1 text-xs ${feedError ? "text-sap" : "text-ink-3"}`}>{feedError ? `Couldn't load the sessions: ${feedError}` : "Loading…"}</p>
+          <p className={`px-s1 text-xs ${feedError ? "text-fail" : "text-ink-3"}`}>{feedError ? `Couldn't load the sessions: ${feedError}` : "Loading…"}</p>
         ) : repos.length === 0 ? (
           <p className="px-s1 text-xs text-ink-3">No project yet. Open a folder or clone a repository to start.</p>
         ) : (
@@ -1079,11 +1240,16 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </nav>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
-        <div className="relative flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+        <div className="@container/foot relative flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+
           <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
+          <PauseMarker />
           <span className="flex-1" />
+          <button type="button" className="inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink" aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
+            <GearIcon size={15} />
+          </button>
           <LibraryButton open={libraryOpen} waiting={plansWaiting} onToggle={toggleLibrary} />
-          <TerminalToggle />
+          <TerminalToggle footLabel />
         </div>
       </div>
     </aside>

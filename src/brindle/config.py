@@ -452,8 +452,7 @@ def linked_main(path: str | Path) -> Path | None:
 
 # ~/.brindle/config.json: taking the recommended preset records the policy here
 # rather than as ``permission_policy``, because it isn't the person's choice of
-# the switch: an explicit value always beats it, and only an explicit one makes
-# brindle refuse a Codex launch it can't enforce (providers.codex_sandbox_base).
+# the switch: an explicit value always beats it.
 POLICY_DEFAULT_KEY = "permission_policy_default"
 
 

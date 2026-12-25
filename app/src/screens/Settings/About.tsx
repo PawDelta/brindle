@@ -12,7 +12,7 @@
 import { useEffect, useState } from "react";
 import type { About as AboutInfo, AppUpdateStatus, AppUpdates } from "../../api/tauri";
 import { plain } from "../../api/wording";
-import { alert, button, card, h2 } from "../../components/ui";
+import { notice, button, card, h2 } from "../../components/ui";
 import { formatAge } from "../../store/overview";
 
 const TITLES: Record<string, string> = {
@@ -115,7 +115,7 @@ export function About({ read, updates, status = null, engine }: { read?: () => P
         )}
         {!read && <p className="px-s2 py-s2 text-sm text-ink-2">The app carries its license (LICENSE, SCHEDULE-A) and third-party notices; open it to read them here.</p>}
         {error && (
-          <p role="alert" className={`${alert} m-s2`}>
+          <p role="alert" className={`${notice} m-s2`}>
             Could not read the license files: {error}
           </p>
         )}

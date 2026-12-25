@@ -2,7 +2,7 @@
    current as the person opens a row or a connected doc and goes back, and the Library rail
    reads it to know which design "Move here" moves. */
 
-import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useMemo, useSyncExternalStore } from "react";
 import type { AppStore } from "./store";
 import { StoreContext } from "./useStore";
 
@@ -67,6 +67,34 @@ export const useLibraryChanges = (): number =>
 
 const noSubscribe = () => () => {};
 
+// Account resets and switches verified by chat both advance chat.gen. Reads made
+// while signed out must also stay separate from the following sign-in.
+function signInKey(store: AppStore | null) {
+  const state = store?.getState();
+  return JSON.stringify([state?.chat.gen, state?.account?.signed_in === false,
+    state?.chat.me?.sub || state?.chatAccount.sub, state?.chat.org || state?.chatAccount.org,
+    // The account's organization too: org_id as well as the list's current row, since the list is
+    // empty when it can't be read.
+    state?.account?.email ?? null, state?.account?.org_id ?? null,
+    state?.account?.orgs?.find((o) => o.current)?.id ?? null]);
+}
+
+export function useLibrarySignIn() {
+  const store = useContext(StoreContext);
+  const key = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => signInKey(store));
+  return useMemo(() => ({
+    key,
+    current: () => key === signInKey(store),
+    generation: (changes: number, plan?: string) => JSON.stringify([key, changes, plan]),
+  }), [key, store]);
+}
+
+export function useLibraryDocChanges(doc: string): number {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () =>
+    store?.getState().libraryDocChanges.get(doc) ?? 0);
+}
+
 /* How long a plan's events must stop before the Library reads again. One action (a plan shared, signed off,
    taken) sends several events within a second, and each read of the Library costs the person a call to the
    server per design and per scope (F-library-rules-6), so a burst of them is read once. */
@@ -74,42 +102,60 @@ export const PLAN_EVENTS_SETTLE_MS = 400;
 /* A steady stream of them is read at least this often, so the Library never waits on it for good. */
 export const PLAN_EVENTS_MOST_MS = 2000;
 
-/* Readers and background sharing can change a draft while either Library view is open: the latest plan
-   event once a burst of them has settled. Turning on (a view opening) or off is answered at once. */
+/* Wake the rail and board together. With one timer per view, the first listing can
+   finish before the other timer fires, leaving no in-flight request to share. */
+function planChanges(store: AppStore) {
+  const read = () => {
+    const state = store.getState();
+    return `${state.eventLossGeneration}:${state.libraryPlanEvent}`;
+  };
+  const listeners = new Set<() => void>();
+  let settled = read(), pending = settled;
+  let since: number | undefined, timer: number | undefined;
+  let stop: (() => void) | undefined;
+  const changed = () => {
+    const next = read();
+    if (pending === next) return;
+    pending = next;
+    since ??= Date.now();
+    window.clearTimeout(timer);
+    const wait = Math.min(PLAN_EVENTS_SETTLE_MS, Math.max(0, since + PLAN_EVENTS_MOST_MS - Date.now()));
+    timer = window.setTimeout(() => {
+      since = undefined;
+      settled = pending;
+      listeners.forEach(notify => notify());
+    }, wait);
+  };
+  return {
+    snapshot: () => stop ? settled : read(),
+    subscribe: (notify: () => void) => {
+      listeners.add(notify);
+      if (!stop) {
+        settled = pending = read();
+        stop = store.subscribe(changed);
+      }
+      return () => {
+        listeners.delete(notify);
+        if (!listeners.size) {
+          stop?.();
+          stop = undefined;
+          since = undefined;
+          window.clearTimeout(timer);
+        }
+      };
+    },
+  };
+}
+
+const readers = new WeakMap<AppStore, ReturnType<typeof planChanges>>();
+const noPlan = () => "";
+
 export function useLibraryPlanChanges(active: boolean): string {
   const store = useContext(StoreContext);
-  const current = active ? store : null;
-  const live = useSyncExternalStore(current?.subscribe ?? noSubscribe, () => {
-    const state = current?.getState();
-    return state ? `${state.eventLossGeneration}:${state.libraryPlanEvent}` : "";
-  });
-  const [settled, setSettled] = useState(live);
-  const shown = live && settled ? settled : live;
-  const since = useRef<number | null>(null);
-  useEffect(() => {
-    if (shown === live) {
-      since.current = null;
-      if (settled !== live) setSettled(live);
-      return;
-    }
-    since.current ??= Date.now();
-    const wait = Math.min(PLAN_EVENTS_SETTLE_MS, Math.max(0, since.current + PLAN_EVENTS_MOST_MS - Date.now()));
-    const later = window.setTimeout(() => setSettled(live), wait);
-    return () => window.clearTimeout(later);
-  }, [live, settled, shown]);
-  return shown;
-}
-
-/* Who the Library is read for: signed in or not, the account and its current organization. A shared read
-   (api/libraryReads) is keyed with it, so a read begun for one account or organization is never the answer
-   for the next; and the Library views start over when it changes, so nothing from before shows. */
-function signInKey(store: AppStore | null): string {
-  const account = store?.getState().account;
-  // org_id as well as the list's current row: the list is empty when it can't be read.
-  return JSON.stringify([account?.signed_in ?? null, account?.email ?? null, account?.org_id ?? null, account?.orgs?.find((o) => o.current)?.id ?? null]);
-}
-
-export function useLibrarySignIn(): string {
-  const store = useContext(StoreContext);
-  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () => signInKey(store));
+  let reader = active && store ? readers.get(store) : undefined;
+  if (active && store && !reader) {
+    reader = planChanges(store);
+    readers.set(store, reader);
+  }
+  return useSyncExternalStore(reader?.subscribe ?? noSubscribe, reader?.snapshot ?? noPlan);
 }

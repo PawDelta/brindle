@@ -20,7 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DaemonError, storagePending, type DaemonClient, type StorageCleaned, type StorageReport, type StorageWorktree } from "../../api/client";
 import { plain } from "../../api/wording";
 import { ago } from "../../components/ProviderConnect";
-import { alert, button, card, danger, h2, mono, notice, quiet } from "../../components/ui";
+import { button, card, danger, h2, mono, notice, quiet } from "../../components/ui";
 import { bytes, noteReclaimable, readStarted } from "../../store/storage";
 
 export type StorageClient = Pick<DaemonClient, "storage" | "cleanStorage">;
@@ -145,7 +145,7 @@ export function Storage({ client, repo }: { client: StorageClient; repo?: string
               )}
             </ul>
             {report.low_disk && (
-              <p role="alert" className={`${alert} m-s2`}>
+              <p role="alert" className={`${notice} m-s2`}>
                 {plain(report.low_disk)}: new workers and check runs wait until there is room.
               </p>
             )}
@@ -187,7 +187,7 @@ export function Storage({ client, repo }: { client: StorageClient; repo?: string
               {Object.entries(kept)
                 .filter(([path]) => !abandoned.some((t) => t.path === path))
                 .map(([path, why]) => (
-                  <p key={path} className="text-xs text-sap">
+                  <p key={path} className="text-xs text-ink-2">
                     {why}
                   </p>
                 ))}
@@ -196,7 +196,7 @@ export function Storage({ client, repo }: { client: StorageClient; repo?: string
         )}
         {done && <p className={`${notice} m-s2`}>{done}</p>}
         {error && (
-          <p role="alert" className={`${alert} m-s2`}>
+          <p role="alert" className={`${notice} m-s2`}>
             {error}
           </p>
         )}
@@ -215,7 +215,7 @@ function WorktreeRow({ t, kept, busy, asking, onAsk, onYes, onNo }: { t: Storage
           <div className="truncate text-xs text-ink-3" title={t.path}>
             {t.path} · last activity {ago(t.last_activity)}
           </div>
-          {why && <div className="text-xs text-sap">{why}</div>}
+          {why && <div className="text-xs text-ink-2">{why}</div>}
         </div>
         <span className={`${mono} text-ink-2`}>{bytes(t.size)}</span>
         <button type="button" className={button} disabled={busy || !t.removable} title={t.removable ? undefined : (t.reason ?? undefined)} aria-label={`Clean ${t.branch}`} onClick={onAsk}>

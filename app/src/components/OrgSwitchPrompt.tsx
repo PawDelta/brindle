@@ -114,7 +114,7 @@ export function OrgSwitchPrompt({ client, surface, org, refresh, onSwitched, onO
         <div className="flex flex-wrap items-center gap-s1">
           <button type="button" className={button} disabled={busy} onClick={() => void switchTo(switchOrg)}>{targetOrg ? `Switch to ${targetName}` : "Switch org"}</button>
           {busy && <span className="text-xs" role="status">Switching…</span>}
-          {failed && <span className="text-xs text-sap" role="alert">Couldn't switch org.</span>}
+          {failed && <span className="text-xs text-fail" role="alert">Couldn't switch org.</span>}
         </div>
       ) : (
         <a href="#account" className="text-pass underline underline-offset-2" onClick={event => {

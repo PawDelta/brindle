@@ -69,7 +69,7 @@ export function parseOrgLink(raw: unknown): OrgLink | null {
   return ORG_ID.test(org) ? { kind: "org", org } : null;
 }
 
-function parseDocLink(raw: unknown): DocLink | null {
+export function parseDocLink(raw: unknown): DocLink | null {
   if (typeof raw !== "string" || raw.length > MAX_LENGTH || !raw.startsWith(DOC_PREFIX)) return null;
   const [doc, query, extra] = raw.slice(DOC_PREFIX.length).split("?");
   if (extra !== undefined || !DOC_ID.test(doc)) return null;

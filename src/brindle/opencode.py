@@ -14,8 +14,8 @@ without writing anything into the worktree:
   file OpenCode adds to its system prompt.
 - ``permission``: the profile's permission_mode and allowed_tools, in
   OpenCode's terms (see permission_config).
-- The plugin's ``tool.execute.before`` hook validates scoped read-only git
-  calls. With ``permission_policy`` on it also checks all other tools and
+- The plugin's ``tool.execute.before`` hook protects chat storage and validates
+  scoped read-only git calls. With ``permission_policy`` on it also checks other tools and
   throws on a deny (the launch sets ``BRINDLE_OPENCODE_POLICY=1``).
 
 OpenCode's events, mapped onto brindle's hooks (agents.handle_hook):
@@ -81,7 +81,7 @@ export const Brindle = async ({ client }) => {
   const unasked = process.env.BRINDLE_OPENCODE_UNASKED === "1"
   const dontAsk = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}").permission?.bash?.["*"] === "deny"
   return {
-    // Bash also checks scoped read-only git commands when the policy is off.
+    // File and shell calls always check Team chat storage.
     // An approval is tied to this exact call, never installed as a wildcard.
     "tool.execute.before": async (input, output) => {
       const id = key(input.sessionID, input.callID)
@@ -89,7 +89,8 @@ export const Brindle = async ({ client }) => {
         if (approval.expires <= Date.now()) approvals.delete(cached)
       }
       approvals.delete(id)
-      if (!policy && input.tool !== "bash") return
+      if (!policy && !["bash", "read", "glob", "grep", "list", "write", "edit", "patch", "multiedit",
+                       "apply_patch"].includes(input.tool)) return
       const out = await send("opencode-pre-tool", { session_id: input.sessionID, tool: input.tool, args: output.args })
       // Nothing asks after this in an unasked launch: a check that didn't finish stops the call.
       const unchecked = new Error("brindle couldn't check this call, so it didn't run")
@@ -612,7 +613,7 @@ def permission_ask(db, agent_id: str, payload: dict) -> str:
     so the app offers Allow and Deny. The plugin answers OpenCode with what this
     prints, through OpenCode's own permission API: "allow" once, "deny" as
     reject. Nothing printed leaves OpenCode's prompt to answer."""
-    from brindle import agents, permissions
+    from brindle import agents, chat_storage, permissions
     from brindle.config import load_repo_config
     from brindle.profiles import profile_rules_for
 
@@ -627,8 +628,9 @@ def permission_ask(db, agent_id: str, payload: dict) -> str:
     kind = str(payload.get("permission") or "")
     command = meta.get("command") if kind == "bash" else None
     if isinstance(command, str) and command:
-        req = permissions.Request("opencode", "bash", "Bash", cwd=ws.path, worktree=ws.path, repo_root=ws.repo_root,
-                                  command=command, agent=agent.id)
+        [req] = permissions.from_opencode({"tool": "bash", "args": meta}, ws.path, ws.repo_root, agent.id)
+        if denial := permissions.chat_storage_denial(req):
+            return json.dumps({"decision": "deny", "reason": denial.reason})
         decision = agents.codex_policy_decision(agent, ws, cfg, [req], profile_rules_for(agent.profile, ws.repo_root),
                                                 agents._session_of(db, agent))
         if decision.decision == "deny" and cfg.permission_policy != "on":
@@ -636,6 +638,8 @@ def permission_ask(db, agent_id: str, payload: dict) -> str:
             decision = permissions.Decision("ask", decision.reason)
     else:
         path = next((meta[k] for k in ("filepath", "filePath", "path") if isinstance(meta.get(k), str)), None)
+        if path and chat_storage.protected(os.path.join(ws.path, os.path.expanduser(path))):
+            return json.dumps({"decision": "deny", "reason": "Team chat storage is protected"})
         req = permissions.Request("opencode", "other", kind or "Tool", cwd=ws.path, worktree=ws.path,
                                   repo_root=ws.repo_root, path=path, agent=agent.id)
         decision = permissions.Decision("ask", "OpenCode asks for it and no brindle rule covers it")

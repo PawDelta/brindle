@@ -437,6 +437,13 @@ class Poller:
                 self._refetch(ent)
         except Exception:  # noqa: BLE001 - the old policy stays; the next poll tries again
             log.debug("brindle: policy refetch failed", exc_info=True)
+        try:   # Team chat r2: a teammate's team rule reaches this machine within a poll
+            from brindle.pro import org_profiles
+
+            if org_profiles.FEATURE in ent.features:
+                org_profiles.refetch_if_newer(ent.org_id, body.get("library_version"))
+        except Exception:  # noqa: BLE001 - the cached library stays; the next poll tries again
+            log.debug("brindle: org library refetch failed", exc_info=True)
         if self._on_status:
             try:
                 self._on_status(saved)

@@ -606,6 +606,26 @@ def test_after_a_schema_bump_the_next_call_goes_to_the_reloaded_server(monkeypat
     assert len(acks) == int(modern)
 
 
+def test_unattached_backend_exit_cannot_make_the_replacement_report_a_migration(monkeypatch, tmp_path):
+    """On Windows a previous backend exits while the replacement serves the same connection."""
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+    path = tmp_path / "handover.db"
+    monkeypatch.setattr(brindle_db, "db_path", lambda: path)
+    setup = DB._setup_schema
+    refused = []
+
+    def during_open(db):
+        if db.path == str(path):
+            # The file exists, but the exiting process has not committed its first schema yet.
+            refused.append(mcp_server._migrated_under_us())
+        setup(db)
+
+    monkeypatch.setattr(DB, "_setup_schema", during_open)
+    mcp_server._report_server_exit()
+    assert not any(refused)
+    assert not path.exists()
+
+
 def test_an_idle_server_reloads_once_its_install_changes(monkeypatch):
     """No call has to come in, and no daemon has to start: an idle server
     that sees its install change on its next look execs the new one (or
