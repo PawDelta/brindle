@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DaemonClient, MediaServerSession } from "../../api/client";
 import { syncMediaEnabled } from "../enabled";
 import { officialConnectSessionChanged } from "../connect/officialConnect";
-import { signInToMedia } from "../serverSignIn";
+import { signInToMediaServer } from "../serverSignIn";
 
 const button = "rounded border border-line px-s2 py-1 disabled:opacity-50";
 
@@ -40,10 +40,8 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
     setError(undefined);
     setPhase(disconnect ? "saving" : "browser");
     try {
-      const next = disconnect ? await client.disconnectMediaServer() : await signInToMedia((code, verifier) => {
-        setPhase("saving");
-        return client.exchangeMediaSession(code, verifier);
-      }, current.signal);
+      const next = disconnect ? await client.disconnectMediaServer()
+        : (await signInToMediaServer(client, current.signal, { onExchange: () => setPhase("saving") })).session;
       officialConnectSessionChanged();
       if (attempt.current === current) {
         setLoaded({ client, session: next });

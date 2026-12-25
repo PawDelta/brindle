@@ -1,6 +1,6 @@
-import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useDismiss } from "../useDismiss";
-import { CheckIcon, ChevronDownIcon, ClockIcon, SlidersIcon } from "../../components/icons";
+import { CheckIcon, ChevronDownIcon, SlidersIcon } from "../../components/icons";
 import { CalendarIcon, ImageIcon, MoreIcon, SparkleIcon, UndoIcon } from "../icons";
 import { PlatformMark } from "../parts";
 import { PLATFORM_NAMES, type Platform } from "../types";
@@ -8,6 +8,8 @@ import { ArrowRightIcon, CopyGlyph, HashIcon, ListIcon, TrashIcon, WarnIcon } fr
 import { activeTargets, type AccountOption, type PostDoc, type Target } from "./doc";
 import { rulesOf, type Attached, type RulesTable } from "./rules";
 import { AtIcon, LinkGlyph } from "../icons";
+import { formatTime } from "../timeFormat";
+import { TimePicker } from "./TimePicker";
 
 /* The editor's furniture around the post card. */
 
@@ -189,12 +191,11 @@ export function MediaPicker({ onAdd, onClose, opener }: { onAdd(item: Attached):
 
 export { measure };
 
-/* "Wed 16 Dec, 9:00". */
 export function whenLabel(date: string, time: string): string {
   const d = new Date(`${date}T${time || "00:00"}`);
   if (Number.isNaN(d.getTime())) return "Pick a time";
   const day = d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-  return `${day}, ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${day}, ${formatTime(d)}`;
 }
 
 export function whenSummary(doc: PostDoc): string {
@@ -216,7 +217,19 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
   const on = activeTargets(doc);
   const sheet = useRef<HTMLDivElement>(null);
   const chip = useRef<HTMLDivElement>(null);
+  const primaryButton = useRef<HTMLButtonElement>(null);
   useDismiss(!!panel, onChange, chip, sheet);
+  useEffect(() => {
+    if (!primary) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.repeat) return;
+      e.preventDefault();
+      // Use the same click as the button so an open time picker can keep its edit first.
+      primaryButton.current?.click();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [primary]);
   return (
     <div className="@container relative border-t border-line bg-[var(--canvas)] px-8 py-3.5">
       {panel && <div className="absolute inset-x-8 bottom-full pb-2"><div ref={sheet} className="mx-auto w-full max-w-[680px]">{panel}</div></div>}
@@ -251,6 +264,7 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
               <div className="flex shrink-0 items-center gap-2">
                 {versionCount !== undefined && versionCount > 1 && <span className="whitespace-nowrap text-xs text-ink-3">{versionCount} versions</span>}
                 <button
+                  ref={primaryButton}
                   type="button"
                   data-primary
                   data-state={blocked ? "blocked" : "ready"}
@@ -272,13 +286,12 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
 }
 
 /* Change: which accounts, and when for each. */
-/* A date or time shown plainly, over the browser's own picker so it still opens and is read by screen readers. */
-function PickPill({ icon, shown, chevron, children }: { icon: ReactNode; shown: string; chevron?: boolean; children: ReactNode }) {
+/* A date shown plainly, over the browser's own picker. */
+function PickPill({ icon, shown, children }: { icon: ReactNode; shown: string; children: ReactNode }) {
   return (
     <span className="relative flex h-10 items-center gap-2.5 whitespace-nowrap rounded-xl bg-surface-2 px-3.5 text-[15px] text-ink focus-within:outline-2 focus-within:outline-branch has-[:disabled]:opacity-50">
-      <span aria-hidden className="text-ink-3">{icon}</span>
-      <span aria-hidden>{shown}</span>
-      {chevron && <ChevronDownIcon size={14} className="ml-auto text-ink-3" />}
+      <span aria-hidden className="shrink-0 text-ink-3">{icon}</span>
+      <span aria-hidden className="truncate">{shown}</span>
       {children}
     </span>
   );
@@ -290,7 +303,6 @@ const dayShown = (date?: string) => {
   const d = new Date(`${date}T00:00`);
   return Number.isNaN(d.getTime()) ? "Pick a day" : d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 };
-const timeShown = (time?: string) => (time ? `${Number(time.slice(0, 2))}:${time.slice(3, 5)}` : "Pick a time");
 
 /* Change: which accounts, and when for each. Opens upward from the bar. */
 export function ChangePanel({ doc, accounts, table, onTarget, onSame, onNow, showSocial = true, email }: {
@@ -302,16 +314,17 @@ export function ChangePanel({ doc, accounts, table, onTarget, onSame, onNow, sho
 }) {
   const platforms = showSocial ? [...new Set([...accounts.map((a) => a.platform), ...doc.targets.map((t) => t.platform)])] : [];
   const toggle = "relative h-[22px] w-10 shrink-0 cursor-pointer appearance-none rounded-full bg-[var(--line-strong)] transition-colors checked:bg-pass focus-visible:outline-2 focus-visible:outline-branch before:absolute before:left-0.5 before:top-0.5 before:size-[18px] before:rounded-full before:bg-white before:transition-transform checked:before:translate-x-[18px]";
+  const row = "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 @min-[590px]:grid-cols-[9.5rem_minmax(0,1fr)_9.75rem_8.75rem] @min-[590px]:gap-3";
   return (
-    <section aria-label="Where and when" data-change-panel className="rounded-[var(--m-r-lg)] bg-[var(--card)] p-5 shadow-[var(--m-shadow-float)]">
-      <ul className="space-y-2.5">
+    <section aria-label="Where and when" data-change-panel className="rounded-[var(--m-r-lg)] bg-[var(--card)] p-3 shadow-[var(--m-shadow-float)] @min-[590px]:p-5">
+      <ul className="max-h-[55vh] space-y-2.5 overflow-y-auto p-1">
         {platforms.map((platform) => {
           const target = doc.targets.find((t) => t.platform === platform);
           const options = accounts.filter((a) => a.platform === platform);
           const name = rulesOf(table, platform).name || PLATFORM_NAMES[platform];
           const handle = options.find((o) => o.id === target?.accountId)?.handle ?? target?.handle ?? options[0]?.handle ?? "";
           return (
-            <li key={platform} className="grid grid-cols-[9.5rem_minmax(0,1fr)_9.75rem_7.25rem] items-center gap-3">
+            <li key={platform} className={row}>
               <label className="flex items-center gap-3 text-[15px] text-ink">
                 <input type="checkbox" aria-label={`Post to ${name}`} checked={!!target?.on} onChange={(e) => onTarget(platform, { on: e.target.checked })} className={toggle} />
                 <PlatformMark platform={platform} size={16} />
@@ -334,14 +347,12 @@ export function ChangePanel({ doc, accounts, table, onTarget, onSame, onNow, sho
               <PickPill icon={<CalendarIcon size={16} />} shown={dayShown(target?.date)}>
                 <input type="date" aria-label={`${name} date`} disabled={!target?.on} value={target?.date ?? ""} onChange={(e) => e.target.value && onTarget(platform, { date: e.target.value })} className={PICKER} />
               </PickPill>
-              <PickPill icon={<ClockIcon size={16} />} shown={timeShown(target?.time)} chevron>
-                <input type="time" aria-label={`${name} time`} disabled={!target?.on} value={target?.time ?? ""} onChange={(e) => e.target.value && onTarget(platform, { time: e.target.value })} className={PICKER} />
-              </PickPill>
+              <TimePicker pill label={`${name} time`} disabled={!target?.on} value={target?.time ?? ""} onChange={(time) => onTarget(platform, { time })} />
             </li>
           );
         })}
         {email && (
-          <li className="grid grid-cols-[9.5rem_minmax(0,1fr)_9.75rem_7.25rem] items-center gap-3"
+          <li className={row}
             onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) email.onBlur(); }}>
             <span className="flex items-center gap-3 text-[15px] text-ink"><PlatformMark platform="email" />Email</span>
             <span className="truncate px-3.5 text-[15px] text-ink-2">{email.account}</span>
@@ -349,10 +360,7 @@ export function ChangePanel({ doc, accounts, table, onTarget, onSame, onNow, sho
               <input type="date" aria-label="Email date" disabled={email.disabled} value={email.date}
                 onChange={(e) => email.onChange(e.target.value, email.time)} className={PICKER} />
             </PickPill>
-            <PickPill icon={<ClockIcon size={16} />} shown={timeShown(email.time)} chevron>
-              <input type="time" aria-label="Email time" disabled={email.disabled} value={email.time}
-                onChange={(e) => email.onChange(email.date, e.target.value)} className={PICKER} />
-            </PickPill>
+            <TimePicker pill label="Email time" disabled={email.disabled} value={email.time} onChange={(time) => email.onChange(email.date, time)} />
           </li>
         )}
       </ul>

@@ -1,6 +1,7 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { ChevronRightIcon } from "../../components/icons";
+import { DateTimeFields } from "../composer/TimePicker";
 import { PenIcon, SparkleIcon } from "../icons";
 import { button, CARD, main, PAGE_HEAD, PREVIEWED, quiet, SectionHead } from "../parts";
 import { LaunchNavIcon } from "./icons";
@@ -86,7 +87,7 @@ function PostRow({ launch, post, selected, onSelect, act, busy }: {
               {post.status === "draft" && <button type="button" className={main} disabled={busy} onClick={() => act(() => actions.post(launch, post, "approve"))}>Approve</button>}
               {canSend && <button type="button" className={button} disabled={busy} onClick={() => act(() => actions.post(launch, post, "send-now"))}>Send now</button>}
               <span className="flex-1" />
-              <input type="datetime-local" aria-label="Move to" className={`${FIELD} !w-auto`} value={at} onChange={(e) => setAt(e.target.value)} />
+              <DateTimeFields dateLabel="Move to date" timeLabel="Move to time" fieldClass={FIELD} value={at} onChange={setAt} />
               <button type="button" className={quiet} disabled={busy || !at || at === localInput(post.at)} onClick={() => act(() => actions.move(launch, post, fromInput(at)))}>Move</button>
             </div>
           )}

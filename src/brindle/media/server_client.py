@@ -94,10 +94,19 @@ def set_session(token: str, *, locked_store: MediaStore | None = None) -> None:
     marker = settings.server_session_path()
     local = _local_runner() if locked_store is None else nullcontext(locked_store)
     with local as store, filelock.locked(marker.with_suffix(".lock")), ExitStack() as stack:
+        enabled = store.switch_allows_media()
+        if enabled and not marker.exists() and not data["enabled"]:
+            # Keep the runner and local preference stable, but leave SQLite free during the request.
+            _require_empty_local_queue(store)
+            with BytesIO(b'{"enabled": true}') as body, BytesIO() as output:
+                status, _ = client.request("PUT", "/media/switch", "", body, "application/json", output)
+                if status >= 400:
+                    raise client.response_error(status, output)
+                if not 200 <= status < 300:
+                    raise ServiceError("media_server", "The server returned an invalid Media response.", 502)
         if store.exists():
             stack.enter_context(store.transaction())
             _require_empty_local_queue(store)
-        enabled = store.switch_allows_media()
         store.set_switch(False)
         vault, previous = _vault(), None
         try:

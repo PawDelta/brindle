@@ -1,7 +1,32 @@
 import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
 import { openExternal } from "../api/open";
+import type { DaemonClient } from "../api/client";
+import { setMediaEnabled, withMediaSwitchWrite } from "./enabled";
 
 const shell = { ...oauthLoopback, openUrl: openExternal };
+let signingIn = false;
+
+export async function signInToMediaServer(client: DaemonClient, signal: AbortSignal, options: {
+  onExchange?: () => void;
+  enable?: boolean;
+} = {}) {
+  if (signingIn) throw new Error("An Encore sign-in is already in progress.");
+  signingIn = true;
+  try {
+    return await signInToMedia(async (code, verifier) => {
+      signal.throwIfAborted();
+      options.onExchange?.();
+      const exchange = async () => {
+        const session = await client.exchangeMediaSession(code, verifier);
+        const enabled = options.enable && session.connected ? await setMediaEnabled(true, client) : undefined;
+        return { session, enabled };
+      };
+      return options.enable ? withMediaSwitchWrite(exchange) : exchange();
+    }, signal);
+  } finally {
+    signingIn = false;
+  }
+}
 
 export async function signInToMedia<T>(
   exchange: (code: string, verifier: string) => Promise<T>,

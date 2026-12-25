@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { openExternal } from "../../api/open";
+import { signInToMediaServer } from "../serverSignIn";
 import type { MediaAccount, Platform } from "../types";
 
 export interface OfficialAccount {
@@ -17,10 +18,17 @@ const STATE = /^[A-Za-z0-9_-]{43,128}$/;
 const CODE = /^[A-Za-z0-9._~+/=-]{1,2113}$/;
 
 type ConnectProblem = "connect_forbidden" | "account_limit" | "connect_conflict" | "tokens_unavailable";
-type Phase = "idle" | "starting" | "waiting" | "finishing" | "connected" | "cancelled" | "expired" | "refused" | "unavailable" | "signed-out" | "failed" | ConnectProblem;
-type Attempt = { client: DaemonClient; target: ConnectTarget; finishing?: boolean; grant?: { state: string; session: string; expires: number } };
-export type ConnectTarget = { view: "accounts" | "setup"; accountId: string; platform: Platform };
-export type ConnectSnapshot = { phase: Phase; revision: number; sessionRevision: number; target?: ConnectTarget; account?: OfficialAccount;
+type Phase = "idle" | "starting" | "signing-in" | "saving-session" | "waiting" | "finishing" | "connected" | "cancelled" | "expired" | "refused" | "unavailable" | "signed-out" | "sign-in-failed" | "failed" | ConnectProblem;
+type Attempt = {
+  client: DaemonClient;
+  target: ConnectTarget;
+  signIn?: AbortController;
+  leftView?: boolean;
+  finishing?: boolean;
+  grant?: { state: string; session: string; expires: number };
+};
+export type ConnectTarget = { view: "accounts" | "setup"; accountId: string; platform: Platform; visit?: number };
+export type ConnectSnapshot = { phase: Phase; revision: number; sessionRevision: number; target?: ConnectTarget; account?: OfficialAccount; message?: string;
   /* Every account a login connected, with the revision it connected at: a list read since then has it already. */
   confirmed: { account: OfficialAccount; revision: number }[] };
 
@@ -45,15 +53,15 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-function show(phase: Phase, changes: Partial<Pick<ConnectSnapshot, "target" | "account" | "sessionRevision" | "confirmed">> = {}) {
+function show(phase: Phase, changes: Partial<Omit<ConnectSnapshot, "phase">> = {}) {
   snapshot = { ...snapshot, ...changes, phase };
   for (const listener of listeners) listener();
 }
 
-function end(attempt: Attempt, phase: Phase, account?: OfficialAccount) {
+function end(attempt: Attempt, phase: Phase, account?: OfficialAccount, message?: string) {
   if (pending !== attempt) return;
   pending = undefined;
-  show(phase, { account });
+  show(phase, { account, message });
 }
 
 /* Ends an attempt wherever it is. One the person moved on from only updates the account lists:
@@ -97,9 +105,11 @@ function failure(error: unknown): Phase {
 export async function startOfficialConnect(client: DaemonClient, target: ConnectTarget) {
   expired();
   // One login per account: asking again for one still open brings it back instead of opening a second page.
-  const same = (a: Attempt) => a.target.accountId === target.accountId && a.target.platform === target.platform;
+  const same = (a: Attempt) => a.client === client && a.target.accountId === target.accountId && a.target.platform === target.platform;
+  if (pending?.signIn?.signal.aborted) return;
   if (pending && same(pending)) {
     pending.target = target;
+    pending.leftView = false;
     return show(snapshot.phase, { target });
   }
   if (pending && snapshot.phase !== "waiting") return;
@@ -108,12 +118,18 @@ export async function startOfficialConnect(client: DaemonClient, target: Connect
   earlier = [...live.filter((a) => a !== open), ...(pending ? [pending] : [])];
   if (open) {
     open.target = target;
+    open.leftView = false;
     pending = open;
-    return show(open.finishing ? "finishing" : "waiting", { target, account: undefined });
+    return show(open.finishing ? "finishing" : "waiting", { target, account: undefined, message: undefined });
   }
   const attempt: Attempt = { client, target };
   pending = attempt;
-  show("starting", { target, account: undefined });
+  show("starting", { target, account: undefined, message: undefined });
+  await openNetwork(attempt);
+}
+
+async function openNetwork(attempt: Attempt) {
+  const { client, target } = attempt;
   try {
     const grant = await client.startMediaConnect(target.platform);
     if (pending !== attempt) return;
@@ -127,18 +143,82 @@ export async function startOfficialConnect(client: DaemonClient, target: Connect
     show("waiting");
     if (!expired()) await openExternal(url.href);
   } catch (error) {
-    if (!attempt.finishing) settle(attempt, failure(error));
+    if (!attempt.finishing) await networkFailed(attempt, error);
+  }
+}
+
+async function networkFailed(attempt: Attempt, error: unknown) {
+  const phase = failure(error);
+  if (phase !== "signed-out" || pending !== attempt || attempt.signIn || attempt.leftView) {
+    settle(attempt, phase);
+    return;
+  }
+
+  const signIn = new AbortController();
+  attempt.signIn = signIn;
+  attempt.grant = undefined;
+  attempt.finishing = false;
+  show("signing-in");
+  try {
+    const { session, enabled } = await signInToMediaServer(attempt.client, signIn.signal, {
+      enable: true,
+      onExchange: () => show("saving-session"),
+    });
+    if (!session.connected || pending !== attempt) {
+      end(attempt, "sign-in-failed");
+      return;
+    }
+    // The exchange switched account stores. Drop the old grants and remount the forms seeded from that store.
+    earlier = [];
+    show(snapshot.phase, { sessionRevision: snapshot.sessionRevision + 1, confirmed: [] });
+    if (pending !== attempt || signIn.signal.aborted) return;
+    if (!enabled) {
+      end(attempt, "sign-in-failed");
+      return;
+    }
+    show("starting");
+    await openNetwork(attempt);
+  } catch (failure) {
+    if (!signIn.signal.aborted) {
+      const message = failure instanceof DaemonError && failure.status !== 0 ? failure.message : undefined;
+      end(attempt, "sign-in-failed", undefined, message);
+    }
+  } finally {
+    if (signIn.signal.aborted) end(attempt, "cancelled");
   }
 }
 
 export function cancelOfficialConnect() {
-  if (pending && snapshot.phase === "waiting") end(pending, "cancelled");
+  if (!pending) return;
+  if (snapshot.phase === "signing-in") {
+    pending.signIn?.abort();
+    show("cancelled");
+  } else if (snapshot.phase === "starting" || snapshot.phase === "waiting") {
+    end(pending, "cancelled");
+  }
+}
+
+export function enterOfficialConnectView(client: DaemonClient | undefined, view: ConnectTarget["view"], visit: number) {
+  if (!pending?.leftView || pending.client !== client || pending.target.view !== view) return;
+  pending.leftView = false;
+  pending.target = { ...pending.target, visit };
+  show(snapshot.phase, { target: pending.target });
+}
+
+export function leaveOfficialConnectView(client: DaemonClient | undefined, view: ConnectTarget["view"]) {
+  if (!pending || pending.client !== client || pending.target.view !== view) return;
+  // An already-open network login can still finish, but a late signed-out answer won't open a new browser page.
+  pending.leftView = true;
+  if (snapshot.phase === "starting" || snapshot.phase === "signing-in") cancelOfficialConnect();
+  // The session exchange can finish after navigation, but it must not open the network page.
+  if (snapshot.phase === "saving-session") pending.signIn?.abort();
 }
 
 export function officialConnectSessionChanged() {
+  pending?.signIn?.abort();
   pending = undefined;
   earlier = [];
-  show("idle", { target: undefined, account: undefined, confirmed: [], sessionRevision: snapshot.sessionRevision + 1 });
+  show("idle", { target: undefined, account: undefined, message: undefined, confirmed: [], sessionRevision: snapshot.sessionRevision + 1 });
 }
 
 export function handleMediaConnectLink(raw: string): boolean {
@@ -160,7 +240,7 @@ export function handleMediaConnectLink(raw: string): boolean {
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     void attempt.client.finishMediaConnect({ state, session, code: codes[0], timezone }).then(
       ({ account }) => account.status === "connected" ? settle(attempt, "connected", account) : settle(attempt, "failed"),
-      (error: unknown) => settle(attempt, failure(error)),
+      (error: unknown) => void networkFailed(attempt, error),
     );
   }
   return true;

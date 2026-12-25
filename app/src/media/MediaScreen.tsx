@@ -1,10 +1,10 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "../api/client";
 import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
-import { accountIdentity, connectedLoginAccount, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
+import { accountIdentity, connectedLoginAccount, enterOfficialConnectView, leaveOfficialConnectView, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
 import { EngineReview } from "./review/EngineReview";
@@ -349,8 +349,18 @@ function DemoLaunchResults({ view, focus, visit, onBack }: { view: MediaView; fo
 type BodyProps = MediaProps & { review: ReviewState; dispatch: ReviewDispatch };
 
 function MediaBody(props: BodyProps) {
-  const { view, visit = 0, onView } = props;
+  const { client, view, visit = 0, onView } = props;
   const connect = useOfficialConnect();
+  // The first visit can be routed into Set up automatically. That is the same screen for a login.
+  const connectView = view === undefined ? "setup" : view;
+  useLayoutEffect(() => {
+    if (connectView === "accounts" || connectView === "setup") enterOfficialConnectView(client, connectView, visit);
+  }, [client, connectView, visit]);
+  useLayoutEffect(() => {
+    if (connectView === "accounts" || connectView === "setup") {
+      return () => leaveOfficialConnectView(client, connectView);
+    }
+  }, [client, connectView]);
   return (
     <div data-media data-media-root className="flex min-h-0 flex-1">
       {/* Back never opens the screen that failed: the calendar stands in for Today. */}
@@ -382,10 +392,11 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
   // A finished login says so only while the lists agree.
   const login = connect.phase !== "connected" || !accounts || connectedLoginAccount(accounts, connect.account)?.state === "connected"
     ? connect : { ...connect, phase: "idle" as const, target: undefined, account: undefined };
-  const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
+  const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev, client);
   const saved = savedLoad.data;
   const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;
-  const connecting = connect.phase === "starting" || connect.phase === "finishing";
+  const connecting = connect.phase === "starting" || connect.phase === "signing-in"
+    || connect.phase === "saving-session" || connect.phase === "finishing";
   const connectionWarning = client && (officialLoad.failed || officialLoad.stale) && (
     <div className="mt-s2 flex items-center gap-s2 rounded-xl bg-surface-2 px-s2 py-2 text-sm text-ink-2">
       <p role="alert">Couldn't check which accounts are connected.</p>
@@ -428,7 +439,7 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
       {shown === "sources" && <Sources client={client} focus={item} visit={visit} />}
       {shown === "accounts" && accounts && <AccountsView accounts={accounts} engineAccounts={engineAccounts} client={client} focus={item} visit={visit}
         onAdd={() => go("setup")} onPause={(id) => go("pause", id)}
-        onConnect={beginConnect && ((account) => beginConnect({ view: "accounts", accountId: account.id, platform: account.platform }))}
+        onConnect={beginConnect && ((account) => beginConnect({ view: "accounts", accountId: account.id, platform: account.platform, visit }))}
         connecting={connecting} login={login} connectionWarning={connectionWarning} />}
       {shown === "accounts" && !accounts && <Waiting title="Accounts" load={accountsLoad} />}
       {shown === "setup" && client && (!saved || !accounts) && <Waiting title="Set up" load={saved ? accountsLoad : savedLoad} />}

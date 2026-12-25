@@ -36,6 +36,17 @@ let writing = 0;
 let writes = 0;
 let reads = 0;
 
+/* Changing account stores can briefly report the old engine's switch. Hold reads until it is restored. */
+export async function withMediaSwitchWrite<T>(change: () => Promise<T>): Promise<T> {
+  writing++;
+  writes++;
+  try {
+    return await change();
+  } finally {
+    writing--;
+  }
+}
+
 /* Ask the engine for its switch and show it. An engine that can't answer leaves what was last known. */
 export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
   if (writing > 0) return;
@@ -51,15 +62,21 @@ export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
 }
 
 /* Flip the switch in the engine, and show what it answers. Without a client (the demo) only the app's copy changes. */
-export async function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<void> {
-  if (!client) return remember(on);
+export async function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boolean> {
+  if (!client) {
+    remember(on);
+    return true;
+  }
   writing++;
   const mine = ++writes;
   try {
     const { enabled } = await client.setMediaSwitch(on);
-    if (mine === writes) remember(enabled);
+    if (mine !== writes) return false;
+    remember(enabled);
+    return enabled === on;
   } catch {
     // The engine refused or is away: the switch stays where it was.
+    return false;
   } finally {
     writing--;
   }
