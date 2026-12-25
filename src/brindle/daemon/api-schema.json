@@ -11243,7 +11243,7 @@
           "type": "object"
         },
         "WaitingApprovalDTO": {
-          "description": "The approval outstanding on a specific version of a plan.",
+          "description": "What the person waits for on a specific version of a plan: an approval, or its author's revision.",
           "properties": {
             "approved_by": {
               "items": {
@@ -11276,6 +11276,15 @@
               "default": null,
               "title": "Holding Up"
             },
+            "needs": {
+              "default": "approval",
+              "enum": [
+                "approval",
+                "revision"
+              ],
+              "title": "Needs",
+              "type": "string"
+            },
             "plan": {
               "anyOf": [
                 {
@@ -11286,6 +11295,18 @@
                 }
               ],
               "title": "Plan"
+            },
+            "requested": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Requested"
             },
             "version": {
               "title": "Version",
@@ -30357,7 +30378,7 @@
           "type": "object"
         }
       },
-      "description": "The approval outstanding on a specific version of a plan.",
+      "description": "What the person waits for on a specific version of a plan: an approval, or its author's revision.",
       "properties": {
         "approved_by": {
           "items": {
@@ -30390,6 +30411,15 @@
           "default": null,
           "title": "Holding Up"
         },
+        "needs": {
+          "default": "approval",
+          "enum": [
+            "approval",
+            "revision"
+          ],
+          "title": "Needs",
+          "type": "string"
+        },
         "plan": {
           "anyOf": [
             {
@@ -30400,6 +30430,18 @@
             }
           ],
           "title": "Plan"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested"
         },
         "version": {
           "title": "Version",

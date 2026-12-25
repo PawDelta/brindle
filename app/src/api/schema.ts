@@ -1986,7 +1986,7 @@ export interface SignoffDTO {
   waiting?: PersonDTO[];
 }
 /**
- * The approval outstanding on a specific version of a plan.
+ * What the person waits for on a specific version of a plan: an approval, or its author's revision.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "WaitingApprovalDTO".
@@ -1995,7 +1995,9 @@ export interface WaitingApprovalDTO {
   approved_by: PersonDTO[];
   asked_at?: number | null;
   holding_up?: string | null;
+  needs?: "approval" | "revision";
   plan: number | string;
+  requested?: string | null;
   version: number;
   waiting_on: PersonDTO[];
 }

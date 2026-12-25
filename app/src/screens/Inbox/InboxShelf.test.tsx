@@ -24,6 +24,29 @@ it("opens the selected approval from the waiting shelf", () => {
   expect(screen.getByTestId("shelf-detail").textContent).toBe("audit");
 });
 
+it("opens a revision request with the plan and note, without author actions", async () => {
+  const item: ShelfItem = {
+    kind: "waiting_approval", reason: "Changes requested", detail: "Audit log export", doc: "ad_audit",
+    waiting_approval: { plan: "ad_audit", version: 2, needs: "revision", requested: "Cover rollback.",
+      waiting_on: [{ sub: "ana", name: "Ana" }], approved_by: [] },
+  };
+  const daemon = new FakeDaemon({ inbox: [item] });
+  const client = daemon.client();
+  const { store, sync } = connectDaemon(daemon, client);
+  onTestFinished(() => sync.stop());
+  render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={() => {}} />,
+    { store, client }, { daemon: true, sessions: true }));
+  const shelf = within(await screen.findByRole("region", { name: "You're waiting on" }));
+  fireEvent.click(shelf.getByRole("button", { name: /Audit log export/ }));
+  expect(shelf.queryByRole("button", { name: /Change approver|Withdraw/ })).toBeNull();
+  expect(shelf.getByText("Cover rollback.")).toBeTruthy();
+  expect(shelf.getByRole("button", { name: /Open plan/ })).toBeTruthy();
+
+  daemon.data.inbox = [];
+  await act(() => sync.refresh());
+  expect(screen.queryByRole("region", { name: "You're waiting on" })).toBeNull();
+});
+
 it("shows three previews and restores the expanded shelf's scroll position", () => {
   const items: ShelfItem[] = [1, 2, 3, 4, 5].map((plan) => ({
     kind: "waiting_approval", reason: "Approval requested", detail: `Plan ${plan}`,

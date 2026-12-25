@@ -11,7 +11,9 @@ export interface InboxShelfProps {
   renderDetail(item: ShelfItem): ReactNode;
 }
 
-const versionKey = (item: ShelfItem) => `${itemKey(item)}:${item.waiting_approval.version}`;
+const versionKey = (item: ShelfItem) => JSON.stringify([
+  itemKey(item), item.waiting_approval.version, item.waiting_approval.needs === "revision" ? item.item_key : null,
+]);
 
 /** Capture a visible source before React replaces the queue and shelf rows. */
 export class InboxShelf extends Component<InboxShelfProps> {
@@ -102,7 +104,8 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
       setArrivals(new Set([...next].filter((key) => !previous.has(key))));
     }
     if (liveSelection && liveSelection !== selected) setSelected(liveSelection);
-    if (next.size === 0 && !selected) setOpen(false);
+    if (!liveSelection && selected?.waiting_approval.needs === "revision") setSelected(undefined);
+    if (next.size === 0 && (!selected || selected.waiting_approval.needs === "revision")) setOpen(false);
   }
 
   useLayoutEffect(() => {
@@ -147,14 +150,16 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
   };
   const row = (item: ShelfItem) => {
     const key = versionKey(item);
-    const { waiting_on: waiting, approved_by: approved, asked_at: asked } = item.waiting_approval;
+    const { waiting_on: waiting, approved_by: approved, asked_at: asked, needs } = item.waiting_approval;
+    const revision = needs === "revision";
     const person = waiting[0];
     const names = waiting.map((p) => {
       const name = p.name?.trim();
       const first = name?.split(/\s+/)[0];
       return !open && first && namesByFirst.get(first)?.size === 1 ? first : name;
     }).filter(Boolean);
-    const who = names.length === waiting.length && names.length ? names.join(", ") : `${waiting.length} ${waiting.length === 1 ? "person" : "people"}`;
+    const who = names.length === waiting.length && names.length ? names.join(", ")
+      : revision ? "A teammate" : `${waiting.length} ${waiting.length === 1 ? "person" : "people"}`;
     const landed = arrivals.has(key);
     return <button type="button" className="inbox-shelf-row" data-arrived={landed || undefined} data-shelf-key={key}
       aria-expanded={open && selectedKey === key} onClick={() => {
@@ -169,11 +174,11 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
       <span className="min-w-0">
         <span className="block truncate font-medium text-ink" data-shelf-title>{item.detail || item.reason}</span>
         <span className="block truncate text-xs text-ink-2">
-          {who} to approve{asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
-          {open && approved.length > 0 && ` · ${approved.length} approved`}
+          {who} to {revision ? "revise" : "approve"}{asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
+          {open && !revision && approved.length > 0 && ` · ${approved.length} approved`}
         </span>
       </span>
-      {landed && <span className="inbox-shelf-sent" aria-label="Sent for approval">Sent</span>}
+      {landed && <span className="inbox-shelf-sent" aria-label={revision ? "Changes requested" : "Sent for approval"}>Sent</span>}
     </button>;
   };
 
