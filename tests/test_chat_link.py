@@ -1857,32 +1857,55 @@ class ConversationRefusingConnection(FakeConnection):
 
 def test_an_event_the_server_failed_to_broadcast_is_read_at_once():
     """AppSync's ``broadcast_error`` leaves the subscription up, so only keepalives may follow it. A burst
-    reads once and once more, not once each: the reads share a limit with every other conversation."""
-    api = FakeApi(convs={"c_general": []})
+    reads once and once more, not once each: the reads share a limit with every other conversation. One
+    that comes while the first read is in flight is what the second read is for."""
+    conv = "c_general"
+
+    class LosingApi(FakeApi):
+        lost = reads = 0
+
+        def events(self, asked, after, limit=100):
+            page = super().events(asked, after, limit)
+            if self.lost:
+                self.reads += 1
+            if self.lost == 1:      # this page is already read: the next event is not in it
+                self.lose()
+                asyncio.run_coroutine_threadsafe(link.handle(self.error()), loop).result()
+            return page
+
+        def lose(self):
+            self.lost += 1
+            self.log[conv].append(message(conv, self.lost, "lost"))
+
+        def error(self):
+            sub = next(f["id"] for f in conn.sent if f.get("channel") == channel(ORG, conv))
+            return json.dumps({"type": "broadcast_error", "id": sub, "errors": []})
+
+    api = LosingApi(convs={conv: []})
     conn = ConversationRefusingConnection(times=0)
     link = conn.link = ChatLink(api, FakeTransport(conn), clock=FakeClock())
-    seen, before, reads = [], [], []
+    seen = []
 
     async def lose_an_event():
-        api.log["c_general"].append(message("c_general", 1, "lost"))
-        sub = next(f["id"] for f in conn.sent if f.get("channel") == channel(ORG, "c_general"))
-        before.append(api.calls.count(("events", "c_general", 0)))
-        conn.frames += [json.dumps({"type": "broadcast_error", "id": sub, "errors": []})] * 5 + ['{"type": "ka"}']
+        api.lose()
+        conn.frames += [api.error()] * 5 + ['{"type": "ka"}']
 
     async def look():
-        seen.extend(await link._db(cached, "c_general"))
-        reads.append(sum(c[:2] == ("events", "c_general") for c in api.calls) - before[0])
+        seen.extend(await link._db(cached, conv))
 
     conn.idle = [lose_an_event, look]
 
     async def scenario():
+        nonlocal loop
+        loop = asyncio.get_running_loop()
         try:
             await link.resume()
         finally:
             await link.stop()
 
+    loop = None
     asyncio.run(scenario())
-    assert seen == [1] and 1 <= reads[0] <= 2
+    assert seen == [1, 2] and api.reads == 2
 
 
 @pytest.mark.parametrize("fail_refresh", [
