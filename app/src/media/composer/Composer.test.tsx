@@ -63,7 +63,10 @@ it("adds a saved email version and shows its inbox preview in the switcher", asy
   const time = panel.getByLabelText("Email time");
   fireEvent.change(date, { target: { value: "2026-12-21" } });
   fireEvent.blur(date, { relatedTarget: time });
-  fireEvent.change(time, { target: { value: "10:15" } });
+  fireEvent.click(time);
+  const timeEntry = within(screen.getByRole("dialog", { name: "Email time" })).getByRole("textbox");
+  fireEvent.change(timeEntry, { target: { value: "10:15" } });
+  fireEvent.keyDown(timeEntry, { key: "Enter" });
   const id = post!.email!.id;
   expect((await client.mediaEmailDraft(id)).at).toBe(post?.email?.at);
   fireEvent.click(screen.getByRole("button", { name: "Change" }));
@@ -240,13 +243,18 @@ it("Undo puts back only the words Media changed, not a time or network changed w
   // while the change waits to be kept, LinkedIn is taken off and Bluesky's time moves
   fireEvent.click(screen.getByRole("button", { name: "Change" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Post to LinkedIn" }));
-  fireEvent.change(screen.getAllByLabelText(/time/i)[1], { target: { value: "17:30" } });
+  fireEvent.click(screen.getByRole("button", { name: "Bluesky time" }));
+  const timeEntry = within(screen.getByRole("dialog", { name: "Bluesky time" })).getByRole("textbox");
+  fireEvent.change(timeEntry, { target: { value: "17:30" } });
+  fireEvent.keyDown(timeEntry, { key: "Enter" });
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
 
   expect(words().value).toBe(SHORT);
   expect(screen.queryByRole("tab", { name: /^LinkedIn/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Change" }));     // Undo, outside the panel, closed it
-  expect((screen.getAllByLabelText(/time/i)[1] as HTMLInputElement).value).toBe("17:30");
+  expect(screen.getByRole("button", { name: "Bluesky time" }).textContent).toBe(
+    new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date("2026-12-16T17:30")),
+  );
 });
 
 const tabs = () => screen.queryAllByRole("tab").map((t) => t.getAttribute("data-platform"));

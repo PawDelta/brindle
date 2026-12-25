@@ -178,7 +178,7 @@ it("opens Set up with a disconnected handle and leaves it disconnected if sign-i
   fireEvent.click(within(row).getByRole("button", { name: "Reconnect" }));
   const handle = await screen.findByText("@gone");
   fireEvent.click(within(handle.closest("li")!).getByRole("button", { name: /Continue with Bluesky/ }));
-  expect((await screen.findByRole("alert")).getAttribute("data-connect-state")).toBe("signed-out");
+  expect((await screen.findByRole("alert")).getAttribute("data-connect-state")).toBe("sign-in-failed");
   expect(daemon.mediaSetup.accounts.some((a) => a.handle === "@gone")).toBe(false);
 });
 

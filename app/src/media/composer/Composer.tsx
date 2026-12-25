@@ -9,6 +9,7 @@ import { EmailPreview } from "../email/EmailPreview";
 import { canCancelEmail, type EmailAccount, type EmailAudiences, type EmailDecision, type EmailDraft } from "../email/types";
 import { ImageIcon } from "../icons";
 import { button, PREVIEWED } from "../parts";
+import { formatTime } from "../timeFormat";
 import { PLATFORM_NAMES, type Platform } from "../types";
 import { AskBox, ChangeBar, ChangePanel, LeavePrompt, MediaPicker, MoreMenu, StatusLine, TOOL, Toolbar, WhenBar, measure, whenLabel, whenSummary, type MenuActions } from "./chrome";
 import { NetworkSwitcher, type Width } from "./NetworkSwitcher";
@@ -98,11 +99,6 @@ export interface ComposerProps {
 
 /* Every network Media posts to, in the order they stand. */
 const ALL_PLATFORMS = Object.keys(PLATFORM_NAMES) as Platform[];
-
-const nowStamp = () => {
-  const d = new Date();
-  return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
-};
 
 /* A change Media just made, waiting to be kept or undone. Undo puts back only the words it rewrote: where they were
    written (the shared text, or one network's own) and what stood there; anything else changed meanwhile stays. */
@@ -293,7 +289,7 @@ export function Composer(props: ComposerProps) {
       if (kept && currentEmail && kept.id === currentEmail.id && kept.revision > currentEmail.revision) adoptEmail(kept);
       baselineRef.current = d;
       setBaseline(d);
-      setSavedAt(nowStamp());
+      setSavedAt(formatTime(new Date()));
       setSaving("idle");
       return true;
     } catch (error) {
@@ -443,17 +439,6 @@ export function Composer(props: ComposerProps) {
   };
   const primary = () => { if (!blocked) void run(docRef.current); };
   const postNow = () => { const next = now(); setDoc(next); if (!blocked && statusLine(next, table, undefined, props.drafted).ok) void run(next); };
-
-  // ⌘↵ presses the main button; a key held down does it once.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.repeat) return;
-      e.preventDefault();
-      if (!blocked && onPrimary) primary();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
 
   /* Ask Media (and Shorten): the change is made at once and shown, and the person keeps it or undoes it. */
   const change = (request: string | undefined, summaryFor: (from: string, to: string) => string, make: () => Promise<string | null>) => async () => {

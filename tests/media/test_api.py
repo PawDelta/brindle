@@ -45,7 +45,7 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     token = "signed-team-session"
     code, expired_code, verifier = "desktop-code", "second-desktop-code", "v" * 43
     remote = {
-        "/api/media/switch": {"enabled": True},
+        "/api/media/switch": {"enabled": False},
         "/api/media/today": {"posts": [{"id": "team-post"}]},
         "/api/media/review": {"stories": [{"id": "team-story"}]},
     }
@@ -53,6 +53,7 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     version_request = {"accountId": "team-email", "parentId": "team-post", "revision": 1, "kind": "post"}
     missing = {"detail": "Not Found"}
     rejected = False
+    reject_enable = False
 
     class Connection:
         def __init__(self, host, port, **options):
@@ -76,6 +77,12 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
                 self.data = version
             elif method == "POST" and path == "/api/media/review/story/decision":
                 self.status, self.data = 404, missing
+            elif method == "PUT" and path == "/api/media/switch":
+                enabled = json.load(body)["enabled"]
+                if enabled and reject_enable:
+                    self.status, self.data = 503, None
+                else:
+                    remote[path] = self.data = {"enabled": enabled}
             else:
                 self.data = remote[path]
 
@@ -106,6 +113,21 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.put("/v1/media/switch", json={"enabled": True}).json()["enabled"] is True
 
     session = "/v1/media/server/session"
+    write_text = server_client.private_file.write_text
+
+    def full(path, text):
+        if path == settings.server_session_path():
+            raise OSError("disk full")
+        write_text(path, text)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(server_client.private_file, "write_text", full)
+        with pytest.raises(OSError):
+            server_client.set_session(token)
+    assert remote["/api/media/switch"]["enabled"] is False
+    assert client.get(session).json()["connected"] is False
+    assert MediaStore().switched_on()
+
     assert client.post(session, json={"code": code, "code_verifier": verifier}).json() == {
         "connected": True, "available": True,
     }
@@ -120,12 +142,9 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.put("/v1/media/switch", json={"enabled": True}).status_code == 409
     assert media("release-link").json()["connected"] is False
 
-    write_text = server_client.private_file.write_text
-
-    def full(path, text):
-        if path == settings.server_session_path():
-            raise OSError("disk full")
-        write_text(path, text)
+    assert media("switch", "PUT", json={"enabled": False}).status_code == 200
+    assert client.post(session, json={"code": code, "code_verifier": verifier}).json()["connected"] is True
+    assert media("switch").json()["enabled"] is False
 
     with monkeypatch.context() as failing:      # signing in again, but the new session can't be recorded
         failing.setattr(server_client.private_file, "write_text", full)
@@ -142,6 +161,15 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.delete(session).json()["connected"] is False
     assert not MediaStore().switched_on()
     assert media("review").json()["stories"] == []
+
+    rejected = False
+    reject_enable = True
+    assert client.put("/v1/media/switch", json={"enabled": True}).status_code == 200
+    assert client.post(session, json={"code": code, "code_verifier": verifier}).json()["connected"] is True
+    assert not MediaStore().switch_allows_media()
+    assert media("switch").json()["enabled"] is False
+    reject_enable = False
+    assert media("switch", "PUT", json={"enabled": True}).json()["enabled"] is True
 
 
 @pytest.mark.parametrize("work", [

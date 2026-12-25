@@ -341,7 +341,8 @@ it("keeps each network's picture to its own version, and a time chosen in Change
 
   click(null, "Change");
   fireEvent.change(screen.getByLabelText("X date"), { target: { value: "2026-12-18" } });
-  fireEvent.change(screen.getByLabelText("X time"), { target: { value: "17:30" } });
+  click(null, "X time");
+  fireEvent.change(within(screen.getByRole("dialog", { name: "X time" })).getByRole("textbox"), { target: { value: "17:30" } });
   click(null, "Approve");
 
   await waitFor(() => expect(daemon.mediaReviewTimes.has("x-draft")).toBe(true));
@@ -369,7 +370,10 @@ it("keeps what Change decided: leaving and opening the review again shows the ti
   await screen.findByRole("textbox", { name: "Post text for X" });
   click(null, "Change");
   fireEvent.change(screen.getByLabelText("X date"), { target: { value: "2026-12-18" } });
-  fireEvent.change(screen.getByLabelText("X time"), { target: { value: "17:30" } });
+  click(null, "X time");
+  const entry = within(screen.getByRole("dialog", { name: "X time" })).getByRole("textbox");
+  fireEvent.change(entry, { target: { value: "17:30" } });
+  fireEvent.keyDown(entry, { key: "Enter" });
   fireEvent.change(screen.getByLabelText("X account"), { target: { value: "x-second" } });
   // closing Change keeps it, without approving anything
   click(null, "Change");
@@ -382,12 +386,16 @@ it("keeps what Change decided: leaving and opening the review again shows the ti
   await screen.findByRole("textbox", { name: "Post text for X" });
   click(null, "Change");
   expect((screen.getByLabelText("X date") as HTMLInputElement).value).toBe("2026-12-18");
-  expect((screen.getByLabelText("X time") as HTMLInputElement).value).toBe("17:30");
   expect((screen.getByLabelText("X account") as HTMLSelectElement).value).toBe("x-second");
+  click(null, "X time");
+  const reopened = within(screen.getByRole("dialog", { name: "X time" })).getByRole("textbox") as HTMLInputElement;
+  const expected = new Date("2026-12-18T17:30");
+  expect(reopened.value).toBe(expected.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+  fireEvent.keyDown(reopened, { key: "Escape" });
 
   click(null, "Approve");
   await waitFor(() => expect(daemon.mediaReviewTimes.has("x-draft")).toBe(true));
-  expect(new Date(daemon.mediaReviewTimes.get("x-draft")!).getTime()).toBe(new Date("2026-12-18T17:30").getTime());
+  expect(new Date(daemon.mediaReviewTimes.get("x-draft")!).getTime()).toBe(expected.getTime());
 });
 
 it("a network switched off in Change is skipped without its words being sent, so the others can be approved", async () => {
