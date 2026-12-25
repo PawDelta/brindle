@@ -18,8 +18,9 @@ import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAcco
 import { SessionsContext } from "../../store/sessions";
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
-import { AiBadge, countMembers, memberCountLabel, useChatFeature } from "./people";
+import { AiBadge, countMembers, memberCountLabel, PresenceDot, useChatFeature } from "./people";
 import { MessagePerson, PersonCard } from "./PersonCard";
+import { useMemberReads } from "./presence";
 import { directMembersChanged } from "./sidebarPeople";
 import { useRepoChannels } from "./useRepoChannels";
 import type { Route } from "../../routes";
@@ -92,6 +93,11 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
     );
     return () => { live = false; };
   }, [account, client, conv.conv, store]);
+  useMemberReads(client, conv.conv, account, rosterVersion, (got) => {
+    // Where the opening read failed, this one brings the list: its error no longer stands.
+    if (members === null) setError(null);
+    setMembers(got);
+  });
 
   const load = useCallback(async (q: string) => {
     if (!account || !chatAccountFresh(store.getState().chat, account)) return [];
@@ -199,6 +205,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
                         {kind === "person" && m.sub
                           ? named({ sub: m.sub, name, handle: m.handle ?? undefined })
                           : <span className="truncate font-semibold">{name}</span>}
+                        {kind === "person" && <PresenceDot presence={m.presence} />}
                         {m.name && m.handle && <span className="truncate font-mono text-xs text-ink-3">@{m.handle}</span>}
                       </span>
                       <small className="block text-xs text-ink-3">{you ? "you" : kind !== "person" ? kind : by ? `added by ${by}` : "member"}</small>
@@ -240,6 +247,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
       </div>
       {active && card && <PersonCard key={card.sub} client={client} navigate={openChat}
         sub={card.sub} name={card.name} handle={card.handle} ai={card.ai} anchor={card.at} onClose={() => setCard(null)}
+        presence={card.ai ? undefined : members?.find((m) => m.sub === card.sub)?.presence}
         role={card.sub === account.sub ? "you" : channel && conv.name ? `member of # ${conv.name}` : undefined} />}
     </Sheet>
   );

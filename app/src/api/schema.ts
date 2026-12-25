@@ -1049,8 +1049,8 @@ export interface ChatMeDTO {
   told_notify?: string | null;
 }
 /**
- * A member's row. ``added_by``: the sub of whoever added them (or ``brindle``), where the server
- * says.
+ * A member's row. ``presence``: ``active`` or ``away``; None where the server says neither.
+ * ``added_by``: the sub of whoever added them (or ``brindle``), where the server says.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatMemberDTO".
@@ -1063,6 +1063,7 @@ export interface ChatMemberDTO {
   member?: boolean | null;
   name?: string | null;
   photo?: string | number | null;
+  presence?: string | null;
   size?: number | null;
   sub?: string | null;
 }

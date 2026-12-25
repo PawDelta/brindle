@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
+import { inFront } from "../../lib/inFront";
 import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice, type ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh } from "../../store/chatAccount";
 import { plansPanelOpen, saveLastConv, savePlansPanelOpen } from "../../store/storage";
@@ -356,9 +357,6 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
 
 /* At most one read marker a second per conversation (spec.md 5.7). */
 export const READ_EVERY_MS = 1000;
-
-const inFront = () => typeof document === "undefined"
-  || (document.visibilityState !== "hidden" && (typeof document.hasFocus !== "function" || document.hasFocus()));
 
 /* The read marker (c2, UC-60): the conversation open, in front and scrolled to its end moves it to the
    newest message shown, never back, at most once a second; the daemon updates its cache at once and its

@@ -1190,14 +1190,23 @@ def client_activity(session: str) -> float | None:
     return max(times) if times else None
 
 
-def last_input() -> float | None:
+ATTACH_SECONDS = 5      # activity this soon after a client attached is the attach itself
+
+
+def last_input(*, typed: bool = False) -> float | None:
     """When anyone last typed in any brindle session: the latest input of any
-    client attached to brindle's server, or None with nobody attached."""
-    proc = _tmux("list-clients", "-F", "#{client_activity}", check=False)
+    client attached to brindle's server, or None with nobody attached.
+    ``typed``: a person's input only. Attaching sets a client's activity, and a
+    view the app attaches by itself answers tmux's focus request a moment
+    later, so activity within ``ATTACH_SECONDS`` of attaching is left out, as
+    is a client whose attach time isn't given. Later focus changes do count."""
+    proc = _tmux("list-clients", "-F", "#{client_activity} #{client_created}", check=False)
     if proc.returncode != 0:
         return None
-    times = [float(t) for t in proc.stdout.split() if t.isdigit()]
-    if times and isinstance(DIALECT, Psmux):
+    rows = [row for row in map(str.split, proc.stdout.splitlines()) if row and row[0].isdigit()]
+    times = [float(row[0]) for row in rows
+             if not typed or (len(row) > 1 and float(row[0]) - float(row[1]) > ATTACH_SECONDS)]
+    if rows and isinstance(DIALECT, Psmux):
         times += DIALECT.view_typed("-a")
     return max(times) if times else None
 
