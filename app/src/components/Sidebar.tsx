@@ -48,7 +48,7 @@ import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
-import { subscribeInboxAttention, teamNews, waitingCount } from "../store/appUpdates";
+import { subscribeInboxAttention, waitingCount } from "../store/appUpdates";
 import { cliStatus, formatAge, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
 import { planWindows, providerName, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
@@ -713,9 +713,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
    the Inbox page's. "empty" when nothing waits. The app's own update item
    counts too (store/appUpdates.ts). */
 function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  // Count waits and announce unread team activity separately.
   const total = useInboxAttention(waitingCount);
-  const news = useInboxAttention(teamNews);
   const on = route.screen === "inbox";
   // A count that rose since last drawn: the pill glows once (a new key restarts the animation).
   // The sidebar is always there: an item that leaves the inbox while the page is closed is new when it returns.
@@ -736,7 +734,7 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
     <button
       type="button"
       className={`mx-1 flex items-center gap-s1 rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] ${on ? "bg-here text-ink" : "hover:bg-surface-2"} ${total > 0 ? "font-semibold text-ink" : on ? "font-medium" : "font-medium text-ink-3"}`}
-      aria-label={["Inbox", total > 0 && `${total} needing you`, news && "New from the team"].filter(Boolean).join(", ")}
+      aria-label={total > 0 ? `Inbox, ${total} needing you` : "Inbox"}
       aria-current={on ? "page" : undefined}
       data-testid="inbox-link"
       data-walkthrough="inbox"
@@ -818,8 +816,8 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
   };
   const row = (r: (typeof rows)[number]) => {
     const current = route.screen === "chat" && route.conv === r.conv;
-    // c2's marks (UC-60, UC-61): a bold name for unread messages, a small number for a mention or an unread
-    // direct message; a muted conversation shows only a mention.
+    // c2's marks (UC-60, UC-61): a bold name and a dot for unread messages, a small number instead for a mention
+    // or an unread direct message; a muted conversation shows only a mention.
     const mark = convMark(r);
     const people = r.type === "dm" ? peopleFor(r) : undefined;
     const label = convTitle(r, people);
@@ -835,6 +833,7 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
           ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
           <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
           {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
+          {mark.state === "unread" && <span className="mr-1.5 size-1.5 shrink-0 rounded-full bg-ink-2" data-testid="conv-dot" aria-hidden="true" />}
           {r.muted && <span role="img" aria-label="Muted" className="flex shrink-0 text-ink-3"><BellOffIcon size={12} /></span>}
         </button>
       </li>
