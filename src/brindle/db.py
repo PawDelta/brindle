@@ -621,7 +621,7 @@ CREATE TABLE IF NOT EXISTS learned_rules_mark (
 CREATE TABLE IF NOT EXISTS chat_decision_intents (
     org TEXT NOT NULL,
     owner TEXT NOT NULL,
-    request TEXT NOT NULL,          -- the proposal's or suggestion's id
+    request TEXT NOT NULL,          -- the proposal's id
     body TEXT NOT NULL,             -- JSON {"attempt", "confirmed", "rule": {"repo", "text", "reviews"}?, "library": {...}?}
     PRIMARY KEY (org, owner, request)
 );

@@ -81,7 +81,7 @@ _cache: OrderedDict[tuple, list[_Match]] = OrderedDict()
 def related(db: DB, question: str, *, repo_root: str, person: str | None,
             quote: str | None = None, source: Source | None = None,
             repo_key: str | None = None, readable_shared_plans: Collection[str] = (),
-            claude_identity: str | None = None) -> list[RelatedResult]:
+            claude_identity: str | None = None, deadline: float | None = None) -> list[RelatedResult]:
     """Find up to three destinations, explicit references first.
 
     ``person`` is the verified Brindle account ID, or None when signed out.
@@ -94,7 +94,10 @@ def related(db: DB, question: str, *, repo_root: str, person: str | None,
     """
     if not repo_root or not (question.strip() or (quote or "").strip()):
         return []
-    deadline = monotonic() + _BUDGET
+    now = monotonic()
+    deadline = min(now + _BUDGET, deadline) if deadline is not None else now + _BUDGET
+    if now >= deadline:
+        return []
     key = (db.path, repo_root, repo_key if repo_key is not None else paths.key(repo_root), person, claude_identity,
            kb.content_hash(json.dumps([question, quote])))
     shared = frozenset(readable_shared_plans) if person else frozenset()
@@ -113,6 +116,11 @@ def related(db: DB, question: str, *, repo_root: str, person: str | None,
         return job.result(timeout=remaining)
     except Exception:  # noqa: BLE001 - an optional suggestion must never break the Inbox
         return []
+
+
+def inbox_deadline() -> float:
+    """One budget for all suggestions on a single Inbox read."""
+    return monotonic() + _BUDGET
 
 
 def _lookup(key: tuple, question: str, quote: str | None, source: Source | None,

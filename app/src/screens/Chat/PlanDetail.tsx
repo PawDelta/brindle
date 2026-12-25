@@ -229,7 +229,8 @@ export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen 
   const signIn = useLibrarySignIn();
   const changes = useLibraryChanges();
   const planChanges = useLibraryPlanChanges(true);
-  const scope = useMemo(() => ({ client, doc, signIn }), [client, doc, signIn]);
+  const [attempt, setAttempt] = useState(0);      // "Try again" reads afresh
+  const scope = useMemo(() => ({ client, doc, signIn, attempt }), [client, doc, signIn, attempt]);
   const [result, setResult] = useState<{ scope: typeof scope; data: { plan: SharedDesign; detail?: AnalysisDocDetail } | null }>();
   const read = result?.scope === scope ? result.data : undefined;
   const plan = read?.plan;
@@ -268,7 +269,10 @@ export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen 
       <button type="button" className={railIconButton} aria-label="Hide plan" onClick={onClose}><CloseIcon size={13} /></button>
     </header>
     <article className="min-h-0 flex-1 overflow-y-auto break-words px-6 pb-7 pt-2 text-sm text-ink-2">
-      {!plan ? <p role="status">{read === null ? "Couldn't open the plan." : "Opening the plan…"}</p> : <>
+      {!plan ? <>
+        <p role="status">{read === null ? "Couldn't open the plan." : "Opening the plan…"}</p>
+        {read === null && <button type="button" className="mt-2 text-xs text-ink underline underline-offset-2" onClick={() => setAttempt((now) => now + 1)}>Try again</button>}
+      </> : <>
         <h2 className="text-base font-semibold text-ink">{plan.title}</h2>
         <p className="text-xs text-ink-3">{[phase === "approved" ? "Approved" : null,
           `version ${read?.detail?.design?.latest_version ?? plan.rev}`, ownerLine].filter(Boolean).join(", ")}</p>

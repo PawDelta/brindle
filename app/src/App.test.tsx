@@ -57,6 +57,31 @@ const paneWaits = () => screen.queryByTestId("state-card")?.dataset.kind === "re
 
 describe("App", () => {
   beforeEach(() => localStorage.setItem(ONBOARDED_KEY, "1"));
+  it("opens a related local plan from an Inbox question in its plan reader", async () => {
+    const visual = {
+      id: "v_rotation", session: "sup_rotation", title: "Certificate rotation", by: "supervisor",
+      kind: "plan" as const, rev: 1, kept: false, unread: false, created_at: 1,
+    };
+    const passage = "Rotate the staging issuer first.";
+    const plan = {
+      id: visual.id, session: visual.session, title: visual.title, rev: visual.rev, state: "open" as const,
+      markdown: passage, lede: passage, sections: [], decisions: [], split: [], queued: 0, created_at: 1,
+    };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [session],
+      inbox: [{ ...question, detail: "How should we rotate certificates?", related: [{
+        kind: "plan", title: visual.title, snippet: "Staging rotation", target: { kind: "local_plan", id: visual.id, repo: REPO },
+      }] }] });
+    daemon.seedLive(plan.id, { lede: passage }, { plan });
+    const { client, store, sync } = connectDaemon(daemon);
+    vi.spyOn(client, "visuals").mockImplementation(async (session) => session === visual.session ? [visual] : []);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Certificate rotation/ }));
+
+    const reader = await screen.findByTestId("plan-reader");
+    expect(await within(reader).findByText(passage)).toBeTruthy();
+  });
+
   it.each([
     ["not shared", 403, "forbidden"],
     ["deleted", 404, "not_found"],

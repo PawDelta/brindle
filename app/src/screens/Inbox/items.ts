@@ -76,6 +76,7 @@ export const KIND_LABEL: Record<string, string> = {
   chat_answer: "Answer",
   chat_told: "Request",
   chat_work_request: "Work request",
+  chat_rule_suggestion: "Rule suggestion",
   chat_unsent: "Not sent",
 };
 

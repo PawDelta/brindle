@@ -39,7 +39,7 @@ class PhotoApi(FakeApi):
                 raise self.failure
             self.version = 1 if method == "PUT" else None
             return {"photo": self.version}
-        if path == "/people/maya/photo" and self.teammate_exists:
+        if path in ("/people/maya/photo", "/people/far/photo") and self.teammate_exists:
             return {auth.BINARY_KEY: PHOTO_PNG}
         raise chat_link.ChatError(404, "not_found")
 
@@ -173,21 +173,27 @@ def test_photo_reads_follow_the_directory_version_and_drop_with_the_account(db, 
     assert chat_person_photo(db, maya, {}) == {"photo": IMAGE}
     assert api.calls.count(("GET", "/people/maya/photo", None)) == 1
     assert chat_person_photo(db, {"sub": "jon"}, {}) == {"photo": None}
+    # The directory is capped: someone it leaves out is asked for directly, and not kept, their version unknown.
+    far = {"sub": "far"}
+    assert chat_person_photo(db, far, {}) == {"photo": IMAGE}
 
     api.teammate = 2
     api.teammate_exists = False
     link.forget_directory()
     assert chat_person_photo(db, maya, {}) == {"photo": None}
+    assert chat_person_photo(db, far, {}) == {"photo": None}
     chat_link._forget_org(db, api.org, api.sub)
     assert not link.photos
 
 
-def test_server_without_photo_routes_keeps_the_local_photo(db, team):
+@pytest.mark.parametrize("code, warned", [("http_404", {}), pytest.param("not_found", {"team_unshared": True},
+    marks=pytest.mark.variant("a server with the routes refused the photo, and the person is told"))])
+def test_server_without_photo_routes_keeps_the_local_photo(db, team, code, warned):
     api, _ = team
     chat_cache.set_person(db, api.org, "me", {"sub": api.sub})
-    api.failure = chat_link.ChatError(404, "not_found")
+    api.failure = chat_link.ChatError(404, code)
     assert "photo" not in chat_state(db, {}, {})["me"]
-    assert put_photo(db, {"expected_org": api.org, "expected_sub": api.sub}, {"image": IMAGE}) == {"photo": IMAGE}
+    assert put_photo(db, {"expected_org": api.org, "expected_sub": api.sub}, {"image": IMAGE}) == {"photo": IMAGE, **warned}
     assert get_photo(db, {}, {}) == {"photo": IMAGE}
 
 

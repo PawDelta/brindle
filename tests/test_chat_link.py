@@ -5,6 +5,7 @@ sections 5.3 and 5.4). The fake transport and fake ``ChatApi`` here are what lat
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import threading
 from collections.abc import Awaitable, Callable
@@ -13,6 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from wsproto import ConnectionType, WSConnection
+from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage
 
 from brindle import chat_cache
 from brindle.db import DB
@@ -49,6 +52,7 @@ class FakeApi:
         self.refused: dict[str, str] = {}           # conversation -> the code its fetch is refused with
         self.current: dict[tuple[str, int], dict] = {}   # a message as it stands now, after an edit
         self.convs: dict[str, dict] = {}            # a conversation's own fields now (its Conv), beyond its type
+        self.joined: dict[str, int] = {}            # when the person joined, where the bootstrap says
 
     def device_id(self) -> str:
         return "d" * 32
@@ -58,7 +62,8 @@ class FakeApi:
 
     def bootstrap(self) -> dict:
         self.calls.append(("bootstrap",))
-        rows = [{"conv": conv, "type": self.types.get(conv, "channel"), "head": len(events), "floor": 0}
+        rows = [{"conv": conv, "type": self.types.get(conv, "channel"), "head": len(events), "floor": 0,
+                 **({"joined_at": self.joined[conv]} if conv in self.joined else {})}
                 for conv, events in self.log.items() if self.members.get(conv)]
         return {"settings": {"team_chat": True}, "me": {"sub": self.sub, "head": 0}, "conversations": rows,
                 "delivery": {"mode": "local", "url": "ws://fake/chat/live", "auth": "frame"}}
@@ -110,7 +115,7 @@ class FakeTransport:
         self.connections = list(connections)
         self.urls: list[str] = []
 
-    async def connect(self, url: str) -> FakeConnection:
+    async def connect(self, url: str, *, delivery: dict | None = None) -> FakeConnection:
         self.urls.append(url)
         if not self.connections:
             raise OSError("offline")
@@ -160,6 +165,7 @@ def test_offline_mute_survives_reconnect_and_delivery(monkeypatch):
     assert not chat_cache.conv_row(db, ORG, "c_general")["muted"]
 
 
+@pytest.mark.variant("A device with older messages cached must read only past them, once, and refetch nothing it has")
 def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     log = [message("c_general", n, f"line {n}") for n in range(1, 6)]
     api = FakeApi(convs={"c_general": log})
@@ -932,6 +938,81 @@ def _long_thread(monkeypatch, conv: str) -> tuple[FakeApi, DB, ChatLink, list[di
     monkeypatch.setattr(chat_link, "_active", link)
     monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
     return api, db, link, [{**message(conv, s, f"reply {s}"), "root": 1} for s in range(1, 501)]
+
+
+def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_pointer_says_so(monkeypatch):
+    from brindle import bus
+    from brindle.daemon import routes_chat
+
+    conv, here = "c_general", [{"here": True}]
+    by = message(conv, 0, "")["by"]
+    api = FakeApi(convs={conv: [message(conv, 1, "history", to=here)], "c_new": []})
+    api.joined["c_new"] = 1765238400
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    asyncio.run(link.refresh())
+    asyncio.run(link.catch_up(conv))
+    asyncio.run(link._since_joined("c_new"))                # a new channel: its log is still empty
+
+    def announced():
+        return [{k: v for k, v in e["payload"].items() if k not in ("org", "what", "conv", "at")}
+                for e in bus.tail(db, kinds=("chat.changed",)) if e["payload"]["what"] == "here"]
+
+    def pointer(seq, reply, **extra):
+        return {"t": "thread", "seq": seq, "at": 1765238400 + seq, "by": by, "root": 1, "thread_seq": reply, **extra}
+
+    assert announced() == []                                # what was there at the first read is history
+    api.log["c_new"] += [message("c_new", 1, "welcome", to=here)]
+    asyncio.run(link._since_joined("c_new"))
+    api.log[conv] += [message(conv, 2, "ship it", to=here),
+                      message(conv, 3, "my own", to=here, by={"kind": "person", "sub": "usr_me"}),
+                      message(conv, 4, "the word @here alone"),
+                      pointer(5, 1, here=True),
+                      pointer(6, 2)]                        # a server that doesn't say
+    asyncio.run(link._since_joined(conv))
+    asyncio.run(link._since_joined(conv))                   # read again: nothing new to say
+    assert announced() == [{"seq": 1}, {"seq": 2}, {"seq": 5, "root": 1, "reply": 1}]
+
+    api.thread = lambda conv_, root, after=0, limit=50: {
+        "replies": [{**message(conv, s, f"reply {s}", to=here), "root": 1} for s in (1, 2)], "more": False}
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
+    page = routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+    assert [m["to"] for m in page["messages"]] == [here, []]
+
+
+@pytest.mark.variant("The same lines on state a new link inherits: a restart, a channel made meanwhile, a wiped cache")
+def test_an_at_here_missed_while_the_link_was_down_is_announced_but_not_one_from_before_joining():
+    from brindle import bus
+
+    conv, here = "c_general", [{"here": True}]
+    api = FakeApi(convs={conv: [message(conv, 1, "history", to=here)]})
+    api.joined[conv] = 1765238402
+    db = DB()
+
+    def run_link(*convs, clock=None):
+        link = ChatLink(api, FakeTransport(), clock=clock or FakeClock())
+        asyncio.run(link.refresh())
+        for each in convs:
+            asyncio.run(link.catch_up(each))
+
+    run_link(conv)
+    # While it was down: a message here, and a channel made with one from before this person joined it.
+    api.log[conv] += [message(conv, 2, "while it was down", to=here)]
+    api.log["c_made"] = [message("c_made", 1, "before I joined", to=here), message("c_made", 2, "welcome", to=here)]
+    api.members["c_made"] = True
+    api.joined["c_made"] = 1765238402
+    run_link(conv, "c_made")
+
+    def announced():
+        return [(e["payload"]["conv"], e["payload"]["seq"]) for e in bus.tail(db, kinds=("chat.changed",))
+                if e["payload"]["what"] == "here"]
+
+    assert announced() == [(conv, 2), ("c_made", 2)]
+    # The cache is wiped (chat off and on, another sign-in) and everything is read again: all of it is history.
+    chat_cache.forget_org(db, api.org)
+    run_link(conv, "c_made", clock=FakeClock(1765238500.0))
+    assert announced() == [(conv, 2), ("c_made", 2)]
 
 
 @pytest.mark.parametrize("leave", [
@@ -1852,6 +1933,59 @@ class ConversationRefusingConnection(FakeConnection):
         return self.frames.pop(0)
 
 
+def test_an_event_the_server_failed_to_broadcast_is_read_at_once():
+    """AppSync's ``broadcast_error`` leaves the subscription up, so only keepalives may follow it. A burst
+    reads once and once more, not once each: the reads share a limit with every other conversation. One
+    that comes while the first read is in flight is what the second read is for."""
+    conv = "c_general"
+
+    class LosingApi(FakeApi):
+        lost = reads = 0
+
+        def events(self, asked, after, limit=100):
+            page = super().events(asked, after, limit)
+            if self.lost:
+                self.reads += 1
+            if self.lost == 1:      # this page is already read: the next event is not in it
+                self.lose()
+                asyncio.run_coroutine_threadsafe(link.handle(self.error()), loop).result()
+            return page
+
+        def lose(self):
+            self.lost += 1
+            self.log[conv].append(message(conv, self.lost, "lost"))
+
+        def error(self):
+            sub = next(f["id"] for f in conn.sent if f.get("channel") == channel(ORG, conv))
+            return json.dumps({"type": "broadcast_error", "id": sub, "errors": []})
+
+    api = LosingApi(convs={conv: []})
+    conn = ConversationRefusingConnection(times=0)
+    link = conn.link = ChatLink(api, FakeTransport(conn), clock=FakeClock())
+    seen = []
+
+    async def lose_an_event():
+        api.lose()
+        conn.frames += [api.error()] * 5 + ['{"type": "ka"}']
+
+    async def look():
+        seen.extend(await link._db(cached, conv))
+
+    conn.idle = [lose_an_event, look]
+
+    async def scenario():
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        try:
+            await link.resume()
+        finally:
+            await link.stop()
+
+    loop = None
+    asyncio.run(scenario())
+    assert seen == [1, 2] and api.reads == 2
+
+
 @pytest.mark.parametrize("fail_refresh", [
     pytest.param(False, marks=pytest.mark.variant(
         "A single refusal must not silence a channel for the lifetime of a healthy socket")),
@@ -1979,6 +2113,144 @@ class FakeWriter:
         self.closed = True
 
 
+def test_appsync_link_authenticates_refreshes_and_delivers_events(monkeypatch):
+    host = "example.appsync-realtime-api.us-east-1.amazonaws.com"
+    auth_host = "example.appsync-api.us-east-1.amazonaws.com"
+    conv = "c_general"
+    api = FakeApi(convs={conv: []})
+    bootstrap = api.bootstrap
+    monkeypatch.setattr(api, "bootstrap", lambda: {
+        **bootstrap(), "delivery": {"mode": "appsync", "url": f"wss://{host}/event/realtime",
+                                    "auth": "authorization"},
+    })
+    token = "upgrade-token"
+    subscriptions = []
+
+    async def scenario():
+        reader = asyncio.StreamReader()
+        peer = WSConnection(ConnectionType.SERVER)
+        loop_thread = threading.get_ident()
+
+        def bearer():
+            assert threading.get_ident() != loop_thread
+            return "https://pro.example", token
+
+        class AppSyncPeer(FakeWriter):
+            def write(self, data):
+                nonlocal token
+                peer.receive_data(data)
+                for event in peer.events():
+                    if isinstance(event, Request):
+                        assert (event.host, event.target) == (host, "/event/realtime")
+                        protocol, encoded = event.subprotocols
+                        assert protocol == "aws-appsync-event-ws"
+                        assert encoded.startswith("header-") and "=" not in encoded
+                        payload = encoded.removeprefix("header-")
+                        auth = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+                        assert auth == {"host": auth_host, "Authorization": "Bearer upgrade-token"}
+                        assert dict(event.extra_headers)[b"x-brindle-device-id"].decode() == api.device_id()
+                        reader.feed_data(peer.send(AcceptConnection(subprotocol=protocol)))
+                    elif isinstance(event, TextMessage):
+                        frame = json.loads(event.data)
+                        if frame["type"] == "connection_init":
+                            assert frame == {"type": "connection_init"}
+                            self.frame({"type": "connection_ack", "connectionTimeoutMs": 300_000})
+                            self.frame({"type": "ka"})
+                            continue
+                        assert frame["type"] == "subscribe"
+                        subscriptions.append((frame["channel"], frame["id"]))
+                        assert frame["authorization"] == {"host": auth_host, "Authorization": f"Bearer {token}"}
+                        if frame["channel"] == chat_link.person_channel(ORG, api.sub):
+                            token = "renewed-token"
+                            continue
+                        self.frame({"type": "subscribe_success", "id": frame["id"]})
+                        api.log[conv] = [message(conv, seq, str(seq)) for seq in (1, 2, 3)]
+                        events = [json.dumps({"org": ORG, "conv": conv, "seq": seq}) for seq in (1, 2, 3)]
+                        self.frame({"type": "data", "id": frame["id"], "event": events[0]})
+                        self.frame({"type": "subscribe_success", "id": subscriptions[0][1]})
+                        self.frame({"type": "data", "id": frame["id"], "event": events[1:]})
+                        reader.feed_eof()
+                    elif isinstance(event, CloseConnection):
+                        reader.feed_eof()
+
+            def frame(self, frame):
+                reader.feed_data(peer.send(TextMessage(data=json.dumps(frame))))
+
+            async def drain(self):
+                pass
+
+        writer = AppSyncPeer()
+
+        async def open_connection(hostname, port, *, ssl):
+            assert (hostname, port) == (host, 443) and ssl
+            return reader, writer
+
+        monkeypatch.setattr(asyncio, "open_connection", open_connection)
+        link = ChatLink(api, chat_link.ChatTransport(bearer, api.device_id), clock=FakeClock())
+        try:
+            await link.resume()
+            assert link.stats["thin"] == 3
+            assert await link._db(cached, conv) == [1, 2, 3]
+            assert [path for path, _ in subscriptions] == [
+                chat_link.person_channel(ORG, api.sub), channel(ORG, conv),
+            ]
+            assert writer.closed
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+
+
+def test_appsync_socket_closes_when_a_subscription_cannot_read_a_token():
+    """Else the link stays up with that conversation silently missing its live events."""
+    closed, sent = [], []
+
+    class Conn:
+        closed_code = None
+
+        async def send(self, text):
+            sent.append(text)
+
+        async def close(self, code):
+            closed.append(code)
+
+    def bearer():
+        raise ChatError(401, "signed_out", "sign in again")
+
+    async def scenario():
+        host = "example.appsync-realtime-api.us-east-1.amazonaws.com"
+        with pytest.raises(ChatError):
+            await chat_link.AppSyncSocket(Conn(), 300.0, host, bearer).send('{"type": "subscribe", "id": "s1"}')
+
+    asyncio.run(scenario())
+    assert closed and not sent
+
+
+def test_appsync_link_refuses_a_foreign_host_before_connecting(monkeypatch):
+    api = FakeApi()
+    bootstrap = api.bootstrap
+    monkeypatch.setattr(api, "bootstrap", lambda: {
+        **bootstrap(), "delivery": {"mode": "appsync", "auth": "authorization",
+                                    "url": "wss://id.appsync-realtime-api.us-east-1.amazonaws.com.foreign.example"},
+    })
+
+    async def open_connection(*args, **kwargs):
+        pytest.fail("opened a delivery connection to a foreign host")
+
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    async def scenario():
+        link = ChatLink(api, chat_link.ChatTransport(lambda: ("https://pro.example", "token")), clock=FakeClock())
+        try:
+            with pytest.raises(ChatError) as error:
+                await link.resume()
+            assert error.value.code == "untrusted_delivery_host"
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+
+
 def silent_server(
     monkeypatch, frames: list[dict], limit: float,
 ) -> tuple[chat_link.ChatTransport, SilentConnection, FakeWriter]:
@@ -2007,6 +2279,14 @@ def test_socket_lifetime_a_socket_that_never_acknowledges_is_given_up_and_closed
         asyncio.run(scenario())
     assert error.value.code == "connection_ack_timeout"
     assert conn.sent == [{"type": "auth", "token": "tok"}] and writer.closed
+
+
+def test_socket_lifetime_a_socket_closed_before_ack_is_a_drop(monkeypatch):
+    transport, conn, writer = silent_server(monkeypatch, [], chat_link.ACK_WAIT)
+    monkeypatch.setattr(conn, "recv", FakeConnection([]).recv)
+    with pytest.raises(ConnectionError):
+        asyncio.run(transport.connect("wss://127.0.0.1:9/chat/live"))
+    assert writer.closed
 
 
 def test_socket_lifetime_a_socket_quiet_past_the_acks_limit_is_closed_and_left(monkeypatch):

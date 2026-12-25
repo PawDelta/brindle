@@ -138,6 +138,48 @@ describe("link_version", () => {
   });
 });
 
+describe("who_is_listed", () => {
+  async function open(row: ChatConvDTO) {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, org: "org", me: { sub: "a" }, conversations: [row] } });
+    const remove = vi.fn(async () => ({ members: [] }));
+    const client = {
+      chatRemoveMember: remove,
+      chatMembers: async () => ({ members: [{ sub: "a", name: "Alice" }, { sub: "b", name: "Bo" },
+        { sub: "c", name: "Cy", member: false }] }),
+      chatPeople: async () => ({ people: [] }),
+      repos: async () => [{ repo_root: "/project", name: "project" }],
+      chatCreate: async () => ({ conv: "dm_b", type: "dm" }),
+    } as unknown as DaemonClient;
+    const navigate = vi.fn();
+    render(<StoreContext.Provider value={store}>
+      <Members client={client} conv={row} onClose={vi.fn()} navigate={navigate} />
+    </StoreContext.Provider>);
+    const list = await screen.findByRole("list", { name: "Members" });
+    return { navigate, list, remove };
+  }
+
+  it("lists a person who left under Former, with nothing to do to them, and messages a current one", async () => {
+    const { navigate, list } = await open({ conv: "c", type: "channel", name: "search" });
+    const former = screen.getByRole("list", { name: "Former" });
+    expect(within(former).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(former).queryByRole("button")).toBeNull();
+    expect(within(list).queryByText("Cy")).toBeNull();
+    // Yourself: no Message, and no Remove (leaving is in the channel's header).
+    expect(within(list).queryByRole("button", { name: "Remove Alice" })).toBeNull();
+    expect(within(list).getAllByRole("button", { name: "Message" })).toHaveLength(1);
+    await act(async () => { fireEvent.click(within(list).getByRole("button", { name: "Message" })); });
+    expect(navigate).toHaveBeenCalledWith({ screen: "chat", conv: "dm_b" });
+  });
+
+  it("offers no add, remove or repository link in the company channel", async () => {
+    await open({ conv: "c", type: "channel", name: "everyone", company: true });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Linked repositories" })).toBeNull();
+  });
+});
+
 describe("stale_members", () => {
   const row = { conv: "c", type: "channel", version: 1, head: 3 };
   const account = (sub: string, conversation = row) => ({ on: true, org: "org", me: { sub, handle: sub }, conversations: [conversation] });

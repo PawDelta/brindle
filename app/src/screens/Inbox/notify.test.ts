@@ -80,6 +80,127 @@ it.each(["account switches during permission", "membership changes before toast 
   }
 });
 
+/* A live `chat.changed` for a message sent with @here, `at` seconds from now. */
+function heardHere(id: number, payload: { seq: number; root?: number; reply?: number }, at = 1) {
+  return { type: "stream", message: { type: "event", id, ts: 1000, kind: "chat.changed", repo_root: null, root_id: null,
+    agent_id: null, workspace_id: null, task_id: null,
+    payload: { org: "o_acme", what: "here", conv: "c_general", at: Math.floor(Date.now() / 1000) + at, ...payload } } } as const;
+}
+
+const signedIn = (me: object = {}, conv: object = {}): ChatStateDTO => ({ on: true, org: "o_acme",
+  me: { sub: "u_me", notify: "mentions", ...me }, conversations: [{ conv: "c_general", name: "general", ...conv }] });
+
+const READER = {
+  chatMessages: async () => ({ messages: [{ seq: 4, text: "@here ship it", by: { kind: "person", sub: "u_maya" } }] }),
+  chatThread: async () => ({ messages: [{ seq: 2, root: 7, text: "@here in here", by: { kind: "person", sub: "u_maya" } }] }),
+  chatPeople: async () => ({ people: [{ sub: "u_maya", handle: "maya" }] }),
+};
+
+it("a live @here notifies once, its Inbox row not again, and a click opens the message or the reply", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: signedIn() });
+  const sent: { body: string; url: unknown }[] = [];
+  const opened: string[] = [];
+  let tap!: (url: unknown) => void;
+  const sink = tauriSink({
+    isPermissionGranted: async () => true,
+    requestPermission: async () => "granted",
+    sendNotification: ({ body, extra }) => sent.push({ body, url: extra?.url }),
+    registerActionTypes: async () => {},
+    onAction: async (cb) => { tap = (url) => cb({ actionId: "tap", notification: { extra: { url } } }); },
+  }, async () => { throw new Error("not a web page"); }, null, (link) => opened.push(link), () => opened.push("window forward"));
+  const stop = watchInbox(store, { notify: sink.notify, count: () => {} }, READER);
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  snapshot();
+  store.dispatch(heardHere(1, { seq: 4 }));
+  store.dispatch(heardHere(2, { seq: 4 }));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  // The same message's mention row, arriving after.
+  snapshot({ kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+    chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 } });
+  store.dispatch(heardHere(3, { seq: 9, root: 7, reply: 2 }));
+  await vi.waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent.map((s) => s.url)).toEqual(["brindle://chat/o_acme/c_general?seq=4", "brindle://chat/o_acme/c_general?seq=2&root=7"]);
+  expect(sent[0].body).toContain("@maya");
+  tap(sent[1].url);
+  expect(opened).toEqual(["window forward", sent[1].url]);
+  stop();
+});
+
+it("an @here whose message can't be read still notifies, once", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: signedIn() });
+  const notify = vi.fn();
+  const fail = async () => { throw new Error("unreachable"); };
+  const stop = watchInbox(store, { notify, count: () => {} }, { chatMessages: fail, chatThread: fail, chatPeople: fail });
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  snapshot();
+  store.dispatch(heardHere(1, { seq: 4 }));
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+  snapshot({ kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+    chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 } });
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify.mock.calls[0][2]).toBe("brindle://chat/o_acme/c_general?seq=4");
+  stop();
+});
+
+it("a thread mention's notification opens the reply itself", () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: signedIn() });
+  const notify = vi.fn();
+  const stop = watchInbox(store, { notify, count: () => {} });
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  snapshot();
+  snapshot({ kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:9",
+    chat: { key: "chat:c_general:9", org: "o_acme", conv: "c_general", seq: 9, root: 7, thread_seq: 3 } });
+  expect(notify.mock.calls[0]?.[2]).toBe("brindle://chat/o_acme/c_general?seq=3&root=7");
+  stop();
+});
+
+it.each([
+  ["still unread", 3, 1, {}],
+  ["read meanwhile", 4, 0, {}],
+  // Reading the channel says nothing about a thread's replies, and there is no per-thread read state.
+  ["a thread reply, the channel read past it", 4, 1, { root: 7, reply: 2 }],
+])("an @here that arrives during a pause is raised when it ends: %s", async (_case, read, times, inThread) => {
+  vi.useFakeTimers();
+  try {
+    const until = Date.now() / 1000 + 60;
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: signedIn({ pause_until: until }, { read_seq: 3 }) });
+    const notify = vi.fn();
+    const stop = watchInbox(store, { notify, count: () => {} }, READER);
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [] });
+    store.dispatch(heardHere(1, { seq: 4, ...inThread }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notify).not.toHaveBeenCalled();
+    store.dispatch({ type: "chat_state", state: signedIn({ pause_until: until }, { read_seq: read }) });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(notify).toHaveBeenCalledTimes(times);
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["a muted channel", signedIn({}, { muted: true }), 1],
+  ["the level nothing", signedIn({ notify: "nothing" }), 1],
+  ["a message from before the app started", signedIn(), -60],
+])("an @here does not notify: %s", async (_why, state, at) => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state });
+  const notify = vi.fn();
+  const chatMessages = vi.fn(READER.chatMessages);
+  const stop = watchInbox(store, { notify, count: () => {} }, { ...READER, chatMessages });
+  store.dispatch({ type: "snapshot", workspaces: [], inbox: [] });
+  store.dispatch(heardHere(1, { seq: 4 }, at));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(chatMessages).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+  stop();
+});
+
 it.each<InboxItemDTO>([
   { kind: "visual", visual_kind: "plan", visual_id: "v_plan", reason: "plan is ready" },
   { kind: "plan_offer", reason: "Plan first?" },

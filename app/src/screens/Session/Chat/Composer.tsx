@@ -35,6 +35,8 @@ export interface ComposerProps {
   /* Resolves once sent (what was sent then leaves the draft); a rejection keeps the draft and says why. */
   onSend(send: ComposerSend): unknown;
   busy?: boolean;
+  /* Nothing can be sent from here (a read-only conversation). `busy` doesn't stop a send. */
+  disabled?: boolean;
   placeholder: string;
   people?: MentionScope;
   draftKey: string;
@@ -176,7 +178,7 @@ function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
 }
 
-export function Composer({ value: text, onText, onSend, busy = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus }: ComposerProps): ReactElement {
+export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus }: ComposerProps): ReactElement {
   const { files, pastes, linked, token: pending } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(draftKey, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
@@ -193,7 +195,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
 
   const editor = useRef<HTMLTextAreaElement>(null);
   // A channel's mention picker (c2, Mentions.tsx): open only where `people` is given.
-  const mentions = useChatMentions({ scope: people, value: text, onText, box: editor });
+  const mentions = useChatMentions({ scope: disabled ? undefined : people, value: text, onText, box: editor });
   const picker = useRef<HTMLInputElement>(null);
   const caret = useRef<number | null>(null);
   const shown = useRef({ draftKey, mounted: true });
@@ -243,7 +245,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
     return () => watcher.disconnect();
   }, []);
 
-  const canSend = text.trim().length > 0 || files.length > 0 || pastes.length > 0;
+  const canSend = !disabled && (text.trim().length > 0 || files.length > 0 || pastes.length > 0);
   // One request out per draft (held in the store, so a remounted box respects it), and each releases the
   // lock once, by its own token: a request that ends late can't unlock one sent after it.
   const submit = async () => {
@@ -327,6 +329,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
     },
   }));
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (disabled) return;       // the read-only field takes nothing, chips included
     const copied = Array.from(e.clipboardData.files ?? []);
     const pasted = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
     // A copied file comes with its name as text; text with a picture of itself (a spreadsheet's cells) is text.
@@ -363,6 +366,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
     <textarea
       ref={editor}
       autoFocus={autoFocus}
+      readOnly={disabled}
       rows={1}
       value={text}
       placeholder={dropping ? "Drop to attach…" : placeholder}
@@ -401,6 +405,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
       className={compact ? addChoice : "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2"}
       aria-label="Attach files"
       title="Attach files"
+      disabled={disabled}
       onClick={() => {
         if (compact) closeAdd();
         picker.current?.click();
@@ -518,8 +523,8 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
           <div className="flex min-h-10 shrink-0 items-center gap-2 py-[5px] pl-3 pr-[5px]">
             {(attach || addSlot) && (
               <div ref={add} className="relative shrink-0">
-                <button type="button" aria-label="Add to message" aria-expanded={addOpen}
-                  className="inline-flex size-7 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2"
+                <button type="button" aria-label="Add to message" aria-expanded={addOpen} disabled={disabled}
+                  className="inline-flex size-7 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]"
                   onClick={() => setAddOpen(!addOpen)}><PlusIcon size={16} /></button>
                 {/* The Library picker captures the account that opened the conversation. Keep it mounted when tucked away. */}
                 <div hidden={!addOpen} data-popover={addOpen ? "" : undefined}

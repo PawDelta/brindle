@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { DeepLinkInbox, useDeepLinks } from "../../lib/deeplink";
+import { createAppStore } from "../../store/store";
 import { AccountsView } from "../AccountsView";
 import type { MediaAccount } from "../types";
 import { handleMediaConnectLink, resetOfficialConnect, startOfficialConnect, useOfficialConnect } from "./officialConnect";
@@ -19,7 +20,7 @@ const accounts: MediaAccount[] = [
 ];
 
 function Connect({ client, inbox, focus }: { client: DaemonClient; inbox?: DeepLinkInbox; focus?: string }) {
-  useDeepLinks(inbox, () => {}, () => null);
+  useDeepLinks(inbox, () => {}, () => null, () => createAppStore().getState().chat);
   const login = useOfficialConnect();
   const listed = login.account ? [...accounts, { ...accounts[0], id: login.account.account_id,
     name: login.account.handle, handle: login.account.handle, state: "connected" as const }] : accounts;

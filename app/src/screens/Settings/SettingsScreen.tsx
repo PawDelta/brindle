@@ -161,7 +161,7 @@ export interface SettingsScreenProps {
      open on another (the sidebar's entry clicked again). */
   visit?: number;
   /* A section opened from the sidebar or Inbox. */
-  section?: "providers" | "permissions" | "storage";
+  section?: "providers" | "permissions" | "storage" | "integrations";
   /* A new value asks to open `tab` and scroll to `section` again, the page already open. */
   ask?: number;
   /* A permission rule to open in its editor (the Inbox's "Open the deny rule"). */
@@ -1239,7 +1239,8 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   /* The repo a route names is the one on screen from the first paint, before the repos are known. */
   const repo = pick.repo ?? routed ?? current ?? null;
   /* The tab a route asks for (or the one its section lives on); the person's clicks after that. */
-  const wanted: SettingsTab = routedTab ?? section ?? (routed ? "project" : "general");
+  // Integrations is a part of General, not a tab.
+  const wanted: SettingsTab = routedTab ?? (section === "integrations" ? "general" : section) ?? (routed ? "project" : "general");
   const chat = useAppState((s) => s.chat.on);
   const [requested, setTab] = useState<SettingsTab>(wanted);
   // Automation is Media's: with Media off its tab is not offered, and a route or history entry for it lands on General.
@@ -1568,7 +1569,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
 
       <DocSwitches client={client} />
       <TeamDestination client={client} />
-      <Integrations client={client} />
+      <Integrations client={client} reveal={section === "integrations"} />
       </Pane>
 
       <Pane id="automation" {...panes}>

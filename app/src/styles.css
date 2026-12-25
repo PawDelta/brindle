@@ -430,6 +430,14 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .side-nb[data-pulse], .inbox-new { animation: none; }
 }
+/* A message opened from search, the Inbox or a notification is marked for a moment: a fade, or with
+   reduced motion a flat mark that goes at once. */
+@keyframes msg-lit {
+  from, 60% { background-color: var(--sap-soft); }
+  to { background-color: transparent; }
+}
+[data-lit] { border-radius: var(--r); animation: msg-lit 2400ms var(--ease) forwards; }
+@media (prefers-reduced-motion: reduce) { [data-lit] { animation-timing-function: steps(1, end); } }
 /* The sidebar's goal summary and milestone rows. */
 .side-act { padding: 0 2px; font-family: var(--sans); font-size: 11.5px; color: var(--ink-3); }
 .side-ms { display: flex; flex-direction: column; gap: 1px; }
@@ -537,6 +545,15 @@ body {
 .iq-body { display: grid; gap: 10px; padding: 2px 14px 14px 70px; }
 .iq-body p { margin: 0; max-width: 72ch; font-size: 13px; line-height: 1.55; color: var(--ink-2); }
 .iq-body form { display: grid; gap: 10px; margin: 0; }
+.iq-related { display: grid; gap: 4px; min-width: 0; max-width: 720px; padding: 10px 0 12px; border-block: 1px solid var(--line); }
+.iq-related h3 { margin: 0; font: 500 12.5px/1.5 var(--sans); color: var(--ink-3); }
+.iq-related ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.iq-related-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.iq-related-link { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 50%; min-height: 22px; color: var(--ink-2); cursor: pointer; font: 13px/1.5 var(--sans); }
+.iq-related-link svg { flex: none; color: var(--ink-3); }
+.iq-related-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline var(--line-strong); text-underline-offset: 3px; }
+.iq-related-link:hover span, .iq-related-link:focus-visible span { color: var(--ink); text-decoration-color: currentColor; }
+.iq-body .iq-related-row p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--ink-3); }
 .iq-note { padding: 0 14px 8px 70px; font-size: 12px; }
 .iq-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; font: 400 11.5px/1.6 var(--mono); color: var(--ink-3); }
 .iq-box { border: 1px solid var(--line-strong); border-radius: 6px; background: var(--field); }

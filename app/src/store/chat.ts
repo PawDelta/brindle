@@ -64,11 +64,13 @@ export interface ChatConvDTO {
   version?: number | null;                   // the version a change names (if_version), once known
   unread?: boolean;
   behind?: boolean;
+  company?: boolean;                         // the organization's company channel: everyone is in it
 }
 
 export interface ChatStateDTO {
   on: boolean;
   why_off?: string | null;
+  was_on?: boolean;
   link?: "live" | "connecting" | "offline" | "unavailable";
   org?: string;
   me?: ChatMeDTO;
@@ -225,12 +227,17 @@ export interface ChatPrincipalDTO {
   ai?: boolean;           // @brindle
 }
 
-export type ChatMemberDTO = ChatPrincipalDTO & { can_open_plan?: boolean; can_take_plan?: boolean };
+export interface ChatMemberDTO extends ChatPrincipalDTO {
+  added_by?: string | null;                 // the sub of whoever added them, or "brindle"
+  can_open_plan?: boolean;
+  can_take_plan?: boolean;
+}
 
-/* A checkout on this machine and its chat address (host/owner/name), from GET /chat/repos (UC-70). */
+/* A checkout on this machine and its chat address (host/owner/name; null: it has none), from GET
+   /chat/repos (UC-70). */
 export interface ChatRepoDTO {
   repo_root: string;
-  address: string;
+  address: string | null;
 }
 
 /* The search bar's filters (UC-15), as `GET /v1/chat/search` takes them: the channel, the sender's
@@ -271,6 +278,16 @@ export interface ChatOrderDTO {
   version?: number;
   changed_by?: string;
   changed_at?: number;
+}
+
+/* A thread the person follows (GET /v1/chat/threads): `conv_name` is "" for a direct conversation. */
+export interface ChatFollowedThread {
+  conv: string;
+  conv_name: string;
+  root: number;
+  excerpt: string;
+  replies: number;
+  last_reply_at?: number | null;
 }
 
 export interface ChatRequestDTO {
@@ -381,6 +398,8 @@ export interface ChatState {
   stateRead: "pending" | "ready" | "failed";
   on: boolean;
   whyOff: string | null;
+  /** Off, and this computer held this organization's Team chat before. */
+  wasOn?: boolean;
   link: "live" | "connecting" | "offline" | "unavailable";
   org: string | null;
   me: ChatMeDTO | null;
@@ -397,6 +416,17 @@ export interface ChatState {
   reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
   avatarRevision: number;                    // profile or connection state changed
   libraryDelivery: number;
+  here: readonly ChatHere[];                 // the newest @here messages heard live, for their notifications
+}
+
+/* A new message sent with @here, as the daemon said it (no Inbox row carries it). `seq` is the channel
+   log's; a reply also has its thread's `root` and its `reply` sequence there. `at`: when it was sent. */
+export interface ChatHere {
+  conv: string;
+  seq: number;
+  root?: number;
+  reply?: number;
+  at: number;
 }
 
 /* `chat_open` makes an empty window (or keeps the one already open, and the reads in flight for it);
@@ -426,7 +456,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, avatarRevision: 0, libraryDelivery: 0,
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, avatarRevision: 0, libraryDelivery: 0, here: [],
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -470,10 +500,11 @@ export function convMark(row: ChatConvDTO): ConvMark {
   return { state: "unread", count: 0 };
 }
 
-/* Channels by name, then the rest (direct messages) in the daemon's order, newest first. */
+/* The company channel, then channels by name, then the rest (direct messages) in the daemon's order,
+   newest first. */
 function sidebarOrder(rows: ChatConvDTO[]): string[] {
   const channels = rows.filter((r) => r.type === "channel")
-    .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.conv.localeCompare(b.conv));
+    .sort((a, b) => Number(!!b.company) - Number(!!a.company) || (a.name ?? "").localeCompare(b.name ?? "") || a.conv.localeCompare(b.conv));
   return [...channels, ...rows.filter((r) => r.type !== "channel")].map((r) => r.conv);
 }
 
@@ -686,9 +717,10 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const removed = org ? new Map([[org, lost]]) : reset ? initialChat.removed : state.removed;
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
-      return replaceWindows({ ...state, stateRead: "ready", on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
+      return replaceWindows({ ...state, stateRead: "ready", on: s.on, whyOff: s.on ? null : s.why_off ?? null, wasOn: !s.on && !!s.was_on, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, features: s.features ?? [], convs, removed, rejoins, order: sidebarOrder(rows),
-        open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
+        open: keep(state.open), threads: keep(state.threads), here: reset ? initialChat.here : state.here,
+        gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_state_failed":
       return state.stateRead === "failed" ? state : { ...state, stateRead: "failed" };
@@ -777,6 +809,10 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   if (m.type !== "event") return state;
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
+  if (e.what === "here") {
+    if (!state.org || !e.conv || e.seq === undefined || e.at === undefined) return state;
+    return { ...state, here: [...state.here, { conv: e.conv, seq: e.seq, root: e.root, reply: e.reply, at: e.at }].slice(-50) };
+  }
   if (e.what === "pending" && e.conv === "library") return { ...state, libraryDelivery: state.libraryDelivery + 1 };
   const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
   if (e.what === "state") return { ...reread, avatarRevision: state.avatarRevision + 1 };

@@ -1,4 +1,5 @@
-/* The Inbox row for a work request addressed to the person, with its answers in place. */
+/* The Inbox row for a work request addressed to the person, with its answers in place; and for news of
+   one of their requests, or a question about it. */
 
 import type { ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
@@ -41,8 +42,14 @@ export function WorkRequestRow({ row, client, navigate, open, offerListed, onTog
   // @brindle passed it on, said only where the server offers it.
   const passed = useChatFeature("brindle") && chat.via === "brindle";
   const got = useWorkRequest(client, open ? request : null, open);
-  const plan = !chat.via && (got.request ? got.request.offer === "plan" && !got.request.via : chat.offer === "plan" || offerListed);
-  const asks = plan ? "asks you to take this plan" : "asks for work";
+  // Their own request: news of it, or a question about it waiting on them. Never an offer to them.
+  const own = chat.request_role === "sender";
+  const plan = !own && !chat.via && (got.request ? got.request.offer === "plan" && !got.request.via : chat.offer === "plan" || offerListed);
+  // Not waiting: news of a settled request, their own or one sent to them.
+  const waiting = !!chat.waiting;
+  const asking = !waiting ? undefined : own ? "question" : "work";
+  const asks = plan ? "asks you to take this plan"
+    : asking === "question" ? "asked you a question" : asking ? "asks for work" : "· a work request";
   const isUnread = unread(row);
   const read = () => {
     const keys = teamKeys(row);
@@ -53,10 +60,10 @@ export function WorkRequestRow({ row, client, navigate, open, offerListed, onTog
   const name = <><b>{who}</b>{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</>;
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={row.kind} data-key={row.key}
-      data-part={row.part} data-state={plan && !chat.waiting ? "settled" : "waiting"} data-offer={plan ? "plan" : undefined}
+      data-part={row.part} data-state={waiting ? "waiting" : plan ? "settled" : isUnread ? "unread" : "read"} data-asks={asking} data-offer={plan ? "plan" : undefined}
       data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} ${asks}`}>
       <div className="iq-r">
-        <span className="iq-u">{!plan && <StateMark mark="waiting" label="Waiting on you" />}</span>
+        <span className="iq-u">{!plan && (waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
           {(!plan || !open) && <div className="iq-t" data-field="title">

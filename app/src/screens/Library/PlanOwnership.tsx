@@ -264,7 +264,7 @@ export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; 
 
 /* What a refusal says, by its code: who has the plan where the server named them, the checkout a
    Build needs, the running workers; every other code shares one line. */
-function refusalText(r: Refusal): string {
+export function refusalText(r: Refusal): string {
   const who = r.holder || "A teammate";
   if (r.signedOut) return "You're signed out of brindle. Sign in to use the Library, then try again.";
   switch (r.code) {

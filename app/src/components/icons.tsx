@@ -87,6 +87,13 @@ export const FileIcon = (p: Props) => (
 );
 
 /* The Library: a page with two lines of text, and a second page behind it. */
+export const TerminalIcon = (p: Props) => (
+  <Icon {...p}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m7 9 3 3-3 3m6 0h4" />
+  </Icon>
+);
+
 export const LibraryIcon = (p: Props) => (
   <Icon {...p}>
     <rect x="4" y="7" width="12" height="14" rx="2" />

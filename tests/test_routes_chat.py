@@ -502,7 +502,7 @@ def test_plan_member_eligibility_is_scoped_to_the_requested_plan(monkeypatch):
             ]}
         if path.endswith("?plan=doc_private"):
             raise chat_link.ChatError(404, "not_found")
-        return {"members": [{"sub": "usr_jon"}]}
+        return {"members": [{"sub": "usr_jon", "added_by": "usr_kai"}]}
 
     api._call = read
     client = TestClient(Starlette(routes=CHAT_ROUTES))
@@ -515,6 +515,7 @@ def test_plan_member_eligibility_is_scoped_to_the_requested_plan(monkeypatch):
     assert (private.status_code, private.json()["error"]["code"]) == (404, "not_found")
     ordinary, = client.get(path).json()["members"]
     assert ordinary["sub"] == "usr_jon" and "can_take_plan" not in ordinary
+    assert ordinary["added_by"] == "usr_kai"
 
 
 @pytest.mark.parametrize("status,code", [
@@ -982,6 +983,21 @@ def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_
     assert sent.status_code == 202
 
 
+class ThreadsApi(FakeApi):
+    """A followed thread with no new reply."""
+
+    def threads(self) -> dict:
+        return {"threads": [{"conv": "c_general", "conv_name": "general", "root": 4, "excerpt": "quiet", "replies": 0,
+                             "last_reply_at": None}]}
+
+
+def test_followed_threads_are_listed_with_the_quiet_ones(monkeypatch):
+    signed_in(monkeypatch, ThreadsApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    assert [t["root"] for t in client.get("/v1/chat/threads").json()["threads"]] == [4]
+
+
 class PeopleApi(FakeApi):
     """The server's picker answer: people, the organization's teams, and a channel's sessions."""
 
@@ -998,9 +1014,10 @@ def test_c1_the_picker_offers_the_organizations_teams_beside_its_people(monkeypa
     assert [(r["kind"], r["sub"], r.get("size")) for r in rows] == [("person", "usr_maya", None), ("team", "t_search", 3)]
 
 
-def test_c1_each_checkout_is_listed_with_its_chat_address_and_one_without_a_remote_is_left_out(db, tmp_path, monkeypatch):
+def test_c1_each_checkout_is_listed_with_its_chat_address_and_an_unread_one_is_left_out(db, tmp_path, monkeypatch):
     """UC-70's suggestion is per root Git address: two checkouts of one repository, cloned by https and by
-    ssh, answer the same address; a checkout with no remote has none and is not listed."""
+    ssh, answer the same address; a checkout with no remote has none, and says so; one git can't read (not a
+    repository, or gone) is not known to have none and is not listed."""
     import subprocess
 
     from brindle.db import Workspace
@@ -1013,12 +1030,39 @@ def test_c1_each_checkout_is_listed_with_its_chat_address_and_one_without_a_remo
         if remote:
             subprocess.run(["git", "remote", "add", "origin", remote], cwd=root, check=True)
         db.add_workspace(Workspace(name, str(root), name, "main", "main", None, str(root), None, "", 0))
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / ".git").write_text("not a repository")
+    for name in ("broken", "gone"):
+        root = str(tmp_path / name)
+        db.add_workspace(Workspace(name, root, name, "main", "main", None, root, None, "", 0))
     signed_in(monkeypatch, FakeApi(convs={"c_general": []}))
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
     got = client.get("/v1/chat/repos").json()["repos"]
     assert sorted((Path(r["repo_root"]).name, r["address"]) for r in got) == [
-        ("https", "github.com/acme/search"), ("ssh", "github.com/acme/search")]
+        ("https", "github.com/acme/search"), ("local", None), ("ssh", "github.com/acme/search")]
+
+    # The same checkouts are read to say which one a channel's link is: none of them may fail that.
+    assert chat_cache.keep_conv(db, ORG, "c_general", {"links": ["github.com/acme/search"]})
+    [conv] = client.get("/v1/chat").json()["conversations"]
+    assert Path(conv["links"][0]["repo_root"]).name in ("https", "ssh")
+
+
+@pytest.mark.variant("No link yet and signed out take the same lines: only why_off tells them apart")
+def test_chat_state_does_not_say_signed_out_before_the_monitor_has_looked(db, monkeypatch):
+    from brindle.daemon import routes_chat
+
+    monitor = chat_link.AccountLink(account=lambda: None)
+    monkeypatch.setattr(chat_link, "_monitor", monitor)
+    monkeypatch.setattr(chat_link, "_active", None)
+
+    def state():
+        got = routes_chat.chat_state(db, {}, {})
+        return got["on"], got.get("why_off")
+
+    assert state() == (False, None)
+    asyncio.run(monitor._switch(None))
+    assert state() == (False, "signed_out")
 
 
 class MarksApi(FakeApi):
@@ -1267,7 +1311,7 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     chat_off (the state route says it is off), and an offered session's verbs are gone."""
     import re
 
-    from brindle import chat_verbs
+    from brindle import chat_storage, chat_verbs
     from brindle.db import Agent, Workspace
     from brindle.native.tools import Toolbox, chat_tools
     from brindle.pro import session_log
@@ -1282,8 +1326,11 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     assert chat_verbs.allowed(db, "boss") == "boss"             # on: the lead's verbs are offered
 
     asyncio.run(link.switched_off("chat_off"))
+    asyncio.run(link.switched_off("chat_off"))     # said again, with nothing left to wipe
     client = TestClient(Starlette(routes=CHAT_ROUTES))
-    assert client.get("/v1/chat").json()["on"] is False
+    state = client.get("/v1/chat").json()
+    assert (state["on"], state["was_on"]) == (False, True)     # this Mac held chat here: the app says it's off
+    assert not chat_storage.in_use()                           # and that flag alone keeps nothing from agents
     reached = []
     for route in CHAT_ROUTES:
         names = {"conv": conv, "root": "boss"}          # the cached channel and the offered session

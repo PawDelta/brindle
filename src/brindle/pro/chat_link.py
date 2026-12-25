@@ -15,12 +15,14 @@ one row per idempotency key, in order per conversation.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
 import threading
 import time
 import urllib.parse
+from collections import deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -396,6 +398,9 @@ class ChatApi:
     def open_channels(self) -> dict:
         return self._call("GET", "/conversations?scope=open")
 
+    def threads(self) -> dict:
+        return self._call("GET", "/threads")
+
     def conversation(self, conv: str) -> dict:
         """``{"conversation": Conv, "members": n}``: the one read that gives a conversation's
         ``version``, which a change to it must name (``if_version``)."""
@@ -603,11 +608,16 @@ class ChatApi:
         """A review's grouped findings (at most 50): ``{"counted", "suggested"}`` (section 5.17)."""
         return self._call("POST", "/findings", {"repo": repo, "findings": list(findings)[:50]})
 
+    def suggestion(self, suggestion: str, conv: str) -> dict:
+        """What a channel decided on a suggestion card: ``{"decision", "rule", "waiting"}``."""
+        path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}"
+        return self._call("GET", f"{path}?{urllib.parse.urlencode({'conv': conv})}")
+
     def decide(self, suggestion: str, body: dict) -> dict:
         """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
-        fields = ("action", "scope", "text", "conv")
-        return self._call("POST", f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide",
-                          {k: body[k] for k in fields if body.get(k) is not None})
+        path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide"
+        fields = ("action", "scope", "text", "conv", "expect_undecided", "expect")
+        return self._call("POST", path, {k: body[k] for k in fields if body.get(k) is not None})
 
     # a3
     def requests(self, role: str | None = None, open_only: bool = False, cursor: str | None = None) -> dict:
@@ -688,9 +698,8 @@ class ChatApi:
 # -- the delivery socket -----------------------------------------------------------------------------
 
 
-# The delivery socket's protocol (AppSync Events' message names, which the server's local socket speaks
-# too): the auth frame, then ``connection_ack`` naming ``connectionTimeoutMs``, the longest the socket
-# may go without a frame; the server sends a ``ka`` frame every half of that.
+# Both delivery modes acknowledge with ``connection_ack``. Its ``connectionTimeoutMs`` is the longest
+# the socket may go without a frame. The server sends a ``ka`` frame every half of that.
 ACK_WAIT = 10.0         # seconds to open the socket and hear connection_ack: the server's own auth deadline
 QUIET_DEFAULT = 300.0   # seconds of silence allowed when an ack names no limit: AppSync Events' own
 CLOSE_WAIT = 5.0        # seconds a close frame may take before the socket is dropped regardless
@@ -717,6 +726,76 @@ class DeliverySocket:
         await self._conn.close(code)
 
 
+_APPSYNC_HOST = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.appsync-realtime-api\.[a-z0-9-]+\.amazonaws\.com"
+)
+
+
+def _appsync_authorization(host: str, base: str, token: str) -> dict[str, str]:
+    if _APPSYNC_HOST.fullmatch(host):
+        host = host.replace(".appsync-realtime-api.", ".appsync-api.", 1)
+    elif host != urllib.parse.urlsplit(base).hostname:
+        raise ChatError(400, "untrusted_delivery_host", "the AppSync delivery host is outside the API")
+    return {"host": host, "Authorization": f"Bearer {token}"}
+
+
+class AppSyncSocket(DeliverySocket):
+    """Adapts AppSync Events subscriptions and event batches to the chat link's frames."""
+
+    def __init__(self, conn: live_docs.Connection, quiet: float, host: str,
+                 bearer: Callable[[], tuple[str, str]]) -> None:
+        super().__init__(conn, quiet)
+        self._host, self._bearer = host, bearer
+        self._events: deque[str] = deque()
+        # Keep an unsubscribe from passing its subscribe while the token is being read.
+        self._sending = asyncio.Lock()
+
+    async def send(self, text: str) -> None:
+        frame = json.loads(text)
+        async with self._sending:
+            if frame.get("type") == "subscribe":
+                try:
+                    base, token = await asyncio.to_thread(self._bearer)
+                except Exception:
+                    # Left open, the socket would stay up without this conversation: closing it makes the
+                    # link connect and subscribe again.
+                    await _shut(self)
+                    raise
+                frame["authorization"] = _appsync_authorization(self._host, base, token)
+                text = json.dumps(frame)
+            # wsproto's error for a send after the close quotes the whole frame, token included.
+            if self.closed_code is not None:
+                raise ConnectionError("the AppSync delivery socket closed before the frame was sent")
+            await super().send(text)
+
+    async def recv(self) -> str | None:
+        if self._events:
+            return self._events.popleft()
+        text = await super().recv()
+        if text is None:
+            return None
+        try:
+            frame = json.loads(text)
+        except ValueError:
+            return text
+        if not isinstance(frame, dict) or frame.get("type") != "data":
+            return text
+        events = frame.get("event")
+        if isinstance(events, str):
+            events = [events]
+        if isinstance(events, list):
+            for event in events:
+                if not isinstance(event, str):
+                    continue
+                try:
+                    decoded = json.loads(event)
+                except ValueError:
+                    continue
+                if isinstance(decoded, dict):
+                    self._events.append(json.dumps({**frame, "event": decoded}))
+        return self._events.popleft() if self._events else text
+
+
 def _quiet(said: dict) -> float:
     ms = said.get("connectionTimeoutMs")
     if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms > 0:
@@ -735,24 +814,32 @@ async def _shut(conn: Any) -> None:
 
 
 class ChatTransport:
-    """Opens the address the bootstrap's ``delivery`` gives, presents the token in the first frame and
-    waits for ``connection_ack``. One code path for both delivery modes (section 5.3). Opening, the
-    upgrade and the ack together take at most ``ACK_WAIT``; a socket that fails on the way is closed."""
+    """Authenticates a local or AppSync delivery socket and waits for ``connection_ack``.
 
-    def __init__(self, bearer: Callable[[], tuple[str, str]] = live_docs._bearer) -> None:
-        self._bearer = bearer
+    Opening, the upgrade and the ack together take at most ``ACK_WAIT``."""
 
-    async def connect(self, url: str) -> DeliverySocket:
+    def __init__(self, bearer: Callable[[], tuple[str, str]] = live_docs._bearer,
+                 device: Callable[[], str] = chat_cache.device_id) -> None:
+        self._bearer, self._device = bearer, device
+
+    async def connect(self, url: str, *, delivery: dict | None = None) -> DeliverySocket:
         from brindle import airgap
         from brindle.pro import auth
 
-        _base, token = await asyncio.to_thread(self._bearer)
+        mode = "local" if delivery is None else delivery.get("mode")
+        if mode not in ("local", "appsync"):
+            raise ChatError(400, "unsupported_delivery_mode", "the bootstrap gave an unsupported chat delivery mode")
         auth.check_url(url.replace("ws://", "http://", 1).replace("wss://", "https://", 1))
         airgap.guard(url, "Team chat")
+        parts = urllib.parse.urlsplit(url)
+        if mode == "appsync" and parts.scheme != "wss":
+            raise ChatError(400, "insecure_delivery_url", "AppSync chat delivery requires wss")
+        base, token = await asyncio.to_thread(self._bearer)
+        authorization = _appsync_authorization(parts.hostname or "", base, token) if mode == "appsync" else None
         opened: list[asyncio.StreamWriter] = []
         try:
             async with asyncio.timeout(ACK_WAIT):
-                return await self._open(url, token, opened)
+                return await self._open(parts, token, opened, authorization)
         except BaseException as e:
             for writer in opened:
                 writer.close()
@@ -760,9 +847,8 @@ class ChatTransport:
                 raise ChatError(504, "connection_ack_timeout", "the delivery socket did not acknowledge") from None
             raise
 
-    @staticmethod
-    async def _open(url: str, token: str, opened: list[asyncio.StreamWriter]) -> DeliverySocket:
-        parts = urllib.parse.urlsplit(url)
+    async def _open(self, parts: urllib.parse.SplitResult, token: str, opened: list[asyncio.StreamWriter],
+                    authorization: dict[str, str] | None) -> DeliverySocket:
         secure = parts.scheme in ("https", "wss")
         context = None
         if secure:
@@ -773,14 +859,48 @@ class ChatTransport:
         reader, writer = await asyncio.open_connection(parts.hostname, parts.port or (443 if secure else 80),
                                                        ssl=context)
         opened.append(writer)
-        conn = await live_docs.WsConnection.open(reader, writer, parts.netloc, parts.path, "")
-        await conn.send(json.dumps({"type": "auth", "token": token}))
-        said = json.loads(await conn.recv() or "{}")
-        if not isinstance(said, dict) or said.get("type") != "connection_ack":
+        if authorization is None:
+            conn = await live_docs.WsConnection.open(reader, writer, parts.netloc, parts.path, "")
+            await conn.send(json.dumps({"type": "auth", "token": token}))
+        else:
+            conn = await self._appsync_upgrade(parts, reader, writer, authorization)
+            await conn.send('{"type":"connection_init"}')
+        text = await conn.recv()
+        if text is None:
+            raise ConnectionError("the chat delivery socket closed before acknowledging")
+        try:
+            said = json.loads(text)
+        except ValueError:
+            said = None
+        if not isinstance(said, dict):
+            raise ConnectionError("the chat delivery socket sent an invalid acknowledgement")
+        kind = said.get("type")
+        if kind != "connection_ack":
             await conn.close(live_docs.CLOSE_CLEAN)
-            kind = said.get("type") if isinstance(said, dict) else None
-            raise ChatError(401, str(kind or "refused"), "the delivery socket refused the token")
+            code = "refused"
+            if authorization is None and isinstance(kind, str) and kind and (not token or token not in kind):
+                code = kind
+            raise ChatError(401, code, "the delivery socket refused the token")
+        if authorization is not None:
+            return AppSyncSocket(conn, _quiet(said), parts.hostname or "", self._bearer)
         return DeliverySocket(conn, _quiet(said))
+
+    async def _appsync_upgrade(self, parts: urllib.parse.SplitResult, reader: asyncio.StreamReader,
+                               writer: asyncio.StreamWriter, authorization: dict[str, str]) -> live_docs.WsConnection:
+        from wsproto.utilities import ProtocolError
+
+        device = await asyncio.to_thread(self._device)
+        encoded = base64.urlsafe_b64encode(json.dumps(authorization).encode()).decode().rstrip("=")
+        try:
+            return await live_docs.WsConnection.open(
+                reader, writer, parts.netloc, parts.path, "",
+                subprotocols=["aws-appsync-event-ws", f"header-{encoded}"],
+                extra_headers=((b"x-brindle-device-id", device.encode()),),
+            )
+        except (ProtocolError, UnicodeError):
+            # The upgrade parser can include the server's selected subprotocol in its error.
+            pass
+        raise ConnectionError("the AppSync WebSocket upgrade was invalid")
 
 
 # -- the link ---------------------------------------------------------------------------------------
@@ -854,6 +974,8 @@ class ChatLink:
         self._outbound_again: set[str] = set()      # conversations woken while their delivery was in flight
         self._session_out: dict[str, asyncio.Task] = {}     # session root -> its one delivery in flight
         self._session_again: set[str] = set()       # roots woken while their delivery was in flight
+        self._missed: dict[str, asyncio.Task] = {}  # the read after AppSync failed to deliver an event
+        self._missed_again: set[str] = set()        # conversations with another such failure meanwhile
         self._ended: asyncio.Event | None = None    # set when this connection ends: a busy wait stops there
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None     # the loop ``run`` runs on, for ``wake``
@@ -939,7 +1061,7 @@ class ChatLink:
                 got = self.api.set_photo(queued["image"])
             except ChatError as e:
                 # Servers without the photo routes keep the existing local-only experience.
-                if e.status in (400, 413, 415, 422):
+                if e.status in (400, 413, 415, 422) or (e.status == 404 and e.code != "http_404"):
                     status = "team_unshared"
                 elif e.status not in (404, 405, 501):
                     return "team_pending"
@@ -1117,7 +1239,8 @@ class ChatLink:
         server took the set-up (a confirmed subscription, an event or a ``ka``), so a connection whose
         set-up fails or is refused keeps the backoff growing (``handle``)."""
         await self.refresh()
-        conn = await self.transport.connect(self._address(self._delivery))
+        delivery = self._delivery
+        conn = await self.transport.connect(self._address(delivery), delivery=delivery)
         self._conn = conn
         self._dropped = False      # the previous socket may have ended while chat was switched off
         ended = self._ended = asyncio.Event()
@@ -1355,7 +1478,11 @@ class ChatLink:
         self._numbered += 1
         sub = f"s{self._numbered}"
         self._subs[sub] = conv
-        await self._conn.send(json.dumps({"type": "subscribe", "id": sub, "channel": path}))
+        try:
+            await self._conn.send(json.dumps({"type": "subscribe", "id": sub, "channel": path}))
+        except BaseException:
+            self._subs.pop(sub, None)
+            raise
 
     def _detach(self, conv: str) -> list[str]:
         self.subscribed.discard(conv)
@@ -1400,6 +1527,13 @@ class ChatLink:
             if conv in self._joining:
                 self._joining.discard(conv)
                 self._spawn(self._since_joined(conv))
+        elif kind == "broadcast_error" and sub in self._subs:
+            # AppSync could not deliver an event to this subscription, which stays up: read what it missed.
+            conv = self._subs[sub]
+            if conv == "":
+                self._kick_person()
+            else:       # a burst is one read and at most one more: it leaves other channels their turn
+                self._one_delivery(self._missed, self._missed_again, conv, self._read_missed)
         elif kind == "subscribe_error" and sub in self._subs:
             conv = self._subs.pop(sub)
             self.subscribed.discard(conv)
@@ -1531,6 +1665,13 @@ class ChatLink:
         so reconnect (with backoff), which reads what is owed."""
         if self._transient_read(error) and conv in self.members:
             await self._reconnect(conn)
+
+    async def _read_missed(self, conv: str) -> None:
+        while True:
+            self._missed_again.discard(conv)
+            await self._since_joined(conv)
+            if conv not in self._missed_again:
+                return
 
     async def _since_joined(self, conv: str) -> None:
         """A conversation joined while connected: the bootstrap that listed it was read before its
@@ -1817,6 +1958,21 @@ class ChatLink:
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
             self._publish(db, "message", conv=conv, seq=row.get("have"))
+            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. History is what was
+            # there before the person joined, or before chat came on here (a wiped cache reads it all again);
+            # with no join date, so is all of a first read (``have`` 0).
+            joined = json.loads(before.get("row") or "{}").get("joined_at")
+            since = max(joined or 0, chat_cache.person(db, self.org, "on_since") or 0)
+            for e in new if have or joined is not None else ():
+                by = e.get("by") if isinstance(e.get("by"), dict) else {}
+                if by.get("sub") == self.me.get("sub") or e.get("deleted") or (e.get("at") or 0) < since:
+                    continue
+                if e.get("t") == "thread" and e.get("here") is True and isinstance(e.get("thread_seq"), int):
+                    self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"),
+                                  root=e.get("root"), reply=e["thread_seq"])
+                elif e.get("t") == "message" and any(isinstance(to, dict) and to.get("here") is True
+                                                     for to in e.get("to") or []):
+                    self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"))
             # A request's card shows in its channel to everyone there, not only its two parties, whose
             # person log names it too: the conversation's own event is what tells everyone else's open card.
             for request in dict.fromkeys(e.get("request") for e in new if e.get("t") == "request"):
@@ -2268,6 +2424,13 @@ def active() -> ChatLink | None:
     return _active
 
 
+def unchecked() -> bool:
+    """The daemon's monitor has not yet said who is signed in (it just started, or is switching): no link
+    then is not the same as signed out."""
+    monitor = _monitor
+    return monitor is not None and monitor._identity is _UNCHECKED
+
+
 def recheck_account() -> None:
     """Wake the daemon's monitor even when it started signed out and has no active link."""
     monitor = _monitor
@@ -2338,7 +2501,7 @@ class AccountLink:
     def _chat_link(org: str) -> ChatLink:
         """The daemon's link for ``org``: its socket takes its token from the api, which is pinned."""
         api = ChatApi(org)
-        return ChatLink(api, ChatTransport(api.bearer), upload=True)
+        return ChatLink(api, ChatTransport(api.bearer, api.device_id), upload=True)
 
     def start(self) -> None:
         global _monitor
