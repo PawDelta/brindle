@@ -40,7 +40,7 @@ import { MediaBatch } from "./MediaBatch";
 import { MediaOffer } from "./MediaOffer";
 import { decisionCount, PlanReviewBody } from "./PlanReviewBody";
 import { ItemActionLink, ItemLinks } from "./ItemLinks";
-import { RelatedInfo } from "./RelatedInfo";
+import { RelatedInfo, useQuestionRelated, type RelatedInfoProps } from "./RelatedInfo";
 import { useInboxDraft, type InboxPlace } from "./inboxDrafts";
 import { menuQuestion, QuestionMenu } from "./QuestionMenu";
 import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
@@ -48,6 +48,7 @@ import type { InboxActions } from "./useInboxActions";
 import { chatPrefs } from "../../store/appUpdates";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
+import { inboxRelatedAccount } from "../../store/store";
 import { useAppState, useStore } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
 import { QuietThreads } from "./QuietThreads";
@@ -295,6 +296,7 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
 export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, workRequest, place, scrollRef, waitingExtra, waitingExtraCount = 0, showPermissions }: InboxQueueProps) {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
+  const relatedAccount = useAppState(inboxRelatedAccount);
   const { org, me, gen, on } = chat;
   const waitingForChatInbox = useAppState((s) => !s.chatInboxSynced && !s.error && s.account?.signed_in !== false
     && (s.chat.stateRead === "pending" || (s.chat.stateRead === "ready" && s.chat.on
@@ -717,7 +719,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
         : <QueueRow key={x.row === openPlan ? reviewMountKey : rowPlace(x.row) === reviewMountKey ? `closed-review:${x.row.key}` : rowPlace(x.row)}
-          row={x.row} stacked={stacked} open={shownOpenKey === rowPlace(x.row)} menu={menu === rowPlace(x.row) && !rowSending(x.row, actions)} isNew={isNew(x.row)}
+          row={x.row} stacked={stacked} relatedAccount={relatedAccount} open={shownOpenKey === rowPlace(x.row)} menu={menu === rowPlace(x.row) && !rowSending(x.row, actions)} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           inactiveReview={x.row === missingPlan} reviewAccount={reviewAccount}
           onReviewSelect={item => { if (reviewMountKey) selectedReview.current = item ? { item, mountKey: reviewMountKey } : null; }}
@@ -916,14 +918,18 @@ const stop = (f: () => void) => (e: { stopPropagation(): void }) => {
   f();
 };
 
-function QueueRow(props: RowProps & { stacked: boolean }) {
+function QueueRow(props: RowProps & { stacked: boolean; relatedAccount: string }) {
   const { row, stacked, open, menu, isNew, ctx, actions, onToggle, onDone, onLater, onLaterAt } = props;
   const title = titleOf(row);
   const age = Date.now() - Math.min(...row.items.map((i) => seenAt(i)));
   const note = row.items.map((i) => actions.notes[itemKey(i)]).find(Boolean);
   const go = goOf(props);
   const agent = row.items[0];
-  const isRoot = !!agent.agent_id && agent.agent_id === ctx.sessionRoot(agent);
+  const root = ctx.sessionRoot(agent);
+  const isRoot = !!agent.agent_id && agent.agent_id === root;
+  const questionScope = row.kind === "question"
+    ? JSON.stringify([props.relatedAccount, itemKey(agent), root, agent.request_id, agent.detail]) : null;
+  const related = useQuestionRelated(questionScope, questionScope === null ? undefined : agent.related ?? undefined);
   const read = row.part === "team" && !unread(row) && row.items.some((i) => i.read === true);
   return (
     <div className={`iq-item${isNew ? " new" : ""}${read ? " read" : ""}${open ? " open" : ""}${menu ? " hov" : ""}`} data-testid="inbox-row" data-kind={row.kind} data-key={row.key}
@@ -951,7 +957,7 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
         </div>
       </div>
       {menu && <LaterMenu row={row} onPick={onLaterAt} />}
-      {open && <RowBody {...props} title={title} />}
+      {open && <RowBody {...props} title={title} related={related} />}
       {note && <p className={`iq-note ${note.failed ? "text-fail" : "text-pass"}`} role={note.failed ? "alert" : "status"}>{note.text}</p>}
     </div>
   );
@@ -1078,12 +1084,12 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
 const Kbd = ({ k }: { k: string }) => <kbd>{k}</kbd>;
 
 /* The open row: the answer box, the thread, or a preview, with the screen's one green action. */
-function RowBody(props: RowProps & { title: string }) {
-  const { row, ctx } = props;
+function RowBody(props: RowProps & { title: string; related: RelatedInfoProps["results"] }) {
+  const { row, ctx, related } = props;
   return (
     <div className="iq-body" data-testid="row-body">
       <ItemLinks item={row.items[0]} ctx={ctx} />
-      {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
+      {row.kind === "question" && <RelatedInfo results={related} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
     </div>
   );

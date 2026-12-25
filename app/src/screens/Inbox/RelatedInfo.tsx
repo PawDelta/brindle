@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { InboxRelatedDTO } from "../../api/schema";
 import { FileIcon, TerminalIcon } from "../../components/icons";
 import type { Route } from "../../routes";
@@ -7,6 +8,14 @@ export interface RelatedInfoProps {
   /** Targets include local plan reader IDs and Library plan document IDs. */
   results?: readonly InboxRelatedDTO[];
   onNavigate: QueueContext["onNavigate"];
+}
+
+/** An omitted result leaves the last completed search for this question in place. */
+export function useQuestionRelated(scope: string | null, results: RelatedInfoProps["results"]) {
+  const [last, setLast] = useState({ scope, results });
+  const current = results ?? (last.scope === scope ? last.results : undefined);
+  if (last.scope !== scope || last.results !== current) setLast({ scope, results: current });
+  return current;
 }
 
 function destination({ target, title }: InboxRelatedDTO): Route | undefined {

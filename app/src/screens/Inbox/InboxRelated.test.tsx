@@ -22,11 +22,12 @@ function mount(related?: InboxRelatedDTO[]) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root],
     inbox: [{ ...asked, related }] });
   const { client, store, sync } = connectDaemon(daemon, daemon.client());
+  store.dispatch({ type: "account", account: { signed_in: true, subject: "reader" } });
   store.dispatch({ type: "chat_state", state: { on: false } });
   const onNavigate = vi.fn();
   render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={onNavigate} />,
     { client, store }, { daemon: true, sessions: true }));
-  return { daemon, sync, onNavigate };
+  return { daemon, client, store, sync, onNavigate };
 }
 
 it("shows related results on the question and opens the document section", async () => {
@@ -39,8 +40,8 @@ it("shows related results on the question and opens the document section", async
   expect(onNavigate).toHaveBeenCalledWith({ screen: "knowledge", view: "docs", doc: 12, repo: REPO, section: "Teams > Consent" });
 });
 
-it("keeps the focused answer and its selection when related results arrive on refresh", async () => {
-  const { daemon, sync } = mount();
+it("keeps related results through an incomplete refresh and preserves the focused answer", async () => {
+  const { daemon, client, store, sync } = mount();
   const answer = await screen.findByTestId<HTMLTextAreaElement>("answer-box");
   expect(screen.queryByRole("heading", { name: "Related" })).toBeNull();
   answer.focus();
@@ -50,10 +51,37 @@ it("keeps the focused answer and its selection when related results arrive on re
   daemon.data.inbox = [{ ...asked, related: [result] }];
   await act(async () => { await sync.refresh(); });
   expect(await screen.findByText(snippet)).toBeTruthy();
+
+  daemon.data.inbox = [asked];
+  await act(async () => { await sync.refresh(); });
+  expect(screen.getByText(snippet)).toBeTruthy();
+  expect(answer.value).toBe("The unfinished answer");
+
+  daemon.data.inbox = [{ ...asked, related: [] }];
+  await act(async () => { await sync.refresh(); });
+  expect(screen.queryByText(snippet)).toBeNull();
   expect(screen.getByTestId("answer-box")).toBe(answer);
   expect(document.activeElement).toBe(answer);
   expect(answer.value).toBe("The unfinished answer");
   expect([answer.selectionStart, answer.selectionEnd, answer.selectionDirection]).toEqual([4, 13, "backward"]);
+
+  daemon.data.inbox = [{ ...asked, related: [result] }];
+  await act(async () => { await sync.refresh(); });
+  expect(screen.getByText(snippet)).toBeTruthy();
+
+  let finish!: () => void;
+  vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve([{ ...asked, related: [result] }]);
+  }));
+  const refresh = sync.refresh();
+  act(() => store.dispatch({ type: "account", account: { signed_in: false } }));
+  expect(screen.queryByText(snippet)).toBeNull();
+  await act(async () => {
+    finish();
+    await refresh;
+  });
+  expect(screen.getByTestId("answer-box")).toBeTruthy();
+  expect(screen.queryByText(snippet)).toBeNull();
 });
 
 it("opens the indexed document at the matching heading path", async () => {
