@@ -626,7 +626,10 @@ def open_pr_for_head(db: DB, sha: str, cwd: str, root_id: str) -> dict[str, Any]
     """The first available exact-head PR for this session, from a background read.
 
     An empty dict means no candidate is available. None means the answer is unknown.
-    Callers check ``head_has_session_work`` before asking."""
+    Callers check ``head_has_session_work`` before asking. A reviewer started on its own
+    (``brindle review pr``) sits on the HEAD of the PR it reviews: that PR is never its session's."""
+    if (root := db.get_agent(root_id)) and root.mode == "review":
+        return {}
     key = (sha, cwd)
     with _pr_lock:
         _head_roots[key] = root_id
