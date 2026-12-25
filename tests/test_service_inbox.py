@@ -738,6 +738,52 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     assert [i.kind for i in cards()] == ["pr_ready"]     # the passed preparation can be opened again
 
 
+@pytest.mark.parametrize("mode, owns", [
+    pytest.param("interactive", True, marks=pytest.mark.variant(
+        "a session that opened its own PR must keep the card, the CI message and the record a reviewer is refused")),
+    ("review", False)])
+def test_pr_reviewer_does_not_own_the_pr_it_reviews(db, tmp_path, monkeypatch, mode, owns):
+    """`brindle review pr` checks out someone's PR for a reviewer with no parent: at the same HEAD as
+    a session that opened the PR itself, but the PR isn't the person's to act on."""
+    from brindle import db as db_module, git, status_cache, workspaces
+    from brindle.daemon import session_review
+
+    ws = Workspace("w", str(tmp_path), "w", "session", "HEAD", "main", str(tmp_path / "checkout"), None, "w", time.time())
+    db.add_workspace(ws)
+    db.add_agent(Agent("r1", ws.id, "p", "claude", None, mode, "idle", "@1", None, time.time()))
+    pr = {"number": 408, "title": "Theirs", "url": "https://github.com/o/r/pull/408"}
+    failed = {"state": "failed", "head_sha": "head1", "failed_checks": ["test"], "failed_runs": [["test", "1"]]}
+    told = []
+    monkeypatch.setattr(git, "head", lambda path: "head1")
+    monkeypatch.setattr(status_cache, "read_head", lambda path: "head1")
+    monkeypatch.setattr(session_review, "head_has_session_work", lambda *args: True)
+    monkeypatch.setattr(workspaces, "refresh_branch", lambda db, ws: ws)
+    monkeypatch.setattr(workspaces, "open_pull_requests_at_head", lambda sha, cwd: [pr])
+    monkeypatch.setattr(session_review, "_head_cache", {})
+    monkeypatch.setattr(session_review, "_pr_cache", {pr["url"]: (time.monotonic(), failed)})
+    monkeypatch.setattr(session_review, "_ask_pr_state", lambda *args: None)
+    monkeypatch.setattr(session_review, "_add_adopted_pr_footer", lambda *args: None)
+    monkeypatch.setattr(session_review, "_notify_pr_ci_failure", lambda db, root_id, *args: told.append(root_id))
+    monkeypatch.setattr(session_review._pr_pool, "submit", lambda fn, *a: fn(*a) or _Done())
+    snapshot = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": "r1", "status": "idle"}]}]
+
+    for _ in range(2):      # the first read only starts the background look
+        cards = [i for i in inbox.items(db, ws.repo_root, snapshot_rows=snapshot) if i.kind.startswith("pr_")]
+    session_review._head_cache["head1", ws.path] = (time.monotonic(), [pr])    # whoever looked it up
+    session_review._notify_head_pr_ci_failures(db)
+    session_review.adopt_head_pr(db, "r1")
+    adopted = db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = 'r1'").fetchall()
+    assert (bool(cards), bool(told), bool(adopted)) == (owns, owns, owns)
+
+    # One an older brindle recorded for a reviewer is gone once this one opens the database; a session's stays.
+    db.conn.execute("DELETE FROM session_prs")
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at) VALUES ('r1', 'HEAD', ?, 'head1', 1)",
+                    (pr["url"],))
+    db_module._set_up.pop(db.path)      # as in a new process
+    DB(db.path).conn.close()
+    assert session_review._pr_tracked_elsewhere(db, "other", pr["url"]) == owns
+
+
 class _Done:
     def done(self):
         return True

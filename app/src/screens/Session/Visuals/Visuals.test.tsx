@@ -91,7 +91,7 @@ describe("visuals", () => {
       id: "v_bfc81230923b", session: "a89ea94c", by: "a89ea94c", kind: "visual", rev: 1,
       title: "Two questions", question: "New model versions: who switches routing over?",
       answer: null, answered_in_chat: false, kept: false, unread: false, created_at: 1795453531.8060968,
-      answer_agent_id: "a89ea94c", accepts_files: true, holding: 0, inline_html: inlineHtml,
+      answer_agent_id: "a89ea94c", accepts_files: true, holding: 0,
       choices: [
         { id: "bumps", question: "New model versions: who switches routing over?", options: [
           { id: "me", label: "You do it, as a small task each time", detail: null },
@@ -103,15 +103,16 @@ describe("visuals", () => {
         ] },
       ],
     };
-    return openInlineChoices(row, onBack);
+    return openInlineChoices(row, inlineHtml, onBack);
   }
 
-  async function openInlineChoices(row: VisualDTO, onBack = () => {}) {
-    const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async () =>
-      new Response(JSON.stringify([{ ...row, options: null }])) });
+  async function openInlineChoices(row: VisualDTO, html = dockChoicesHtml, onBack = () => {}) {
+    const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async (url) =>
+      String(url).endsWith(`/visuals/${row.id}/r/${row.rev}`) ? new Response(html)
+        : new Response(JSON.stringify([{ ...row, options: null }])) });
     const [visual] = await client.visuals(row.session);
     render(<VisualReader client={client} visual={visual} onBack={onBack} onAnswered={() => {}} />);
-    const frame = screen.getByTitle(row.title) as HTMLIFrameElement;
+    const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
     const doc = frame.contentDocument!;
     doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
     // jsdom does not enforce iframe sandbox flags. Older WebKit suppresses even the
@@ -126,7 +127,7 @@ describe("visuals", () => {
   }
 
   const dockChoices: VisualDTO = {
-    ...visual, options: undefined, inline_html: dockChoicesHtml, choices: [
+    ...visual, options: undefined, choices: [
       { id: "dock", question: "After today's update, how many brindle icons are in your Dock?",
         options: [{ id: "one", label: "One" }, { id: "two", label: "Two" }] },
       { id: "astra", question: "Move the last October profile (developer-codex-heavy, GPT‑6 Astra) aside?",
@@ -237,16 +238,26 @@ describe("visuals", () => {
 
   it("selects two inline groups and sends one combined answer", async () => {
     const sent: unknown[] = [];
+    const pages: string[] = [];
     const row = { ...visual, options: undefined, choices: [
       { id: "sharing", question: "Access?", options: visual.options! },
       { id: "layout", question: "Layout?", options: visual.options! },
-    ], inline_html: '<fieldset data-choice="sharing"><button data-option="A">Tag</button><button data-option="B">Gate</button></fieldset><fieldset data-choice="layout"><button data-option="A">Tag</button><button data-option="B"><svg viewBox="0 0 100 60"><rect width="100" height="60" fill="#8055c7" /></svg><span class="preview-detail">A preview of the layout</span></button></fieldset><script>parent.postMessage({type:"choice",option:"B"})</script>' };
+    ] };
+    const html = '<fieldset data-choice="sharing"><button data-option="A">Tag</button><button data-option="B">Gate</button></fieldset><fieldset data-choice="layout"><button data-option="A">Tag</button><button data-option="B"><svg viewBox="0 0 100 60"><rect width="100" height="60" fill="#8055c7" /></svg><span class="preview-detail">A preview of the layout</span></button></fieldset><script>parent.postMessage({type:"choice",option:"B"})</script>';
     const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async (url, init) => {
+      if (String(url).endsWith(`/visuals/${row.id}/r/${row.rev}`)) {
+        pages.push(String(url));
+        return new Response(html);
+      }
       if (String(url).endsWith("/answer")) sent.push(JSON.parse(init!.body as string));
       return new Response(JSON.stringify({ ...row, answer: { option: null, picks: { sharing: "A", layout: "B" }, at: now } }));
     } });
-    render(<VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />);
-    const frame = screen.getByTitle(row.title) as HTMLIFrameElement;
+    const reader = (visual: VisualDTO | null) => <VisualReader client={client} visual={visual} onBack={() => {}} onAnswered={() => {}} />;
+    const view = render(reader(null));
+    expect(pages).toHaveLength(0);
+    view.rerender(reader(row));
+    expect(within(screen.getByTestId("visual-sandbox")).getByRole("status")).toBeTruthy();
+    const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
     // jsdom doesn't load srcdoc: install the same inert document, then run the host's load handler.
     frame.contentDocument!.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
     fireEvent.load(frame);
@@ -255,6 +266,9 @@ describe("visuals", () => {
     expect((screen.getByTestId("visual-send") as HTMLButtonElement).disabled).toBe(true);
     // A disabled Send says which group still needs a pick.
     expect(screen.getByTestId("visual-unpicked").dataset).toMatchObject({ state: "needs-picks", missing: "layout" });
+    view.rerender(reader({ ...row, unread: false, choices: structuredClone(row.choices) }));
+    expect(screen.getByTestId("visual-unpicked").dataset.missing).toBe("layout");
+    expect(pages).toHaveLength(1);
     const richOption = frame.contentDocument!.querySelector('[data-choice="layout"] [data-option="B"]')!;
     const preview = richOption.querySelector("svg rect");
     expect(preview).not.toBeNull();
@@ -265,6 +279,46 @@ describe("visuals", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Add a note" }), { target: { value: "Keep it simple" } });
     fireEvent.click(screen.getByTestId("visual-send"));
     await waitFor(() => expect(sent).toEqual([{ rev: 2, picks: { sharing: "A", layout: "B" }, note: "Keep it simple" }]));
+  });
+
+  it.each(["revision", "visual"])("drops a page response from a previous %s", async (changed) => {
+    const row = { ...dockChoices, unread: false };
+    const next = changed === "revision" ? { ...row, rev: row.rev + 1 } : { ...row, id: "v_next" };
+    let finishOld!: (response: Response) => void;
+    const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async (url) =>
+      String(url).endsWith(`/visuals/${row.id}/r/${row.rev}`)
+        ? new Promise<Response>(resolve => { finishOld = resolve; })
+        : new Response('<p id="current-page">Current</p>') });
+    const reader = (visual: VisualDTO) => <VisualReader client={client} visual={visual} onBack={() => {}} onAnswered={() => {}} />;
+    const view = render(reader(row));
+    view.rerender(reader(next));
+    expect((await screen.findByTitle<HTMLIFrameElement>(next.title)).srcdoc).toContain('id="current-page"');
+    await act(async () => { finishOld(new Response('<p id="old-page">Old</p>')); });
+    expect(screen.getByTitle<HTMLIFrameElement>(next.title).srcdoc).toContain('id="current-page"');
+  });
+
+  it("can load the same choice revision again after a page error", async () => {
+    const row = { ...dockChoices, unread: true };
+    let available = false;
+    const client = new DaemonClient({ baseUrl: "http://daemon/v1", token: "test", fetch: async () =>
+      available ? new Response(dockChoicesHtml) : new Response(null, { status: 404 }) });
+    const markRead = vi.spyOn(client, "markVisualRead").mockResolvedValue(undefined);
+    render(<VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />);
+    await screen.findByRole("alert");
+    expect(markRead).not.toHaveBeenCalled();    // never seen, so still unread
+    // Hold the frame's own load back, as a slow page would.
+    const held = vi.fn((e: Event) => e.stopImmediatePropagation());
+    document.addEventListener("load", held, true);
+    available = true;
+    fireEvent.click(within(screen.getByTestId("visual-sandbox")).getByRole("button", { name: "Try again" }));
+    const frame = await screen.findByTitle<HTMLIFrameElement>(row.title);
+    expect(frame.srcdoc).toContain('data-choice="dock"');
+    await waitFor(() => expect(held).toHaveBeenCalled());
+    await act(async () => {});
+    document.removeEventListener("load", held, true);
+    expect(markRead).not.toHaveBeenCalled();    // fetched, not yet on screen
+    fireEvent.load(frame);
+    await waitFor(() => expect(markRead).toHaveBeenCalledExactlyOnceWith(row.id, row.rev));
   });
   it("refreshes context after direct messages without replaying a superseded submission", async () => {
     vi.useFakeTimers();
@@ -823,20 +877,23 @@ describe("visuals", () => {
     expect(native.invoke).toHaveBeenCalledWith("visual_close", { label: "visual:v_8f2c:r2" });
   });
 
-  it("shows the docs button when the first list returns during ongoing task events", async () => {
-    const client = new FakeDaemon().client();
+  it("shows the docs button during queued reads and immediately on reopen", async () => {
+    let client = new FakeDaemon().client();
     const reads: ((rows: VisualDTO[]) => void)[] = [];
     vi.spyOn(client, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
     const store = createAppStore();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
     function Docs() {
-      const { visuals } = useVisuals(client, visual.session);
-      return <VisualsButton visuals={visuals} onOpen={() => {}} />;
+      const { visuals, expected } = useVisuals(client, visual.session);
+      return <VisualsButton visuals={visuals} expected={expected} onOpen={() => {}} />;
     }
     const task = (id: number) => act(async () => store.dispatch({
       type: "stream", message: { type: "event", id, ts: now, kind: "task.queued", repo_root: REPO,
         root_id: "another-session", agent_id: null, workspace_id: null, task_id: `t_${id}`, payload: {} },
     }));
-    await act(async () => { render(inTestStore(<Docs />, store)); });
+    const open = () => render(inTestStore(<Docs />, store));
+    const first = open();
+    await act(async () => {});
     expect(screen.queryByTestId("visuals-button")).toBeNull();
     await task(1);
     await act(async () => store.dispatch({ type: "snapshot", workspaces: [] }));
@@ -855,29 +912,81 @@ describe("visuals", () => {
     await act(async () => reads[2]([]));
     expect(screen.queryByTestId("visuals-button")).toBeNull();
     expect(reads).toHaveLength(3);
+
+    await task(5);
+    await act(async () => reads[3]([{ ...visual, unread: false }]));
+    await task(6);
+    first.unmount();
+    open();
+    // The way in is there, with nothing of the docs until the engine says this sign-in may still see them.
+    fireEvent.click(screen.getByTestId("visuals-button"));
+    expect(within(screen.getByTestId("visuals-panel")).queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByTestId("visuals-panel").textContent).not.toContain(visual.title);
+    expect(screen.queryByTestId("visuals-dot")).toBeNull();
+    await act(async () => reads[4]([visual]));
+    expect(screen.queryByTestId("visuals-dot")).toBeNull();
+    expect(reads).toHaveLength(6);
+    // The app is opened again: a new client, and the same session's button at once.
+    await act(async () => reads[5]([visual]));
+    cleanup();
+    client = new FakeDaemon().client();
+    vi.spyOn(client, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
+    open();
+    expect(screen.queryByTestId("visuals-button")).toBeTruthy();
+    await act(async () => {});
+    await act(async () => reads[6]([]));
+    expect(screen.queryByTestId("visuals-button")).toBeNull();
   });
 
   it("keeps loaded visuals through a transient failure and clears them when the session is unavailable", async () => {
     const client = new FakeDaemon().client();
     const read = vi.spyOn(client, "visuals").mockResolvedValue([visual]);
     const store = createAppStore();
-    const { result } = renderHook(() => useVisuals(client, visual.session), {
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
+    const open = () => renderHook(() => useVisuals(client, visual.session), {
       wrapper: ({ children }) => inTestStore(children, store),
     });
+    let view = open();
     await act(async () => {});
-    expect(result.current.visuals).toEqual([visual]);
+    expect(view.result.current.visuals).toEqual([visual]);
 
     read.mockRejectedValueOnce(new DaemonError("busy", "Read lane busy", 503));
-    await act(async () => result.current.reload());
-    expect(result.current.visuals).toEqual([visual]);
+    await act(async () => view.result.current.reload());
+    expect(view.result.current.visuals).toEqual([visual]);
 
     for (const [code, status] of [["locked", 403], ["not_found", 404], ["http", 404]] as const) {
       read.mockRejectedValueOnce(new DaemonError(code, "Unavailable", status));
-      await act(async () => result.current.reload());
-      expect(result.current.visuals).toBeNull();
-      await act(async () => result.current.reload());
-      expect(result.current.visuals).toEqual([visual]);
+      await act(async () => view.result.current.reload());
+      expect(view.result.current).toMatchObject({ visuals: null, expected: false });
+      view.unmount();
+      view = open();
+      expect(view.result.current.visuals).toBeNull();
+      await act(async () => {});
+      expect(view.result.current.visuals).toEqual([visual]);
     }
+  });
+
+  it("offers a way to load the docs again when the first read of a reopened session fails", async () => {
+    const client = new FakeDaemon().client();
+    const read = vi.spyOn(client, "visuals").mockResolvedValue([visual]);
+    const store = createAppStore();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
+    function Docs() {
+      const { visuals, expected, failed, reload } = useVisuals(client, visual.session);
+      return <VisualsButton visuals={visuals} expected={expected} failed={failed} onRetry={reload} onOpen={() => {}} />;
+    }
+    const first = render(inTestStore(<Docs />, store));
+    await screen.findByTestId("visuals-button");
+    first.unmount();
+
+    read.mockRejectedValueOnce(new DaemonError("busy", "Read lane busy", 503));
+    render(inTestStore(<Docs />, store));
+    fireEvent.click(screen.getByTestId("visuals-button"));
+    const panel = within(screen.getByTestId("visuals-panel"));
+    await panel.findByRole("alert");
+    fireEvent.click(panel.getByRole("button"));
+    expect(await panel.findByTestId(`visual-row-${visual.id}`)).toBeTruthy();
+    expect(panel.queryByRole("alert")).toBeNull();
   });
 
   it("starts reading a new session, client or account while the previous read is still pending", async () => {
@@ -888,6 +997,7 @@ describe("visuals", () => {
       vi.spyOn(source, "visuals").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
     }
     const store = createAppStore();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
     const { result, rerender } = renderHook(({ source, session }) => useVisuals(source, session), {
       initialProps: { source: client, session: visual.session },
       wrapper: ({ children }) => inTestStore(children, store),
@@ -904,8 +1014,20 @@ describe("visuals", () => {
     expect(result.current.visuals).toEqual([other]);
 
     await act(async () => store.dispatch({ type: "account", account: { signed_in: true, subject: "u_other" } as AccountInfo }));
-    expect(result.current.visuals).toBeNull();
+    expect(result.current).toMatchObject({ visuals: null, expected: false });
     expect(reads).toHaveLength(4);
+    await act(async () => reads[3]([]));
+    expect(result.current.visuals).toEqual([]);
+
+    // Each of these has docs in this session; the next one's list is pending, and says nothing of the last one's.
+    const org = (id: string) => ({ orgs: [{ id, current: true }] });
+    for (const account of [{ signed_in: false }, { signed_in: true, email: "a@example.com" }, { signed_in: true, email: "b@example.com" },
+      { signed_in: true, subject: "u_two", ...org("o_1") }, { signed_in: true, subject: "u_two", ...org("o_2") }]) {
+      await act(async () => store.dispatch({ type: "account", account: account as AccountInfo }));
+      expect(result.current).toMatchObject({ visuals: null, expected: false });
+      await act(async () => reads.at(-1)!([other]));
+      expect(result.current.visuals).toEqual([other]);
+    }
   });
 
   it("pins a plan and lights its dot once tasks queue behind it, from the task event alone", async () => {
@@ -1472,8 +1594,9 @@ describe("visuals", () => {
     let rows: VisualDTO[] = [{ ...visual, unread: false }];
     let hold = false;
     const held: (() => void)[] = [];
-    const fake: VisualsClient = {
+    const fake: VisualsClient & Pick<DaemonClient, "visualPage"> = {
       dismissVisual: async () => visual,
+      visualPage: vi.fn(),
       visuals: () => {
         const asked = rows;
         return new Promise((ok) => (hold ? held.push(() => ok(asked)) : ok(asked)));
@@ -1717,8 +1840,9 @@ describe("visuals", () => {
     const reads: ((p: Plan) => void)[] = [];
     const replies: ((p: Plan) => void)[] = [];
     const sent: PlanVerdict[] = [];
-    const fake: VisualsClient & PlansClient & Pick<PlanDocClient, "confirmPlan"> = {
+    const fake: VisualsClient & PlansClient & Pick<DaemonClient, "visualPage"> & Pick<PlanDocClient, "confirmPlan"> = {
       visuals: async () => [], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => ({}),
+      visualPage: vi.fn(),
       plan: () => new Promise<Plan>((ok) => { reads.push(ok); }),
       decidePlan: (_id, verdict) => { sent.push(verdict); return new Promise<Plan>((ok) => { replies.push(ok); }); },
       approvePlanVersion: () => new Promise((ok) => { replies.push((p) => ok(versionReply(p))); }),
@@ -1785,8 +1909,9 @@ describe("visuals", () => {
     const sent: PlanVerdict[] = [];
     const anchors: unknown[] = [];
     let current = plan;
-    const fake: VisualsClient & PlansClient & Pick<PlanDocClient, "commentPlan" | "confirmPlan"> = {
+    const fake: VisualsClient & PlansClient & Pick<DaemonClient, "visualPage"> & Pick<PlanDocClient, "commentPlan" | "confirmPlan"> = {
       visuals: async () => [], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => ({}),
+      visualPage: vi.fn(),
       plan: async () => current,
       decidePlan: async (_id, verdict) => { sent.push(verdict); return { ...current, state: "redirected" }; },
       confirmPlan: async (_id, _rev, decision, option) => (current = { ...current,
