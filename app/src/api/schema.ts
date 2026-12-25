@@ -40,6 +40,7 @@ export interface ApiSchema {
   ChatExchangeDTO: ChatExchangeDTO;
   ChatFileDTO: ChatFileDTO;
   ChatFollowDTO: ChatFollowDTO;
+  ChatFollowedThreadDTO: ChatFollowedThreadDTO;
   ChatGrantsDTO: ChatGrantsDTO;
   ChatHitDTO: ChatHitDTO;
   ChatInboxDTO: ChatInboxDTO;
@@ -83,8 +84,10 @@ export interface ApiSchema {
   ChatSlackUrlDTO: ChatSlackUrlDTO;
   ChatSourceDTO: ChatSourceDTO;
   ChatStateDTO: ChatStateDTO;
+  ChatSuggestionDTO: ChatSuggestionDTO;
   ChatTeamRuleDTO: ChatTeamRuleDTO;
   ChatTeamRulesDTO: ChatTeamRulesDTO;
+  ChatThreadsDTO: ChatThreadsDTO;
   ChatWhoDTO: ChatWhoDTO;
   CloudLoginDTO: CloudLoginDTO;
   CloudOptionsDTO: CloudOptionsDTO;
@@ -567,15 +570,16 @@ export interface AzureOptionsDTO {
 }
 /**
  * ``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)
- * or reject (``reason``), the assignee's; or delete, its sender's; if the request is still in the
- * state ``expect`` the person saw.
+ * or reject (``reason``), the assignee's; or delete, its sender's; or stop, the assignee's for the
+ * session working on an outside request here. If the request is still in the state ``expect`` the
+ * person saw.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatActDTO".
  */
 export interface ChatActDTO {
-  action: "accept" | "reject" | "delete";
-  expect?: "submitted";
+  action: "accept" | "reject" | "delete" | "stop";
+  expect?: "submitted" | "working";
   reason?: string;
   repo?: string | null;
 }
@@ -605,7 +609,7 @@ export interface ChatRequestDTO {
   about?: {
     [k: string]: unknown;
   };
-  actions?: ("accept" | "reject" | "delete")[];
+  actions?: ("accept" | "reject" | "delete" | "stop")[];
   allow?: {
     [k: string]: unknown;
   };
@@ -767,13 +771,15 @@ export interface ChatChannelTeamDTO {
 /**
  * A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
  * (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
- * a Slack channel, ``slack_channel`` (b2).
+ * a Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with
+ * everyone in it: nobody leaves it, or is added or removed by hand.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatConvDTO".
  */
 export interface ChatConvDTO {
   behind?: boolean;
+  company?: boolean;
   conv: string;
   ended_at?: number | null;
   floor?: number;
@@ -835,14 +841,17 @@ export interface ChatCreateConvDTO {
   visibility?: ("open" | "private") | null;
 }
 /**
- * ``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now.
+ * ``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or
+ * undo the channel's decision.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatDecideDTO".
  */
 export interface ChatDecideDTO {
-  action: "add" | "not_now";
+  action: "add" | "not_now" | "undo";
   conv: string;
+  expect?: string | null;
+  expect_undecided?: boolean | null;
   scope?: ("repo" | "channel" | "org") | null;
   text?: string | null;
 }
@@ -894,6 +903,18 @@ export interface ChatFollowDTO {
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatFollowedThreadDTO".
+ */
+export interface ChatFollowedThreadDTO {
+  conv: string;
+  conv_name?: string;
+  excerpt?: string;
+  last_reply_at?: number | null;
+  replies?: number;
+  root: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatHitDTO".
  */
 export interface ChatHitDTO {
@@ -920,11 +941,14 @@ export interface ChatInboxDTO {
   offer?: "plan" | null;
   org: string;
   request?: string | null;
+  request_role?: ("assignee" | "sender") | null;
   root?: number | null;
   sender?: ChatSenderDTO | null;
   sender_kind?: string | null;
   seq?: number | null;
   session?: string | null;
+  suggestion?: string | null;
+  thread_seq?: number | null;
   via?: string | null;
   waiting?: boolean;
 }
@@ -1028,10 +1052,14 @@ export interface ChatMeDTO {
   told_notify?: string | null;
 }
 /**
+ * A member's row. ``added_by``: the sub of whoever added them (or ``brindle``), where the server
+ * says.
+ *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatMemberDTO".
  */
 export interface ChatMemberDTO {
+  added_by?: string | null;
   ai?: boolean;
   handle?: string | null;
   kind?: "person" | "team";
@@ -1291,12 +1319,13 @@ export interface ChatReadDTO {
 /**
  * A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the
  * server's own rule (UC-70's suggested channel is one per address, however many checkouts share it).
+ * None: it has none.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatRepoDTO".
  */
 export interface ChatRepoDTO {
-  address: string;
+  address?: string | null;
   repo_root: string;
 }
 /**
@@ -1413,7 +1442,9 @@ export interface ChatSlackUrlDTO {
 }
 /**
  * ``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
- * ``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat.
+ * ``chat_off`` or ``entitlement_required``; none while the daemon has not yet read who is signed
+ * in. ``link`` ``unavailable``: the server has no Team chat. ``was_on`` (while off): this computer held
+ * Team chat data for ``org`` before.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatStateDTO".
@@ -1428,7 +1459,22 @@ export interface ChatStateDTO {
   settings?: {
     [k: string]: unknown;
   } | null;
+  was_on?: boolean;
   why_off?: string | null;
+}
+/**
+ * ``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,
+ * as the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``
+ * is this machine's: the file a repository add was written to.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSuggestionDTO".
+ */
+export interface ChatSuggestionDTO {
+  committed?: string | null;
+  decision?: string | null;
+  rule?: ChatTeamRuleDTO | null;
+  waiting?: boolean;
 }
 /**
  * A team rule in the org library: ``scope`` is ``{"kind": "org"}`` or ``{"kind": "repos",
@@ -1457,6 +1503,15 @@ export interface ChatTeamRulesDTO {
   updated_at?: number | null;
   updated_by?: string | null;
   version?: number;
+}
+/**
+ * ``GET /v1/chat/threads``: the threads the person follows, newest reply first.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatThreadsDTO".
+ */
+export interface ChatThreadsDTO {
+  threads?: ChatFollowedThreadDTO[];
 }
 /**
  * A cloud login's state (brindle.cloud_login.status): ``valid`` now,

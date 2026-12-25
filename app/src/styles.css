@@ -430,6 +430,14 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .side-nb[data-pulse], .inbox-new { animation: none; }
 }
+/* A message opened from search, the Inbox or a notification is marked for a moment: a fade, or with
+   reduced motion a flat mark that goes at once. */
+@keyframes msg-lit {
+  from, 60% { background-color: var(--sap-soft); }
+  to { background-color: transparent; }
+}
+[data-lit] { border-radius: var(--r); animation: msg-lit 2400ms var(--ease) forwards; }
+@media (prefers-reduced-motion: reduce) { [data-lit] { animation-timing-function: steps(1, end); } }
 /* The sidebar's goal summary and milestone rows. */
 .side-act { padding: 0 2px; font-family: var(--sans); font-size: 11.5px; color: var(--ink-3); }
 .side-ms { display: flex; flex-direction: column; gap: 1px; }

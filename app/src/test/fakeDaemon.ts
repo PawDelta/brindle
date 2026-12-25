@@ -4148,9 +4148,12 @@ export class FakeDaemon {
   chatAsks: { conv: string; to: string; doc: string; title: string; client_id: string }[] = [];
   chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
   /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
-  chatDecisions: { suggestion: string; action: string; scope?: string; conv: string }[] = [];
+  chatDecisions: { suggestion: string; action: string; scope?: string; conv: string; expect_undecided?: boolean }[] = [];
+  /* What each rule suggestion's card reads as, by "suggestion conv". */
+  chatRuled = new Map<string, { decision: string; rule: string | null; committed: string | null }>();
   /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
   private chatJoining = new Set<string>();
+  chatOpen: ChatConvDTO[] = [];   // open channels the person is not in
 
   /* The server's member events for the conversations this device made: until they arrive a made
      conversation has no joined_at, as the real daemon's cache has none (chat_cache.keep_created). */
@@ -4170,7 +4173,7 @@ export class FakeDaemon {
     const known = (address: string) => (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null;
     return filled({ type: null, visibility: null, name: null, topic: null, state: null, head: 0, floor: 0, read_seq: 0,
       mentions: 0, muted: false, joined_at: null, ended_at: null, slack: false, slack_channel: null, version: null,
-      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false }, {
+      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false, company: false }, {
       ...c, links: (c.links ?? []).map((l) => ({ address: l.address, repo_root: l.repo_root ?? known(l.address) })) });
   }
 
@@ -4249,6 +4252,14 @@ export class FakeDaemon {
         ...named.map((w) => ({ kind: "person" as const, sub: w.id, member: true, ...chat.people.find((p) => p.sub === w.id) }))];
       return asConv(row);
     }
+    if (path === "/chat/conversations/open" && method === "GET") return json({ conversations: this.chatOpen });
+    const joined = method === "POST" && this.chatOpen.find((c) => path === `/chat/conversations/${c.conv}/join`);
+    if (joined) {
+      this.chatOpen = this.chatOpen.filter((c) => c !== joined);
+      convs.push(joined);
+      chat.messages[joined.conv] = [];
+      return asConv(joined);
+    }
     // c2: the person's profile (waits on the server, so a taken handle is refused before it shows).
     if (path === "/chat/me" && method === "PUT") {
       if (typeof body.handle === "string" && chat.people.some((p) => p.handle === body.handle && p.sub !== chat.state.me?.sub)) {
@@ -4265,10 +4276,7 @@ export class FakeDaemon {
         .map((p) => chatPrincipalOut(p.kind === "team" ? p : { ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
     }
     if (path === "/chat/repos" && method === "GET") {
-      return json({ repos: (this.data.repos ?? []).flatMap((r) => {
-        const address = chatAddress(chat, r.repo_root);
-        return address ? [{ repo_root: r.repo_root, address }] : [];
-      }) });
+      return json({ repos: (this.data.repos ?? []).map((r) => ({ repo_root: r.repo_root, address: chatAddress(chat, r.repo_root) })) });
     }
     if (path === "/chat/search" && method === "GET") {
       // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15).
@@ -4399,15 +4407,33 @@ export class FakeDaemon {
       Object.assign(rules, { version: rules.version + 1, updated_by: me ?? null, updated_at: now() });
       return { name, version: rules.version };
     };
-    // r2: a rule suggestion's decision (Add, with a scope, or Not now), or an outside agent's proposal's (Add
+    // r2: what a channel decided on a rule suggestion's card, as the server keeps it.
+    const card = path.match(/^\/chat\/suggestions\/([^/]+)$/);
+    if (card && method === "GET") {
+      if (!inConv(query.conv ?? "")) return notMember();
+      const made = this.chatRuled.get(`${decodeURIComponent(card[1])} ${query.conv}`);
+      const rule = chat.rules?.rules.find((r) => r.name === made?.rule);
+      return json({ decision: made?.decision ?? null, rule: rule ?? null, waiting: !made, committed: made?.committed ?? null });
+    }
+    // r2: a rule suggestion's decision (Add, with a scope, Not now, or undo), or an outside agent's proposal's (Add
     // accepts it, Not now rejects it). What lands in a checkout (scope repo, a learning) needs one here.
     const decide = path.match(/^\/chat\/suggestions\/([^/]+)\/decide$/);
     if (decide && method === "POST") {
       const id = decodeURIComponent(decide[1]);
       const where = String(body.conv ?? "");
       if (!inConv(where)) return notMember();
+      const key = `${id} ${where}`;
+      const made = this.chatRuled.get(key);
+      if (body.action === "undo") {
+        if (made && made.decision !== body.expect) return error("already_decided", "already decided", 409);
+        if (made?.rule && chat.rules?.rules.some((r) => r.name === made.rule)) return error("rule_stands", "the team rule still stands", 409);
+        this.chatRuled.delete(key);
+        this.chatDecisions.push({ suggestion: id, action: "undo", conv: where });
+        return json({ decided: null });
+      }
       const action = body.action === "not_now" ? "not_now" : body.action === "add" ? "add" : null;
-      if (!action) return error("invalid", "action is add or not_now", 422);
+      if (!action) return error("invalid", "action is add, not_now or undo", 422);
+      if (made && body.expect_undecided) return error("already_decided", "already decided", 409);
       const rows = chat.messages[where] ?? [];
       const proposal = rows.find((x) => x.rule?.proposal === id)?.rule;
       const suggestion = proposal ? undefined : rows.find((x) => x.rule?.suggestion === id)?.rule;
@@ -4417,13 +4443,17 @@ export class FakeDaemon {
       const inRepo = action === "add" && (proposal ? proposal.area === "learnings" || (proposal.area === "rules" && scope === "repo") : scope === "repo");
       const root = inRepo ? checkout((proposal ?? suggestion)!.repo) : null;
       if (inRepo && !root) return error("no_checkout", "this machine has no checkout of that repository: open it here to decide this", 409);
-      this.chatDecisions.push({ suggestion: id, action, ...(scope ? { scope } : {}), conv: where });
+      this.chatDecisions.push({ suggestion: id, action, ...(scope ? { scope } : {}), conv: where, ...(body.expect_undecided ? { expect_undecided: true } : {}) });
       const request = chat.requests?.find((r) => r.request === id);
       if (request) request.state = action === "add" ? "accepted" : "rejected";
       const text = String(body.text ?? "") || (proposal ?? suggestion)!.text || "";
       const rule = action === "add" && !inRepo && (proposal ? proposal.area === "rules" : true)
-        ? putRule(`team/${id.toLowerCase()}`, text, { kind: "org" }) : null;
+        ? putRule(`team/${id}-${where}`.toLowerCase(), text, { kind: "org" }) : null;     // one per channel's Add
       const library = proposal?.area === "library" && action === "add" ? (proposal.title || "Proposal").slice(0, 120) : null;
+      if (suggestion) {
+        this.chatRuled.set(key, { decision: action === "add" ? `add:${scope}` : "not_now", rule: rule?.name ?? null,
+          committed: root ? `${root}/.brindle/rules/learned.md` : null });
+      }
       return json({ decided: proposal ? (action === "add" ? "accepted" : "rejected") : action === "add" ? "added" : "not_now",
         rule, committed: root ? `${root}/.brindle/rules/learned.md` : null, library, publication: library ? "queued" : null });
     }
@@ -4670,7 +4700,7 @@ export class FakeDaemon {
       // The server's members rows: each person with their handle and name.
       const out = (rows: ChatMemberDTO[]) => ({ members: rows.map((p) => {
         const known = chat.people.find((x) => x.sub === p.sub);
-        return chatPrincipalOut({ ...p, handle: p.handle ?? known?.handle, name: p.name ?? known?.name, member: p.member ?? true });
+        return chatPrincipalOut({ ...p,handle: p.handle ?? known?.handle, name: p.name ?? known?.name, member: p.member ?? true });
       }) });
       if (method === "GET" && !item) return json({ ...out(list), teams: chat.channelTeams?.[conv] });
       if (method === "POST" && !item) {

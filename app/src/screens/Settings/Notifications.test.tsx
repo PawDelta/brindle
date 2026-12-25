@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatConvDTO, ChatMeDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { FakeDaemon } from "../../test/fakeDaemon";
@@ -107,6 +107,19 @@ describe("stale_notifications", () => {
     const save = startPreference();
     save.update({ ...row, head: 2 });
     expect(await save.finish()).toEqual({ ...row, head: 2, muted: true });
+  });
+
+  it("lists every followed thread, a quiet one too, and unfollows it", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, org: "o_team", me: original, conversations: [row] } });
+    const client = new FakeDaemon().client();
+    client.chatThreads = async () => ({ threads: [{ conv: row.conv, conv_name: "team", root: 7, excerpt: "quiet", replies: 0, last_reply_at: null }] });
+    const unfollow = vi.fn(async () => row);
+    client.chatPrefs = unfollow;
+    const { container } = await act(async () => render(inTestStore(<Notifications client={client} />, store)));
+    await act(async () => { fireEvent.click(container.querySelector(`[data-key="${row.conv}:7"] button`)!); });
+    expect(unfollow).toHaveBeenCalledWith(row.conv, { follow: { root: 7, on: false } }, expect.anything());
+    expect(container.querySelector(`[data-key="${row.conv}:7"]`)).toBeNull();
   });
 
   it("keeps the new account's matching thread visible after unfollow completes", async () => {

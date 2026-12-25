@@ -6,6 +6,7 @@ Even a live policy allow can authorize only a scoped daemon read, never raw path
 
 from __future__ import annotations
 
+import errno
 import os
 import sqlite3
 import stat
@@ -38,9 +39,11 @@ def denied_paths() -> tuple[str, ...]:
 # files still to delete, and what outlives turning it off (unsent words, unsettled decisions, sessions'
 # log positions). Not every outbox row is chat's ('plan' rows aren't, nor any in an outbox without
 # kinds), and a session with no organization is only a local private switch.
-_ROWS = (*((table, "", "") for table in ("chat_convs", "chat_person", "chat_messages", "chat_files",
+WAS_ON = "was_on"       # chat_cache: the chat_person flag forgetting an organization leaves, no chat data
+_ROWS = (*((table, "", "") for table in ("chat_convs", "chat_messages", "chat_files",
                                          "chat_file_cleanup", "chat_rereads", "chat_owed_mail",
                                          "chat_decision_intents", "chat_log_heads", "chat_log_attempts")),
+         ("chat_person", "name", f" WHERE name!='{WAS_ON}'"),
          ("plan_outbox", "kind", " WHERE kind!='plan'"),
          ("chat_sessions", "org", " WHERE org!=''"))
 
@@ -128,13 +131,21 @@ def _is_storage(path: str | os.PathLike[str]) -> bool:
                 key = paths.match_key(candidate).casefold()
                 if any(key == base or key.startswith(base + "/") for base in bases):
                     return True
-        try:
-            info = os.stat(name)
-        except (FileNotFoundError, NotADirectoryError):
-            # A missing component or a non-directory parent leaves no file
-            # to compare. Protected names were already denied above.
-            return False
-        return protected_link(info)
+        # A name too long to stat is a long shell argument, or a padded path to a file: what it
+        # resolves to tells the second, which may be a hard link to storage.
+        for written in (name, candidates[1]):
+            try:
+                info = os.stat(written)
+            except (FileNotFoundError, NotADirectoryError):
+                # A missing component or a non-directory parent leaves no file to compare, but
+                # Windows says the same of a name too long. Protected names were already denied above.
+                continue
+            except OSError as e:
+                if e.errno != errno.ENAMETOOLONG:
+                    raise
+                continue
+            return protected_link(info)
+        return False
     except (OSError, ValueError):
         return True
 

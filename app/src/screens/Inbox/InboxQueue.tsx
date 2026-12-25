@@ -50,6 +50,7 @@ import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAcco
 import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
+import { QuietThreads } from "./QuietThreads";
 import { WorkRequestRow } from "./WorkRequestRow";
 
 /* Who an item is from, for the filter row (Team chat card c2, UC-26): a person; one of the person's own
@@ -715,6 +716,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
               </section>
             )}
           </>
+        )}
+        {account && from === "all" && !kinds && (
+          <QuietThreads key={JSON.stringify(account)} client={client} account={account} heading={!teamRows.some((r) => r.kind === "chat_thread_reply")}
+            shown={teamRows.filter((r) => r.kind === "chat_thread_reply").flatMap((r) => r.items.map((i) => `${i.chat?.conv}:${i.chat?.root}`)).join(" ")}
+            open={(conv, root) => ctx.onNavigate?.({ screen: "chat", conv, thread: root })} />
         )}
         {doneToday.length > 0 && (
           <details className="iq-fold" open={clear || allDone} onToggle={(e) => setAllDone((e.target as HTMLDetailsElement).open)} data-testid="done-today">

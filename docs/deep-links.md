@@ -66,11 +66,24 @@ handles that link itself and never queues it for the page. It brings the main
 window forward, restoring it if it was minimised, then:
 
 - for a pull request notification, opens the pull request in the browser;
+- for a Team chat message, hands the page its `brindle://chat` link (below);
 - for any other notification, opens the Inbox for that item's session, or the
   whole Inbox if the item has no session.
 
 A token the running app never issued, such as one from a notification an
 earlier run left in the notification centre, only brings the window forward.
+
+## Team chat message links (notification clicks)
+
+`brindle://chat/{org_id}/{conv}` opens a conversation. `?seq={n}` brings the
+message `n` into view; `&root={r}` opens the thread on message `r`, and `seq`
+then numbers a reply in it. Ids are letters, digits, `-` and `_`, at most 64
+characters; numbers are positive integers.
+
+A click on a chat notification opens one (on macOS and Linux inside the page,
+on Windows through the shell as above). The page only navigates: a malformed
+link, or one naming an organization other than the signed-in one, does
+nothing, and a conversation this account doesn't hold opens the Inbox.
 
 ## Network sign-in links
 

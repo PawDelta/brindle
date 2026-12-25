@@ -87,7 +87,7 @@ export type Route =
      requests, so asking again while the page is open switches and scrolls again;
      `rule`: a permission rule to open in its editor,
      from the Inbox's permission items. */
-  | { screen: "settings"; tab?: SettingsTab; section?: "providers" | "permissions" | "storage"; ask?: number; rule?: string; repo?: string }
+  | { screen: "settings"; tab?: SettingsTab; section?: "providers" | "permissions" | "storage" | "integrations"; ask?: number; rule?: string; repo?: string }
   /* The older routes, kept: they open Settings on their tab. One repo's checks, rules and
      overrides of the person's settings (from its sidebar heading): the Project tab. */
   | { screen: "project-settings"; repo?: string }
@@ -141,7 +141,8 @@ export function settingsTab(route: Route): SettingsTab | null {
     case "project-settings":
       return "project";
     case "settings":
-      return route.tab ?? route.section ?? "general";
+      // Integrations is a section of General, not a tab of its own.
+      return route.tab ?? (route.section === "integrations" ? "general" : route.section) ?? "general";
     default:
       return null;
   }

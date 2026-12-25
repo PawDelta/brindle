@@ -323,15 +323,18 @@ class ChatInboxDTO(_DTO):
     conv_name: str | None = None
     seq: int | None = None
     root: int | None = None
+    thread_seq: int | None = None  # a thread's row: the reply it is about (``seq`` is the channel's)
     sender: ChatSenderDTO | None = None
     sender_kind: str | None = None
     count: int = 1
     waiting: bool = False
     request: str | None = None   # a work_request row's request
+    request_role: Literal["assignee", "sender"] | None = None  # the person's side of it (an older server: None)
     via: str | None = None       # a work_request sent through @brindle: "brindle"
     offer: Literal["plan"] | None = None
     session: str | None = None   # a permission row's session
     id: str | None = None        # a permission row's request id in that session's hold
+    suggestion: str | None = None  # a rule_suggestion row's card
 
 
 class MediaLaunchPostActionDTO(_DTO):
@@ -1957,7 +1960,8 @@ class ChatSlackChannelDTO(_DTO):
 class ChatConvDTO(_DTO):
     """A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
     (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
-    a Slack channel, ``slack_channel`` (b2)."""
+    a Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with
+    everyone in it: nobody leaves it, or is added or removed by hand."""
     conv: str
     type: str | None = None
     visibility: str | None = None
@@ -1977,6 +1981,7 @@ class ChatConvDTO(_DTO):
     version: int | None = None
     unread: bool = False
     behind: bool = False
+    company: bool = False
 
 
 class ChatOpenChannelDTO(_DTO):
@@ -1988,9 +1993,12 @@ class ChatOpenChannelDTO(_DTO):
 
 class ChatStateDTO(_DTO):
     """``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
-    ``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat."""
+    ``chat_off`` or ``entitlement_required``; none while the daemon has not yet read who is signed
+    in. ``link`` ``unavailable``: the server has no Team chat. ``was_on`` (while off): this computer held
+    Team chat data for ``org`` before."""
     on: bool
     why_off: str | None = None
+    was_on: bool = False
     link: Literal["live", "connecting", "offline", "unavailable"] = "offline"
     org: str | None = None
     me: ChatMeDTO | None = None
@@ -2217,7 +2225,9 @@ class ChatPrincipalDTO(_DTO):
 
 
 class ChatMemberDTO(ChatPrincipalDTO):
-    pass
+    """A member's row. ``added_by``: the sub of whoever added them (or ``brindle``), where the server
+    says."""
+    added_by: str | None = None
 
 
 class ChatChannelTeamDTO(_DTO):
@@ -2240,9 +2250,10 @@ class ChatChannelOpenPlanDTO(_DTO):
 
 class ChatRepoDTO(_DTO):
     """A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the
-    server's own rule (UC-70's suggested channel is one per address, however many checkouts share it)."""
+    server's own rule (UC-70's suggested channel is one per address, however many checkouts share it).
+    None: it has none."""
     repo_root: str
-    address: str
+    address: str | None = None
 
 
 class ChatHitDTO(_DTO):
@@ -2328,7 +2339,7 @@ class ChatRequestDTO(_DTO):
     offer: Literal["plan"] | None = None
     preset: str | None = None
     mine: Literal["assignee", "sender"] | None = None
-    actions: list[Literal["accept", "reject", "delete"]] = []
+    actions: list[Literal["accept", "reject", "delete", "stop"]] = []
     pending_decision: Literal["accept", "reject"] | None = None
     # This account's latest act on the request that the server refused, with its code.
     refused_action: str | None = None
@@ -2338,6 +2349,20 @@ class ChatRequestDTO(_DTO):
 
     def to_json(self) -> dict[str, Any]:
         return self.model_dump(mode="json", by_alias=True)
+
+
+class ChatFollowedThreadDTO(_DTO):
+    conv: str
+    conv_name: str = ""                     # "" for a direct conversation
+    root: int
+    excerpt: str = ""
+    replies: int = 0
+    last_reply_at: float | None = None      # None with no replies yet
+
+
+class ChatThreadsDTO(_DTO):
+    """``GET /v1/chat/threads``: the threads the person follows, newest reply first."""
+    threads: list[ChatFollowedThreadDTO] = []
 
 
 class ChatRequestsDTO(_DTO):
@@ -2352,11 +2377,12 @@ class ChatRequestsDTO(_DTO):
 
 class ChatActDTO(_DTO):
     """``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)
-    or reject (``reason``), the assignee's; or delete, its sender's; if the request is still in the
-    state ``expect`` the person saw."""
-    action: Literal["accept", "reject", "delete"]
-    expect: Literal["submitted"] = "submitted"
-    reason: str = Field("", max_length=2000)
+    or reject (``reason``), the assignee's; or delete, its sender's; or stop, the assignee's for the
+    session working on an outside request here. If the request is still in the state ``expect`` the
+    person saw."""
+    action: Literal["accept", "reject", "delete", "stop"]
+    expect: Literal["submitted", "working"] = "submitted"
+    reason: str = Field("", max_length=280)       # the server's own limit for a decline
     repo: str | None = None
 
 
@@ -2465,11 +2491,15 @@ class ChatOrderDTO(_DTO):
 
 
 class ChatDecideDTO(_DTO):
-    """``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now."""
-    action: Literal["add", "not_now"]
+    """``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or
+    undo the channel's decision."""
+    action: Literal["add", "not_now", "undo"]
     scope: Literal["repo", "channel", "org"] | None = None
     text: Annotated[str, Field(max_length=2000)] | None = None
     conv: str
+    # A first decision: refused as ``already_decided`` when someone got there first.
+    expect_undecided: bool | None = None
+    expect: str | None = None   # undo: the decision it takes back
 
 
 class ChatDecidedDTO(_DTO):
@@ -2522,3 +2552,13 @@ class ChatTeamRulesDTO(_DTO):
     updated_by: str | None = None
     updated_at: float | None = None
     stale: bool = False
+
+
+class ChatSuggestionDTO(_DTO):
+    """``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,
+    as the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``
+    is this machine's: the file a repository add was written to."""
+    decision: str | None = None   # "add:repo" | "add:channel" | "add:org" | "not_now"
+    rule: ChatTeamRuleDTO | None = None
+    waiting: bool = False
+    committed: str | None = None

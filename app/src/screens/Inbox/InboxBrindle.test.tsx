@@ -62,7 +62,7 @@ it.each([
   } as unknown as DaemonClient;
   const store = storeWith(features);
   const view = (open: boolean) => <StoreContext.Provider value={store}>
-    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", sender: { kind: "person", sub: "u_david", handle: "david" }, via })}
+    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", waiting: true, sender: { kind: "person", sub: "u_david", handle: "david" }, via })}
       {...props} client={client} open={open} onToggle={() => undefined} />
   </StoreContext.Provider>;
   const { rerender } = render(view(false));
@@ -73,4 +73,11 @@ it.each([
   const showsBrindle = passed || (features.includes("brindle") && requestVia === "brindle");
   expect(row.textContent?.match(/asks for work/g)).toHaveLength(1);
   expect(row.querySelectorAll('[data-via="brindle"]')).toHaveLength(showsBrindle ? 1 : 0);
+});
+
+it.each([["sender", "question"], [undefined, "work"]])("a waiting request row whose reader is its %s asks for %s", (request_role, asks) => {
+  render(<StoreContext.Provider value={storeWith([])}>
+    <WorkRequestRow row={rowOf("chat_work_request", { request: "wr_1", waiting: true, request_role })} {...props} open={false} onToggle={() => undefined} />
+  </StoreContext.Provider>);
+  expect(screen.getByTestId("chat-row").dataset.asks).toBe(asks);
 });

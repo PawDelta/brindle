@@ -11,9 +11,12 @@ import { button, main, quiet, field, alert, notice, pill } from "../../component
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { libraryChanged } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { stageOf } from "../Library/libraryStages";
 import { personName, useChatFeature, usePerson } from "./people";
+import { datedTime } from "./messageTime";
+import { StopRequest } from "./StopRequest";
 
 export interface WorkRequestProps {
   request: ChatRequestDTO;
@@ -40,6 +43,12 @@ export function senderName(by?: ChatBy | null): string {
   return by.handle ? `@${by.handle}` : by.name || "Someone";
 }
 
+export const SENT_WHEN_IT_CAN = "The server can't be reached; your answer is sent when it can.";
+
+/* An answer queued offline that the server then refused. A Stop is sent as the assignee's `fail`. */
+export const refusedSays = (request: ChatRequestDTO) =>
+  `The server refused your ${request.refused_action === "fail" ? "stop" : request.refused_action}${request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.`;
+
 const STATES: Record<string, string> = {
   submitted: "Waiting for you", working: "Being worked on", completed: "Finished", failed: "Failed",
   canceled: "Withdrawn by its sender", rejected: "Rejected",
@@ -59,6 +68,35 @@ const offerStops = new Map([
   ["not_found", "The plan can't be opened."],
 ]);
 const refreshOffer = new Set(["conflict", "request_settled", "pending_decision"]);
+export const CANT_HAND_OVER = "This plan can't be handed over.";
+
+/* Why a plan offer stopped, with who holds the plan where that is known. */
+export const stoppedSays = (code: string | null | undefined, holder?: string | null) =>
+  code === "taken" && holder ? `${holder} has the plan.` : code === "claimed" && holder ? `${holder} is building the plan.`
+    : (code && offerStops.get(code)) || "You need edit access to accept this plan.";
+
+/* The code that stopped a plan offer for this person, if one did: of the accept just refused on this row,
+   else of the one the row was read back with. "forbidden" leaves the offer to be declined. */
+export function offerStop(request: ChatRequestDTO, refused?: { code: string } | null): string | null {
+  const code = refused?.code ?? (request.refused_action === "accept" ? request.refused_code : null);
+  return code && (offerStops.has(code) || code === "forbidden") ? code : null;
+}
+
+/* A queued accept refused only because the offer had moved on: what is read back says where it stands. */
+export const readAgain = (request: ChatRequestDTO) => request.refused_action === "accept" && refreshOffer.has(request.refused_code ?? "");
+
+/* The accept of a plan offer was refused: the offer is over for this person, it changed and is to be read
+   again, or the server's reason is shown. */
+export function offerRefusal(e: DaemonError): "reload" | { code: string; holder?: string } | { error: string } {
+  // A plan that isn't there for this person, whatever the server calls it (a queued accept is told the same).
+  if (e.status === 404) return { code: "not_found" };
+  if (offerStops.has(e.code) || e.code === "forbidden") return { code: e.code, holder: e.holder?.name ?? undefined };
+  if (e.status !== 409) return { error: e.message };
+  if (refreshOffer.has(e.code)) return "reload";
+  const prefix = `${e.code} (HTTP 409)`;
+  const reason = e.message.startsWith(prefix) ? e.message.slice(prefix.length).replace(/^: /, "") : e.message;
+  return { error: reason || CANT_HAND_OVER };
+}
 
 async function sessionCheckout(client: DaemonClient, session: string): Promise<string | undefined> {
   // The daemon may have learned about a checkout since the card was opened.
@@ -81,11 +119,12 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const [refusal, setRefusal] = useState<{ before: ChatRequestDTO; code: string; holder?: string }>();
   const plan = request.offer === "plan" && !request.via;
   const answered = answer?.before === request ? answer.after : request;
-  const code = refusal?.before === request ? refusal.code : answered.refused_action === "accept" ? answered.refused_code : null;
-  const stopped = plan && answered.state === "submitted" && code ? offerStops.get(code) : undefined;
+  const code = offerStop(answered, refusal?.before === request ? refusal : null);
+  const stopped = plan && answered.state === "submitted" && !!code && code !== "forbidden";
   const state = stopped ? "unavailable" : answered.state ?? "submitted";
   const settledPlan = plan && state !== "submitted";
-  const pending = state === "submitted" && (!!request.pending_decision || queued === request);
+  // A queued Stop is of a request already being worked on.
+  const pending = queued === request || (state === "submitted" && !!request.pending_decision);
   const actions = pending || settledPlan ? [] : answered.actions ?? [];
   /* A request @brindle passed on: it goes to the person named, and only they can answer it, since their
      session would run the work. */
@@ -157,15 +196,18 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
     return () => { generation.current++; };
   }, [client, request.request]);
 
-  const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
+  const act = (body: { action: "accept" | "reject" | "delete" | "stop"; expect?: "working"; reason?: string; repo?: string }) => {
     const current = generation.current;
-    if (busy || !fresh(current)) return;
+    if (busy) return;
+    if (!fresh(current)) return setError("The Team chat account changed.");
     holdInboxRow?.("acting");
     setBusy(true);
     setError(null);
     setRefusal(undefined);
     const result = account ? client.chatAct(request.request, body, account) : client.chatAct(request.request, body);
     result.then(async (acted) => {
+      // The plan may have a new owner: the board and the plan read it again.
+      if (plan && body.action === "accept") libraryChanged();
       if (!fresh(current)) return;
       let checkout = body.repo;
       if (acted.session && onStarted && target && body.action === "accept") {
@@ -185,17 +227,10 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       // The offer may have settled elsewhere meanwhile, so the Inbox places it where the feed now does.
       if (plan) holdInboxRow?.("completed");
       if (plan && body.action === "accept" && e instanceof DaemonError) {
-        if (offerStops.has(e.code) || e.code === "forbidden") {
-          setRefusal({ before: request, code: e.code, holder: e.holder?.name ?? undefined });
-        } else if (e.status === 409 && refreshOffer.has(e.code)) {
-          onDone();
-        } else if (e.status === 409) {
-          const prefix = `${e.code} (HTTP 409)`;
-          const reason = e.message.startsWith(prefix) ? e.message.slice(prefix.length).replace(/^: /, "") : e.message;
-          setError(reason || "This plan can't be handed over.");
-        } else {
-          setError(e.message);
-        }
+        const refused = offerRefusal(e);
+        if (refused === "reload") onDone();
+        else if ("code" in refused) setRefusal({ before: request, ...refused });
+        else setError(refused.error);
       } else {
         setError(e instanceof Error ? e.message : String(e));
       }
@@ -219,8 +254,6 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
 
   const planOutcome = state === "completed" ? `Accepted by ${mine ? "you" : to}${at}. ${mine ? "The plan is yours" : `${to} has the plan`}`
     : state === "rejected" ? `Declined by ${mine ? "you" : to}${at}` : STATES[state];
-  const blockedPlan = code === "taken" && holder ? `${holder} has the plan.`
-    : code === "claimed" && holder ? `${holder} is building the plan.` : stopped || "You need edit access to accept this plan.";
   const noteAbove = plan && compact;
   const note = !settledPlan && request.text && <blockquote data-remote="request-text" className={noteAbove
     ? "mb-2 whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]"
@@ -254,15 +287,17 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       {!noteAbove && !stopped && note}
       {plan && canAnswer && design?.lede && <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{design.lede}</p>}
       {plan && !pending && (stopped || noEdit) && <p role="status" className="text-xs text-ink-2" data-state="refused" data-code={code}>
-        {blockedPlan}
+        {stoppedSays(code, holder)}
       </p>}
       {plan && !pending && !stopped && (state !== "submitted" || (!canAnswer && !noEdit)) &&
         <p className="text-xs text-ink-2" data-request-state={state}>{settledPlan ? planOutcome : `Waiting for ${to}`}</p>}
       {!settledPlan && request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
+      {!plan && !compact && mine && request.from?.kind === "agent" && <AgentRequest request={request} state={state} sender={sender} session={!legacyPlan} />}
       {!settledPlan && !compact && !!request.exchange?.length && (
         <ol className="grid gap-1.5" data-testid="request-exchange">
           {request.exchange.map((e, i) => (
             <li key={i} className="text-[13px]" data-exchange={e.type}>
+              <time className="font-mono text-[11px] text-ink-3">{clock(e.at)}</time>{" "}
               <b className="font-semibold text-ink-2">{senderName(e.by)}</b> <span className="text-ink-3">{SAID[e.type] ?? e.type}</span>
               {/* The sender's words are theirs, shown as data (as the request's text is). */}
               {e.text && <span className="whitespace-pre-wrap text-ink" data-remote={e.by?.kind === "agent" ? "exchange-text" : undefined}> {e.text}</span>}
@@ -270,14 +305,14 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
           ))}
         </ol>
       )}
-      {!settledPlan && request.session && <p className="text-xs text-ink-2" data-testid="request-session">{onStarted
+      {!settledPlan && request.session && (onStarted || state === "working") && <p className="text-xs text-ink-2" data-testid="request-session">{onStarted
         ? <button type="button" className="text-ink underline" disabled={busy} onClick={() => void openSession(request.session!)}>Open the session</button>
         : "A session on this machine works on it."}</p>}
-      {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
-      {!settledPlan && !pending && request.refused_action && !noEdit && !(plan && code && refreshOffer.has(code)) && (
+      {pending && <p className={notice} data-state="pending">{SENT_WHEN_IT_CAN}</p>}
+      {!settledPlan && !pending && request.refused_action && !noEdit
+        && !(plan && readAgain(answered)) && (
         <p className={alert} role="alert" data-state="refused" data-code={request.refused_code ?? undefined}>
-          {plan && request.refused_action === "accept" ? request.refused_detail || "This plan can't be handed over."
-            : <>The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.</>}
+          {plan && request.refused_action === "accept" ? request.refused_detail || CANT_HAND_OVER : refusedSays(request)}
         </p>
       )}
       {error && !settledPlan && <p className={alert} role="alert">{error}</p>}
@@ -308,8 +343,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
               )}
               <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || noEdit || (chooseCheckout && !checkout)}
                 onClick={() => act(chooseCheckout ? { action: "accept", repo: checkout } : { action: "accept" })}>Accept</button>
+              {/* A plan offer, or one @brindle passed on, is declined in one click. */}
               {actions.includes("reject") && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy}
-                onClick={() => plan ? act({ action: "reject" }) : setRejecting(true)}>{no}</button>}
+                onClick={() => plan || passed ? act({ action: "reject" }) : setRejecting(true)}>{no}</button>}
             </>
           )}
           {!plan && viewPlan && <button type="button" className="ml-1 shrink-0 text-xs text-ink underline underline-offset-2" onClick={viewPlan}>View the plan</button>}
@@ -320,15 +356,77 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
           {canAccept && showVia && !waitingForYou && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
       )}
+      {actions.includes("stop") && (
+        <StopRequest label="Stop this session" sender={sender} busy={busy}
+          onStop={() => act({ action: "stop", expect: "working" })} />
+      )}
       {rejecting && actions.includes("reject") && (!passed || mine) && (
         <div className="grid gap-1 text-[13px] text-ink-2" data-testid="request-reject">
           {why}
-          <ReasonForm label={why} placeholder="Your reason goes back to the sender" required max={2000}
+          <ReasonForm label={why} placeholder="Your reason goes back to the sender" required={request.from?.kind !== "agent"} max={280}
             submit={no} field="request-reject-form" action="request-reject-confirm" disabled={busy} busy={busy}
             onSubmit={(reason) => act({ action: "reject", reason })} onCancel={() => setRejecting(false)} />
         </div>
       )}
     </article>
+  </>;
+}
+
+const clock = (at?: number) => (at ? datedTime(new Date(at * 1000), true) : "–");
+
+/* An outside agent's request, to the person it asks: what the session it would start is allowed (the
+   restricted preset, permissions.restricted_decision: nothing is said here that it doesn't enforce), how long
+   it has waited, and where it stands once answered. Without a `session` (an old plan request, whose answer
+   starts none) there are no limits to list and no work to follow. */
+function AgentRequest({ request, state, sender, session }: { request: ChatRequestDTO; state: string; sender: string; session: boolean }) {
+  const write = !!request.allow?.write_files;
+  const repo = request.about?.repo;
+  const restricted = session && (!request.preset || request.preset === "restricted") && ["submitted", "accepted", "working"].includes(state);
+  const allowed = [
+    `Start one session${typeof repo === "string" ? ` in ${repo}` : ""}, on its own branch`,
+    write ? "Read, write and git add files in its own worktree" : "Read files in its own worktree",
+    write ? "Commit and run the configured checks, asking you each time" : "Commit with local Git and run the configured checks",
+    `Send questions, answers and its result back to ${sender} without asking you`,
+  ];
+  const refused = [
+    ...(write ? [] : ["No editing files directly"]),
+    "No reading or writing outside its worktree",
+    "No push and no merge",
+    "No deploy and no installing packages",
+    "No network fetch",
+    "No reading SSH, AWS or GnuPG keys, or .env files",
+    "No MCP tools but brindle’s own for reading and for reporting on this request",
+  ];
+  const at = (type: string) => [...request.exchange ?? []].reverse().find((e) => e.type === type)?.at;
+  const over = state === "completed" || state === "failed";
+  const steps: [string, number | undefined, "did" | "now" | "next"][] = [[`Submitted by ${sender}`, request.created_at, "did"]];
+  if (state === "rejected") steps.push(["Declined by you", at("rejected"), "now"]);
+  else if (state === "canceled") steps.push(["Withdrawn", at("deleted"), "now"]);
+  else steps.push(["Accepted by you", at("accepted"), state === "accepted" ? "now" : "did"],
+    ["Working", state === "accepted" ? undefined : at("accepted"), state === "working" ? "now" : over ? "did" : "next"],
+    [state === "failed" ? "Failed" : "Finished", over ? at("summary") : undefined, over ? "now" : "next"]);
+  return <>
+    {restricted && <section className="grid gap-1 text-[13px] text-ink-2" data-testid="request-allowed">
+      <h4 className="text-xs font-semibold text-ink">Allowed to do</h4>
+      <p className="text-xs text-ink-3">Restricted permissions. The work runs as a session of yours with these limits.</p>
+      <ul>
+        {allowed.map((line) => <li key={line} data-allowed="yes"><span aria-hidden="true" className="mr-1.5 text-pass">✓</span>{line}</li>)}
+        {refused.map((line) => <li key={line} data-allowed="no"><span aria-hidden="true" className="mr-1.5 text-fail">✕</span>{line}</li>)}
+      </ul>
+      <p className="text-xs text-ink-3">Some actions are refused outright; the rest come to you one at a time. Your own deny rules still apply.</p>
+    </section>}
+    {state === "submitted" && !!request.created_at && <p className="text-xs text-ink-2" data-testid="request-since">
+      <b className="font-semibold text-ink">Waiting since</b> <time dateTime={new Date(request.created_at * 1000).toISOString()}>{clock(request.created_at)}</time>
+      {" "}· it does not expire. It stays here until you accept or decline it, or {sender} withdraws it.
+    </p>}
+    {session && ["accepted", "working", "completed", "failed", "rejected", "canceled"].includes(state) && <section className="grid gap-1 text-[13px] text-ink-2" data-testid="request-steps">
+      <h4 className="text-xs font-semibold text-ink">Status · {STATES[state] ?? state}</h4>
+      <ol>
+        {steps.map(([label, when, step]) => <li key={label} data-step={step} className={step === "next" ? "text-ink-3" : step === "now" ? "font-medium text-ink" : ""}>
+          <time className="mr-2 inline-block min-w-12 font-mono text-[11px] text-ink-3">{clock(when)}</time>{label}
+        </li>)}
+      </ol>
+    </section>}
   </>;
 }
 
@@ -375,7 +473,12 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     const result = account ? client.chatRequest(request, account) : client.chatRequest(request);
     result.then(
       (r) => { if (fresh()) { setRead({ key, turn, dto: r }); setError(null); } },
-      (e: unknown) => { if (fresh()) { setRead(null); setError({ key, message: e instanceof Error ? e.message : String(e) }); } },
+      (e: unknown) => {
+        if (!fresh()) return;
+        // Offline, what was read stays (a queued Stop says so on it); any refusal drops it.
+        if (!(e instanceof DaemonError && (e.code === "library_offline" || e.code === "library_slow"))) setRead(null);
+        setError({ key, message: e instanceof Error ? e.message : String(e) });
+      },
     );
     return () => { live = false; };
   }, [client, request, turn, access, key, store]);

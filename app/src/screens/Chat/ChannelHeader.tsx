@@ -2,14 +2,14 @@
    the root address and linked repositories (or its topic), and the conversation's controls. A channel's
    name can be changed in place. */
 
-import { useRef, useState, type MouseEventHandler, type ReactElement, type Ref } from "react";
+import { Fragment, useRef, useState, type MouseEventHandler, type ReactElement, type Ref } from "react";
 import { ChevronDownIcon } from "../../components/icons";
-import { field, main, panel, quiet } from "../../components/ui";
+import { button, field, main, panel, quiet } from "../../components/ui";
 import { useDismiss } from "../../media/useDismiss";
 import type { ChatConvDTO } from "../../store/chat";
 import { ConflictNote } from "./conflict";
 import { memberCountLabel, useChatFeature, useChatPeople } from "./people";
-import { convTitle, useConvTitle } from "./sidebarPeople";
+import { convTitle, privateTo, useConvTitle, useDirectPeople } from "./sidebarPeople";
 
 export interface ChannelHeaderProps {
   conv: ChatConvDTO;
@@ -22,6 +22,10 @@ export interface ChannelHeaderProps {
   /* A conflict returns the current conversation for the person to review before submitting again. */
   onEdit?(change: { name: string } | { topic: string }, version: number): Promise<ChatConvDTO | null>;
   onLeave?(): Promise<void>;
+  /* Said before the description. */
+  note?: string;
+  /* The Slack pop-up's way to the link's settings. */
+  onSlackSettings?(): void;
 }
 
 /* "github.com/acme-search · search, search-ui": the owner once, then each repository's name. */
@@ -59,7 +63,7 @@ function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: boolean
 
 /* The Slack mark (b2, UC-63): a channel linked to a Slack channel shows it in the header; it opens a pop-up
    saying what flows between them. Linking and unlinking are Settings › Integrations'. */
-export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
+export function SlackMark({ conv, onManage }: { conv: ChatConvDTO; onManage?(): void }): ReactElement {
   const [open, setOpen] = useState(false);
   const brindle = useChatFeature("brindle");
   const there = conv.slack_channel?.name ? ` #${conv.slack_channel.name}` : "";
@@ -72,17 +76,25 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
           className={`${panel} absolute right-0 top-full z-10 mt-1 w-72 p-3 text-[12.5px] text-ink-2 shadow-lg`}>
           <p className="font-mono text-ink"># {convTitle(conv)} ⇄ Slack{there}</p>
           <p className="mt-1">Slack gets channel messages only{brindle && ", @brindle's included"}; no direct messages or approvals.</p>
-          <p className="mt-1 text-ink-3">Messages written in Slack appear here tagged “via Slack”. Manage the link in Settings › Integrations.</p>
-          <div className="mt-2 text-right"><button type="button" className={quiet} onClick={() => setOpen(false)}>Close</button></div>
+          <p className="mt-1 text-ink-3">Messages written in Slack appear here tagged “via Slack”.</p>
+          <div className="mt-2 flex justify-end gap-2">
+            {onManage && <button type="button" className={button} data-action="slack-settings" onClick={onManage}>Manage in settings</button>}
+            <button type="button" className={quiet} onClick={() => setOpen(false)}>Close</button>
+          </div>
         </div>
       )}
     </span>
   );
 }
 
-export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, plansButtonRef, onMute, onEdit, onLeave }: ChannelHeaderProps): ReactElement {
+export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, plansButtonRef, onMute, onEdit, onLeave, note, onSlackSettings }: ChannelHeaderProps): ReactElement {
   const channel = conv.type === "channel";
   const name = useConvTitle()(conv);
+  const direct = useDirectPeople()(conv);
+  const only = direct?.length === 1 ? direct[0].handle : undefined;
+  const privacy = privateTo(direct);
+  const about = [note, privacy && (direct!.length > 1 ? `Group conversation, ${privacy}` : `${only ? `@${only} · d` : "D"}irect message, ${privacy}`), conv.topic]
+    .filter((part): part is string => !!part);
   const people = useChatPeople();
   const count = channel ? people?.memberCount : undefined;
   const [menu, setMenu] = useState(false);
@@ -136,7 +148,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
           {menu && <div className={`${panel} absolute left-0 top-full z-20 mt-2 grid w-max max-w-xs p-1 shadow-lg`}>
             {repos && <p className="px-2 py-1 text-xs text-ink-3 [overflow-wrap:anywhere]">{repos}</p>}
             {onEdit && <>
-              <button type="button" className={`${quiet} justify-start`} disabled={conv.version == null} onClick={() => startEdit("name")}>Rename</button>
+              {!conv.company && <button type="button" className={`${quiet} justify-start`} disabled={conv.version == null} onClick={() => startEdit("name")}>Rename</button>}
               <button type="button" className={`${quiet} justify-start`} disabled={conv.version == null} onClick={() => startEdit("topic")}>Edit description</button>
             </>}
             {onLeave && <button type="button" className={`${quiet} justify-start`} onClick={() => {
@@ -147,13 +159,15 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
             }}>Leave channel</button>}
           </div>}
         </div>
-        {conv.topic && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={conv.topic}>{conv.topic}</p>}
+        {about.length > 0 && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={about.join(" · ")}>
+          {about.map((part, i) => <Fragment key={part}>{i > 0 && " · "}<span data-note={part === note ? "no-sessions" : undefined}>{part}</span></Fragment>)}
+        </p>}
         <nav className="ml-auto flex shrink-0 items-center gap-2 min-[420px]:gap-5" aria-label="Conversation">
           <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : memberCountLabel(count)}</button>
           <button type="button" className={action} onClick={() => onSearch("")}>Search</button>
           {onMute && <MuteToggle conv={conv} onMute={onMute} />}
           {channel && onPlans && <button ref={plansButtonRef} type="button" className={action} aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}
-          {channel && conv.slack && <SlackMark conv={conv} />}
+          {channel && conv.slack && <SlackMark conv={conv} onManage={onSlackSettings} />}
         </nav>
       </div>
       {edit && (
@@ -168,7 +182,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
         </form>
       )}
       {leaving && onLeave && <div className="flex flex-wrap items-center gap-2 pb-2 text-xs text-ink-2">
-        Leave this channel?
+        Leave this channel?{conv.visibility === "private" && " It is private: you need an invite to come back."}
         <button type="button" className={main} disabled={busy} onClick={() => {
           setBusy(true);
           setError(null);

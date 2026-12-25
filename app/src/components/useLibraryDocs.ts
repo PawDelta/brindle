@@ -13,6 +13,8 @@ import { useLibraryPlanChanges, useLibrarySignIn } from "../store/libraryReader"
 export interface LibraryDocs {
   docs: AnalysisDoc[];
   records: Map<string, DesignRecord>;
+  /** The list couldn't be read, and there's none from before. */
+  failed?: boolean;
 }
 const NONE: LibraryDocs = { docs: [], records: new Map() };
 
@@ -34,7 +36,10 @@ export function useLibraryDocs(client: (Pick<DaemonClient, "docs" | "doc"> & Par
         const records = await readRecords(docs, generation);
         if (live && signIn.current()) setGot({ owner: signIn.key, docs, records });
       })
-      .catch(() => { if (live && signIn.current()) setGot(undefined); });
+      // A failed re-read keeps what this sign-in last read: clearing it would blank an open plan.
+      .catch(() => {
+        if (live && signIn.current()) setGot((last) => last?.owner === signIn.key && !last.failed ? last : { owner: signIn.key, ...NONE, failed: true });
+      });
     return () => {
       live = false;
     };

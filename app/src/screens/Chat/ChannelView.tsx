@@ -21,7 +21,8 @@ import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
-import { convTitle, useConvTitle } from "./sidebarPeople";
+import { convTitle, privateTo, threadTitle, useConvTitle, useDirectPeople } from "./sidebarPeople";
+import { useNoSessionsHere } from "./useRepoChannels";
 import { PlansPanel } from "./PlansPanel";
 import { RequestPlanPanel } from "./PlanDetail";
 import { ReplyBox } from "./ReplyBox";
@@ -106,7 +107,7 @@ export function LinkNotice({ conv, thread = false }: { conv: string; thread?: bo
 function Replies({ conv, message, count, onOpen }: { conv: string; message: ChatPostDTO; count: number; onOpen(trigger: HTMLButtonElement): void }) {
   const newest = useAppState((s) => chatWindow(s.chat, conv, message.seq)?.messages.at(-1));
   const knownAt = newest && newest.seq >= count && !newest.deleted ? newest.at : undefined;
-  return <ReplyBox count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
+  return <ReplyBox title={message.deleted ? undefined : threadTitle(message.text)} count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
 }
 
 function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLeft }: Omit<ChannelViewProps, "conv"> & {
@@ -122,7 +123,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   const draftKey = useAppState((s) => chatDraftKey(s.chat, conv));
   const [text, setText] = useDraftText(draftKey);
   const [linked, setLinked] = useDraftLink(draftKey);
-  const send = useChatSend(client, conv, undefined, () => linked?.id ?? null);
+  const send = useChatSend(client, conv, undefined, () => linked?.id ?? null, () => people?.notified);
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
   // Keep the boundary from this opening even after looking at the end marks it read.
@@ -265,6 +266,8 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   };
   const title = useConvTitle()(row);
   const channel = row.type === "channel";
+  const noSessions = useNoSessionsHere(client, row);
+  const privacy = privateTo(useDirectPeople()(row));
   const loading = !w?.loaded || w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
   const markRead = useReadMarker(client, row);
   const people = useMentionPeople(client, row);
@@ -284,7 +287,9 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
       <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
         aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
-          onEdit={channel ? editChannel : undefined} onLeave={channel && me ? leave : undefined}
+          onEdit={channel ? editChannel : undefined} onLeave={channel && me && !row.company ? leave : undefined}
+          note={noSessions ? "You have no sessions in this repository" : undefined}
+          onSlackSettings={() => navigate({ screen: "settings", tab: "general", section: "integrations" })}
           onMute={mute} plansOpen={plansVisible && !requestPlan} plansButtonRef={plansTrigger} onPlans={(e) => {
             if (!folded) e.currentTarget.focus();
             if (root !== undefined) {
@@ -323,12 +328,12 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
             ? <p role="status" className="py-6 pl-10 text-sm text-ink-3" data-state="loading">Loading messages…</p>
             : <p className="py-6 pl-10 text-sm text-ink-3" data-state="empty">{channel
               ? <button type="button" className="text-ink underline underline-offset-[3px]" onClick={() => setMembers(true)}>Add people or link a repository.</button>
-              : "No messages yet. Say hello."}</p>}
+              : `No messages yet.${privacy ? ` This conversation is ${privacy}.` : ""}`}</p>}
         />
         <div className="w-full max-w-[824px] shrink-0 px-8 pb-5 pt-2">
           <Composer compact="message" value={text} onText={setText} onSend={send}
-            placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}`}
-            draftKey={draftKey} busy={row.state === "archived"} people={people}
+            placeholder={row.state === "archived" ? "This channel is read-only" : `Message ${row.type === "channel" ? "#" : ""}${title}`}
+            draftKey={draftKey} disabled={row.state === "archived"} people={people}
             addSlot={(visible, onClose) => <LibraryLink client={client} conv={conv} visible={visible} onClose={onClose} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>
@@ -427,6 +432,9 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
   };
 }
 
+/* The most people one picker read returns (the server's CHAT_PEOPLE_MAX). */
+const PICKER_MAX = 50;
+
 /* The mention picker's rows for a conversation (c2, UC-20, UC-22): its members, and people in the
    organization outside it (a channel only: a direct conversation's members are fixed). Read once a
    conversation opens; until then the picker stays closed. */
@@ -450,8 +458,11 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       if (!live || !got || !currentAccount()) return;
       // @brindle is offered in channels only, and only by a server that has it.
       const rows = (got.people ?? []).filter((p) => (p.kind ?? "person") === "person" && p.sub && p.handle && (!p.ai || (channel && brindle)));
+      // Who @here reaches: everyone here but the sender. A list the server cut short can't say.
+      const reached = channel && (got.people ?? []).length < PICKER_MAX
+        ? rows.filter((p) => p.member !== false && !p.ai && p.sub !== me).length : undefined;
       setScope({ conv, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
-        notified: channel ? rows.filter((p) => p.member !== false && !p.ai).length : undefined,
+        notified: reached,
         people: rows.filter((p) => p.member !== false || channel)
           .map((p) => ({ key: p.sub!, name: p.handle!, full: p.name && p.name !== p.handle ? p.name : undefined, ai: p.ai,
             self: p.sub === me, group: p.member === false ? "outside" as const : "member" as const })) } });
