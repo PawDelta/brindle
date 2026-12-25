@@ -1,0 +1,126 @@
+.inbox-shelf {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  border-top: 1px solid var(--line-strong);
+  padding: 8px 0 4px;
+}
+
+.inbox-shelf[data-expanded="true"] {
+  max-height: min(300px, 40%);
+}
+
+.inbox-shelf-heading {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 8px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.inbox-shelf-count {
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.inbox-shelf-previews {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.inbox-shelf-previews > div {
+  flex: 0 1 215px;
+}
+
+.inbox-shelf-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+}
+
+.inbox-shelf-list > div + div {
+  border-top: 1px solid var(--line);
+}
+
+.inbox-shelf-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border-radius: 6px;
+  padding: 7px 8px;
+  font-size: 13px;
+  text-align: left;
+}
+
+.inbox-shelf-previews .inbox-shelf-row,
+.inbox-shelf-more {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  height: 100%;
+}
+
+.inbox-shelf-more {
+  flex: none;
+  padding: 0 8px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.inbox-shelf-row:hover,
+.inbox-shelf-more:hover,
+.inbox-shelf-row[aria-expanded="true"] {
+  background: var(--surface-2);
+}
+
+.inbox-shelf-sent {
+  flex: none;
+  color: var(--pass);
+  font-size: 11px;
+}
+
+.inbox-shelf-flight {
+  position: fixed;
+  z-index: 20;
+  overflow: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink);
+  padding: 7px 8px;
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .inbox-shelf-row[data-arrived="true"] {
+    animation: inbox-shelf-arrive 320ms ease-out;
+  }
+
+  .inbox-shelf-row[data-flight="true"] {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inbox-shelf-flight { display: none; }
+}
+
+@keyframes inbox-shelf-arrive {
+  from { opacity: 0; transform: translateY(-24px); }
+  to { opacity: 1; transform: translateY(0); }
+}

@@ -340,32 +340,50 @@ def inbox_plan(db, tmp_path, monkeypatch):
     pytest.param("held_approval", marks=pytest.mark.variant("the owner's approval is saved while reviewers sign off")),
     pytest.param("revised", marks=pytest.mark.variant("old objections still gate the build without re-announcing them")),
 ])
-def test_plan_notification_clears(db, tmp_path, inbox_plan, action):
-    from brindle import plan_docs, plans, visuals
+def test_plan_notification_clears(db, tmp_path, monkeypatch, inbox_plan, action):
+    from brindle import inbox_team, plan_docs, plans, visuals
     from brindle.approval_sources import PERSON_IN_APP
 
     root, markdown, plan_id = inbox_plan
     review = {"rev": 1, "reviewers": [{"sub": "reviewer", "required": True}],
               "policy_reviewers": [], "sign_offs": []}
 
-    def sync_review(rev):
+    def sync_review(rev, *, freeze=True):
         with db.tx() as c:
             c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev, review)"
                       " VALUES (?, 'doc', 'owner', ?, ?, ?) ON CONFLICT(plan_id) DO UPDATE"
                       " SET local_rev=excluded.local_rev, remote_rev=excluded.remote_rev, review=excluded.review",
                       (plan_id, rev, rev, json.dumps(review)))
-        asked(db, plan_id)
+        if freeze:
+            asked(db, plan_id)
 
     def cards():
         return {i.kind for i in inbox.items(db, str(tmp_path), snapshot_rows=[])
                 if i.visual_id == plan_id or i.doc == "doc"}
 
-    sync_review(1)
+    sync_review(1, freeze=action != "held_approval")
     if action == "held_approval":
         assert cards() == {"visual"}
+        asked(db, plan_id)
+        # The team feed can arrive separately from the plan sync. Its aggregate progress
+        # would repeat the shelf row while this version still needs an approver.
+        monkeypatch.setitem(inbox_team._seen, "owner", inbox_team._rows({"items": [{
+            "kind": "signed_off", "item_key": "signoff:doc:1:maya", "created_at": 1,
+            "doc_id": "doc", "title": "Rollout", "rev": 1, "signer": {"sub": "maya", "name": "Maya"},
+            "signed": 1, "required": 2, "waiting": [{"sub": "reviewer"}],
+        }]}))
+        assert cards() == {"waiting_approval"}
         plans.decide(db, plan_id, 1, True, approval=PERSON_IN_APP, then_build=True)
         assert plans.gate(db, plans.get(db, plan_id))["approval_held"]
-        assert cards() == set()
+        assert cards() == {"waiting_approval"}
+        waiting = next(i for i in inbox.items(db, str(tmp_path), snapshot_rows=[])
+                       if i.kind == "waiting_approval")
+        assert (waiting.doc, waiting.root_id, waiting.waiting_approval.plan) == ("doc", root.id, plan_id)
+        assert [p.sub for p in waiting.waiting_approval.waiting_on] == ["reviewer"]
+        # A narrowed Inbox must scope the plan before reading its review state.
+        db.conn.execute("UPDATE plan_shares SET review='invalid' WHERE plan_id=?", (plan_id,))
+        assert not any(i.kind == "waiting_approval" for i in inbox.items(db, "/other", snapshot_rows=[]))
+        monkeypatch.setitem(inbox_team._seen, "owner", [])
         review["sign_offs"] = [{"sub": "reviewer", "rev": 1, "at": 1}]
         sync_review(1)
         assert cards() == set()
