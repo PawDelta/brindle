@@ -846,6 +846,44 @@ def test_chat_during_a_quota_switch_reaches_the_live_supervisor(db, quota_move, 
     assert [item["text"] for item in items] == ["Use the new port", "Then ship it"]
 
 
+@pytest.mark.parametrize("ends", [pytest.param("failed", marks=pytest.mark.variant(
+    "A switch that ended before it launched anything has no supervisor to stop, only a queue to release")),
+    pytest.param("dismissed", marks=pytest.mark.variant("The person can answer the failed card before the sweep runs")),
+    pytest.param("withdrawn", marks=pytest.mark.variant("An offer whose limit has gone holds the queue while it is read"))])
+def test_sweep_releases_chat_a_dead_process_left_held(db, quota_move, world, monkeypatch, ends):
+    class Died(BaseException):
+        pass
+
+    def die(*args):
+        raise Died
+
+    def read_source(*args, **kwargs):
+        reply = routes_actions.chat_send(db, {"id": "root"}, {"text": "Use the new port", "attachments": []})
+        assert reply["status"] == "queued"
+        return source(*args, **kwargs)
+
+    source, typed = provider_switch.switch_source, []
+    monkeypatch.setattr(tmux, "paste", lambda target, text, **kwargs: typed.append((target, text)))
+    monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
+    db.set_status("root", "idle")
+    if ends == "withdrawn":
+        world["quotas"].clear()
+    else:
+        world["installed"] = {"claude"}
+    with monkeypatch.context() as m:
+        m.setattr(provider_switch, "switch_source", read_source)
+        m.setattr(provider_switch, "release_held", die)
+        with pytest.raises(Died):
+            quota_move()
+    if ends == "dismissed":
+        provider_switch.dismiss(db, "o1", NOW)
+    assert provider_switch.get(db, "o1").state == ends and typed == []
+    provider_switch.sweep(db, NOW + 1)
+    provider_switch.sweep(db, NOW + 2)
+    assert [(pane, text.strip()) for pane, text in typed] == [(db.get_agent("root").tmux_window, "Use the new port")]
+
+
 @pytest.mark.variant("A message part way into the old supervisor's pane must not also move to the new one")
 @pytest.mark.parametrize("switch", ["quota", pytest.param("manual", marks=pytest.mark.variant(
     "The manual switch claims the session for itself"))])
@@ -1264,6 +1302,9 @@ def test_second_switch_routes_active_reviewer_on_destination(db, repo, world, mo
     pytest.param("switched", marks=pytest.mark.variant("The person made the session private")),
     pytest.param("older", marks=pytest.mark.variant("It started before chat came on; its successor starts after")),
     pytest.param("shared", marks=pytest.mark.variant("A session that may be shown stays shown")),
+    pytest.param("during", marks=pytest.mark.variant("Made private while its successor starts")),
+    pytest.param("after", marks=pytest.mark.variant("The old session is made private once its work has moved")),
+    pytest.param("refused", marks=pytest.mark.variant("Made private as the work moves: the move is refused, and its supervisor can't be stopped at once")),
 ])
 def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move, monkeypatch, how):
     from brindle import chat_cache
@@ -1282,11 +1323,31 @@ def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move,
     def launching(db, agent, ws, **kwargs):     # its supervisor runs before the work has moved
         offered.append(session_log._context(db, "org_1", agent.id, {}))
         launch(db, agent, ws)
+        if how == "during":
+            session_log.set_private(db, "root", True)
 
     monkeypatch.setattr(agents, "_launch", launching)
-    new = quota_move()
+    if how == "refused":
+        move_rows = sessions._hand_over_rows
+
+        def moving(*args, **kwargs):
+            session_log.set_private(db, "root", True)
+            return move_rows(*args, **kwargs)
+
+        def kill(*args, **kwargs):
+            raise agents.AgentError("tmux didn't answer")
+
+        monkeypatch.setattr(sessions, "_hand_over_rows", moving)
+        monkeypatch.setattr(agents, "kill", kill)       # left for a later sweep, it still runs
+        with pytest.raises(agents.AgentError):
+            quota_move()
+        new = next(a for a in db.list_agents() if a.id != "root")
+    else:
+        new = quota_move()
+    if how == "after":
+        session_log.set_private(db, "root", True)
     offered.append(session_log._context(db, "org_1", new.id, {}))
-    assert offered == [conv if how == "shared" else None] * 2
+    assert offered == [conv if how in ("shared", "during", "after", "refused") else None, conv if how == "shared" else None]
 
 
 def _accepted_request(db, root_id):

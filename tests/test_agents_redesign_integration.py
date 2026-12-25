@@ -244,7 +244,7 @@ def test_j2_rule_changes_the_pick_and_undo_restores_it(record):
         assert before["sizes"]["medium"]["pick"] != "dev.claude-opus"
         assert picks(after)["medium"] == ("dev.claude-opus", "rule")
         assert after["sizes"]["medium"]["fallback"] == "dev.gpt-sol"
-        j.put_rule("medium", saved["previous"], rule, restore=saved["was"])
+        j.put_rule("medium", saved["previous"], rule, restore=saved["was"], undo=True)
         assert j.page_load()[0] == before
         assert j.page_load()[0] == before   # a reload of the app
 
@@ -288,6 +288,7 @@ def test_j4_models_the_account_cannot_run_are_skipped(record):
         assert runs_on(paid, "codex") and "dev.gemini" not in runs_on(paid, "antigravity")
 
 
+@pytest.mark.variant("records the J5 transcript the browser journey replays")
 def test_j5_pin_is_cleared_restored_and_kept(record):
     with record("J5") as j:
         j.load("unavailable-reviewer")
@@ -295,15 +296,17 @@ def test_j5_pin_is_cleared_restored_and_kept(record):
         assert before["sizes"]["reviewer"]["pin_reason"]
         assert before["sizes"]["reviewer"]["pick"] == finding["fallback"]["reviewer"]
 
-        def pin(order):
+        def pin(order, seen, **more):
             return {"repo": "demo", "scope": "user",
-                    "agents": {"reviewer": {"models": dict.fromkeys(SIZES, order)}}}
+                    "agents": {"reviewer": {"models": dict.fromkeys(SIZES, order)}},
+                    "base": {"reviewer": dict.fromkeys(SIZES, seen)}, **more}
 
-        j.call("PUT", "/v1/routing", pin(None))
+        pinned = {"model": "review.gpt-luna", "fallbacks": []}
+        j.call("PUT", "/v1/routing", pin(None, pinned))
         cleared, findings = j.page_load()
         assert findings == []
         assert cleared["sizes"]["reviewer"]["pick"] and cleared["sizes"]["reviewer"]["pin_reason"] is None
-        j.call("PUT", "/v1/routing", pin({"model": "review.gpt-luna", "fallbacks": []}))
+        j.call("PUT", "/v1/routing", pin(pinned, None, undo=True))
         assert j.page_load() == (before, [finding])
         kept = [{**finding, "acknowledged": True}]
         assert j.call("PUT", DOCTOR, finding) == {"findings": kept}
@@ -422,6 +425,9 @@ def test_j8_supervisor_is_asked_then_handed_off(record, db, repo, handoffs):
         assert len(found) == 1, [(event["kind"], event.get("root_id")) for event in events]
         [waiting] = found
         assert waiting["root_id"] == "waiting" and waiting["payload"]["reset"] and waiting["payload"]["reason"]
+        # The session list says so too, for an app that opens later.
+        waits = {row["id"]: row["quota_wait"] for row in j.send("GET", "/v1/sessions?repo=demo")}
+        assert waits["waiting"] == {"reset": waiting["payload"]["reset"], "stays": False} and waits["new1"] is None
         assert len(spawned) == 1 and len(j.call("GET", INBOX)) == 1
 
 

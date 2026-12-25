@@ -1947,25 +1947,36 @@ def _shared_supervisor_account(profile):
     return _shared(lambda: key, lambda: unusable(provider, profile.env))
 
 
-def supervisor_order(repo_root: str) -> list:
-    """The profiles the owner named for the supervisor on the Agents page, its
-    model first and then its backups, as far as they load. A session has no
-    job size, so of an order for each size it runs on the Medium one, as the
-    setting before sizes did (routing.legacy_medium_override); without one,
-    on that setting. Another size's models are no backups of these."""
+def _supervisor_named(repo_root: str) -> list:
+    """What the owner named for the supervisor on the Agents page, its model
+    first and then its backups: each one's profile, None where it doesn't load.
+    A session has no job size, so of an order for each size it runs on the
+    Medium one, as the setting before sizes did (routing.legacy_medium_override);
+    without one, on that setting. Another size's models are no backups of these."""
     from brindle.config import load_repo_config
     from brindle.profiles import ProfileError
 
     cfg = load_repo_config(repo_root)
     names = (cfg.agent_models.get(SUPERVISOR) or {}).get("medium")
     found = []
-    for name in dict.fromkeys(names or [cfg.supervisor_profile, *cfg.supervisor_fallbacks]):
-        if name:
-            try:
-                found.append(load_profile(name, repo_root))
-            except (KeyError, ProfileError):
-                continue
+    for name in dict.fromkeys(filter(None, names or [cfg.supervisor_profile, *cfg.supervisor_fallbacks])):
+        try:
+            found.append(load_profile(name, repo_root))
+        except (KeyError, ProfileError):
+            found.append(None)
     return found
+
+
+def supervisor_order(repo_root: str) -> list:
+    """The supervisor's own models, in the owner's order, as far as they load."""
+    return [profile for profile in _supervisor_named(repo_root) if profile is not None]
+
+
+def supervisor_backups(repo_root: str) -> list:
+    """Those after the first. One on the first's provider is left out: a
+    supervisor launched there runs the first (``_with_supervisor_choice``)."""
+    first, *rest = _supervisor_named(repo_root) or [None]
+    return [p for p in rest if p is not None and (first is None or p.provider != first.provider)]
 
 
 def _with_supervisor_choice(profile, provider: str, repo_root: str):

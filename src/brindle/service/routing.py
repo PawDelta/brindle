@@ -34,6 +34,17 @@ def saved_profile_orders(pools, library: str | None) -> dict[str, list[str]]:
             and (size := config.normalize_weight(tier)) in config.WEIGHTS}
 
 
+def pins_in_scope(repo: str, scope: str, agent: str) -> dict[str, list[str]]:
+    """``agent``'s pins saved in ``scope``: its order by job size, and under the
+    role's own name the model an older review_profile / supervisor_profile pins."""
+    library = None if scope == "user" else repo
+    settings = config._read_json(config.scope_paths(repo)[scope])
+    models = settings.get("agent_models")
+    pins = saved_profile_orders(models.get(agent) if isinstance(models, dict) else None, library)
+    older = settings.get({"reviewer": "review_profile", "supervisor": "supervisor_profile"}.get(agent, ""))
+    return {**pins, agent: [profiles.current_name(older, library)]} if isinstance(older, str) and older else pins
+
+
 def saved_picker_order(value) -> list[str] | None:
     from brindle import worker_models
 
@@ -392,10 +403,20 @@ class RoutingPreview:
             result.order.insert(0, lead)
         return result, candidates.pins
 
-    def validate(self, size: str, rule: routing_rules.RoutingRule) -> None:
+    def validate(self, size: str, rule: routing_rules.RoutingRule, *, undo: bool = False) -> None:
+        """Raise ValueError for a rule that can't be saved. ``undo``: it was saved before,
+        so its models needn't be able to run now; the org's policy still applies."""
         routing_rules.check_structure(size, rule)
         if not rule:
             return
+        if undo:
+            for name in routing_rules.preferences(rule):
+                try:
+                    profile = profiles.load_profile(name, self.library)
+                except (KeyError, profiles.ProfileError):
+                    continue
+                if reason := self.policy.refusal(profile):
+                    raise ValueError(reason)
 
         def eligible(name):
             reason = self.availability(name)
@@ -413,7 +434,7 @@ class RoutingPreview:
             pool = cascade.workers(cfg, self.library, size, availability=eligible).order
             pins = [name for agent in cfg.agent_models if agent != "reviewer"
                     for name in cascade.agent_pool(cfg, self.library, agent, size) or []]
-        routing_rules.validate_rule(size, rule, pool, pins=[name for name in pins if eligible(name) is None])
+        routing_rules.validate_rule(size, rule, None if undo else pool, pins=[name for name in pins if eligible(name) is None])
 
     def picks(self, *, saving: bool) -> tuple[dict[str, RoutingPickDTO], dict[str, str | None]]:
         rows = {}

@@ -8586,7 +8586,8 @@
           "always": "dev.claude-opus",
           "if_busy": "dev.gpt-sol"
         },
-        "restore": "unset"
+        "restore": "unset",
+        "undo": true
       }
     },
     "reply": {

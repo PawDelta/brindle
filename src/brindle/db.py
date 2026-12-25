@@ -291,7 +291,8 @@ CREATE TABLE IF NOT EXISTS provider_switches (
     new_root_id TEXT,            -- the supervisor on to_provider (done), or one launched and still to stop (failed)
     back_of TEXT,                -- a back offer: the switch it undoes
     pause_pending TEXT,          -- the pane of the supervisor whose stop is owed (provider_switch.settle): done, the
-                                 -- old one's; before that, the one new_root_id was launched in
+                                 -- old one's; before that, the one new_root_id was launched in. '' when a switch
+                                 -- that launched nothing still owes the session its held queue
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -5575,7 +5576,7 @@ class DB:
             return True
         return self.conn.execute(
             "SELECT 1 FROM provider_switches s JOIN agents a ON a.id=s.new_root_id WHERE a.id=? "
-            f"AND s.state IN ('switching', 'failed') AND (COALESCE(a.tmux_window, '')='' OR s.pause_pending={self.PANE})",
+            f"AND s.state IN ('switching', 'failed', 'dismissed') AND (COALESCE(a.tmux_window, '')='' OR s.pause_pending={self.PANE})",
             (agent_id,)).fetchone() is not None
 
     def manual_switch_open(self, agent_id: str) -> bool:
@@ -7232,6 +7233,8 @@ class DB:
         """Copy the goal of each session in ``kept`` (root -> its extras) into
         goal_archives, milestones and their results included, inside the
         caller's transaction: the rows they come from are deleted in it."""
+        from brindle.pro import session_log
+
         c = self.conn
         for root_id, extra in kept.items():
             ap = self.get_autopilot(root_id)
@@ -7241,7 +7244,7 @@ class DB:
                 "goal": ap.goal, "detail": ap.detail, "summary": ap.summary, "state": ap.state,
                 "goal_sha": ap.goal_sha, "audit_sha": ap.audit_sha, "audit_ok": ap.audit_ok,
                 "audit_history": ap.audit_history, "plan_offer": ap.plan_offer,
-                "offer_goal_at": ap.offer_goal_at,
+                "offer_goal_at": ap.offer_goal_at, "private": session_log.private_here(self, root_id),
                 "milestones": [{**{k: getattr(m, k) for k in _ARCHIVED_MILESTONE},
                                 "push_marks": after_push_marks(self, m)} for m in self.milestones(root_id)],
             }
@@ -7271,9 +7274,12 @@ class DB:
         milestones with their results, in one transaction that also marks the
         archive taken. False, with nothing changed, when another session took
         it first, its own session is still there (archived ahead of a removal
-        that then didn't happen), or ``root_id`` has a goal of its own."""
+        that then didn't happen), or ``root_id`` has a goal of its own.
+        A private session's goal makes ``root_id`` private too."""
+        from brindle.pro import session_log
+
         with self.tx() as c:
-            row = c.execute(f"SELECT goal FROM goal_archives WHERE root_id=? AND {self._ARCHIVE_FREE}",
+            row = c.execute(f"SELECT goal, archived_at FROM goal_archives WHERE root_id=? AND {self._ARCHIVE_FREE}",
                             (archived_root,)).fetchone()
             own = c.execute("SELECT goal FROM autopilot WHERE root_id=?", (root_id,)).fetchone()
             if row is None or own is None or own["goal"]:
@@ -7281,6 +7287,8 @@ class DB:
             c.execute("UPDATE goal_archives SET restored_by=?, restored_at=? WHERE root_id=?",
                       (root_id, time.time(), archived_root))
             g = json.loads(row["goal"])
+            if session_log.goal_private(self, bool(g.get("private")), row["archived_at"]):
+                session_log.start_private(c, root_id)     # with the goal, so neither is ever offered
             fields: dict[str, object] = {
                 "goal": g["goal"], "detail": g.get("detail"), "summary": g.get("summary"),
                 # A finished goal stays finished; anything in flight starts over.

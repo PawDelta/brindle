@@ -4395,6 +4395,26 @@
               "advanced": null
             }
           }
+        },
+        "base": {
+          "reviewer": {
+            "light": {
+              "model": "review.gpt-luna",
+              "fallbacks": []
+            },
+            "medium": {
+              "model": "review.gpt-luna",
+              "fallbacks": []
+            },
+            "heavy": {
+              "model": "review.gpt-luna",
+              "fallbacks": []
+            },
+            "advanced": {
+              "model": "review.gpt-luna",
+              "fallbacks": []
+            }
+          }
         }
       }
     },
@@ -8685,7 +8705,16 @@
               }
             }
           }
-        }
+        },
+        "base": {
+          "reviewer": {
+            "light": null,
+            "medium": null,
+            "heavy": null,
+            "advanced": null
+          }
+        },
+        "undo": true
       }
     },
     "reply": {

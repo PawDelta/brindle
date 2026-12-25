@@ -9,8 +9,10 @@ import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
 import { activePing, reportFunnelStep, sendActivePingOnUse } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
-import type { MediaAccount, SourcesData, TodayData } from "../media/types";
+import type { MediaAccount, MediaSource, SourcesData, TodayData } from "../media/types";
 import { mediaServerUrl } from "../media/serverClient";
+import { mediaStoreChanging } from "../media/enabled";
+import { recoverMediaStore } from "../media/serverSignIn";
 import type { MissedData } from "../media/missed/types";
 import type { PauseState, SavedSetup, TeamData } from "../media/setup/types";
 import type { MediaReviewData, ReviewDecision, ReviewDecisionResult } from "../media/review/types";
@@ -144,6 +146,9 @@ export interface Transcript {
    .brindle/config.local.json, "repo" its committed .brindle/config.json. */
 export type RoutingScope = "user" | "local" | "repo";
 
+/* An agent's pinned order by job size; null for none. */
+export type PinOrders = Record<string, { model: string; fallbacks?: string[] } | null>;
+
 export interface RoutingPut {
   repo: string;
   scope: RoutingScope;
@@ -158,7 +163,13 @@ export interface RoutingPut {
   kinds?: Record<string, KindPut>;
   /* An agent's own model for a job size (config agent_models), over the
      shared table: null for a size goes back to following the job size. */
-  agents?: Record<string, { models: Record<string, { model: string; fallbacks?: string[] } | null> }>;
+  agents?: Record<string, { models: PinOrders }>;
+  /* The pins this changes, per agent, as the caller saw them; the daemon refuses
+     the change (409) if one differs now. A role's own name is its older
+     review_profile / supervisor_profile pin. */
+  base?: Record<string, PinOrders>;
+  /* Undo: these pins were saved before, so a model no longer there is accepted. */
+  undo?: true;
   /* Remove only these saved entries in scope, leaving locks and learning alone. */
   clear_orders?: Record<string, Pick<RoutingSavedOrderDTO, "setting" | "agent" | "order">[]>;
 }
@@ -3887,9 +3898,10 @@ export class DaemonClient {
     return this.post<{ dismissed: boolean }>("/routing/migration/dismiss", { dismissed });
   }
 
-  /* `base`: the rule the change was made against; the daemon refuses it (409) if that has changed. */
+  /* `base`: the rule the change was made against; the daemon refuses it (409) if that has changed.
+     `restore`: given for Undo only, what the save being undone answered in `was`. */
   putRoutingRule(repo: string, size: string, rule: RoutingRule | null, scope?: RoutingScope, base?: RoutingRule, restore?: RoutingRuleUpdateDTO["was"]) {
-    return this.put<RoutingRuleUpdateDTO>(`/routing/rules/${encodeURIComponent(size)}`, { repo, scope, rule, base, restore: restore ?? undefined });
+    return this.put<RoutingRuleUpdateDTO>(`/routing/rules/${encodeURIComponent(size)}`, { repo, scope, rule, base, restore: restore ?? undefined, undo: restore !== undefined || undefined });
   }
 
   agentsDoctor(repo: string, scope?: "user") {
@@ -4008,6 +4020,11 @@ export class DaemonClient {
 
   mediaSources() {
     return this.get<SourcesData>("/media/sources");
+  }
+
+  /* The engine reads the address as a feed, a website or a GitHub repository; one it already holds comes back as it is. */
+  addMediaSource(address: string) {
+    return this.post<MediaSource>("/media/sources", { address });
   }
 
   /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */
@@ -4530,11 +4547,17 @@ export class DaemonClient {
   }
 
   private async request<T>(url: string, init: RequestInit): Promise<T> {
+    const routed = mediaServerUrl(url);
+    // Store-bound actions can also come from an editor continuation or a browser callback.
+    if ((init.method ?? "GET") !== "GET" && routed !== url && mediaStoreChanging(this) &&
+        new URL(url).pathname !== "/v1/media/switch") {
+      throw new DaemonError("media_store_changing", "Encore is changing stores.", 409);
+    }
     const label = libraryReadLabel(url, init.method);
     const started = label ? performance.now() : 0;
     let response: Response;
     try {
-      response = await this.fetchImpl(mediaServerUrl(url), {
+      response = await this.fetchImpl(routed, {
         ...init,
         headers: { ...init.headers, Authorization: `Bearer ${this.token}`, Accept: "application/json" },
       });
@@ -4551,6 +4574,7 @@ export class DaemonClient {
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
       if (got?.conflict) throw new DaemonError("conflict", got.conflict.message, response.status, got.conflict);
       const err = got?.error;
+      if (response.status === 409 && err?.code === "media_store_changing" && (init.method ?? "GET") !== "GET" && routed !== url) { void recoverMediaStore(this, routed); }
       if (got?.preflight) {
         const preflight = preflightResult(got.preflight);
         const held = new DaemonError("preflight", err?.message ?? `${preflight.provider} needs setting up first`, response.status, undefined, preflight);

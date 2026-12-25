@@ -33,8 +33,13 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    the one with the most headroom, a tie going
    in the order claude, codex, antigravity, opencode. If no provider qualifies,
    brindle makes no offer and writes no row; at the limit itself it says the session
-   is waiting (`provider_switch.waiting`). On a backup's provider the supervisor runs
-   that backup's model and effort.
+   is waiting. The session carries that (`quota_wait` in the session list, its `reset` 0
+   when it isn't known) until a sweep finds it no longer true, so an app opened later sees
+   it too; the events `provider_switch.waiting` and `provider_switch.wait_over` only
+   announce the change. On a backup's provider the supervisor runs that backup's model and
+   effort. The first model is no backup, nor is another one on its provider, since a
+   supervisor there runs the first: a session started on a backup's provider is asked
+   before it moves there.
 3. **The person is asked** (`quota_switch` defaults to `"ask"`): an Inbox card (kind
    `provider_switch`) offers Switch or Not now. With `"auto"` the sweep moves the
    supervisor by itself, only to a backup defined for it and never to one billed per
@@ -69,7 +74,8 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    twice, and a new message never passes a queued one: whichever supervisor is left gets
    the oldest, at once if it is idle. An unspent consent to a visual moves with the mail
    too, along with the request it answers.
-   If the switch fails, all of it stays with the old supervisor, which then gets it.
+   If the switch fails or is withdrawn, all of it stays with the old supervisor, which
+   then gets it, from the next sweep if brindle dies first.
    A message whose send was under way when the work moved, and then fails, goes back to
    the queue of the supervisor that has the session now (`DB._requeue_tx`).
    A session never joins a supervisor that another session's switch has launched and not

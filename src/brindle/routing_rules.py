@@ -36,13 +36,16 @@ def check_structure(size: str, rule: RoutingRule) -> None:
         raise ValueError("Further backups require a backup and a list of profiles")
 
 
-def validate_rule(size: str, rule: RoutingRule, pool: Sequence[str], *, pins: Sequence[str]) -> None:
-    """Raise ValueError for an invalid preference, including conflicts with runnable pins."""
+def validate_rule(size: str, rule: RoutingRule, pool: Sequence[str] | None, *, pins: Sequence[str]) -> None:
+    """Raise ValueError for an invalid preference, including conflicts with runnable pins.
+    ``pool`` None: a rule saved before, whose models needn't be able to run now."""
     check_structure(size, rule)
     avoided = rule.get("avoid", [])
     conflict = set(pins).intersection(avoided)
     if conflict:
         raise ValueError(f"An agent is pinned to {', '.join(sorted(conflict))} for {size}")
+    if pool is None:
+        return
     if avoided and not set(pool).difference(avoided):
         raise ValueError(f"Keep at least one eligible model for {size}")
     for key in ("always", "if_busy"):

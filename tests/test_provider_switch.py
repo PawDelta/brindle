@@ -61,7 +61,8 @@ def _session(db, repo, provider="claude", root_id="root"):
     return ws
 
 
-MODEL = {"claude": "dev.claude-sonnet", "codex": "dev.gpt", "antigravity": "dev.gemini"}
+MODEL = {"claude": "dev.claude-sonnet", "codex": "dev.gpt", "antigravity": "dev.gemini",
+         "codex-2": "dev.gpt-luna", "deleted": "dev.no-such-profile"}
 
 
 def _order(repo, *providers):
@@ -168,6 +169,10 @@ def test_auto_sweep_switches_posts_notice_and_returns_when_quota_recovers(db, re
         "a backup that can't run must not send the supervisor to some other provider")),
     pytest.param("auto", {"medium": ("claude",), "heavy": ("codex",)}, marks=pytest.mark.variant(
         "the model of another job size is no backup")),
+    pytest.param("auto", ("codex", "claude"), marks=pytest.mark.variant(
+        "the first model is no backup: a session started on the backup must not be moved to it")),
+    pytest.param("auto", ("codex", "claude", "codex-2"), marks=pytest.mark.variant(
+        "a later model on the first one's provider would launch as the first")),
 ])
 def test_a_limit_only_offers_without_consent_or_a_backup_that_can_run(db, repo, world, spawned, setting, order):
     _session(db, repo)
@@ -182,6 +187,16 @@ def test_a_limit_only_offers_without_consent_or_a_backup_that_can_run(db, repo, 
     provider_switch.sweep(db, NOW)
     [card] = provider_switch.inbox_items(db, None, now=NOW)
     assert spawned == [] and (card.kind, card.detail) == (provider_switch.KIND_OFFER, "claude → codex")
+
+
+@pytest.mark.variant("a first model whose profile was deleted must not cost the supervisor its first backup")
+def test_a_backup_is_used_when_the_first_model_does_not_load(db, repo, world, spawned):
+    _session(db, repo)
+    config.set_user("quota_switch", "auto")
+    _order(repo, "deleted", "codex")
+    world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
+    provider_switch.sweep(db, NOW)
+    assert [call["provider_name"] for call in spawned] == ["codex"]
 
 
 @pytest.mark.parametrize("billing", [
@@ -289,7 +304,7 @@ def test_a_return_to_a_key_billed_provider_waits_for_a_press(db, repo, world, sp
 def test_an_unanswered_billed_return_does_not_hold_up_the_next_switch(db, repo, world, spawned):
     _session(db, repo, provider="opencode")
     config.set_user("quota_switch", "auto")
-    _order(repo, "codex", "claude")
+    _order(repo, "codex", "claude", "antigravity")
     world["installed"] = {"claude", "opencode"}
     world["quotas"]["opencode"] = _limited("opencode", NOW + HOUR)
     provider_switch.sweep(db, NOW)
@@ -297,11 +312,11 @@ def test_an_unanswered_billed_return_does_not_hold_up_the_next_switch(db, repo, 
     later = NOW + HOUR + 1
     provider_switch.sweep(db, later)
     assert provider_switch.open_offer(db, "new1").kind == "back"
-    world["installed"].add("codex")
+    world["installed"].add("antigravity")
     world["quotas"]["claude"] = _limited("claude", later + HOUR)
     quota.path().touch()
     provider_switch.sweep(db, later + 1)
-    assert [call["provider_name"] for call in spawned] == ["claude", "codex"]
+    assert [call["provider_name"] for call in spawned] == ["claude", "antigravity"]
 
 
 @pytest.mark.variant("with only billed targets left nothing switches, so a lost target would leave no card at all")
@@ -685,6 +700,7 @@ def test_no_switch_offer_without_a_confirmed_limit_and_false_offers_are_withdraw
     assert provider_switch.maybe_offer(db, "a", NOW + 1) is not None
 
 
+@pytest.mark.variant("a press after the limit has gone must start nothing, and must not use up the next limit's offer")
 def test_accepting_an_offer_whose_limit_has_gone_keeps_the_session(db, repo, world, spawned):
     _session(db, repo)
     world["quotas"]["claude"] = _limited("claude", NOW + HOUR)

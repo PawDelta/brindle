@@ -73,21 +73,29 @@ def test_full_window_without_reset_switches_to_provider_with_room(db, repo, worl
     assert [call["provider_name"] for call in spawned] == ["antigravity", "claude", "antigravity"]
 
 
-@pytest.mark.variant("a session still working near its limit isn't waiting, and one that worked past a wait waits anew")
-def test_a_wait_is_told_at_the_limit_once_until_the_session_works_again(db, repo, world, spawned):
+@pytest.mark.variant("a session still working near its limit isn't waiting, and a wait ends with its limit or its session's turn")
+@pytest.mark.parametrize("ends", ["quota", pytest.param("paused", marks=pytest.mark.variant(
+    "a paused session is skipped by the sweep, which must still end its wait"))])
+def test_a_wait_is_kept_on_the_session_until_it_is_over(db, repo, world, spawned, ends):
     _session(db, repo)
     world["installed"] = {"claude"}
 
-    def waits(tick, used):
-        world["quotas"]["claude"] = _low("claude", used)
+    def told(tick, used, resets_at=None):
+        world["quotas"]["claude"] = quota.Quota("claude", [quota.Window(used, resets_at)], updated_at=NOW + tick)
         quota.path().touch()
         ps.sweep(db, NOW + tick)
-        return len(bus.tail(db, kinds=("provider_switch.waiting",), root_id="root"))
+        kinds = [event["kind"] for event in bus.tail(db, root_id="root")]
+        return ps.quota_wait(db, "root"), kinds.count("provider_switch.waiting"), kinds.count("provider_switch.wait_over")
 
-    assert [waits(0, 98), waits(1, 100), waits(2, 100)] == [0, 1, 1]
-    db.set_status("root", "processing")
-    db.set_status("root", "idle")
-    assert waits(3, 100) == 2
+    reset = NOW + 3600
+    assert told(0, 98, reset) == (None, 0, 0)
+    assert [told(tick, 100) for tick in (1, 2)] == [({"reset": 0.0, "stays": False}, 1, 0)] * 2
+    assert told(3, 100, reset) == ({"reset": reset, "stays": False}, 2, 0)
+    with db.tx() as c:
+        c.execute("DELETE FROM events")     # pruned, as after a day
+    if ends == "paused":
+        db.update_agent("root", status="paused")
+    assert [told(tick, 100 if ends == "paused" else 20) for tick in (4, 5)] == [(None, 0, 1)] * 2
 
 
 @pytest.mark.variant("A 429 with a ready target must stay put, and a later confirmed limit must survive waiting for a target.")

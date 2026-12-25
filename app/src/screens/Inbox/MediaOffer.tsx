@@ -1,4 +1,5 @@
 import type { DaemonClient } from "../../api/client";
+import { MediaStoreBoundary } from "../../media/ScreenState";
 import { AutomationOfferCard } from "../../media/outreach/AutomationOfferCard";
 import type { AutomationOffer } from "../../media/outreach/types";
 import "../../media/palette.css";
@@ -17,8 +18,10 @@ export function MediaOffer({ client, refresh, offer, onOpenRules }: {
   };
   // Media's own item: its tokens apply to the card, the Inbox around it keeps the app's
   return <div data-media-root className="contents">
-    <AutomationOfferCard offer={offer} rules={data?.rules.length} busy={busy || answered}
-      onAccept={() => void decide("accepted")} onDecline={() => void decide("declined")} onOpenRules={onOpenRules} />
-    {error && <p role="alert" className="text-fail">{error}</p>}
+    <MediaStoreBoundary client={client}>
+      <AutomationOfferCard offer={offer} rules={data?.rules.length} busy={busy || answered}
+        onAccept={() => void decide("accepted")} onDecline={() => void decide("declined")} onOpenRules={onOpenRules} />
+      {error && <p role="alert" className="text-fail">{error}</p>}
+    </MediaStoreBoundary>
   </div>;
 }
