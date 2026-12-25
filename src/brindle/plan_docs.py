@@ -1487,10 +1487,10 @@ def pending(db: DB, p: dict, *, for_build: bool = False, again: int | None = Non
 
 
 def mark_sent(c, ids: list[int], rev: int) -> None:
-    """In the verdict's transaction: these threads went to the supervisor with it."""
+    """In the verdict's transaction: these threads went to the supervisor with it, ones sent
+    before included, so a later verdict finds them all at the latest one's revision (pending's ``again``)."""
     if ids:
-        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))}) AND sent_rev IS NULL",
-                  (rev, *ids))
+        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))})", (rev, *ids))
 
 
 # -- what the app shows -----------------------------------------------------------------

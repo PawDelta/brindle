@@ -1922,7 +1922,8 @@ def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: s
     header = f"{_verdict_header(p['id'], approved)}(r{p['rev']})."
     lines = [header, *_pick_lines(p, picks, answers or {}, teammates or {})]
     for c in comments:
-        lines.append(f"On \"{titles[c['section']]}\": {c['text']}")
+        # A comment sent before can be on a section removed since: its id still says which.
+        lines.append(f"On \"{titles.get(c['section'], c['section'])}\": {c['text']}")
     lines.extend(doc)
     if note:
         lines.append(f"Their note: {note}")
@@ -2734,7 +2735,7 @@ def _record_ask(db: DB, plan_id: str, rev: int, library_rev: int | None, asked_b
         version = _next_version(c, plan_id)
         plan_docs.keep(c, plan_docs.revision(db, plan_id))      # a version points at a stored revision
         _insert_ask(c, plan_id, version, rev, asked_by, at, library_rev)
-        c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=? WHERE id=? AND state='redirected'",
+        c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=? WHERE id=? AND state IN ('open','redirected')",
                   (at, plan_id))
         return version, True
 

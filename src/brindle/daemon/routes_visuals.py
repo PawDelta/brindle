@@ -455,6 +455,7 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
     if _get(body, "approved", bool, required=True) is False:
         from brindle import plan_reattach
 
+        _get(body, "follow_up", bool)       # before it can start a session
         body = plan_reattach.for_send_back(db, params["id"], body)
     if _get(body, "follow_up", bool):
         from brindle import plan_followup

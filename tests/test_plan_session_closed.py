@@ -403,6 +403,30 @@ def test_two_send_backs_at_once_keep_the_earlier_feedback(db, sent_back):
     assert "Shorter." in note and "Cover migration." in note
 
 
+@pytest.mark.variant("a comment sent back twice before went missing the third time, after an edit moved the revision")
+def test_every_send_back_nobody_acted_on_is_carried_after_the_plan_was_edited(db, sent_back):
+    root, pid = sent_back
+    for turn, note in enumerate(("Second.", "Third.")):
+        body = plan_reattach.for_send_back(db, pid, {"rev": plans.get(db, pid)["rev"], "approved": False,
+                                                     "follow_up": True, "note": note})
+        if turn == 0:
+            plan_docs.edit(db, pid, body["rev"], "s1", 0, "Keep", "Drop")
+        plans.decide(db, pid, plans.get(db, pid)["rev"], False, note=note, approval=PERSON_IN_APP)
+        [got] = unread(db, root.id)
+        db.conn.execute("UPDATE inbox SET delivered_at=1 WHERE agent_id=?", (root.id,))
+        db.conn.execute("UPDATE agents SET status='paused' WHERE id=?", (root.id,))
+        db.conn.commit()
+    assert all(asked in got for asked in ("Shorter.", "Name the owner.", "Second.", "Third."))
+
+
+@pytest.mark.variant("feedback the person moved on from by asking for approval came back with a later send back")
+def test_asking_for_approval_leaves_earlier_feedback_behind(db, sent_back):
+    root, pid = sent_back
+    plan_reattach.for_send_back(db, pid, {"rev": 1, "approved": False, "follow_up": True})
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP)
+    assert plans.get(db, pid)["decision"] is None
+
+
 @pytest.mark.variant("review: a follow-up nobody read was sent again beside the verdict that carries it")
 def test_an_unread_follow_up_is_not_repeated(db, sent_back):
     root, pid = sent_back
@@ -444,7 +468,7 @@ def test_a_file_attached_before_the_plan_moved_reaches_its_new_session(db, sent_
 
 
 @pytest.mark.parametrize("bad", [{"note": 5}, {"note": False}, {"comments": 5}, {"comments": {}}, {"rev": True},
-                                 {"comments": [{"section": [], "text": "x"}]}], ids=str)
+                                 {"follow_up": "yes"}, {"comments": [{"section": [], "text": "x"}]}], ids=str)
 @pytest.mark.variant("review: merged with the earlier feedback before it was checked: 500, or taken as sent")
 def test_a_malformed_send_back_is_refused_and_starts_nothing(db, sent_back, bad):
     root, pid = sent_back
