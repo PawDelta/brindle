@@ -7,6 +7,7 @@ import { plain } from "../../../api/wording";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { LoadingButton } from "../../../components/LoadingButton";
 import { ArrowLeftIcon, BookmarkIcon } from "../../../components/icons";
+import { StateMark } from "../../../components/StateMark";
 import { button } from "../../../components/ui";
 import { useEscapeOwner } from "../../../escape";
 import type { VisualsClient } from "./client";
@@ -71,7 +72,7 @@ export function BackButton({ onBack, label = "Back", asking }: { onBack(): void;
       <ArrowLeftIcon size={15} className="text-ink-2" />
       {label}
       <kbd className="ml-0.5 rounded-[3px] border border-line bg-surface-2 px-1 font-mono text-[10px] font-medium leading-4 text-ink-3">Esc</kbd>
-      {asking && <span className="absolute -right-1 -top-1 size-2.5 rounded-full bg-sap ring-2 ring-canvas" aria-label="the agent asks something new" data-testid="visual-back-asking" />}
+      {asking && <StateMark mark="waiting" className="absolute -right-1 -top-1" label="the agent asks something new" />}
     </button>
   );
 }
@@ -102,9 +103,9 @@ export function KeepButton({ client, visual, onKept }: { client: Pick<VisualsCli
   };
   return (
     <>
-      {keepError && <span className="text-xs text-sap">{keepError}</span>}
-      <LoadingButton className={`${button} ${visual.kind === "plan" ? "gap-1.5 px-2 text-xs" : "pl-2.5"} ${visual.kept ? "border-branch/45 bg-branch-soft" : ""}`} busy={keeping} disabled={keeping} aria-pressed={visual.kept} title={visual.kept ? "Kept in Library › Kept docs (click to remove)" : "Keep a copy in Library › Kept docs"} data-testid="visual-keep" onClick={() => void keep()}>
-        <BookmarkIcon size={visual.kind === "plan" ? 13 : 15} filled={visual.kept} className={visual.kept ? "text-branch" : "text-ink-2"} />
+      {keepError && <span className="text-xs text-fail">{keepError}</span>}
+      <LoadingButton className={`${button} ${visual.kind === "plan" ? "gap-1.5 px-2 text-xs" : "pl-2.5"} ${visual.kept ? "border-line-strong bg-here" : ""}`} busy={keeping} disabled={keeping} aria-pressed={visual.kept} title={visual.kept ? "Kept in Library › Kept docs (click to remove)" : "Keep a copy in Library › Kept docs"} data-testid="visual-keep" onClick={() => void keep()}>
+        <BookmarkIcon size={visual.kind === "plan" ? 13 : 15} filled={visual.kept} className={visual.kept ? "text-ink" : "text-ink-2"} />
         {visual.kept && visual.kind !== "plan" ? "Kept" : "Keep"}
       </LoadingButton>
     </>

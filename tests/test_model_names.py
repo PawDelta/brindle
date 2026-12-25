@@ -137,7 +137,7 @@ def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_
 
         def call(self, method, params):
             if method == "config/read":
-                return {"config": {}}
+                return {"config": {}, "layers": []}
             assert method == "model/list"
             return {"data": [{"model": "gpt-6.1-terra", "isDefault": True}]}
 

@@ -907,7 +907,7 @@ describe("visuals", () => {
     await task(4);
     expect(reads).toHaveLength(2);
     await act(async () => reads[1]([{ ...visual, unread: false }]));
-    expect(screen.queryByTestId("visuals-dot")).toBeNull();
+    expect(screen.queryByRole("img", { name: /^(holding|unread)$/ })).toBeNull();
     expect(reads).toHaveLength(3);
     await act(async () => reads[2]([]));
     expect(screen.queryByTestId("visuals-button")).toBeNull();
@@ -1046,18 +1046,18 @@ describe("visuals", () => {
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "session", root: "sup1", repo: REPO }} />);
     fireEvent.click(await screen.findByTestId("visuals-button"));
     expect(screen.queryByTestId("visual-holding-v_plan")).toBeNull();
-    expect(screen.queryByTestId("visuals-dot")).toBeNull();
+    expect(screen.queryByRole("img", { name: /^(holding|unread)$/ })).toBeNull();
     // The tasks queue on the engine; the event names only the caller, so the session reads its list again.
     rows = [{ ...plan, holding: 2 }];
     daemon.publish("task.queued", { repo_root: REPO, payload: { task_id: "t_1", caller_id: "sup1" } });
     expect(await screen.findByTestId("visual-holding-v_plan")).toBeTruthy();
-    expect(screen.getByTestId("visuals-dot").getAttribute("aria-label")).toBe("holding");
+    expect(screen.getByRole("img", { name: "holding" })).toBeTruthy();
     // The plan is decided while the stream is down: the missed events can't be replayed, so the daemon asks
     // for a resnapshot and no event names the change. The mounted entry still follows the list it reads.
     rows = [{ ...plan, holding: 0, answer: { option: "A", note: "", at: now } }];
     daemon.send({ type: "resnapshot", reason: "events_lost" });
     await waitFor(() => expect(screen.queryByTestId("visual-holding-v_plan")).toBeNull());
-    expect(screen.queryByTestId("visuals-dot")).toBeNull();
+    expect(screen.queryByRole("img", { name: /^(holding|unread)$/ })).toBeNull();
   });
 
   it("visuals unread dot clears on view while Inbox removes notices and keeps unanswered prompts", async () => {
@@ -1196,11 +1196,11 @@ describe("visuals", () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledWith("v_8f2c", 2);
     // The ask there at opening badges nothing, read again or not; the supervisor asking anew (the same row) does.
-    expect(screen.queryByTestId("visual-back-asking")).toBeNull();
+    expect(screen.queryByRole("img", { name: "the agent asks something new" })).toBeNull();
     ask(supervisorAsks);
-    expect(screen.queryByTestId("visual-back-asking")).toBeNull();
+    expect(screen.queryByRole("img", { name: "the agent asks something new" })).toBeNull();
     needUser(2, "Should the cache be per user?");
-    expect(screen.getByTestId("visual-back-asking")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "the agent asks something new" })).toBeTruthy();
     // Keep: the engine's kept row shows at once.
     fireEvent.click(screen.getByTestId("visual-keep"));
     await waitFor(() => expect(screen.getByTestId("visual-keep").getAttribute("aria-pressed")).toBe("true"));
@@ -1219,9 +1219,9 @@ describe("visuals", () => {
     fireEvent.click(within(screen.getByTestId("visuals-panel")).getByTestId("visual-row-v_8f2c"));
     expect(screen.queryByRole("complementary", { name: "Sidebar" })).toBeNull();
     // A fresh open starts the badge over; another ask taking the open one's place (the same count) badges it.
-    expect(screen.queryByTestId("visual-back-asking")).toBeNull();
+    expect(screen.queryByRole("img", { name: "the agent asks something new" })).toBeNull();
     ask({ ...waiting, agent_id: "sup1", workspace_id: "proj" });
-    expect(screen.getByTestId("visual-back-asking")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "the agent asks something new" })).toBeTruthy();
 
     // Back, the button: the same sidebar and terminal again.
     vi.spyOn(client, "keptVisuals").mockResolvedValue([{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: { option: "B", note: "", at: now }, kept_at: now }]);

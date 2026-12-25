@@ -236,7 +236,7 @@ const MAX_ZOOM = 4, MIN_ZOOM = 0.2, FIT_PAD = 0.04, FIT_MAX = 2, LEGEND_GROUPS =
 /* The frame fills a parent that has a height, and otherwise (the Knowledge
    page scrolls) takes most of the window. */
 const FRAME_H = "max(380px, 70vh)";
-const control = "grid h-7 w-7 place-items-center rounded-md border border-line-strong bg-canvas-2 text-sm leading-none text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch";
+const control = "grid h-7 w-7 place-items-center rounded-md border border-line-strong bg-canvas-2 text-sm leading-none text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 const halo = { textShadow: "0 0 3px var(--canvas-2), 0 0 2px var(--canvas-2), 0 0 1px var(--canvas-2)" };
 
 /* Fit with about 4% padding on each side, above the legend. */
@@ -494,7 +494,7 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
       <div data-testid="graph-stage" className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
         <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1" aria-label="Connections">
           <defs>
-            {[["", "text-ink-3"], ["-on", "text-branch"]].map(([suffix, tone]) => (
+            {[["", "text-ink-3"], ["-on", "text-ink"]].map(([suffix, tone]) => (
               <marker key={suffix} id={`${uid}${suffix}`} className={tone} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
                 <path d="M0 1L10 5L0 9z" fill="currentColor" />
               </marker>
@@ -503,7 +503,7 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
           {lines.map(({ edge, a, b }, j) => {
             const supersedes = edge.kind === "supersedes";
             const on = active !== null ? edge.source === active || edge.target === active : inGroup(a) && inGroup(b);
-            return <g key={j} data-source={edge.source} data-target={edge.target} data-kind={edge.kind} className={on ? "text-branch" : "text-ink-3"} style={{ opacity: on ? 0.9 : lit ? 0.06 : supersedes ? 0.55 : 0.35, transition: "opacity 150ms" }}>
+            return <g key={j} data-source={edge.source} data-target={edge.target} data-kind={edge.kind} data-state={on ? "highlighted" : undefined} className={on ? "text-ink" : "text-ink-3"} style={{ opacity: on ? 0.9 : lit ? 0.06 : supersedes ? 0.55 : 0.35, transition: "opacity 150ms" }}>
               <path ref={(el) => { edgeEls.current[j] = el; }} d={curve(pointOf(sim, a), pointOf(sim, b), supersedes)} fill="none" stroke="currentColor" strokeWidth={Math.min(4, 1 + 0.75 * ((edge as DocEdge).weight ?? 1) - 0.75) + (on ? 0.5 : 0)} vectorEffect="non-scaling-stroke" strokeDasharray={supersedes ? "4 3" : undefined} markerEnd={supersedes ? `url(#${uid}${on ? "-on" : ""})` : undefined} />
               <title>{(edge as DocEdge).shared ? `Shares ${(edge as DocEdge).shared!.join(", ")}` : edge.kind.replace(/_/g, " ")}</title>
             </g>;
@@ -530,7 +530,7 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
             style={{ left: p.x - p.w / 2, top: p.y - p.r, width: p.w, opacity: dim ? 0.2 : 1 }}
             className={`group absolute flex cursor-pointer flex-col items-center outline-none transition-opacity duration-150 ${on ? "z-10" : ""}`}
           >
-            <span className={`shrink-0 rounded-full ring-branch ring-offset-2 ring-offset-canvas-2 group-hover:ring-2 group-focus-visible:ring-2 ${node.id === selected ? "ring-2" : ""}`}>
+            <span className={`shrink-0 rounded-full ring-ink ring-offset-2 ring-offset-canvas-2 group-hover:ring-2 group-focus-visible:ring-2 ${node.id === selected ? "ring-2" : ""}`}>
               <Mark kind={node.kind} size={2 * p.r} colour={toneOf(sim.groups[sim.group[i]])} />
             </span>
             <span className={`mt-[3px] text-[11px] leading-[13px] whitespace-nowrap ${on ? "text-ink" : "max-w-full truncate text-ink-2"} ${labelled ? "" : "invisible"}`} style={halo}>{on ? full : label}</span>

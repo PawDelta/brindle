@@ -10,7 +10,7 @@ import type { Route } from "../../routes";
 import { card, quiet } from "../../components/ui";
 import { NUDGE_BYTES, bytes, useReclaimable } from "../../store/storage";
 
-const LINK = "text-[11.5px] text-branch hover:underline";
+const LINK = "text-[11.5px] text-ink underline underline-offset-2";
 
 export function StorageNudge({ client, onNavigate }: { client: Pick<DaemonClient, "storage">; onNavigate?(route: Route): void }) {
   const reclaimable = useReclaimable(client);

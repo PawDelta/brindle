@@ -21,7 +21,7 @@ export function MediaOffer({ client, refresh, offer, onOpenRules }: {
     <MediaStoreBoundary client={client}>
       <AutomationOfferCard offer={offer} rules={data?.rules.length} busy={busy || answered}
         onAccept={() => void decide("accepted")} onDecline={() => void decide("declined")} onOpenRules={onOpenRules} />
-      {error && <p role="alert" className="text-sap">{error}</p>}
+      {error && <p role="alert" className="text-fail">{error}</p>}
     </MediaStoreBoundary>
   </div>;
 }
