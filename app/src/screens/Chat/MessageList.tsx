@@ -60,7 +60,7 @@ const NEAR = 48;
 export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const atFoot = useRef(true);
+  const lastFootTop = useRef<number | null>(0); // null while the reader is away from the foot
   const newest = messages[messages.length - 1]?.seq ?? 0;
   // What the foot has read through: the last message, or a later event the rows do not show.
   const foot = Math.max(newest, watermark);
@@ -77,8 +77,11 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     const el = host.current;
     // Scroll events can arrive while older pages are still loading for a search hit.
     if (!visible || !el || (at && shownAt.current !== at)) return;
-    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
-    atFoot.current = remaining <= 1;
+    const { scrollTop, scrollHeight, clientHeight } = el;
+    const remaining = scrollHeight - scrollTop - clientHeight;
+    // A queued scroll event can arrive after a card has grown below the same scrollTop.
+    if (remaining <= 1) lastFootTop.current = scrollTop;
+    else if (lastFootTop.current !== null && scrollTop < lastFootTop.current) lastFootTop.current = null;
     if (remaining > NEAR) onEnd(null);
     else if (foot > readSeq) onEnd(foot);
   };
@@ -91,12 +94,13 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
       const row = el.querySelector(`[data-message-entry] [data-seq="${at.seq}"]`);
       if (!row) return onEnd(null);
       shownAt.current = at;
+      lastFootTop.current = null;
       row.scrollIntoView?.({ block: "center" });
       // The message may be at the end, with nothing to scroll: that is read too (c2).
       check();
       return;
     }
-    if (atFoot.current) el.scrollTop = el.scrollHeight;
+    if (lastFootTop.current !== null) el.scrollTop = el.scrollHeight;
     check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newest, foot, oldest, pending.length, hasIntro, at, atLoaded, visible]);
@@ -107,7 +111,10 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     if (!visible || !el || !body || typeof ResizeObserver === "undefined") return;
     // Cards can grow after their messages have already appeared. The scroll host itself may not resize.
     const observer = new ResizeObserver(() => {
-      if (atFoot.current && (!at || shownAt.current === at)) el.scrollTop = el.scrollHeight;
+      if (lastFootTop.current !== null && (!at || shownAt.current === at)) {
+        el.scrollTop = el.scrollHeight;
+        lastFootTop.current = el.scrollTop;
+      }
     });
     observer.observe(body);
     observer.observe(el);
