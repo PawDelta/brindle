@@ -93,38 +93,33 @@ def set_session(token: str, *, locked_store: MediaStore | None = None) -> None:
             raise ServiceError("media_server", "The server returned an invalid Media response.", 502)
     marker = settings.server_session_path()
     local = _local_runner() if locked_store is None else nullcontext(locked_store)
-    with local as store, filelock.locked(marker.with_suffix(".lock")), ExitStack() as stack:
+    with local as store, filelock.locked(marker.with_suffix(".lock")):
         enabled = store.switch_allows_media()
-        if enabled and not marker.exists() and not data["enabled"]:
-            # Keep the runner and local preference stable, but leave SQLite free during the request.
+        enable_hosted = enabled and not marker.exists() and not data["enabled"]
+        with store.transaction() if store.exists() else nullcontext():
             _require_empty_local_queue(store)
-            with BytesIO(b'{"enabled": true}') as body, BytesIO() as output:
-                status, _ = client.request("PUT", "/media/switch", "", body, "application/json", output)
-                if status >= 400:
-                    raise client.response_error(status, output)
-                if not 200 <= status < 300:
-                    raise ServiceError("media_server", "The server returned an invalid Media response.", 502)
-        if store.exists():
-            stack.enter_context(store.transaction())
-            _require_empty_local_queue(store)
-        store.set_switch(False)
-        vault, previous = _vault(), None
-        try:
-            if marker.exists():
-                with keystore.uncached_reading():
-                    previous = vault.load()
-            revision = uuid4().hex
-            vault.save({"token": token, "revision": revision})
-            private_file.write_text(marker, revision)
-        except Exception as exc:
-            if previous is not None:        # the marker still names the session before: keep that one working
-                with suppress(keystore.CredentialError):
-                    vault.save(previous)
-            if enabled and not marker.exists():
-                store.set_switch(True)
-            if isinstance(exc, keystore.CredentialError):
-                raise ServiceError("unavailable", "Could not save the Media session in the OS keychain.", 503) from None
-            raise
+            store.set_switch(False)
+            vault, previous = _vault(), None
+            try:
+                if marker.exists():
+                    with keystore.uncached_reading():
+                        previous = vault.load()
+                revision = uuid4().hex
+                vault.save({"token": token, "revision": revision})
+                private_file.write_text(marker, revision)
+            except Exception as exc:
+                if previous is not None:        # the marker still names the session before: keep that one working
+                    with suppress(keystore.CredentialError):
+                        vault.save(previous)
+                if enabled and not marker.exists():
+                    store.set_switch(True)
+                if isinstance(exc, keystore.CredentialError):
+                    raise ServiceError("unavailable", "Could not save the Media session in the OS keychain.", 503) from None
+                raise
+        if enable_hosted:
+            # The saved session can still be used to enable hosted Media if this request fails.
+            with BytesIO(b'{"enabled": true}') as body, BytesIO() as output, suppress(ServiceError):
+                client.request("PUT", "/media/switch", "", body, "application/json", output)
 
 
 def exchange_session(code: str, verifier: str) -> None:

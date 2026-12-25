@@ -113,6 +113,21 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.put("/v1/media/switch", json={"enabled": True}).json()["enabled"] is True
 
     session = "/v1/media/server/session"
+    write_text = server_client.private_file.write_text
+
+    def full(path, text):
+        if path == settings.server_session_path():
+            raise OSError("disk full")
+        write_text(path, text)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(server_client.private_file, "write_text", full)
+        with pytest.raises(OSError):
+            server_client.set_session(token)
+    assert remote["/api/media/switch"]["enabled"] is False
+    assert client.get(session).json()["connected"] is False
+    assert MediaStore().switched_on()
+
     assert client.post(session, json={"code": code, "code_verifier": verifier}).json() == {
         "connected": True, "available": True,
     }
@@ -130,13 +145,6 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert media("switch", "PUT", json={"enabled": False}).status_code == 200
     assert client.post(session, json={"code": code, "code_verifier": verifier}).json()["connected"] is True
     assert media("switch").json()["enabled"] is False
-
-    write_text = server_client.private_file.write_text
-
-    def full(path, text):
-        if path == settings.server_session_path():
-            raise OSError("disk full")
-        write_text(path, text)
 
     with monkeypatch.context() as failing:      # signing in again, but the new session can't be recorded
         failing.setattr(server_client.private_file, "write_text", full)
@@ -157,10 +165,11 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     rejected = False
     reject_enable = True
     assert client.put("/v1/media/switch", json={"enabled": True}).status_code == 200
-    assert client.post(session, json={"code": code, "code_verifier": verifier}).status_code == 503
-    assert client.get(session).json()["connected"] is False
-    assert vault.load() is None
-    assert media("switch").json()["enabled"] is True
+    assert client.post(session, json={"code": code, "code_verifier": verifier}).json()["connected"] is True
+    assert not MediaStore().switch_allows_media()
+    assert media("switch").json()["enabled"] is False
+    reject_enable = False
+    assert media("switch", "PUT", json={"enabled": True}).json()["enabled"] is True
 
 
 @pytest.mark.parametrize("work", [

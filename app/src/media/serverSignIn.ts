@@ -1,10 +1,15 @@
 import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
 import { openExternal } from "../api/open";
 import type { DaemonClient } from "../api/client";
+import { DaemonError } from "../api/errors";
 import { setMediaEnabled, withMediaSwitchWrite } from "./enabled";
 
 const shell = { ...oauthLoopback, openUrl: openExternal };
 let signingIn = false;
+
+export function isEncoreSignedOut(error: unknown): boolean {
+  return error instanceof DaemonError && error.code === "signed_out";
+}
 
 export async function signInToMediaServer(client: DaemonClient, signal: AbortSignal, options: {
   onExchange?: () => void;
@@ -18,7 +23,7 @@ export async function signInToMediaServer(client: DaemonClient, signal: AbortSig
       options.onExchange?.();
       const exchange = async () => {
         const session = await client.exchangeMediaSession(code, verifier);
-        const enabled = options.enable && session.connected ? await setMediaEnabled(true, client) : undefined;
+        const enabled = options.enable && session.connected ? await setMediaEnabled(true, client, { ifNeeded: true }) : undefined;
         return { session, enabled };
       };
       return options.enable ? withMediaSwitchWrite(exchange) : exchange();

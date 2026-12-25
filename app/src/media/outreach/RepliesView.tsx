@@ -64,8 +64,8 @@ function ReplyList({ replies, act }: { replies: WaitingReply[]; act: Act }) {
 }
 
 export function MediaReplies({ client, ...props }: { client: DaemonClient; initial?: RepliesTab; openUrl?: OpenUrl }) {
-  const { data, busy, error, update } = useMediaOutreach(client);
-  if (!data) return <ScreenState title="Replies" failed={!!error} loading={!error} />;
+  const { data, busy, error, failure, update, reload } = useMediaOutreach(client);
+  if (!data) return <ScreenState title="Replies" failure={failure} loading={!failure} client={client} onSignedIn={reload} />;
   return <RepliesView {...props} data={data} busy={busy} error={error}
     onDecision={(id, decision) => update((api) => api.decideMediaOutreachTarget(id, decision))} />;
 }

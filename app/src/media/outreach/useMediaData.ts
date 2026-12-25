@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import type { LoadFailure } from "../ScreenState";
 
 function useMediaData<T>(client: DaemonClient | undefined, read: (client: DaemonClient) => Promise<T>) {
   const active = useRef<{ client: DaemonClient; started: boolean; busy: boolean } | null>(null);
-  const [result, setResult] = useState<{ client: DaemonClient; data?: T; error?: string; busy?: boolean }>();
+  const [result, setResult] = useState<{ client: DaemonClient; data?: T; failure?: LoadFailure; error?: string; busy?: boolean }>();
+  const [reads, setReads] = useState(0);
 
   useEffect(() => {
     if (!client) return;
@@ -12,10 +14,12 @@ function useMediaData<T>(client: DaemonClient | undefined, read: (client: Daemon
     setResult({ client });
     read(client).then(
       (data) => { if (active.current === request && !request.started) setResult({ client, data }); },
-      (err) => { if (active.current === request && !request.started) setResult({ client, error: String(err) }); },
+      (error) => {
+        if (active.current === request && !request.started) setResult({ client, failure: { error }, error: String(error) });
+      },
     );
     return () => { active.current = null; };
-  }, [client, read]);
+  }, [client, read, reads]);
 
   const update = async (write: (client: DaemonClient) => Promise<T>) => {
     const request = active.current;
@@ -38,7 +42,7 @@ function useMediaData<T>(client: DaemonClient | undefined, read: (client: Daemon
     }
   };
 
-  return { ...(result?.client === client ? result : undefined), update };
+  return { ...(result?.client === client ? result : undefined), update, reload: () => setReads((n) => n + 1) };
 }
 
 const readOutreach = (client: DaemonClient) => client.mediaOutreach();

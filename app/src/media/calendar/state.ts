@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import type { LoadFailure } from "../ScreenState";
+import { isEncoreSignedOut } from "../serverSignIn";
 import { DEFAULT_SLOTS, normalizeLink, type PostInput } from "./compose";
 import { addDays } from "./dates";
 import type { CalendarData, CalPost } from "./types";
@@ -8,7 +10,7 @@ export interface CalendarState {
   /* The engine the editor reads rules from and asks for changes. */
   client?: DaemonClient | null;
   data: CalendarData | null;
-  failed?: boolean;
+  failure?: LoadFailure;
   save(existing: CalPost | undefined, input: PostInput, status: "draft" | "scheduled"): Promise<CalPost>;
   remove(post: CalPost): Promise<void>;
   /* Reads the calendar again, for a change made outside it (an email approved from its own editor). */
@@ -24,7 +26,7 @@ function defaultSlots(data: CalendarData, day: string) {
 
 export function useCalendar(client: DaemonClient | null, active: boolean, visit = 0): CalendarState {
   const [loaded, setLoaded] = useState<{ client: DaemonClient; data: CalendarData } | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<{ client: DaemonClient; failure: LoadFailure }>();
   const [reads, setReads] = useState(0);
   const version = useMemo(() => ({ writes: 0 }), [client]);
   const data = loaded?.client === client ? loaded.data : null;
@@ -32,11 +34,13 @@ export function useCalendar(client: DaemonClient | null, active: boolean, visit 
     if (!client || !active) return;
     let current = true;
     const before = version.writes;
-    setFailed(false);
+    setFailed(undefined);
     client.mediaCalendar().then((next) => {
       if (current && before === version.writes) setLoaded({ client, data: next });
-    }, () => {
-      if (current && before === version.writes) setFailed(true);
+    }, (error) => {
+      if (!current || before !== version.writes) return;
+      if (isEncoreSignedOut(error)) setLoaded(null);
+      setFailed({ client, failure: { error } });
     });
     return () => { current = false; };
   }, [client, active, visit, version, reads]);
@@ -49,7 +53,7 @@ export function useCalendar(client: DaemonClient | null, active: boolean, visit 
   };
 
   return {
-    client, data, failed,
+    client, data, failure: failed?.client === client ? failed.failure : undefined,
     reload: () => setReads((n) => n + 1),
     async save(existing, input, status) {
       if (!client || !data || (existing && existing.revision === undefined)) throw new Error("Calendar is unavailable");

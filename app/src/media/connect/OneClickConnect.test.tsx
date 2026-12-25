@@ -31,7 +31,7 @@ const queueMessage = "2 posts are still scheduled on this Mac. Send or cancel th
 const serverPhrase = "the server's saved phrase";
 const phase = (value: string) => document.querySelector(`[data-connect-state="${value}"]`);
 
-async function open(view: "accounts" | "setup", outcome?: "signed-out" | "queue" | "expired" | "forbidden" | "same-store" | "connected-replacement", exchangeGate?: Promise<void>) {
+async function open(view: "accounts" | "setup" | "insights" | "today", outcome?: "signed-out" | "queue" | "expired" | "forbidden" | "same-store" | "connected-replacement" | "load-expired" | "already-enabled", exchangeGate?: Promise<void>) {
   localStorage.setItem(ONBOARDED_KEY, "1");
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = new FakeDaemon({ repos: [], sessions: [], workspaces: [] });
@@ -48,13 +48,18 @@ async function open(view: "accounts" | "setup", outcome?: "signed-out" | "queue"
   const networks: string[] = [];
   const fetch = daemon.fetch;
   daemon.fetch = async (url, init) => {
+    if (outcome === "already-enabled" && new URL(String(url)).pathname === "/v1/media/switch" && init?.method === "PUT") {
+      return Response.json({ error: { code: "unavailable" } }, { status: 503 });
+    }
+    if (outcome === "load-expired" && !exchanges &&
+      ["/v1/media/accounts", "/v1/media/setup", "/v1/media/calendar", "/v1/media/insights", "/v1/media/today"].includes(new URL(String(url)).pathname)) return signedOut();
     if (String(url).endsWith("/v1/media/server/session") && init?.method === "POST") {
       exchanges++;
       if (exchangeGate) await exchangeGate;
       if (outcome === "queue") return Response.json({ error: { code: "conflict", message: queueMessage } }, { status: 409 });
-      daemon.mediaOn = false; // Older engines turn off the local switch when the hosted session is saved.
+      daemon.mediaOn = outcome === "already-enabled"; // Older engines turn off the switch when the session is saved.
       if (outcome !== "same-store") daemon.mediaSetup = { ...daemon.mediaSetup, accounts: [], done: true, neverSay: [serverPhrase] };
-      if (outcome === "forbidden" || outcome === "connected-replacement") daemon.mediaOfficial = [account];
+      if (outcome === "forbidden" || outcome === "connected-replacement" || outcome === "load-expired") daemon.mediaOfficial = [account];
       await syncMediaEnabled(client);
       enabledDuringExchange = mediaEnabled();
       return Response.json({ available: true, connected: true });
@@ -83,7 +88,7 @@ async function open(view: "accounts" | "setup", outcome?: "signed-out" | "queue"
     }} />);
   });
   return {
-    daemon, networks, exchanges: () => exchanges, enabledDuringExchange: () => enabledDuringExchange,
+    client, store, daemon, networks, exchanges: () => exchanges, enabledDuringExchange: () => enabledDuringExchange,
     async answer() {
       const url = vi.mocked(openExternal).mock.calls.map(([href]) => new URL(href))
         .find((page) => page.hostname === "encore.getbrindle.io")!;
@@ -93,6 +98,68 @@ async function open(view: "accounts" | "setup", outcome?: "signed-out" | "queue"
     },
   };
 }
+
+it("loads Accounts in place after one click to renew its expired Encore sign-in", async () => {
+  const flow = await open("accounts", "load-expired");
+  const alert = screen.getByRole("alert");
+  const [signIn] = within(alert).getAllByRole("button");
+  expect(signIn).toBe(within(alert).getByRole("button", { name: "Sign in to Encore" }));
+  expect(within(alert).getAllByRole("button")).toHaveLength(1);
+  expect(screen.queryByText("@local")).toBeNull();
+  fireEvent.click(signIn);
+  fireEvent.click(signIn);
+  await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  await flow.answer();
+
+  expect(await screen.findByRole("region", { name: "@server details" })).toBeTruthy();
+  expect(flow.exchanges()).toBe(1);
+  expect(openExternal).toHaveBeenCalledOnce();
+  expect(flow.daemon.mediaOn).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+  expect(await screen.findByRole("button", { name: "Start drafting" })).toBeTruthy();
+});
+
+it("enables Insights drafting after one click to renew Encore sign-in", async () => {
+  const flow = await open("insights", "load-expired");
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to Encore" }));
+  await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
+  await flow.answer();
+
+  const buttons = await screen.findAllByRole<HTMLButtonElement>("button", { name: "Post more like this" });
+  expect(buttons.every((button) => !button.disabled)).toBe(true);
+});
+
+it("keeps the one click Today sign-in open while a reconnect re-reads the screen", async () => {
+  const flow = await open("today", "load-expired");
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to Encore" }));
+  await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
+  const read = flow.client.mediaToday.bind(flow.client);
+  let finish!: () => void;
+  const response = new Promise<void>((resolve) => { finish = resolve; });
+  const reconnected = vi.spyOn(flow.client, "mediaToday").mockImplementationOnce(() => response.then(read));
+  await act(async () => {
+    flow.store.dispatch({ type: "connection", state: "connecting" });
+    flow.store.dispatch({ type: "connection", state: "open" });
+  });
+  expect(reconnected).toHaveBeenCalledOnce();
+  const cancel = screen.queryByRole("button", { name: "Cancel" });
+  await act(async () => finish());
+  expect(cancel).toBeTruthy();
+  await flow.answer();
+  expect(flow.exchanges()).toBe(1);
+});
+
+it("cancels the one click Accounts sign-in before the callback can exchange a session", async () => {
+  const flow = await open("accounts", "load-expired");
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to Encore" }));
+  await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await flow.answer();
+
+  expect(flow.exchanges()).toBe(0);
+  expect(await screen.findByRole("button", { name: "Sign in to Encore" })).toBeTruthy();
+});
 
 it.each(["accounts", "setup"] as const)("connects Bluesky from %s in one click when Encore is signed out", async (view) => {
   const flow = await open(view);
@@ -124,6 +191,17 @@ it.each(["accounts", "setup"] as const)("connects Bluesky from %s in one click w
     fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
     expect(screen.getByText(serverPhrase)).toBeTruthy();
   }
+});
+
+it("opens the network login when hosted Encore is already on and switch writes fail", async () => {
+  const flow = await open("setup", "already-enabled");
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
+  await flow.answer();
+
+  expect(openExternal).toHaveBeenLastCalledWith(networkPage);
+  expect(phase("waiting")).toBeTruthy();
+  expect(mediaEnabled()).toBe(true);
 });
 
 it.each(["cancel", "leave"] as const)("discards a hosted sign-in callback after %s", async (action) => {

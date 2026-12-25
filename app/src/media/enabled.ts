@@ -62,20 +62,34 @@ export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
 }
 
 /* Flip the switch in the engine, and show what it answers. Without a client (the demo) only the app's copy changes. */
-export async function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boolean> {
+export async function setMediaEnabled(on: boolean, client?: DaemonClient, { ifNeeded = false } = {}): Promise<boolean> {
   if (!client) {
     remember(on);
     return true;
   }
   writing++;
   const mine = ++writes;
+  let current: Awaited<ReturnType<DaemonClient["mediaSwitch"]>> | undefined;
   try {
+    if (ifNeeded) {
+      // Sign-in has just changed stores. Read the new switch under the same guard as the write.
+      try {
+        current = await client.mediaSwitch();
+      } catch {
+        // Try the write if the engine couldn't report its switch.
+      }
+      if (mine !== writes) return false;
+      if (current?.available === true && current.enabled === on) {
+        remember(on);
+        return true;
+      }
+    }
     const { enabled } = await client.setMediaSwitch(on);
     if (mine !== writes) return false;
     remember(enabled);
     return enabled === on;
   } catch {
-    // The engine refused or is away: the switch stays where it was.
+    if (current && mine === writes) remember(current.available === true && current.enabled, current.available === true);
     return false;
   } finally {
     writing--;
