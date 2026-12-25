@@ -846,7 +846,7 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
     </div>
   );
   return (
-    <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
+    <div className="side-chat flex max-h-[38%] flex-col overflow-y-auto" data-testid="chat-groups">
       {(!unavailable || channels.length > 0) && <>
         {heading("Channels", "Find or create a channel", () => { setCreating(null); navigate({ screen: "channels" }); }, route.screen === "channels")}
         <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
