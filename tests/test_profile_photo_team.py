@@ -5,7 +5,7 @@ import pytest
 from brindle import chat_cache, profile_photo
 from brindle.daemon.routes_chat import chat_person_photo, chat_state
 from brindle.daemon.routes_profile import delete_photo, get_photo, put_photo
-from brindle.pro import analysis_docs, auth, chat_link
+from brindle.pro import analysis_docs, auth, chat_link, session_log
 from test_chat_link import FakeApi, FakeConnection, FakeTransport
 from test_daemon_api import PHOTO_PNG, _data_url
 
@@ -78,16 +78,43 @@ def test_an_existing_photo_stays_local_until_saved_explicitly(db, team):
     asyncio.run(connect())
 
 
-@pytest.mark.parametrize("sign_in_readable", [True, False])
-def test_photo_saved_offline_is_sent_when_the_link_connects(db, team, monkeypatch, sign_in_readable):
+@pytest.mark.parametrize("connection", [
+    "offline", "unknown_sign_in",
+    pytest.param("live", marks=pytest.mark.variant("The live upload pass sends a photo edit left waiting after HTTP 503")),
+])
+def test_photo_saved_offline_is_sent_when_the_link_connects(db, team, monkeypatch, connection):
     api, link = team
     params = {"expected_org": api.org, "expected_sub": api.sub}
 
     def unconfirmed():
         raise analysis_docs.SignInBusy("offline")
 
+    if connection == "live":
+        async def end_pass(_):
+            link.live = False
+
+        monkeypatch.setattr(link, "_wait", end_pass)
+        monkeypatch.setattr(session_log, "on_queued", None)
+
+        async def upload():
+            await link.refresh()
+            link.live = True
+            try:
+                api.failure = chat_link.ChatError(503, "unavailable")
+                assert put_photo(db, params, {"image": IMAGE})["team_pending"]
+                assert api.version is None
+                api.failure = None
+                await link.upload_sessions()
+            finally:
+                await link.stop()
+
+        asyncio.run(upload())
+        assert api.version == 1
+        assert get_photo(db, {}, {}) == {"photo": IMAGE}
+        return
+
     with monkeypatch.context() as signed_in:
-        if not sign_in_readable:
+        if connection == "unknown_sign_in":
             signed_in.setattr(chat_link, "signed_in_account", unconfirmed)
         else:
             api.failure = auth.TransportError("offline")
@@ -106,7 +133,7 @@ def test_photo_saved_offline_is_sent_when_the_link_connects(db, team, monkeypatc
 
     asyncio.run(connect())
     assert api.version == 1
-    assert api.calls.count(("PUT", "/me/photo", {"image": IMAGE})) == (2 if sign_in_readable else 1)
+    assert api.calls.count(("PUT", "/me/photo", {"image": IMAGE})) == (2 if connection == "offline" else 1)
     assert chat_cache.person(db, api.org, "me")["photo"] == 1
     assert get_photo(db, {}, {}) == {"photo": IMAGE}
 

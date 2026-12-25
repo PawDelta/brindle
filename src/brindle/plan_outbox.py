@@ -440,7 +440,7 @@ def chat_row_in_doc(db, owner, doc, client_id):
 def _chat_row(row):
     if row is None:
         return None
-    return {"doc": row["doc"], "kind": row["kind"], "client_id": row["client_id"], "tail": row["tail"],
+    return {"seq": row["seq"], "doc": row["doc"], "kind": row["kind"], "client_id": row["client_id"], "tail": row["tail"],
             "state": row["state"], "code": row["code"], "body": json.loads(row["payload"])}
 
 
@@ -476,10 +476,14 @@ def chat_notices(db, owner, doc, client_ids):
     return {k: v for k, v in found.items() if isinstance(v, list) and v}
 
 
-def discard_chat(db, owner, doc, client_id):
+def discard_chat(db, owner, doc, client_id, *, match=None):
     """The person discards a refused row: it is never sent. Whether one was removed."""
-    return db.conn.execute("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
-                           "AND state='refused'", (owner, doc, client_id)).rowcount > 0
+    sql = ("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' AND state='refused'")
+    args = (owner, doc, client_id)
+    if match is not None:
+        sql += " AND seq=? AND kind=? AND tail=?"
+        args += (match["seq"], match["kind"], match["tail"])
+    return db.conn.execute(sql, args).rowcount > 0
 
 
 _ACT_TAIL = re.compile(r"/requests/([^/]+)/act|/act/([^/]+)")
@@ -670,7 +674,7 @@ def chat_delivery_lock(db, owner, doc):
     return _locks[hash((db.path, owner, doc)) % len(_locks)]
 
 
-def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
+def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
     """Persist before sending, then send the doc's waiting chat rows in order, one at a time.
 
     ``item`` is ``(client_id, tail, body)``, written first (one row per idempotency key: a double
@@ -679,15 +683,23 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
     the server answers with the first result. A network error, a server error or a 429 stops the
     pass and leaves the rows waiting; any other 4xx marks its row refused with the server's code (or
     ``http_<status>``) and the pass goes on, except ``chat_busy``, which stops the pass. Returns
-    ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``."""
+    ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``.
+    With ``only`` (an observed outbox row), send just that row if it is at the head and the lock is free;
+    return None when delivery is left to the background sender."""
     conn = db.conn
     if item:
         queue_chat(db, owner, doc, item, kind=kind)
     busy = None
-    with chat_delivery_lock(db, owner, doc):
+    lock = chat_delivery_lock(db, owner, doc)
+    if not lock.acquire(blocking=only is None):
+        return None
+    try:
+        limit = " LIMIT 1" if only is not None else ""
         waiting = conn.execute("SELECT * FROM plan_outbox o WHERE owner=? AND doc=? AND kind!='plan' "
-                               f"AND {_PENDING} AND state='waiting' AND NOT {_STAGED} ORDER BY seq",
+                               f"AND {_PENDING} AND state='waiting' AND NOT {_STAGED} ORDER BY seq{limit}",
                                (owner, doc)).fetchall()
+        if only is not None and (not waiting or any(waiting[0][k] != only[k] for k in ("seq", "client_id", "kind", "tail"))):
+            return None
         # Only the files these rows name, read by key: not the doc's whole delivered history.
         named_files = (json.loads(r["payload"]).get("files") for r in waiting)
         wanted = sorted({str(f) for named in named_files if isinstance(named, list) for f in named})
@@ -808,4 +820,6 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                     inbox_team.forget_message(db, owner, org, conv, int(body.get("root") or 0), int(target))
             if row["kind"] == "file":
                 files[row["client_id"]] = ("sent", kept.get("id"))
+    finally:
+        lock.release()
     return {"rows": chat_rows(db, owner, doc), "busy": busy}

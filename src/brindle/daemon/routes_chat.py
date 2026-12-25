@@ -325,15 +325,20 @@ def conversation_write(db: DB, sub: str, link: Any, conv: str, live: Callable[[]
         yield
 
 
+def _queue_row(db: DB, sub: str, doc: str, client_id: str, tail: str, payload: dict, *, kind: str = "chat") -> dict:
+    plan_outbox.queue_chat(db, sub, doc, (client_id, tail, payload), kind=kind)
+    row = plan_outbox.chat_row_in_doc(db, sub, doc, client_id)
+    if not row or row["kind"] != kind or row["tail"] != tail:
+        raise ServiceError("conflict", "this key belongs to another operation", 409)
+    return row
+
+
 def _queue(db: DB, org: str, sub: str, link: Any, conv: str, live: Callable[[], bool],
            client_id: str, tail: str, payload: dict) -> JSONResponse:
     """A write the outbox carries: the row first, then the link wakes to send it; 202 at once."""
     doc = f"{org}/{conv}"
     with conversation_write(db, sub, link, conv, live):
-        plan_outbox.queue_chat(db, sub, doc, (client_id, tail, payload))
-        row = plan_outbox.chat_row_in_doc(db, sub, doc, client_id)
-        if not row or row["kind"] != "chat" or row["tail"] != tail:
-            raise ServiceError("conflict", "this key belongs to another operation", 409)
+        row = _queue_row(db, sub, doc, client_id, tail, payload)
         if row["state"] == "sent":
             return JSONResponse({"client_id": client_id, "conv": conv, "state": "sent"})
     _publish(db, org, "pending", conv=conv, client_id=client_id)
@@ -1129,7 +1134,7 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     with conversation_write(db, sub, link, conv, live):
         if not present and not accepted():
             raise ServiceError("recipient_not_a_member", "that teammate is no longer in this conversation", 403)
-        plan_outbox.queue_chat(db, sub, doc_key, (client_id, "/requests", payload), kind="request")
+        row = _queue_row(db, sub, doc_key, client_id, "/requests", payload, kind="request")
     refusal = None
 
     def send(tail: str, item: dict) -> dict:
@@ -1141,10 +1146,11 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
                 refusal = error
             raise
 
-    plan_outbox.deliver_chat(db, sub, doc_key, send)
-    row = plan_outbox.chat_row_in_doc(db, sub, doc_key, client_id) or {}
+    if row["state"] == "waiting" and plan_outbox.deliver_chat(db, sub, doc_key, send, only=row) is not None:
+        current = plan_outbox.chat_row_in_doc(db, sub, doc_key, client_id)
+        row = current if current and all(current[k] == row[k] for k in ("seq", "kind", "tail")) else {}
     if row.get("state") == "refused":
-        plan_outbox.discard_chat(db, sub, doc_key, client_id)
+        plan_outbox.discard_chat(db, sub, doc_key, client_id, match=row)
     _publish(db, org, "pending", conv=conv, client_id=client_id)
     link.wake(conv)
     if row.get("state") == "refused":
@@ -1247,12 +1253,12 @@ def _stage(design: dict | None, *, shared: bool = False) -> str:
     return "drafting"
 
 
-def _library_access(doc: str, link: Any) -> dict | None:
+def _library_access(doc: str, link: Any, sub: str) -> dict | None:
     """The Library item as the person may read it, or None when the Library
     refuses them: the content may be opened only then (server.md, "Settle 5"). Each request is made
     with the credentials of the link's own person, or not at all."""
     from brindle.daemon.routes_actions import _doc_has_shares
-    from brindle.pro import analysis_docs, auth, shared_docs
+    from brindle.pro import analysis_docs, auth, shared_docs, shared_reader
     from brindle.pro.chat_link import ChatError
 
     def ask(path: str, refused: tuple[int, ...]) -> dict | None:
@@ -1282,7 +1288,7 @@ def _library_access(doc: str, link: Any) -> dict | None:
         sign_offs = [{"sub": s["sub"], "rev": s["rev"] if isinstance(s.get("rev"), int) else rev}
                      for s in design.get("sign_offs") or [] if isinstance(s, dict) and isinstance(s.get("sub"), str)]
         review = ChatLibraryReviewDTO(rev=rev, reviewers=reviewers, sign_offs=sign_offs,
-                                      can_sign_off=design.get("can_sign_off"))
+                                      can_sign_off=shared_reader._can_sign(design, sub))
     return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design, shared=_doc_has_shares(got)),
             "review": review}
 
@@ -1300,7 +1306,7 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
         snapshot = next((s for s in (_library_snapshot(db, org, link, b) for b in backs) if s), None) or {}
         if _account(db) != (org, sub, link):    # the Library answers as the signed-in account: not a new one
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
-        readable = _library_access(doc, link)
+        readable = _library_access(doc, link, sub)
         shown = {**snapshot, **{k: v for k, v in (readable or {}).items() if v}}
         item = ChatLibraryLinkDTO(doc=doc, title=shown.get("title"), kind=shown.get("kind"),
                                   stage=shown.get("stage"), access=readable is not None)

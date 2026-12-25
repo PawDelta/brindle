@@ -18,7 +18,9 @@ export function LibraryCard({ link, review, me, onOpen }: LibraryCardProps): Rea
   const title = link.title || "Untitled";
   const stage = access && link.stage ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
   const approvals = access && link.stage === "in-review" ? signOffs(review) : null;
-  const needsReview = review?.can_sign_off !== false && approvals?.people.some((p) => p.sub === me && p.required && !p.signed);
+  const canSign = review?.can_sign_off;
+  const needsReview = (canSign === undefined || canSign === true)
+    && approvals?.people.some((p) => p.sub === me && p.required && !p.signed);
   return (
     <div className="mt-1.5 flex items-start justify-between gap-3 text-sm leading-5 text-ink [overflow-wrap:anywhere]" data-testid="chat-library-card" data-doc={link.doc} data-access={access ? "open" : "closed"}>
       <div className="min-w-0">
