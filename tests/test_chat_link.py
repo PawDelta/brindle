@@ -1855,6 +1855,33 @@ class ConversationRefusingConnection(FakeConnection):
         return self.frames.pop(0)
 
 
+def test_an_event_the_server_failed_to_broadcast_is_read_at_once():
+    """AppSync's ``broadcast_error`` leaves the subscription up, so only keepalives may follow it."""
+    api = FakeApi(convs={"c_general": []})
+    conn = ConversationRefusingConnection(times=0)
+    link = conn.link = ChatLink(api, FakeTransport(conn), clock=FakeClock())
+    seen = []
+
+    async def lose_an_event():
+        api.log["c_general"].append(message("c_general", 1, "lost"))
+        sub = next(f["id"] for f in conn.sent if f.get("channel") == channel(ORG, "c_general"))
+        conn.frames += [json.dumps({"type": "broadcast_error", "id": sub, "errors": []}), '{"type": "ka"}']
+
+    async def look():
+        seen.extend(await link._db(cached, "c_general"))
+
+    conn.idle = [lose_an_event, look]
+
+    async def scenario():
+        try:
+            await link.resume()
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+    assert seen == [1]
+
+
 @pytest.mark.parametrize("fail_refresh", [
     pytest.param(False, marks=pytest.mark.variant(
         "A single refusal must not silence a channel for the lifetime of a healthy socket")),

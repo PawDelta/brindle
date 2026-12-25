@@ -1517,6 +1517,13 @@ class ChatLink:
             if conv in self._joining:
                 self._joining.discard(conv)
                 self._spawn(self._since_joined(conv))
+        elif kind == "broadcast_error" and sub in self._subs:
+            # AppSync could not deliver an event to this subscription, which stays up: read what it missed.
+            conv = self._subs[sub]
+            if conv == "":
+                self._kick_person()
+            else:
+                self._spawn(self._since_joined(conv))
         elif kind == "subscribe_error" and sub in self._subs:
             conv = self._subs.pop(sub)
             self.subscribed.discard(conv)
