@@ -77,7 +77,9 @@ def _continue(db: DB, root: Agent) -> None:
         if now.status not in ("paused", "failed"):
             if plan_find._live(db, now):
                 return
-            view.record_stopped(db, [m for m in agents.tree(db, root.id) if m.id == root.id or not plan_find._live(db, m)])
+            # Workers in windows of their own can outlive the chat; ones that ran inside it can't.
+            view.record_stopped(db, [m for m in agents.tree(db, root.id) if m.id == root.id
+                                     or not (agents.runs_process(m) and plan_find._live(db, m))])
         svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
 
 
