@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 import uuid
@@ -41,6 +42,8 @@ from brindle.service.dto import (
     PlanOfferMilestoneDTO,
 )
 from brindle.service.errors import ServiceError
+
+log = logging.getLogger(__name__)
 
 WORKERS = ("assign", "handoff")
 CHOICES = ("allow_once", "allow_always", "deny")
@@ -628,7 +631,7 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None) -> list[
                     "related": [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in results],
                 })
         except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
-            continue
+            log.debug("Could not enrich an Inbox item with related results", exc_info=True)
     return enriched
 
 

@@ -1,7 +1,7 @@
 import type { InboxRelatedDTO } from "../../api/schema";
+import { FileIcon, TerminalIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import type { QueueContext } from "./InboxQueue";
-import { ItemActionLink } from "./ItemLinks";
 
 export interface RelatedInfoProps {
   /** Targets include local plan reader IDs and Library plan document IDs. */
@@ -36,7 +36,10 @@ export function RelatedInfo({ results, onNavigate }: RelatedInfoProps) {
     <ul>
       {rows.map(({ result, route }) => (
         <li key={JSON.stringify([result.target.kind, result.target.id])} className="iq-related-row">
-          <ItemActionLink label={result.title} onOpen={() => onNavigate(route)} />
+          <button type="button" className="iq-related-link" onClick={() => onNavigate(route)}>
+            {result.target.kind === "session" ? <TerminalIcon size={14} /> : <FileIcon size={14} />}
+            <span>{result.title}</span>
+          </button>
           <p title={result.snippet}>{result.snippet}</p>
         </li>
       ))}

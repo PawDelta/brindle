@@ -54,6 +54,8 @@ def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     assert result["snippet"] == "Certificate rotation uses the issuer."
     with patch.object(knowledge, "repo_key", side_effect=OSError("checkout unavailable")):
         assert read() == [item.model_copy(update={"related": None})]
+    with patch.object(inbox, "_my_sub", side_effect=[owner, "other-reader"]):
+        assert read() == [item.model_copy(update={"related": None})]
     inbox.dismiss_item(db, item.to_json())
     assert read() == []
 
