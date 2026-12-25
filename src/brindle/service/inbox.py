@@ -633,7 +633,7 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None) -> list[
                 repo_keys[repo] = knowledge.repo_key(repo, budget=deadline - time.monotonic())
             results = inbox_related.related(db, question, repo_root=repo, repo_key=repo_keys[repo], person=me,
                                             source=source, deadline=deadline)
-            if results:
+            if results is not None:
                 if enriched is visible:
                     enriched = visible.copy()
                 enriched[index] = item.model_copy(update={

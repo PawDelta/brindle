@@ -81,9 +81,10 @@ _cache: OrderedDict[tuple, list[_Match]] = OrderedDict()
 def related(db: DB, question: str, *, repo_root: str, person: str | None,
             quote: str | None = None, source: Source | None = None,
             repo_key: str | None = None, readable_shared_plans: Collection[str] = (),
-            claude_identity: str | None = None, deadline: float | None = None) -> list[RelatedResult]:
+            claude_identity: str | None = None, deadline: float | None = None) -> list[RelatedResult] | None:
     """Find up to three destinations, explicit references first.
 
+    Return None when the lookup cannot complete, and [] after a completed lookup with no readable match.
     ``person`` is the verified Brindle account ID, or None when signed out.
     Supply the caller's resolved KB repo key for repos indexed by remote;
     otherwise the checkout path is the key. ``source`` is the item's own
@@ -92,30 +93,30 @@ def related(db: DB, question: str, *, repo_root: str, person: str | None,
     ``claude_identity`` is the verified provider identity for this request.
     Protected sessions require that identity to match their recorded owner.
     """
-    if not repo_root or not (question.strip() or (quote or "").strip()):
-        return []
     now = monotonic()
     deadline = min(now + _BUDGET, deadline) if deadline is not None else now + _BUDGET
     if now >= deadline:
+        return None
+    if not repo_root or not (question.strip() or (quote or "").strip()):
         return []
     key = (db.path, repo_root, repo_key if repo_key is not None else paths.key(repo_root), person, claude_identity,
            kb.content_hash(json.dumps([question, quote])))
     shared = frozenset(readable_shared_plans) if person else frozenset()
     with _lock:
         if key in _active or len(_active) >= _MAX_ACTIVE:
-            return []
+            return None
         _active.add(key)
     try:
         job = _pool.submit(copy_context().run, _lookup, key, question, quote, source, shared, deadline)
     except RuntimeError:
         with _lock:
             _active.remove(key)
-        return []
+        return None
     try:
         remaining = max(0, deadline - monotonic())
         return job.result(timeout=remaining)
     except Exception:  # noqa: BLE001 - an optional suggestion must never break the Inbox
-        return []
+        return None
 
 
 def inbox_deadline() -> float:
@@ -124,7 +125,7 @@ def inbox_deadline() -> float:
 
 
 def _lookup(key: tuple, question: str, quote: str | None, source: Source | None,
-            shared: frozenset[str], deadline: float) -> list[RelatedResult]:
+            shared: frozenset[str], deadline: float) -> list[RelatedResult] | None:
     db_path, repo, repo_key, person, claude_identity, _ = key
     try:
         cache_key = (*key, _file_id(db_path))
@@ -141,16 +142,16 @@ def _lookup(key: tuple, question: str, quote: str | None, source: Source | None,
                 search_deadline = monotonic() + _SEARCH_BUDGET
                 matches = _search(db, repo, repo_key, person, claude_identity, f"{question}\n{quote or ''}",
                                   search_deadline)
-                if monotonic() >= search_deadline:
-                    return []
+                if matches is None or monotonic() >= search_deadline:
+                    return None
                 with _lock:
                     _cache[cache_key] = matches
                     if len(_cache) > _MAX_CACHED:
                         _cache.popitem(last=False)
             if monotonic() >= deadline:
-                return []
+                return None
             results = _readable(db, repo, repo_key, person, claude_identity, matches, source, shared, deadline)
-            return results if monotonic() < deadline else []
+            return results if monotonic() < deadline else None
         finally:
             db.conn.close()
     finally:
@@ -261,7 +262,7 @@ def _documents(db: DB, repo_key: str, files: set[str], chunks: list[str]):
 
 
 def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identity: str | None,
-            text: str, deadline: float) -> list[_Match]:
+            text: str, deadline: float) -> list[_Match] | None:
     terms = _terms(text)
     files = {name for name in _DOTTED_TOKEN.findall(_URL_HOST.sub(" ", text.lower())) if _is_file(name)}
     prs = set(_PR.findall(text))
@@ -273,7 +274,7 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identit
         hits = kb.search(db, repo_key, " ".join(sorted(terms)[:32]), sources=sources, k=_MAX_MATCHES)
         for row in _documents(db, repo_key, files, [hit["chunk_id"] for hit in hits]):
             if monotonic() >= deadline:
-                return []
+                return None
             name = PurePosixPath(row["external_id"]).name
             body = _safe(row["text"])
             explicit = _safe(name) if name.lower() in files else _file_reference(body, files)
@@ -292,7 +293,7 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identit
         for kind, rows in (("plan", _plans(db, repo, person)), ("session", _sessions(db, repo, person))):
             for row in rows:
                 if monotonic() >= deadline:
-                    return []
+                    return None
                 if not _identity_allows(kind, row, identities, claude_identity, person):
                     continue
                 title = _safe(row["title"])
@@ -329,14 +330,14 @@ def _file_reference(body: str, files: set[str]) -> str:
 
 
 def _readable(db: DB, repo: str, repo_key: str, person: str | None, claude_identity: str | None, matches: list[_Match],
-              source: Source | None, shared: frozenset[str], deadline: float) -> list[RelatedResult]:
+              source: Source | None, shared: frozenset[str], deadline: float) -> list[RelatedResult] | None:
     candidates = []
     excluded = (source[0], str(source[1])) if source is not None else None
     identities = _identities()
     seen = set()
     for match in matches:
         if monotonic() >= deadline:
-            return []
+            return None
         result = match.result
         if (result.kind, str(result.target.id)) == excluded:
             continue
