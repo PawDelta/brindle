@@ -95,7 +95,7 @@ export interface AppState {
   recent: BusEvent[];
   /* Sessions with no subscription to move to (`provider_switch.waiting`), by root agent id: the engine's
      only word on it, so kept here rather than left to age out of `recent`. Ends when the session works again. */
-  quotaWaits: Record<string, { reset: number }>;
+  quotaWaits: Record<string, { reset: number; stays: boolean }>;
   error: string | null;
   /* The app's own updates, as the shell last announced them (appUpdates.ts); null without a shell. */
   appUpdate: AppUpdateStatus | null;
@@ -419,7 +419,7 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
         : state.libraryDocChanges;
       let { quotaWaits } = state;
       if (m.kind === "provider_switch.waiting" && m.root_id) {
-        quotaWaits = { ...quotaWaits, [m.root_id]: { reset: Number(m.payload.reset) } };
+        quotaWaits = { ...quotaWaits, [m.root_id]: { reset: Number(m.payload.reset), stays: m.payload.stays === true } };
       } else if (m.kind === "agent.status" && m.payload.status === "processing" && m.agent_id && quotaWaits[m.agent_id]) {
         quotaWaits = { ...quotaWaits };
         delete quotaWaits[m.agent_id];

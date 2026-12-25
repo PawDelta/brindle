@@ -752,6 +752,20 @@ def started_before_chat(found: dict[str, Any] | None, org: str, on_since: Any, c
     return metadata_only and isinstance(on_since, (int, float)) and created_at < on_since
 
 
+def private_here(db: DB, root_id: str) -> bool:
+    """Whether the session is kept out of Team chat: switched private, or started before chat came on in an
+    organization here and never shared since."""
+    found, root = row(db, root_id), db.get_agent(root_id)
+    return bool(found and found["private"]) or (root is not None and any(
+        started_before_chat(found, org, chat_cache.person(db, org, "on_since"), root.created_at)
+        for org in chat_cache.chat_on_orgs(db)))
+
+
+def start_private(c: sqlite3.Connection, root_id: str) -> None:
+    """Record a session as private in the transaction that inserts it: nothing of it was offered yet."""
+    _save(c, root_id, private=1)
+
+
 def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None],
              account: Account | None = None) -> str | None:
     """The full check: the channel a live session is offered in, or None (private, scratch, no address,
