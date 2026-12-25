@@ -10,8 +10,8 @@ import { PersonAvatar } from "../../components/PersonAvatar";
 import { field } from "../../components/ui";
 import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } from "../../store/chat";
 import { useAppState } from "../../store/useStore";
-import { convTitle } from "./ChannelHeader";
 import { AiBadge, byName, useDirectoryAccount, usePerson } from "./people";
+import { useConvTitle } from "./sidebarPeople";
 
 /* A hit's sender: their avatar and, after it, the line that names them. */
 function Hit({ hit, where }: { hit: ChatHitDTO; where?: string }): ReactElement {
@@ -42,8 +42,6 @@ export interface SearchBarProps {
   onOpen(hit: ChatHitDTO, trigger: HTMLButtonElement): void;
 }
 
-const label = (c: ChatConvDTO) => (c.type === "channel" ? `#${convTitle(c)}` : convTitle(c));
-
 /* The date filter: how far back a message may be, in seconds ("" for any time). */
 const SINCE: [string, string][] = [["", "Any time"], ["86400", "Past day"], ["604800", "Past week"],
   ["2592000", "Past month"], ["31536000", "Past year"]];
@@ -57,6 +55,8 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const [thread, setThread] = useState<"" | "only" | "none">("");
   const [people, setPeople] = useState<ChatPrincipalDTO[]>([]);
   const names = useAppState((s) => s.chat.convs);
+  const titleOf = useConvTitle();
+  const label = (c: ChatConvDTO) => c.type === "channel" ? `#${titleOf(c)}` : titleOf(c);
   const gen = useAppState((s) => s.chat.gen);
   const currentAccount = useDirectoryAccount(conv);
   const reread = useAppState((s) => s.chat.reread);

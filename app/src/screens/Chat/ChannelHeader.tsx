@@ -9,6 +9,7 @@ import { useDismiss } from "../../media/useDismiss";
 import type { ChatConvDTO } from "../../store/chat";
 import { ConflictNote } from "./conflict";
 import { memberCountLabel, useChatFeature, useChatPeople } from "./people";
+import { convTitle, useConvTitle } from "./sidebarPeople";
 
 export interface ChannelHeaderProps {
   conv: ChatConvDTO;
@@ -79,10 +80,9 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
   );
 }
 
-export const convTitle = (conv: ChatConvDTO) => conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
-
 export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, plansButtonRef, onMute, onEdit, onLeave }: ChannelHeaderProps): ReactElement {
   const channel = conv.type === "channel";
+  const name = useConvTitle()(conv);
   const people = useChatPeople();
   const count = channel ? people?.memberCount : undefined;
   const [menu, setMenu] = useState(false);
@@ -94,7 +94,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
   const [error, setError] = useState<string | null>(null);
   useDismiss(menu, () => setMenu(false), menuArea);
   const repos = linksLine(conv);
-  const title = <>{channel && <span className="mr-1 font-mono text-ink-3">#</span>}{convTitle(conv)}</>;
+  const title = <>{channel && <span className="mr-1 font-mono text-ink-3">#</span>}{name}</>;
   const closeEditor = () => {
     setEdit(null);
     setLeaving(false);
@@ -125,7 +125,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
           <h1 className="flex min-w-0 items-baseline text-base font-semibold text-ink">
             {channel && (onEdit || onLeave) ? (
               <button ref={trigger} type="button" className="flex min-w-0 items-center gap-1.5 text-left hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ink"
-                aria-expanded={menu} title={convTitle(conv)}
+                aria-expanded={menu} title={name}
                 onClick={() => { if (!busy) { closeEditor(); setMenu(!menu); } }}>
                 <span className="min-w-0 truncate">{title}</span><ChevronDownIcon size={12} className="shrink-0 text-ink-3" />
               </button>
