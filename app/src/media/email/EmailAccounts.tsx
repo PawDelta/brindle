@@ -202,10 +202,14 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
     }
     saving.current = sender;
     void change({ senderName: sender.name, senderEmail: sender.email, replyTo: sender.replyTo }).then((shown) => {
-      if (saving.current !== sender) return; // a newer one is on its way, and what is typed now is compared with that
-      saving.current = null;
-      // Saved and read back: let go of what hasn't been typed over since.
-      if (shown) setTyped((now) => Object.fromEntries(Object.entries(now).filter(([field, value]) => value !== sender[field as keyof Sender])));
+      const last = saving.current;
+      if (!last) return; // a newer one was read back already
+      if (last === sender) saving.current = null;
+      // Saved and read back: let go of what hasn't been typed over since, here or in a newer one on its way.
+      if (shown) setTyped((now) => Object.fromEntries(Object.entries(now).filter(([key, value]) => {
+        const field = key as keyof Sender;
+        return value !== sender[field] || value !== last[field];
+      })));
     });
   };
   const disconnect = async () => {
