@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import type { DaemonClient } from "../api/client";
+import { DaemonError } from "../api/errors";
 import { PageHeader } from "../components/PageHeader";
 import { PlusIcon } from "../components/icons";
 import { readingOf } from "./fixtures";
 import { GithubMark, GlobeIcon, MailIcon, NotionMark, RssIcon, UploadIcon } from "./icons";
 import type { MediaSource, SourceKind, SourcesData } from "./types";
-import { button, CARD, EMPTY, PAGE_HEAD,SectionHead } from "./parts";
+import { button, CARD, EMPTY, PAGE_HEAD, SectionHead, SourceAddressInput } from "./parts";
+import { useCaptureMediaAction } from "./serverSignIn";
 
 /* Sources: what posts are written from, public and private, each with its rule in plain words. Picking one
    opens a side panel to edit the rule: suggestion chips, and a reading of what was typed. */
@@ -108,7 +111,9 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, fai
   );
 }
 
-export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: SourcesData; onAdd?: () => void; /* A rule settled: picked from a suggestion, or typed and left. */ onRule?: (id: string, rule: string, was: string) => Promise<string>; focus?: string; visit?: number }) {
+export function SourcesView({ data, onAdded, client, focus, visit }: {
+  data: SourcesData; onAdded?: (source: MediaSource) => void; client?: DaemonClient; focus?: string; visit?: number;
+}) {
   const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.id === focus)?.id ?? data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
   // a search that opens a source selects it again on each visit, even when it is the one searched for before
   useEffect(() => {
@@ -123,17 +128,51 @@ export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: Sourc
   const held = useRef<Record<string, string>>({});
   const queue = useRef<Record<string, Promise<void>>>({});
   const [failed, setFailed] = useState<Record<string, boolean>>({});
+  const captureAction = useCaptureMediaAction(client);
+  const [address, setAddress] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [addError, setAddError] = useState("");
+  const addButton = useRef<HTMLButtonElement>(null);
+  const closeAddress = () => {
+    setAddress(null);
+    setAddError("");
+    addButton.current?.focus();
+  };
+  const saveAddress = async () => {
+    const name = address?.trim();
+    if (!client || !onAdded || !name || saving) return;
+    const { canWrite, acceptReply } = captureAction();
+    if (!canWrite()) return;
+    setSaving(true);
+    setAddError("");
+    try {
+      const source = await client.addMediaSource(name);
+      if (!(await acceptReply())) return;
+      onAdded(source);
+      closeAddress();
+    } catch (error) {
+      if (!(await acceptReply())) return;
+      setAddError(error instanceof DaemonError && error.code === "invalid"
+        ? `${error.message.charAt(0).toUpperCase()}${error.message.slice(1)}.` : "Couldn't add this source.");
+    } finally {
+      setSaving(false);
+    }
+  };
   const settle = (source: MediaSource, rule: string) => {
-    if (!onRule) return;
+    if (!client) return;
+    const { canWrite, acceptReply } = captureAction();
     queue.current[source.id] = (queue.current[source.id] ?? Promise.resolve()).then(async () => {
+      if (!canWrite()) return;
       const was = held.current[source.id] ?? source.rule;
       if (rule.trim() === was) return;
       try {
         // The engine's own wording of the rule is the baseline for the next save.
-        held.current[source.id] = await onRule(source.id, rule, was);
+        const kept = await client.setMediaSourceRule(source.id, rule, was);
+        if (!(await acceptReply())) return;
+        held.current[source.id] = kept.rule;
         setFailed((f) => ({ ...f, [source.id]: false }));
       } catch {
-        setFailed((f) => ({ ...f, [source.id]: true }));
+        if (await acceptReply()) setFailed((f) => ({ ...f, [source.id]: true }));
       }
     });
   };
@@ -146,13 +185,33 @@ export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: Sourc
     <div className="flex min-h-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>
         <PageHeader title="Sources">
-          <button type="button" className={button} onClick={onAdd}>
-            <PlusIcon size={14} /> Add source
-          </button>
+          {client && onAdded && (
+            <button ref={addButton} type="button" className={button} aria-expanded={address !== null}
+              onClick={() => setAddress((current) => current ?? "")}>
+              <PlusIcon size={14} /> Add source
+            </button>
+          )}
         </PageHeader>
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-x-6 gap-y-s4 min-[1280px]:grid-cols-[minmax(0,1fr)_420px] overflow-y-auto px-10 pb-s4 pt-2">
         <div className="space-y-s4">
+          {address !== null && (
+            <form className={`${CARD} px-s2 py-[11px]`} onSubmit={(e) => { e.preventDefault(); void saveAddress(); }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !saving) {
+                  e.preventDefault();
+                  closeAddress();
+                }
+              }}>
+              <div className="flex items-center gap-s1">
+                <SourceAddressInput autoFocus value={address} disabled={saving}
+                  aria-describedby={addError ? "media-source-address-error" : undefined}
+                  onChange={(e) => { setAddress(e.target.value); setAddError(""); }} />
+                <button type="submit" className={button} disabled={saving || !address.trim()}>Add</button>
+              </div>
+              {addError && <p id="media-source-address-error" role="alert" className="mt-s1 text-[13px] text-fail">{addError}</p>}
+            </form>
+          )}
           {groups.map((g) => (
             <section key={g.name} aria-label={g.name}>
               <div className="pb-3"><SectionHead>{g.name}</SectionHead></div>
