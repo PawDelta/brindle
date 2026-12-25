@@ -154,11 +154,11 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
     onCancel={(event) => { event.preventDefault(); onClose(); }}
     onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}
     className="fixed inset-0 m-auto h-[min(694px,calc(100dvh_-_2rem))] w-[942px] max-w-[calc(100%_-_2rem)] overflow-hidden rounded-xl border border-line-strong bg-canvas-2 p-0 text-ink shadow-2xl backdrop:bg-(--task-backdrop)">
-    <div className="relative grid h-full grid-rows-[minmax(0,1fr)_auto] px-5 py-6 sm:px-8 sm:py-7">
+    <div className="relative grid h-full grid-rows-[minmax(0,1fr)_auto] px-5 py-6 sm:px-8 sm:py-7 md:grid-cols-[minmax(0,564fr)_minmax(0,264fr)] md:gap-x-12">
       <button type="button" aria-label="Close task window" className="absolute right-5 top-5 z-10 rounded p-1 text-ink-3 hover:bg-surface-2 hover:text-ink sm:right-6 sm:top-6" onClick={onClose}>
         <CloseIcon size={16} />
       </button>
-      <div className="grid min-h-0 content-start gap-8 overflow-auto pr-3 text-sm md:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)] md:gap-10">
+      <div className="grid min-h-0 content-start gap-y-8 overflow-auto pr-3 text-sm md:col-span-2 md:grid-cols-subgrid md:pr-0">
         <div className="min-w-0">
           {folder && <p className="mb-3 text-xs text-ink-3">{folder}</p>}
           <h2 id={heading} className="pr-7 text-xl font-semibold tracking-tight">{planTitle(doc)}</h2>
@@ -192,7 +192,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
         <aside className="space-y-7 pr-1 md:pt-8">
           <div className="grid gap-4">
             <div className={`flex items-center gap-2 ${mark.wordClass}`}>
-              <StateMark mark={mark.mark} fraction={mark.fraction} className="size-3!" />
+              {mark.mark !== "none" && <StateMark mark={mark.mark} fraction={mark.fraction} className="size-3!" />}
               <span>{BOARD_STAGES.find((column) => column.id === stage)?.label}{count && `, ${count}`}</span>
             </div>
             {holder && <div className="flex items-center gap-2.5">
@@ -221,7 +221,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
             canLink={canComment} onOpen={openLink} />
         </aside>
       </div>
-      {canComment && <form className="mt-3 grid gap-1.5 md:w-[calc((100%_-_2.5rem)*.58)]"
+      {canComment && <form className="mt-3 grid gap-1.5 md:col-start-1"
         onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         {draft.failed && <p role="alert" className="text-xs text-ink-2">Couldn’t send the comment.</p>}
         <div className="flex items-end gap-1 rounded-md border border-line-strong bg-field p-1">
