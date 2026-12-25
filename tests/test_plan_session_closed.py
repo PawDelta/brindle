@@ -406,6 +406,9 @@ def test_two_send_backs_at_once_keep_the_earlier_feedback(db, sent_back):
 @pytest.mark.variant("a comment sent back twice before went missing the third time, after an edit moved the revision")
 def test_every_send_back_nobody_acted_on_is_carried_after_the_plan_was_edited(db, sent_back):
     root, pid = sent_back
+    with db.tx() as c:      # as brindle 0.6.4 recorded it
+        c.execute("UPDATE plans SET decision=json_remove(decision, '$.attachments', '$.files', '$.answers') WHERE id=?",
+                  (pid,))
     for turn, note in enumerate(("Second.", "Third.")):
         body = plan_reattach.for_send_back(db, pid, {"rev": plans.get(db, pid)["rev"], "approved": False,
                                                      "follow_up": True, "note": note})
@@ -423,8 +426,14 @@ def test_every_send_back_nobody_acted_on_is_carried_after_the_plan_was_edited(db
 def test_asking_for_approval_leaves_earlier_feedback_behind(db, sent_back):
     root, pid = sent_back
     plan_reattach.for_send_back(db, pid, {"rev": 1, "approved": False, "follow_up": True})
-    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP)
+    asked = plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP)
     assert plans.get(db, pid)["decision"] is None
+
+    plans.decide(db, pid, asked["rev"], True, approval=PERSON_IN_APP)       # an approval stays on record
+    approved = plans.get(db, pid)["decision"]
+    draft = plans.start_draft(db, pid, author=plan_docs.PERSON)["draft_rev"]
+    plans.ask_for_approval(db, pid, draft, approval=PERSON_IN_APP)
+    assert approved["approved"] and plans.get(db, pid)["decision"] == approved
 
 
 @pytest.mark.variant("review: a follow-up nobody read was sent again beside the verdict that carries it")
