@@ -403,7 +403,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   // UC-83: the filter last chosen, the signed-in person's own; another person on this device starts from theirs.
   const person = me?.sub ?? null;
   // A feed update can remove the open request before its act response arrives.
-  const [heldWork, setHeldWork] = useState<{ client: DaemonClient; account: ChatAccount; row: Row; rejoins: typeof chat.rejoins } | null>(null);
+  const [heldWork, setHeldWork] = useState<{ client: DaemonClient; account: ChatAccount; row: Row; rejoins: typeof chat.rejoins; completed: boolean } | null>(null);
   const heldConv = heldWork?.row.items[0].chat?.conv;
   const heldItem = heldWork && heldWork.client === client && heldWork.row.key === openKey && heldConv
     && chatAccountFresh(chat, heldWork.account) && chatCreationFresh(chat, heldWork.rejoins, heldConv)
@@ -411,9 +411,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   let queueItems = items;
   if (heldItem) {
     const heldChat = heldItem.chat;
-    if (heldChat?.offer === "plan" && !heldChat.via) {
+    if (heldWork?.completed && heldChat) {
+      // A completed offer can stay open under From the team even before the feed has its settled row.
       if (!items.some((item) => itemKey(item) === openKey)) {
-        queueItems = [...items, { ...heldItem, inbox_group: "from_team", chat: { ...heldChat, waiting: false }, read: true }];
+        queueItems = [...items, { ...heldItem, inbox_group: "from_team", chat: { ...heldChat, offer: "plan", waiting: false }, read: true }];
       }
     } else {
       queueItems = [...items.filter((item) => itemKey(item) !== openKey), heldItem];
@@ -545,7 +546,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   /* The keyboard: J/K move, E done, H later, U put back, Enter sends or opens. Not while typing. */
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!container.current || container.current.closest("[hidden]") || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
     if (reviewRoot !== null) {
       // A control can disappear as the sheet changes steps, leaving focus on the body.
       if (e.key === "Escape") {
@@ -603,13 +604,15 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         ? <WorkRequestRow key={x.row.key} row={x.row} client={client} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
           offerListed={x.row.items[0].chat.org === org && offerIds?.has(x.row.items[0].chat.request)}
           navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)}
-          hold={(hold, offer) => {
-            if (hold && account) {
-              const item = x.row.items[0];
-              const row = offer && item.chat ? { ...x.row, items: [{ ...item, chat: { ...item.chat, offer } }] } : x.row;
-              setHeldWork({ client, account, row, rejoins: chat.rejoins });
+          hold={(state) => {
+            if (state === "acting") {
+              if (account) setHeldWork({ client, account, row: x.row, rejoins: chat.rejoins, completed: false });
+            } else {
+              setHeldWork((current) => {
+                if (current?.row.key !== x.row.key) return current;
+                return state === "completed" ? { ...current, completed: true } : null;
+              });
             }
-            else if (!hold) setHeldWork((current) => current?.row.key === x.row.key ? null : current);
           }} />
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />

@@ -16,6 +16,8 @@ import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { clearChatDrafts } from "../Session/Chat/Composer";
+import { Notifications } from "../Settings/Notifications";
+import { DirectPeopleProvider } from "./sidebarPeople";
 import { ChannelView, LINK_GRACE_MS, READ_EVERY_MS, useReadMarker } from "./ChannelView";
 import { ChannelsPage } from "./ChannelsPage";
 import { PendingRow, useChatSend } from "./Pending";
@@ -984,11 +986,12 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
   function Shell() {
     const [route, setRoute] = useState<Route>({ screen: "new" });
     return (
-      <>
+      <DirectPeopleProvider client={client}>
         <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
         {route.screen === "chat" && <ChannelView client={client} conv={route.conv} navigate={setRoute} />}
         {route.screen === "channels" && <ChannelsPage client={client} navigate={setRoute} />}
-      </>
+        {route.screen === "settings" && <Notifications client={client} />}
+      </DirectPeopleProvider>
     );
   }
   render(inTestContext(
@@ -1493,7 +1496,8 @@ describe("Chat screens", () => {
 
   it("c1 the search bar's channel, sender, date and thread filters narrow what it finds (UC-15)", async () => {
     const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 2 }),
-      { conv: "c_dm", type: "dm", name: "", head: 1, read_seq: 0, version: 1 }]);
+      { conv: "c_dm", type: "dm", name: "", head: 1, read_seq: 0, version: 1, muted: true }]);
+    daemon.data.chat!.members.c_dm = [{ sub: "u_me", name: "Viewer" }, { sub: "u_maya", name: "Maya Chen" }];
     const now = Math.floor(Date.now() / 1000);
     const said = (seq: number, text: string, sub: string, at: number, extra: Partial<ChatPostDTO> = {}): ChatPostDTO =>
       ({ id: `m${seq}`, seq, at, by: { kind: "person", sub, handle: sub.slice(2) }, text, kind: "message", ...extra });
@@ -1508,9 +1512,10 @@ describe("Chat screens", () => {
       expect(within(bar).queryAllByRole("listitem").flatMap((li) => li.textContent?.match(/warm \w+/)?.[0] ?? [])).toEqual(texts));
     await found(["warm cache", "warm oven", "warm reply"]);
 
-    // A direct conversation is named in the Channel filter, never a blank option.
+    const direct = await sidebarRow("c_dm");
+    await within(direct).findByText("Maya Chen");
     const channel = within(bar).getByLabelText("Channel") as HTMLSelectElement;
-    expect(channel.querySelector('option[value="c_dm"]')!.textContent).toBe("Direct message");
+    expect(channel.querySelector('option[value="c_dm"]')!.textContent).toBe("Maya Chen");
 
     fireEvent.change(within(bar).getByLabelText("Thread"), { target: { value: "none" } });
     await found(["warm cache", "warm oven"]);
@@ -1522,6 +1527,11 @@ describe("Chat screens", () => {
     fireEvent.change(within(bar).getByLabelText("From"), { target: { value: "u_maya" } });
     fireEvent.change(channel, { target: { value: "c_dm" } });
     await found(["warm hello"]);
+    fireEvent.click(direct);
+    expect(within(await screen.findByTestId("channel-header")).getByText("Maya Chen")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Message Maya Chen")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(within(await screen.findByTestId("notify-mute")).getByText("Maya Chen")).toBeTruthy();
   });
 
   it("c1 the Library opens from the Library button at the foot of the sidebar", async () => {

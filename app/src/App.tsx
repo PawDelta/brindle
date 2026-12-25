@@ -61,6 +61,7 @@ import { escapeOwned } from "./escape";
 import { HOME, inLibrary, inProfileRail, inRail, libraryView, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
 import { ChannelView } from "./screens/Chat/ChannelView";
 import { ChannelsPage } from "./screens/Chat/ChannelsPage";
+import { DirectPeopleProvider } from "./screens/Chat/sidebarPeople";
 import { useChatSync } from "./screens/Chat/useChat";
 import { WorkRequestPage } from "./screens/Chat/WorkRequest";
 import { InboxScreen } from "./screens/Inbox";
@@ -477,6 +478,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       <AppUpdateProvider updates={appUpdates}>
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
       <AppCovered.Provider value={held}>
+      <DirectPeopleProvider client={client}>
       <div className="relative flex h-full bg-canvas text-ink">
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
         <div className="contents" hidden={reading || mediaOpen} inert={held}>
@@ -534,6 +536,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
         {client && <Walkthrough autoStart={firstRun} onStep={showWalkthroughStep} onOpenChange={setWalkthroughOpen} />}
         <ReconnectOverlay phase={reconnect} focusBefore={focusBefore} onRetry={check} />
       </div>
+      </DirectPeopleProvider>
       </AppCovered.Provider>
       </AppUpdateProvider>
     </TerminalProvider>

@@ -5,7 +5,7 @@ import type { DaemonClient } from "../../api/client";
 import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
 import { useChatFeature } from "../Chat/people";
-import { WorkRequest, useWorkRequest } from "../Chat/WorkRequest";
+import { WorkRequest, useWorkRequest, type WorkRequestProps } from "../Chat/WorkRequest";
 import { ChatSenderAvatar, routeOf, senderOf } from "./ChatRows";
 import { seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
@@ -17,14 +17,14 @@ export interface WorkRequestRowProps {
   open: boolean;
   offerListed?: boolean;
   onToggle(): void;
-  hold?(hold: boolean, offer?: "plan"): void;
+  hold?: WorkRequestProps["holdInboxRow"];
   /* Opening it marks its Inbox keys read (as the other chat rows do). */
   onRead?(keys: string[]): void;
 }
 
 function Opened({ client, got, passed, title, onOpen, openLabel, navigate, hold }: {
   client: DaemonClient; got: ReturnType<typeof useWorkRequest>; passed: boolean; title: string; onOpen(): void; openLabel: string;
-  navigate(route: Route): void; hold?(hold: boolean): void;
+  navigate(route: Route): void; hold?: WorkRequestProps["holdInboxRow"];
 }) {
   if (got.error) return <p className="text-xs text-ink-3" role="alert">{got.error}</p>;
   if (!got.request) return <p className="text-xs text-ink-3" role="status">Reading the request…</p>;
@@ -50,6 +50,7 @@ export function WorkRequestRow({ row, client, navigate, open, offerListed, onTog
   };
   const channel = chat.seq || chat.conv_name ? routeOf(item) : null;
   const toggle = () => { onToggle(); if (!open && row.part !== "team") read(); };
+  const name = <><b>{who}</b>{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</>;
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-state={plan && !chat.waiting ? "settled" : "waiting"} data-offer={plan ? "plan" : undefined}
@@ -62,7 +63,9 @@ export function WorkRequestRow({ row, client, navigate, open, offerListed, onTog
             <button type="button" className="block w-full text-left" aria-expanded={open}
               onClick={toggle}>{title}</button>
           </div>}
-          <div className="iq-m"><b>{who}</b> {(!plan || !open) && asks}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
+          {plan && open
+            ? <button type="button" className="iq-m block max-w-full text-left" aria-expanded={open} onClick={toggle}>{name}</button>
+            : <div className="iq-m"><b>{who}</b> {asks}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>}
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
@@ -71,7 +74,7 @@ export function WorkRequestRow({ row, client, navigate, open, offerListed, onTog
         </div>
       </div>
       {open && <div className="iq-body" data-field="body"><Opened client={client} got={got} passed={passed} title={title} navigate={navigate}
-        hold={(keep) => hold?.(keep, plan ? "plan" : undefined)}
+        hold={hold}
         onOpen={() => { read(); navigate(channel ?? { screen: "chat-request", request }); }}
         openLabel={channel && chat.conv_name ? `Open in #${chat.conv_name}` : "Open request"} /></div>}
     </div>

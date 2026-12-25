@@ -14,6 +14,7 @@ import { AppUpdateProvider } from "./AppUpdateBanner";
 import { PAUSED_KEY, SPLIT_KEY, Sidebar, roleOf } from "./Sidebar";
 import { sidebarChanges } from "./SessionContext";
 import { sessionTree } from "../screens/Session/tree";
+import { DirectPeopleProvider } from "../screens/Chat/sidebarPeople";
 
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
@@ -32,7 +33,9 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
     inTestContext(<><AppUpdateProvider updates={{} as AppUpdates}>
             <SessionsProvider client={client}>
               <UsageProvider client={client}>
-                <Sidebar route={route} navigate={navigate} refresh={sync.refresh} openUrl={openUrl} />
+                <DirectPeopleProvider client={client}>
+                  <Sidebar route={route} navigate={navigate} refresh={sync.refresh} openUrl={openUrl} />
+                </DirectPeopleProvider>
               </UsageProvider>
             </SessionsProvider>
           </AppUpdateProvider></>, { client, store }, { daemon: true, providers: true }),

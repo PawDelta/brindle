@@ -830,7 +830,7 @@ describe("the Inbox queue", () => {
     expect(screen.queryByTestId("work-request")).toBeNull();
   });
 
-  it("opens an offered plan beside the Inbox request and shows sign-offs for the displayed revision", async () => {
+  it("opens an offered plan, shows sign-offs for its revision, and handles queue shortcuts only while visible", async () => {
     const offer = { request: "wr_offer", kind: "work" as const, offer: "plan" as const, state: "submitted", conv: "c_general",
       from: { kind: "person" as const, sub: "u_maya" }, to: { sub: "u_me" }, mine: "assignee" as const,
       title: "Update the cache", about: { plan: "doc_plan" }, actions: ["accept", "reject"] };
@@ -838,7 +838,8 @@ describe("the Inbox queue", () => {
     const item: InboxItemDTO = { kind: "chat_work_request", reason: "Asked you to take this plan",
       inbox_group: "needs_you", item_key: "chat-req:wr_offer", excerpt: offer.title,
       chat: { key: "chat-req:wr_offer", org: state.org, conv: offer.conv, request: offer.request, waiting: true, offer: "plan" } };
-    const { store, onNavigate } = mount([item], {
+    vi.stubGlobal("innerWidth", 800);
+    const { daemon, store, onNavigate } = mount([review, item], {
       chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [offer] },
     }, (_daemon, client) => {
       vi.spyOn(client, "sharedDesign").mockResolvedValue({
@@ -851,12 +852,61 @@ describe("the Inbox queue", () => {
     });
     act(() => store.dispatch({ type: "chat_state", state }));
     const card = await screen.findByTestId("work-request");
+    expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
     fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
     const plan = within(await screen.findByTestId("request-plan-panel"));
     expect(await plan.findByText("Limit the cache size.")).toBeTruthy();
     expect(plan.getByText(/Current Reviewer/).textContent).not.toContain("Old Reviewer");
-    expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
     expect(onNavigate).not.toHaveBeenCalled();
+
+    expect(screen.getByTestId("inbox-queue").closest("[hidden]")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "j" });
+    await act(async () => { fireEvent.keyDown(window, { key: "e" }); });
+    expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(0);
+
+    vi.stubGlobal("innerWidth", 1200);
+    act(() => { fireEvent(window, new Event("resize")); });
+    expect(screen.getByTestId("inbox-queue").closest("[hidden]")).toBeNull();
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "e" });
+    await waitFor(() => expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(1));
+  });
+
+  it("keeps an offer in its original section until the pending decision settles", async () => {
+    const offer = { request: "wr_offer", kind: "work" as const, offer: "plan" as const, state: "submitted", conv: "c_general",
+      to: { sub: "u_me" }, mine: "assignee" as const, title: "Update the cache", about: { plan: "doc_plan" }, actions: ["accept", "reject"] };
+    const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: offer.conv }] };
+    const chat = { key: "chat-req:wr_offer", org: state.org, conv: offer.conv, request: offer.request, waiting: true, offer: offer.offer };
+    const item: InboxItemDTO = { kind: "chat_work_request", reason: "Asked you to take this plan", inbox_group: "needs_you",
+      item_key: chat.key, excerpt: offer.title, chat };
+    let finish!: () => void;
+    const reply = new Promise<void>((resolve) => { finish = resolve; });
+    const { daemon, store, sync } = mount([item], {
+      chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [offer] },
+    }, (_daemon, client) => {
+      client.chatAct = async () => {
+        await reply;
+        offer.state = "completed";
+        return { request: { ...offer }, session: null, provider: null, pending: false };
+      };
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state }));
+    const waiting = await screen.findByTestId("inbox-waiting");
+    const card = await within(waiting).findByTestId("work-request");
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    daemon.data.inbox = [{ ...item, inbox_group: "from_team", chat: { ...chat, waiting: false } }];
+    await act(async () => sync.refresh());
+    expect(within(waiting).getByTestId("work-request")).toBe(card);
+    daemon.data.inbox = [];
+    await act(async () => sync.refresh());
+    expect(within(waiting).getByTestId("work-request")).toBe(card);
+
+    await act(async () => finish());
+    const team = within(await screen.findByTestId("inbox-team"));
+    await waitFor(() => expect(team.getByTestId("work-request").dataset.state).toBe("completed"));
+    fireEvent.click(team.getByRole("button", { expanded: true }));
+    expect(screen.queryByTestId("work-request")).toBeNull();
   });
 
   it.each(["accept", "reject", "failed", "withdrawn"] as const)("a3 handles a work request in both surfaces (%s)", async (answer) => {

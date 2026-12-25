@@ -13,7 +13,7 @@ import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
-import { ChannelHeader, convTitle } from "./ChannelHeader";
+import { ChannelHeader } from "./ChannelHeader";
 import { conflictOf } from "./conflict";
 import { LibraryLink } from "./LibraryLink";   // l2
 import { Members } from "./Members";
@@ -21,6 +21,7 @@ import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
+import { convTitle, useConvTitle } from "./sidebarPeople";
 import { PlansPanel } from "./PlansPanel";
 import { RequestPlanPanel } from "./PlanDetail";
 import { ReplyBox } from "./ReplyBox";
@@ -257,7 +258,7 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
       navigate({ screen: "chat", conv, thread: hit.root, ...(hit.seq ? { at: hit.seq } : {}) });
     } else setTarget(picked(hit.seq));
   };
-  const title = convTitle(row);
+  const title = useConvTitle()(row);
   const channel = row.type === "channel";
   const loading = !w?.loaded || w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
   const markRead = useReadMarker(client, row);
