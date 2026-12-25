@@ -2828,6 +2828,15 @@ export class DaemonClient {
     return Array.isArray(got) ? got : (got.visuals ?? []);
   }
 
+  /* One revision's page, as the engine serves it: the list leaves pages out. */
+  async visualPage(id: string, rev: number): Promise<string> {
+    const response = await this.fetchImpl(this.url(`/visuals/${encodeURIComponent(id)}/r/${rev}`), {
+      headers: { Authorization: `Bearer ${this.token}` },
+    });
+    if (!response.ok) throw new DaemonError("not_found", response.statusText, response.status);
+    return response.text();
+  }
+
   visualOffer(root: string) {
     return this.get<VisualOffer | null>(`${this.sessionPath(root)}/visual-offer`);
   }
