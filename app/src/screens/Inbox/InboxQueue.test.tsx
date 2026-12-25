@@ -33,6 +33,7 @@ const review: InboxItemDTO = {
   kind: "review_requested", reason: "Review requested", inbox_group: "needs_you", doc: "ad_2", detail: "CSV export",
   from_person: { sub: "u_ana", name: "Ana Ruiz" }, item_key: "review:ad_2", read: false,
 };
+const reviewDoc = { doc_id: "ad_2", title: "CSV export", kind: "design" };
 const progress: InboxItemDTO = {
   kind: "signoff_progress", reason: "2 of 3 signed off", inbox_group: "from_team", doc: "ad_5", detail: "Rate limits",
   from_person: { sub: "u_chen", name: "Chen Wei" }, item_key: "signoffs:ad_5", read: false,
@@ -260,6 +261,115 @@ describe("the Inbox queue", () => {
     expect(screen.getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question"]);
   });
 
+  it("keeps the open review draft when the same account's feed clears the request", async () => {
+    let design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "Export a report.", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, store, sync } = mount([review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
+    const reviewRow = within(await opened("review_requested"));
+    fireEvent.click(await reviewRow.findByRole("button", { name: "Comment" }));
+    fireEvent.change(reviewRow.getByRole("textbox", { name: "Your comment" }), { target: { value: "Document the limits." } });
+    fireEvent.click(reviewRow.getByRole("button", { name: "Add comment" }));
+    fireEvent.click(reviewRow.getByTestId("row-summary"));
+    design = { ...design, rev: 3 };
+    await opened("review_requested");
+    expect(await reviewRow.findByText("Document the limits.")).toBeTruthy();
+    fireEvent.click(await reviewRow.findByRole("button", { name: "Request changes" }));
+    fireEvent.change(reviewRow.getByRole("textbox", { name: "Review message" }), { target: { value: "Specify the size limit." } });
+    daemon.data.inbox = [review, { ...review, doc: "ad_next", item_key: "review:ad_next", detail: "Another plan" }];
+    await act(async () => sync.refresh());
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
+    daemon.data.inbox = [review];
+    await act(async () => sync.refresh());
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
+    daemon.data.inbox = [];
+    await act(async () => sync.refresh());
+
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
+    expect((reviewRow.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_other" } } }));
+    expect(row("review_requested")).toBeNull();
+    sync.stop();
+  });
+
+  it("shows a re-requested plan after the cleared request's receipt", async () => {
+    let design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, sync } = mount([review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      client.writeSharedDesign = async (_doc, _tail, body) => {
+        if (body.rev === design.rev) design = { ...design, signed_off: true };
+        return design;
+      };
+      return client;
+    });
+    const first = within(await opened("review_requested"));
+    const approve = await first.findByRole("button", { name: "Approve" });
+    await act(async () => fireEvent.click(approve));
+    expect(row("review_requested")).toBeNull();
+    daemon.data.inbox = [];
+    await act(async () => sync.refresh());
+
+    design = { ...design, rev: 4, signed_off: false,
+      revisions: [
+        { rev: 2, at: 2, author: "ana", source: "edit", changed: ["Old change"] },
+        { rev: 3, at: 3, author: "ana", source: "edit", changed: ["Updated limits"] },
+        { rev: 4, at: 4, author: "ana", source: "edit", changed: ["Updated exports"] },
+      ],
+      threads: [{ id: 1, kind: "comment", author: "person", at: 2, rev: 2, status: "resolved",
+        text: "Specify the size limit.", anchor: { kind: "section", section: "lede" } }] };
+    daemon.data.inbox = [review];
+    await act(async () => sync.refresh());
+    const second = within(await opened("review_requested"));
+    expect(await second.findByText("Specify the size limit.")).toBeTruthy();
+    expect(second.getByText("Updated limits")).toBeTruthy();
+    expect(second.getByText("Updated exports")).toBeTruthy();
+    expect(second.queryByText("Old change")).toBeNull();
+    expect((second.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+    sync.stop();
+  });
+
+  it.each([1, 2])("keeps a withdrawn review draft with %i sibling requests still in the feed", async (siblings) => {
+    const others = Array.from({ length: siblings }, (_, i) => ({
+      ...review, doc: `ad_next_${i}`, item_key: `review:ad_next_${i}`, detail: `Another plan ${i}`,
+    }));
+    const design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "Export a report.", markdown: "", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, store, sync } = mount([...others, review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
+    const grouped = within(await opened("review_requested"));
+    const plan = within(grouped.getByTestId("row-body")).getByText("CSV export");
+    fireEvent.click(within(plan).getByRole("button", { name: "Review" }));
+    fireEvent.click(await grouped.findByRole("button", { name: "Request changes" }));
+    const message = grouped.getByRole<HTMLTextAreaElement>("textbox", { name: "Review message" });
+    fireEvent.change(message, { target: { value: "Specify the size limit." } });
+
+    daemon.data.inbox = others;
+    await act(async () => sync.refresh());
+
+    expect(screen.getByRole("textbox", { name: "Review message" })).toBe(message);
+    expect(message.value).toBe("Specify the size limit.");
+    expect(document.querySelector('[data-state="inactive"]')).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByTestId("inbox-row")).toHaveLength(2);
+    sync.stop();
+  });
+
   it("puts each row in its part, threads on one design in one row, sign-off progress as dots", async () => {
     mount([{ ...progress, from_person: { sub: "u_chen", name: null }, signoff: { ...progress.signoff!, waiting: [{ sub: "u_sam", name: null }, { sub: "unknown", name: null }] } },
       { ...comment(11, "u_chen", "c:11"), from_person: { sub: "u_chen", name: null } }, review, asked, comment(12, "u_sam", "c:12"),
@@ -401,7 +511,8 @@ describe("the Inbox queue", () => {
         anchor: { kind: "text", quote: "Set a cap" }, replies: [{ id: 1, at: 1, author: "teammate:u_chen", author_name: "Chen Wei", text: "Yes." }] }],
     } as SharedDesignDTO);
     const openRow = await opened("shared_doc_comment");
-    const thread = await within(openRow).findByTestId("thread");
+    await waitFor(() => expect(within(openRow).getAllByTestId("thread-msg")).toHaveLength(2));
+    const thread = within(openRow).getByTestId("thread");
     const [author, reply] = within(thread).getAllByTestId("thread-msg");
     expect(author.dataset.author).toBe("brindle");
     expect(author.querySelector('[data-avatar="brindle"]')).toBeTruthy();

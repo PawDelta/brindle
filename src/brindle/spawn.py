@@ -996,8 +996,9 @@ def _run_read(argv: list[str], cwd: Any, env: dict[str, str] | None, input: str 
 def _wait_read(p: subprocess.Popen, argv: list[str], input: str | bytes | None,
                timeout: float | None, dl: Deadline | None, end: float, own_end: float,
                reap: bool) -> subprocess.CompletedProcess:
-    first = True
     try:
+        if input:
+            _feed(p, input)
         while True:
             if dl is not None and dl.committed:   # another thread of the request started an action
                 dl, end = None, own_end
@@ -1005,9 +1006,8 @@ def _wait_read(p: subprocess.Popen, argv: list[str], input: str | bytes | None,
             if left <= 0 or (dl is not None and dl.stopped):
                 break
             try:
-                out, err = p.communicate(input if first else None, timeout=min(POLL, left))
+                out, err = p.communicate(timeout=min(POLL, left))
             except subprocess.TimeoutExpired:
-                first = False
                 continue
             if reap:     # (the group id could in theory be reused once it is empty)
                 _end_group(p.pid, pidctl.kill_tree)
@@ -1023,6 +1023,20 @@ def _wait_read(p: subprocess.Popen, argv: list[str], input: str | bytes | None,
     if own_end <= end:
         raise subprocess.TimeoutExpired(argv, timeout or 0.0, out, err)
     raise Busy(f"{_name(argv)} was stopped: the request's deadline passed")
+
+
+def _feed(p: subprocess.Popen, input: str | bytes) -> None:
+    """Write ``input`` on a thread of its own. ``communicate`` called again after its timeout never sends
+    what the pipe had no room for, nor closes it, so a child slow to read would wait for it for good."""
+    pipe, p.stdin = p.stdin, None
+    if isinstance(input, str):
+        input.encode(pipe.encoding, pipe.errors)    # what can't be sent is refused here, not on the thread
+
+    def write() -> None:
+        with contextlib.suppress(OSError), pipe:    # the child may end without reading it all
+            pipe.write(input)
+
+    threading.Thread(target=write, name="brindle-read-input", daemon=True).start()
 
 
 # The reads running now. Each runs in its own session, beyond the reach of the

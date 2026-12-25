@@ -2027,24 +2027,28 @@ def test_transient_conversation_subscription_refusal_recovers_on_the_live_socket
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("then, subscribes, bootstraps, have", [
-    pytest.param("leave_and_join_again", 4, 7, [], marks=pytest.mark.variant(
+@pytest.mark.parametrize("then, delays", [
+    pytest.param("leave_and_join_again", [1, 2, 5, 1, 2], marks=pytest.mark.variant(
         "Rejoining a channel must lift its subscription refusal while Team chat stays enabled")),
-    pytest.param("off_and_on", 4, 7, [], marks=pytest.mark.variant(
+    pytest.param("off_and_on", [1, 2, 5, 1, 2], marks=pytest.mark.variant(
         "Turning chat back on must lift a refusal on the same socket without a membership change")),
-    pytest.param("behind", 2, 4, [1], marks=pytest.mark.variant(
+    pytest.param("behind", [1, 2, 5, 15, 30], marks=pytest.mark.variant(
         "A refused subscription must still catch up from a higher bootstrap head without resubscribing")),
 ])
-def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin(
-        then, subscribes, bootstraps, have):
+def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin(then, delays):
+    """Each refusal waits longer than the last. Only leaving or switching off starts the delays again."""
     api = SettingsApi(convs={"c_general": []})
     db = DB()
-    conn = ConversationRefusingConnection()
-
+    conn = ConversationRefusingConnection(times=5)
     clock = FakeClock()
+    waits: list[float] = []
 
     async def wait(seconds):
         clock.now += seconds
+        if seconds > 0:
+            waits.append(seconds)
+            if len(waits) == 3:
+                await {"leave_and_join_again": leave_and_join_again, "off_and_on": off_and_on, "behind": behind}[then]()
 
     link = conn.link = ChatLink(api, FakeTransport(conn), clock=clock, wait=wait)
 
@@ -2063,20 +2067,95 @@ def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_
     async def behind() -> None:
         api.log["c_general"].append(message("c_general", 1, "posted after the refusal"))
         await link.refresh()
+        await link._catching["c_general"]
+        assert "c_general" not in link._subs.values() and cached(db, "c_general") == [1]
 
-    conn.idle.append({"leave_and_join_again": leave_and_join_again, "off_and_on": off_and_on,
-                      "behind": behind}[then])
+    async def back() -> None:
+        assert link.subscribed == {"c_general"}
+
+    conn.idle.append(back)
 
     async def scenario() -> None:
         await link.resume()
         await link.stop()
+        assert not conn.idle
 
     asyncio.run(scenario())
-    sent = [f for f in conn.sent if f["type"] == "subscribe" and "/p/" not in f["channel"]]
-    # Each refusal rechecks membership. Only leaving or switching off renews the delayed attempt.
-    assert len(sent) == subscribes
-    assert sum(c[0] == "bootstrap" for c in api.calls) == bootstraps
-    assert cached(db, "c_general") == have
+    assert waits == delays
+    assert sum(f["type"] == "subscribe" and "/p/" not in f["channel"] for f in conn.sent) == 6
+
+
+@pytest.mark.parametrize("silent", [
+    pytest.param(False, marks=pytest.mark.variant("one settings read per refusal floods a server that is already busy")),
+    pytest.param(True, marks=pytest.mark.variant("subscriptions the server never answers must not hold up the rest")),
+])
+def test_many_channels_all_come_back_after_a_busy_server_refuses_most_of_them(silent):
+    """A server that checks 36 subscriptions at once runs out of time and refuses members (seen on AWS)."""
+    convs = [f"c_{n}" for n in range(36)]
+    api = FakeApi(convs={c: [] for c in convs})
+
+    class BusyConnection(FakeConnection):
+        """Answers what it was asked only once the link has asked for all it will: at most ``AT_ONCE``."""
+        most = 0
+
+        def __init__(self) -> None:
+            super().__init__([])
+            self.asked: list[tuple[str, str]] = []
+            self.seen: set[str] = set()
+
+        async def send(self, text: str) -> None:
+            await super().send(text)
+            frame = json.loads(text)
+            if frame["type"] == "subscribe":
+                self.asked.append((frame["id"], frame["channel"]))
+
+        async def recv(self) -> str | None:
+            while not self.frames and not self.asked:
+                pending = [t for t in link._tasks if not t.done()]
+                if not pending:
+                    return None
+                await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            if not self.frames:
+                asked, self.asked = self.asked, []
+                self.most = max(self.most, sum("/p/" not in path for _, path in asked))
+                for sub, path in asked:
+                    refused = "/p/" not in path and path not in self.seen
+                    self.seen.add(path)
+                    if not (silent and refused):        # silent: never answered at all
+                        kind = "subscribe_error" if refused else "subscribe_success"
+                        self.frames.append(json.dumps({"type": kind, "id": sub}))
+                if silent:
+                    self.frames += [json.dumps({"type": "ka"})] * 2
+            elif silent and len(self.frames) == 1:
+                assert not self.asked, "one keepalive must not add to what the server has yet to answer"
+            return self.frames.pop(0)
+
+    async def wait(seconds: float) -> None:
+        pass
+
+    conn = BusyConnection()
+    link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
+    at_end: list[set[str]] = []
+
+    async def scenario() -> None:
+        receive = conn.recv
+
+        async def recv() -> str | None:
+            text = await receive()
+            if text is None:
+                at_end.append(set(link.subscribed))
+            return text
+
+        conn.recv = recv
+        await link.resume()
+        await link.stop()
+
+    asyncio.run(scenario())
+    asked = {f["channel"] for f in conn.sent if f["type"] == "subscribe" and "/p/" not in f["channel"]}
+    assert len(asked) == 36 and conn.most <= chat_link.AT_ONCE
+    if not silent:
+        assert at_end == [set(convs)]
+        assert sum(c[0] == "bootstrap" for c in api.calls) <= 1 + 2 * 36 // chat_link.AT_ONCE
 
 
 class SilentConnection(FakeConnection):

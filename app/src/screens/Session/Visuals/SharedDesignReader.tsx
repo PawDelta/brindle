@@ -13,6 +13,7 @@ import { designLinkTarget } from "./ShareLink";
 import { ReaderClientContext, reviewChannel, type DesignReaderClient } from "./readerClient";
 import { BackButton, useEscBack } from "./chrome";
 import { sharedPlanUnavailable, sharedSource } from "./docSource";
+import { reviewDecisions, sharedReviewRights, useAcknowledgeDesignReceipts } from "./planReview";
 import { ReaderBar } from "./DocBar";
 import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
@@ -60,11 +61,7 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   return {
     ...doc,
     signed_off: doc.signed_off || doc.outbox?.some(item => item.state === "waiting" && item.tail === "/sign-offs" && item.body.rev === doc.rev),
-    decisions: doc.decisions.map(d => {
-      const pick = doc.outbox?.filter(item => item.tail === "/votes" && item.body.rev === doc.rev && item.body.decision === d.id).at(-1);
-      if (!pick || pick.state === "sent" || pick.state === "unconfirmed") return d;
-      return { ...d, confirmed: pick.state === "refused" ? null : pick.body.option };
-    }),
+    decisions: reviewDecisions(doc),
     teammate_names: names,
     threads: doc.threads?.map((t) => ({ ...t, author_name: name(t.author, t.author_name), replies: t.replies?.map((r) => ({ ...r, author_name: name(r.author, r.author_name) })) })),
   };
@@ -110,11 +107,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
     setFailure(e instanceof DaemonError ? { source, error: e } : null);
   }, observeVisibleReads);
   account.current = doc?.me;
-  useEffect(() => {
-    if (doc?.id !== docId || !doc.me) return;
-    const ids = doc.outbox?.filter(item => item.state === "sent").map(item => item.client_id);
-    if (ids?.length) void client.acknowledgeDesignReceipts?.(docId, doc.me, ids, repo).catch(() => {});
-  }, [client, doc, docId, repo]);
+  useAcknowledgeDesignReceipts(client, doc, docId, repo);
   const shown = useMemo(() => {
     if (!doc) return null;
     const current = sending?.docId === doc.id && sending.me === doc.me
@@ -128,7 +121,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   const current = allowed(mode) ? mode : "viewing";
   const teammate: Teammate | undefined = shown ? {
     me: shown.me,
-    rights: { comment: shown.can_comment ?? false, suggest: shown.can_suggest ?? false, signOff: shown.can_sign_off ?? false },
+    rights: sharedReviewRights(shown),
     signOff: shown.sign_off,
     signOffs: shown.sign_offs,
     signedOff: shown.signed_off ?? false,

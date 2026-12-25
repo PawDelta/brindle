@@ -585,6 +585,26 @@ def _a_git_status_stopped_partway_leaves_no_index_lock(repo, tmp_path):
     assert not (repo / ".git" / "index.lock").exists()
 
 
+def test_a_child_slow_to_read_a_long_input_still_gets_all_of_it(tmp_path, monkeypatch):
+    """More than a pipe holds, to a child that starts reading only after ``read`` has looked at it again
+    (a program slow to start): the rest was never sent, and both waited for good."""
+    looked = tmp_path / "looked"
+    communicate = subprocess.Popen.communicate
+    looks = []
+
+    def look(self, *args, **kw):
+        looks.append(self)
+        if len(looks) == 3:
+            looked.touch()
+        return communicate(self, *args, **kw)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", look)
+    child = ("import os, sys\nwhile not os.path.exists(sys.argv[1]): pass\n"
+             "print(len(sys.stdin.read()))")
+    got = spawn.read([sys.executable, "-c", child, str(looked)], input="x" * 300_000, timeout=spawn.ACTION_WAIT)
+    assert got.stdout.strip() == "300000"
+
+
 def test_windows_text_children_speak_utf8_not_the_code_page(monkeypatch):
     monkeypatch.setattr(spawn.pidctl, "WINDOWS", True)
     monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")   # what text mode consults
