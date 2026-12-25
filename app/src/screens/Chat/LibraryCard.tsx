@@ -8,10 +8,10 @@ import { LockIcon } from "../Session/Visuals/DocFreeze";
 import { attachmentDetails, attachmentLabel, attachmentLine, attachmentLink, attachmentTitle } from "./attachmentStyles";
 
 function kindLabel(kind: string | undefined, plan: boolean) {
-  if (kind === "plan" || (plan && (!kind || kind === "design"))) return "Plan";
-  if (kind === "design") return "Design";
   if (kind === "decision") return "Decision";
   if (kind === "backlog_item") return "Task";
+  if (kind === "plan" || plan) return "Plan";
+  if (kind === "design") return "Design";
   return "Doc";
 }
 
@@ -28,12 +28,12 @@ export function LibraryCard({ link, postedPlan, review, me, request, onOpen }: L
   const closed = link.access === false;
   const title = link.title || "Untitled";
   const label = kindLabel(link.kind, postedPlan || !!(link.stage || review));
-  const stage = !closed && label === "Plan" ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
+  const stage = !closed ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
   const approvals = stage && link.stage === "in-review" ? signOffs(review) : null;
   const canSign = review?.can_sign_off;
   const needsReview = (canSign === undefined || canSign === true)
     && approvals?.people.some((p) => p.sub === me && p.required && !p.signed);
-  const canAsk = request.available && (link.kind === "plan" || link.kind === "design");
+  const canAsk = request.available && (label === "Plan" || label === "Design");
   return (
     <div className={attachmentLine} data-testid="chat-library-card" data-doc={link.doc}
       data-access={closed ? "closed" : link.access ? "open" : "unknown"}>

@@ -396,13 +396,23 @@ def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     assert shown == {"doc": "doc_plan", "title": "Billing plan", "kind": "plan", "access": False}
     assert links.json().get("review") is None
 
+    detail = {"title": "Billing plan", "kind": "feature", "source": {"ref": "v_billing"}}
+
+    def read(method, path, **kwargs):
+        if path.endswith("/design"):
+            return _refused(method, path, **kwargs)
+        return detail
+
+    monkeypatch.setattr(analysis_docs, "api", read)
+    drafting = client.get("/v1/chat/library/doc_plan/links").json()["links"][0]
+    assert (drafting["kind"], drafting["stage"]) == ("plan", "drafting")
+
     review = {"rev": 2, "reviewers": [{"sub": api.sub, "required": True}],
               "sign_offs": [{"sub": "u_maya", "rev": 1, "at": 1}]}
-    monkeypatch.setattr(analysis_docs, "api", lambda *_args, **_kwargs: {
-        "title": "Billing plan", "kind": "plan", "design": review,
-    })
+    detail["design"] = review
     allowed = client.get("/v1/chat/library/doc_plan/links").json()
     assert allowed["links"][0]["access"] is True
+    assert (allowed["links"][0]["kind"], allowed["links"][0]["stage"]) == ("plan", "in-review")
     assert allowed["review"]["reviewers"] == review["reviewers"]
     assert allowed["review"]["sign_offs"] == [{"sub": "u_maya", "rev": 1}]
     review["can_sign_off"] = None

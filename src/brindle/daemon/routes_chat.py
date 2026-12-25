@@ -1329,12 +1329,14 @@ def _library_access(doc: str, link: Any, sub: str) -> dict | None:
                      for s in design.get("sign_offs") or [] if isinstance(s, dict) and isinstance(s.get("sub"), str)]
         review = ChatLibraryReviewDTO(rev=rev, reviewers=reviewers, sign_offs=sign_offs,
                                       can_sign_off=shared_reader._can_sign(design, sub))
-    design_stage = _stage(design)
-    if kind in (None, "design") and (review is not None or design_stage or _is_plan_doc(got, design)):
+    stage = _stage(design)
+    if kind not in ("decision", "backlog_item") and (review is not None or stage or _is_plan_doc(got, design)):
         kind = "plan"
-    stage = None
-    if kind == "plan":
-        stage = design_stage or ("in-review" if _doc_has_shares(got) else "drafting")
+    if stage is None:
+        if (kind == "plan" or review is not None) and _doc_has_shares(got):
+            stage = "in-review"
+        elif kind == "plan":
+            stage = "drafting"
     return {"title": got.get("title"), "kind": kind, "stage": stage, "review": review}
 
 

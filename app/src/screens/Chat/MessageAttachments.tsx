@@ -106,7 +106,7 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
   }>();
   const latest = current && details?.client === client && details.generation === generation ? details : undefined;
   const access = latest && (latest.link.access ?? true);
-  const postedPlan = kind === "plan" || ((!kind || kind === "design") && !!postedStage);
+  const postedPlan = kind === "plan" || (!!postedStage && kind !== "decision" && kind !== "backlog_item");
   const link = { doc, title: latest?.link.title ?? title, kind: latest?.link.kind ?? kind,
     access, stage: access ? latest?.link.stage : undefined };
   const request = useRequestAccess(client, doc, account, fresh);

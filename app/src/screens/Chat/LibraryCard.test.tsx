@@ -117,9 +117,9 @@ describe("l2 Library in chat", () => {
     store.dispatch({ type: "chat_state", state });
     const signOffs = [{ sub: "u_maya", rev: 2 }, { sub: "u_jon", rev: 2 }, { sub: ME, rev: 1 }];
     const review = { rev: 2, reviewers: [ME, "u_maya", "u_jon"].map((sub) => ({ sub, required: true })), sign_offs: signOffs };
-    const legacyPlan = { ...message, library: [{ ...message.library![0], kind: "design" }] };
+    const legacyPlan = { ...message, library: [{ ...message.library![0], kind: "feature" }] };
     const daemon = new FakeDaemon({
-      libraryDocs: [{ doc_id: "doc_plan", kind: "design", title: "Billing plan", design: review }],
+      libraryDocs: [{ doc_id: "doc_plan", kind: "feature", title: "Billing plan", design: review }],
       chat: { state, messages: { c_general: [legacyPlan] }, threads: {}, pending: [], members: {}, people: [] },
     });
     const client = daemon.client();
@@ -128,6 +128,8 @@ describe("l2 Library in chat", () => {
     vi.spyOn(client, "chatLibraryLinks").mockImplementation(async (...args) => {
       const links = await loadLinks(...args);
       if (denied && links.review) links.review.can_sign_off = null;
+      // Older daemons can return the reader model's kind alongside the review.
+      for (const link of links.links) link.kind = "feature";
       return links;
     });
     render(<StoreContext.Provider value={store}>
