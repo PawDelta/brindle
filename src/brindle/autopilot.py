@@ -987,7 +987,7 @@ def set_goal(db: DB, root_id: str, goal: str,
         # Row ids change on every edit. Bind their marks in the goal transaction:
         # a gate seeing a new row must already see its after-push designation.
         current = db.milestones(root_id)
-        if {(m.title, m.check_cmd) for m in current} - {(m.title, m.check_cmd) for m in previous}:
+        if replace or {(m.title, m.check_cmd) for m in current} - {(m.title, m.check_cmd) for m in previous}:
             c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, GOAL_REACHED_MARK))
         previous_by_key = {}
         previous_by_scope = {}

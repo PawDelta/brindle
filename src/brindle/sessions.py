@@ -634,11 +634,11 @@ def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
         return
     if ap.goal:
         done = ap.state == "done"
-        db.carry_goal_reached(new_id, db.mark(old_id, GOAL_REACHED_MARK), done)
         db.update_autopilot(new_id, goal=ap.goal, detail=ap.detail, summary=ap.summary,
                             state="done" if done else "running", note=None, goal_sha=ap.goal_sha,
                             auditor_id=None, audit_history=ap.audit_history,
                             audit_sha=ap.audit_sha if done else None, audit_ok=ap.audit_ok if done else None)
+        db.carry_goal_reached(new_id, db.mark(old_id, GOAL_REACHED_MARK), done)
         milestones = db.milestones(old_id)
         carried = [(m, after_push_marks(db, m)) for m in milestones]
         for m in db.milestones(new_id):   # the rows set_milestones replaces lose their marks

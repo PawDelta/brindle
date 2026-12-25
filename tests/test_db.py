@@ -1,7 +1,7 @@
 import pytest
 
 from brindle import autopilot
-from brindle.db import Agent, Workspace
+from brindle.db import GOAL_REACHED_MARK, Agent, Workspace
 
 
 @pytest.mark.variant("Deleting the source session must leave its after-push marks recoverable under the restored milestone ID")
@@ -18,8 +18,11 @@ def test_after_push_survives_archive_restore(db, monkeypatch):
     for kind, value in marks.items():
         db.set_mark("old", f"{kind}:{old.id}", value)
 
+    db.set_mark("old", GOAL_REACHED_MARK, "5.0")   # reached once, then reopened
+
     db.delete_agent("old")
     assert db.restore_goal_archive("old", "new")
+    assert db.mark("new", GOAL_REACHED_MARK) == "5.0"
     restored, = db.milestones("new")
     assert restored.status == "pending" and restored.id != old.id
     for kind, value in marks.items():

@@ -12,7 +12,7 @@ from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds, peer, routes_read
 from brindle.daemon.app import build_app
-from brindle.db import Agent, Workspace
+from brindle.db import GOAL_REACHED_MARK, Agent, Workspace
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plan_take import DOC, KEY, VIEW, Crash, board  # noqa: F401 - board is a fixture
@@ -439,6 +439,7 @@ def test_an_agent_may_only_link_as_a_supervisor_into_its_own_session(
     pytest.param("recheck", marks=pytest.mark.variant("an old goal's checks run again after the link, through an audit")),
     pytest.param("reword", marks=pytest.mark.variant("setting the same milestones again records their results afresh")),
     pytest.param("handover", marks=pytest.mark.variant("a handover copies the finished goal into a new session")),
+    pytest.param("upgrade", marks=pytest.mark.variant("a goal finished before brindle kept when, reopened by a merge")),
 ])
 def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db, session, monkeypatch, again):
     boss, _ = session
@@ -457,6 +458,10 @@ def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db,
     clock[0] += 60
     if again == "recheck":
         db.update_autopilot("other", state="auditing")
+    elif again == "upgrade":
+        db.set_mark("other", GOAL_REACHED_MARK, None)
+        db._migrate()
+        db.conn.execute("UPDATE autopilot SET state='running' WHERE root_id='other'")   # as pipeline.merge does
     elif again == "reword":
         autopilot.set_goal(db, "other", "Earlier work, reworded", [("Delivered", "true", None)])
     else:
@@ -473,6 +478,36 @@ def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db,
     for m in db.milestones(holder):
         db.record_check(m.id, True, "ok")
     db.update_autopilot(holder, state="done")          # a goal with new work, reached since
+    assert [i.plan_id for i in ship_ready(db)] == [pid]
+
+
+@pytest.mark.parametrize("how", [
+    pytest.param("handed_over", marks=pytest.mark.variant(
+        "an unfinished goal handed to a session whose own goal is done must not count as reached before")),
+    pytest.param("replaced", marks=pytest.mark.variant(
+        "an unrelated new goal may reuse a finished one's milestone word for word")),
+])
+def test_a_goal_reached_since_the_build_began_makes_the_plan_ready_to_ship(db, session, how):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    db.add_autopilot("other", enabled=False)
+    same = [("Tests pass", "true", None)]
+    autopilot.set_goal(db, "other", "Earlier work", same)
+    reach_goal(db, "other")
+    # Windows' clock can read the same for the goal and the link: put the goal clearly before.
+    db.conn.execute("UPDATE agent_marks SET value=value-1 WHERE kind=?", (GOAL_REACHED_MARK,))
+    pid = written_plan(db, boss, build=True)
+    if how == "replaced":
+        po.link_session(db, pid, "other")
+        autopilot.set_goal(db, "other", "This plan", same, replace=True)
+    else:
+        db.add_autopilot("boss", enabled=False)
+        autopilot.set_goal(db, "boss", "This plan", [("Built", "true", None)])
+        with db.tx() as c:
+            sessions._hand_over_goal(db, "boss", "other")
+            sessions._move_plan(c, pid, "boss", "other")
+    assert ship_ready(db) == []
+    reach_goal(db, "other")
     assert [i.plan_id for i in ship_ready(db)] == [pid]
 
 

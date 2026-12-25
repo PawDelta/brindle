@@ -2274,8 +2274,9 @@ class Autopilot:
 
 WAIT_KINDS = ("background", "declared", "job")
 DECLARED_WAIT_MARK = "declared-wait"
-# agent_marks kind: when the session's goal was first reached. Checks run again, an audit, a rewording and
-# a handover all keep it; only a new milestone (autopilot.set_goal) clears it.
+# agent_marks kind: when the session's goal was first reached ("0": before brindle kept it). Checks run again,
+# an audit, a rewording, a small fix and a handover all keep it; a new goal or milestone (autopilot.set_goal)
+# clears it.
 GOAL_REACHED_MARK = "goal-reached"
 RELAUNCH_WAIT_NOTICE = "relaunch-wait-notice"
 PERSON_SENDER = "person"
@@ -3455,6 +3456,12 @@ class DB:
         legacy = "ever_passed IS NULL AND (status='passed' OR passed_sha IS NOT NULL)"
         if self.conn.execute(f"SELECT 1 FROM milestones WHERE {legacy} LIMIT 1").fetchone():
             self.conn.execute(f"UPDATE milestones SET ever_passed=1 WHERE {legacy}")
+        # Goals reached before the time was kept: marked now, while they can still be told from later ones.
+        unmarked = ("FROM autopilot p WHERE p.state='done' AND NOT EXISTS "
+                    "(SELECT 1 FROM agent_marks k WHERE k.agent_id=p.root_id AND k.kind=?)")
+        if self.conn.execute(f"SELECT 1 {unmarked} LIMIT 1", (GOAL_REACHED_MARK,)).fetchone():
+            self.conn.execute(f"INSERT OR IGNORE INTO agent_marks (agent_id, kind, value) SELECT p.root_id, ?, '0' {unmarked}",
+                              (GOAL_REACHED_MARK, GOAL_REACHED_MARK))
         # Rows checked before states were stored: work them out from what was recorded.
         for r in self.conn.execute("SELECT id, status, output, passed_sha FROM milestones "
                                    "WHERE state IS NULL AND status IN ('passed', 'failed')").fetchall():
@@ -5618,10 +5625,8 @@ class DB:
                                    "WHERE ap.root_id=?", (root_id,)).fetchone()
                 if before and before["state"] != "done" and fields.get("state") == "done":
                     fields["external_wait"] = None
-                if before and "done" in (before["state"], fields.get("state")):
-                    # Already done with no mark: reached before brindle kept one, at a time not known.
                     c.execute("INSERT OR IGNORE INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
-                              (root_id, GOAL_REACHED_MARK, "0" if before["state"] == "done" else repr(time.time())))
+                              (root_id, GOAL_REACHED_MARK, repr(time.time())))
                 if before and any(value != before[key] for key, value in question_fields.items()):
                     c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?,1) "
                               "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
@@ -6850,7 +6855,7 @@ class DB:
 
     def carry_goal_reached(self, root_id: str, reached_at: str | None, done: bool) -> None:
         """Session ``root_id`` is given a goal first reached at ``reached_at`` (its GOAL_REACHED_MARK), in the
-        caller's transaction and before the goal's state is written. ``done`` with no time: not known."""
+        caller's transaction and once the goal's state is written. ``done`` with no time: not known."""
         self.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, GOAL_REACHED_MARK))
         if reached_at is not None or done:
             self.conn.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
@@ -6882,8 +6887,8 @@ class DB:
                 fields["plan_offer"] = g["plan_offer"]
             if g.get("offer_goal_at") is not None:
                 fields["offer_goal_at"] = g["offer_goal_at"]
-            self.carry_goal_reached(root_id, g.get("reached_at"), g.get("state") == "done")
             self.update_autopilot(root_id, **fields)
+            self.carry_goal_reached(root_id, g.get("reached_at"), g.get("state") == "done")
             ms = g.get("milestones") or []
             self.set_milestones(root_id, [(m["title"], m["check_cmd"], m["detail"], m["profile"], m["repo"],
                                            m["phase_name"]) for m in ms])
