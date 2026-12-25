@@ -234,9 +234,12 @@ export function AgentDrawer({ client, repo, agent, onClose, onSaved }: AgentDraw
       const revert = !version ? null : !loaded.saved ? () => client.removeDefinition(repo, name, version) : original ? () => restore(definition, original, version) : null;
       if (repin) await putPins(none, seen);
       // The size pins go first, and only once: if restoring the file then fails, Undo again does just that.
+      // A file changed since is refused before the pins are touched, so Undo doesn't stop halfway.
       const undo =
         repin || revert
           ? async () => {
+              if (repin && revert && (await client.definition(repo, name)).version !== version)
+                throw new Error("This agent changed since you saved it, so nothing was undone.");
               await repin?.();
               repin = null;
               await revert?.();
