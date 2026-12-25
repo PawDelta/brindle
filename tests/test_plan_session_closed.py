@@ -499,11 +499,16 @@ def test_a_malformed_send_back_is_refused_and_starts_nothing(db, sent_back, bad)
 @pytest.mark.variant("review: a window that had just closed took the feedback and nobody read it")
 def test_send_back_continues_a_session_whose_window_just_closed(db, worktree_session, monkeypatch):
     root, pid = worktree_session            # tmux lists no window, and nothing has recorded it stopped
-    resumed = []
+    db.add_agent(Agent("helper", root.workspace_id, "developer", "subagent", root.id, "task", "working", "", None,
+                       time.time()))        # ran inside that chat: no window of its own to look for
+    resumed, recorded = [], []
+    monkeypatch.setattr(sessions, "continue_", lambda db_, ws, root_id, _real=sessions.continue_, **kw: (
+        recorded.extend((a.id, a.status) for a in agents.tree(db_, root_id)), _real(db_, ws, root_id, **kw))[1])
     monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
     monkeypatch.setattr(agents, "flush", lambda *args: False)
     monkeypatch.setattr(agents, "_launch", lambda db_, a, ws, **kw: (resumed.append(a.id), db_.set_status(a.id, "idle")))
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         got = client.post(f"/v1/plans/{pid}/decide", json={"rev": 1, "approved": False, "note": "Shorter."})
     assert got.status_code == 200, got.text
-    assert resumed == [root.id] and got.json()["session"] == root.id
+    assert root.id in resumed and got.json()["session"] == root.id
+    assert ("helper", "paused") in recorded

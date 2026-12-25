@@ -2729,26 +2729,20 @@ def _record_ask(db: DB, plan_id: str, rev: int, library_rev: int | None, asked_b
             (plan_id, library_rev, rev)).fetchone()
         if landed is not None:
             # The sync after the Library's freeze recorded this ask already (record_library_freeze).
-            _leave_feedback_behind(c, plan_id, at, "open")
             return landed["version"], False
         # Read again under the write lock: a revision or another ask may have landed meanwhile.
         _check_draft(db, _row(db, plan_id), rev)
         version = _next_version(c, plan_id)
         plan_docs.keep(c, plan_docs.revision(db, plan_id))      # a version points at a stored revision
         _insert_ask(c, plan_id, version, rev, asked_by, at, library_rev)
-        _leave_feedback_behind(c, plan_id, at, "open", "redirected")
         return version, True
-
-
-def _leave_feedback_behind(c, plan_id: str, at: float, *states: str) -> None:
-    """Asking for approval ends the feedback nobody acted on; an approval given before stays on record."""
-    c.execute("UPDATE plans SET state='open', updated_at=?, decision=CASE WHEN json_extract(decision, '$.approved')"
-              f" THEN decision END WHERE id=? AND state IN ({','.join('?' * len(states))})",
-              (at, plan_id, *states))
 
 
 def _insert_ask(c, plan_id: str, version: int, rev: int, asked_by: str, at: float,
                 library_rev: int | None) -> None:
+    # Asking ends the feedback nobody acted on; an approval given before stays on record.
+    c.execute("UPDATE plans SET state='open', updated_at=?, decision=CASE WHEN json_extract(decision, '$.approved')"
+              " THEN decision END WHERE id=? AND state IN ('open','redirected')", (at, plan_id))
     c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
               " VALUES (?,?,?,?,?,?,?)", (plan_id, version, rev, V_ASKING, asked_by, at, library_rev))
     _retire_asks(c, plan_id, version, at)
