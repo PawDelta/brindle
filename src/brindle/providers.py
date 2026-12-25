@@ -259,6 +259,10 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
         from brindle import opencode
 
         return opencode.configured_model(cwd, effective) or upgrade(fallback)
+    if provider == "antigravity":
+        from brindle import antigravity
+
+        return antigravity.configured_model() or upgrade(fallback)
     if model := company_login.claude_model(None, cwd):
         return model
     model = _claude_configured_model(profile, cwd, effective)
