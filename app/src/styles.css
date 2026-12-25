@@ -22,6 +22,7 @@
 
 :root {
   --canvas: #0b110e; --canvas-2: #0d1411; --surface: #0b110e; --surface-2: #161f1b;
+  --task-backdrop: rgb(5 9 7 / 56%);
   --here: #1e2b25; --here-block: #141e19;
   --media-card: var(--surface-2);
   --media-lift: 0 18px 44px -24px rgba(0, 0, 0, 0.75);
@@ -68,6 +69,7 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     --canvas: #f4f6f6; --canvas-2: #eef1f1; --surface: #f4f6f6; --surface-2: #e9eded;
+    --task-backdrop: rgb(14 23 22 / 26%);
     --here: #dae2e0; --here-block: #e6ebe9;
     --media-card: var(--field);
     --media-lift: 0 1px 2px rgba(10, 30, 24, 0.05), 0 18px 40px -24px rgba(10, 30, 24, 0.28);
@@ -97,6 +99,7 @@
 
 :root[data-theme="light"] {
   --canvas: #f4f6f6; --canvas-2: #eef1f1; --surface: #f4f6f6; --surface-2: #e9eded;
+  --task-backdrop: rgb(14 23 22 / 26%);
   --here: #dae2e0; --here-block: #e6ebe9;
   --media-card: var(--field);
   --media-lift: 0 1px 2px rgba(10, 30, 24, 0.05), 0 18px 40px -24px rgba(10, 30, 24, 0.28);
