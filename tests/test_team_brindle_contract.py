@@ -84,6 +84,7 @@ def test_what_the_server_says_about_brindle_reaches_the_app_as_it_came(db, monke
     assert (got["via"], got["about"]) == (request["via"], request["about"])
 
 
+@pytest.mark.variant("the request as the server recorded it, not only that one is sent")
 def test_the_presence_heartbeat_is_sent_as_the_contract_has_it():
     want, sent = fixture("presence_heartbeat"), []
 
