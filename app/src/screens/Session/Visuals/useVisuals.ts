@@ -67,7 +67,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const changed = useAppState((s) => `${s.recent.filter((e) => about(e, root) || holdsChange(e)).at(-1)?.id ?? 0}:${s.snapshotVersion}`);
   // Saved, so the account by its opaque id only, never its email; one not known (yet) has no hint.
   const known = useAppState((s) => !s.account || (s.account.signed_in && !s.account.subject) ? null
-    : JSON.stringify([root, s.account.signed_in ? s.account.subject : null, s.account.signed_in ? orgOf(s.account) ?? null : null]));
+    : JSON.stringify(s.account.signed_in ? [root, s.account.subject, orgOf(s.account) ?? null] : [root, "signed-out"]));
   const show = useCallback((visuals: VisualDTO[] | null) => {
     if (known) writeHadDocs(known, !!visuals?.length);
     setGot({ session, visuals });

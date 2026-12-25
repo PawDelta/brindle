@@ -712,7 +712,7 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
 def test_pr_reviewer_does_not_own_the_pr_it_reviews(db, tmp_path, monkeypatch, mode, owns):
     """`brindle review pr` checks out someone's PR for a reviewer with no parent: at the same HEAD as
     a session that opened the PR itself, but the PR isn't the person's to act on."""
-    from brindle import git, status_cache, workspaces
+    from brindle import db as db_module, git, status_cache, workspaces
     from brindle.daemon import session_review
 
     ws = Workspace("w", str(tmp_path), "w", "session", "HEAD", "main", str(tmp_path / "checkout"), None, "w", time.time())
@@ -742,15 +742,13 @@ def test_pr_reviewer_does_not_own_the_pr_it_reviews(db, tmp_path, monkeypatch, m
     adopted = db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = 'r1'").fetchall()
     assert (bool(cards), bool(told), bool(adopted)) == (owns, owns, owns)
 
-    # One recorded for a reviewer before that was refused is let go, and is its real session's to take.
+    # One an older brindle recorded for a reviewer is gone once this one opens the database; a session's stays.
     db.conn.execute("DELETE FROM session_prs")
     db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at) VALUES ('r1', 'HEAD', ?, 'head1', 1)",
                     (pr["url"],))
-    told.clear()
-    merges = []
-    monkeypatch.setattr(session_review, "_auto_merge_session_pr", lambda db, row, ws: merges.append(row["root_id"]))
-    session_review.refresh_pr_states(db)
-    assert (bool(told), bool(merges), session_review._pr_tracked_elsewhere(db, "other", pr["url"])) == (owns, owns, owns)
+    db_module._set_up.pop(db.path)      # as in a new process
+    DB(db.path).conn.close()
+    assert session_review._pr_tracked_elsewhere(db, "other", pr["url"]) == owns
 
 
 class _Done:
