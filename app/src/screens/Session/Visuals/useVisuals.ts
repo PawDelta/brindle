@@ -8,7 +8,8 @@ import type { VisualsClient } from "./client";
 export interface Visuals {
   /* null until read, and while the engine has no visuals (an older one: the route is missing). */
   visuals: VisualDTO[] | null;
-  /* The list isn't read yet, but this session had docs when it was last read: the way in can show at once. */
+  /* The list isn't read yet, but this session had docs when it was last read, or a read failed and may
+     be tried again: the way in can show at once. */
   expected: boolean;
   /* The last read failed, for a reason that may pass: `reload` tries again. */
   failed: boolean;
@@ -56,7 +57,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const account = useAppState((s) => JSON.stringify([s.account?.signed_in, s.account?.subject ?? s.account?.email, orgOf(s.account)]));
   const session = useMemo(() => ({ client, root, account }), [client, root, account]);
   const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] | null } | null>(null);
-  const [failed, setFailed] = useState<typeof session | null>(null);
+  const [failed, setFailed] = useState<{ session: typeof session; retrying: boolean } | null>(null);
   const active = useRef<{ session: typeof session; running: boolean; pending: boolean; edits: number } | null>(null);
   useLayoutEffect(() => {
     active.current = { session, running: false, pending: false, edits: 0 };
@@ -71,6 +72,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const show = useCallback((visuals: VisualDTO[] | null) => {
     if (known) writeHadDocs(known, !!visuals?.length);
     setGot({ session, visuals });
+    setFailed(null);
   }, [session, known]);
   const reload = useCallback(async () => {
     const reads = active.current;
@@ -84,14 +86,14 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
     while (active.current === reads && reads.pending) {
       reads.pending = false;
       const edits = reads.edits;
-      setFailed(null);
+      setFailed((f) => f && { ...f, retrying: true });
       try {
         const visuals = await session.client.visuals(session.root);
         if (active.current === reads && reads.edits === edits) show(visuals);
       } catch (error) {
         if (active.current !== reads || reads.edits !== edits) continue;
         if (error instanceof DaemonError && (error.status === 404 || error.code === "locked")) show(null);
-        else setFailed(session);
+        else setFailed({ session, retrying: false });
       }
     }
     reads.running = false;
@@ -112,8 +114,9 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const put = useCallback((visual: VisualDTO) => change(visual.id, (v) => (visual.rev >= v.rev ? visual : null)), [change]);
   const read = useCallback((id: string, rev: number) => change(id, (v) => (v.rev === rev ? { ...v, unread: false } : null)), [change]);
   const visuals = got?.session === session ? got.visuals : null;
-  const expected = useMemo(() => !visuals && !!known && readHadDocs().includes(known), [visuals, known, got]);
-  return { visuals, expected, failed: failed === session, reload, put, read };
+  const hinted = useMemo(() => !!known && readHadDocs().includes(known), [known, got]);
+  const missed = failed?.session === session ? failed : null;
+  return { visuals, expected: !visuals && (hinted || !!missed), failed: !!missed && !missed.retrying, reload, put, read };
 }
 
 /* Open: still asks the person (or asks nothing and isn't answered). Decided: answered. */
