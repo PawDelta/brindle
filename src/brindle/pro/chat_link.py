@@ -539,16 +539,19 @@ class ChatApi:
 
         A repository's decision (no ``name``) goes only while a live channel of the org still links the
         repository its ``repo`` names, read again now: the link can be lost after the row was queued, and
-        a row naming no repository has no link. Otherwise it is refused (409 ``unlinked_repo``). And only
-        while the session that made it is not private (``knowledge.send_decision``, under the switch's lock):
-        a row the person's switch withdrew after this pass selected it is not sent."""
-        from brindle import knowledge
+        a row naming no repository has no link. A matching cached link owed a read leaves the row
+        waiting. With no link the row is refused (409 ``unlinked_repo``). The session's privacy switch
+        can also withdraw the row (``knowledge.send_decision``)."""
+        from brindle import knowledge, plan_outbox
 
         if not body.get("name"):
             db = DB()
             try:
                 def send_linked() -> dict:
-                    if not chat_cache.repo_linked(db, self.org, body.get("repo")):
+                    state = chat_cache.repo_link_state(db, self.org, body.get("repo"))
+                    if state == "pending":
+                        raise plan_outbox.ChatDeliveryDeferred
+                    if state == "unlinked":
                         raise ChatError(409, "unlinked_repo",
                                         "no live channel of the organization links this repository", {})
                     return self._create_decision(body)
@@ -1705,12 +1708,10 @@ class ChatLink:
         def put(db: DB) -> bool:
             if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
-            if not chat_cache.keep_conv(db, self.org, conv, got):
+            if not chat_cache.keep_conv(db, self.org, conv, got, settles=settles):
                 return False        # an older answer than the cached row's: still owed
-            # Settled only once the answer's links were kept: one without them leaves the cached links unknown.
-            if "links" in got:
-                with db.tx() as c:
-                    chat_cache.settle_conv_rereads(c, self.org, conv, settles)
+            if settles and "links" in got:
+                self.wake("library")
             self._publish(db, "conv", conv=conv)
             return True
 
@@ -1830,6 +1831,7 @@ class ChatLink:
         if sub:
             inbox_team.forget_conv(db, sub, self.org, conv)
         self._publish(db, "conv", conv=conv, removed=True)
+        self.wake("library")       # removal can resolve a Library row waiting on this channel's links
         bus.publish(db, inbox_team.CHANGED)     # what was never sent there is now listed in the Inbox
 
     async def drop(self, conv: str) -> None:

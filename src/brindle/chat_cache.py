@@ -21,7 +21,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator, Literal
 
 from brindle import paths
 from brindle.db import DB
@@ -796,10 +796,11 @@ def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:
 CONV_FIELDS = ("name", "topic", "state", "visibility", "links", "slack", "slack_channel", "version")
 
 
-def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
+def keep_conv(db: DB, org: str, conv: str, got: dict, *, settles: list[int] | None = None) -> bool:
     """A ``Conv`` the server answered (after a ``conv`` event, or a Slack link changed, card b2), kept on
     the cached row. A field it names replaces the cached one, and a null one is removed. Returns
-    whether the answer was applied to a cached conversation."""
+    whether the answer was applied to a cached conversation. If it names links, settle the supplied
+    conversation reads in the same write."""
     fields = {k: got[k] for k in CONV_FIELDS if k in got}
     if not fields:
         return False
@@ -810,6 +811,8 @@ def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
                          "WHERE org=? AND conv=? AND (? IS NULL OR json_extract(row, '$.version') IS NULL "
                          "OR json_extract(row, '$.version') <= ?)",
                          (json.dumps(fields), org, conv, version, version)).rowcount > 0
+        if kept and settles and "links" in got:
+            settle_conv_rereads(c, org, conv, settles)
         retired = _retire_offers(c, org, addresses, conv) if kept else []
     _finish_retired(db, org, retired)
     return kept
@@ -862,21 +865,25 @@ def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
     name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address.
     A channel owed a read since a ``conv`` event (``CONV_REREAD``) is left out: its links may have changed
     and the cached ones are unknown until the read succeeds, a restart included."""
+    return sorted(conv for conv, owed in _matching_channels(db, org, address) if not owed)
+
+
+def _matching_channels(db: DB, org: str, address: str | None) -> Iterator[tuple[str, bool]]:
     if not address or not ADDRESS.match(address):
-        return []
-    owed = {r[0] for r in db.conn.execute("SELECT DISTINCT conv FROM chat_rereads WHERE org=? AND root=?",
-                                          (org, CONV_REREAD))}
-    found = []
-    for conv in convs(db, org):
-        if not active_channel(conv) or conv["conv"] in owed:
+        return
+    rows = db.conn.execute("SELECT c.*, EXISTS (SELECT 1 FROM chat_rereads r "
+                           "WHERE r.org=c.org AND r.conv=c.conv AND r.root=?) AS owed "
+                           "FROM chat_convs c WHERE c.org=?", (CONV_REREAD, org))
+    for row in rows:
+        conv = dict(row)
+        if not active_channel(conv):
             continue
         try:
             links = json.loads(conv.get("row") or "{}").get("links") or []
         except (ValueError, AttributeError):
             continue
         if isinstance(links, list) and address in links:
-            found.append(conv["conv"])
-    return sorted(found)
+            yield conv["conv"], bool(conv["owed"])
 
 
 def repo_linked(db: DB, org: str | None, address: str | None) -> bool:
@@ -885,14 +892,27 @@ def repo_linked(db: DB, org: str | None, address: str | None) -> bool:
     for ``org`` and signed in as someone (``on_since`` and ``me``), and a live channel of ``org`` the person
     is in whose links name ``address``. A link in another org, a channel linking another repository, or
     anything unknown is no link. Local reads only: never asks the server or the sign-in."""
+    return repo_link_state(db, org, address) == "linked"
+
+
+def repo_link_state(db: DB, org: str | None, address: str | None, *,
+                    owner: str | None = None) -> Literal["linked", "pending", "unlinked"]:
+    """A matching cached channel with a conversation read owed is pending. A confirmed link in any
+    matching channel takes precedence. If supplied, owner must match the cached account."""
     if not org:
-        return False
+        return "unlinked"
     try:
-        if person(db, org, "on_since") is None or not (person(db, org, "me") or {}).get("sub"):
-            return False
-        return bool(linked_channels(db, org, address))
+        sub = (person(db, org, "me") or {}).get("sub")
+        if not sub or (owner is not None and owner != sub) or person(db, org, "on_since") is None:
+            return "unlinked"
+        state = "unlinked"
+        for _, owed in _matching_channels(db, org, address):
+            if not owed:
+                return "linked"
+            state = "pending"
+        return state
     except (sqlite3.Error, ValueError, AttributeError):
-        return False
+        return "unlinked"
 
 
 class _Reads:

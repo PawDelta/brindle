@@ -22,6 +22,10 @@ current = ContextVar("plan_outbox", default=None)
 _locks = [threading.Lock() for _ in range(64)]
 
 
+class ChatDeliveryDeferred(Exception):
+    """Leave this chat row waiting and continue the delivery pass."""
+
+
 class AccessLost(Refused):
     def __init__(self, refusal, receipts, unconfirmed):
         super().__init__(str(refusal), refusal.status, refusal.code)
@@ -684,6 +688,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
     pass and leaves the rows waiting; any other 4xx marks its row refused with the server's code (or
     ``http_<status>``) and the pass goes on, except ``chat_busy``, which stops the pass. Returns
     ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``.
+    ``ChatDeliveryDeferred`` keeps just that row waiting and the pass goes on.
     With ``only`` (an observed outbox row), send just that row if it is at the head and the lock is free;
     return None when delivery is left to the background sender."""
     conn = db.conn
@@ -731,6 +736,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
                 continue
             try:
                 reply = send(row["tail"], body) or {}
+            except ChatDeliveryDeferred:
+                continue
             except Exception as exc:
                 code = _named_refusal(exc)
                 plan_accept = _plan_offer_accept(body)
