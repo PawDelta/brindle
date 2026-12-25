@@ -36,6 +36,8 @@ STDOUT_IS_TERMINAL = getattr(cli, "_stdout_is_terminal", None)
 CODING_AGENT_ANCESTOR = getattr(cli, "_coding_agent_ancestor", None)    # the real ancestry check, likewise
 AGENT_CALLER = peer.agent_caller        # the real brindle-agent check, before `ping` passes every caller
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
+# ... and an answer from the daemon over a real socket: a slow Windows CI machine took 14.7 s over a test that takes 0.6.
+ANSWER_WAIT = 6 * WAIT
 HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
 BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's sends go to
 
@@ -3856,7 +3858,7 @@ def _daemon_on_tcp():
     thread.start()
 
     def post(body):
-        http = HTTPConnection(*sock.getsockname(), WAIT)
+        http = HTTPConnection(*sock.getsockname(), ANSWER_WAIT)
         try:
             # A forwarding header can rewrite the scope's client: it must not name the caller.
             http.request("POST", "/v1/active-ping", json.dumps(body),

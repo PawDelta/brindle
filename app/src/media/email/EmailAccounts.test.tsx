@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import { ACCOUNTS } from "../fixtures";
@@ -82,6 +82,30 @@ it("saves the sender on Enter, without leaving the field", async () => {
   fireEvent.change(name, { target: { value: "Fernhill" } });
   fireEvent.keyDown(name, { key: "Enter" });
   await waitFor(() => expect(client.updateMediaEmailAccount).toHaveBeenCalledTimes(1));
+});
+
+it("keeps what is typed in the next field while the last one saves", async () => {
+  let saved = ACCOUNT;
+  let finish = () => {};
+  const client = open() as ReturnType<typeof open> & { updateMediaEmailAccount?: ReturnType<typeof vi.fn> };
+  client.mediaEmail.mockImplementation(async () => ({ ...DATA, accounts: [saved] }));
+  client.updateMediaEmailAccount = vi.fn((_id: string, changes: Partial<EmailAccount>) => new Promise((resolve) => {
+    finish = () => { saved = { ...saved, ...changes }; resolve(saved); };
+  }));
+  fireEvent.click(await screen.findByRole("button", { name: /Connect an email tool/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Mailchimp/ }));
+  fireEvent.change(screen.getByLabelText(/Mailchimp api key/i), { target: { value: "abc-us21" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  const name = await screen.findByLabelText<HTMLInputElement>("Sender name");
+  const replyTo = screen.getByLabelText<HTMLInputElement>("Reply-to address");
+  fireEvent.change(name, { target: { value: "Fernhill" } });
+  fireEvent.keyDown(name, { key: "Enter" });
+  fireEvent.change(replyTo, { target: { value: "hello@acme.test" } });
+  const reads = client.mediaEmail.mock.calls.length;
+  await act(async () => { finish(); });
+  await waitFor(() => expect(client.mediaEmail.mock.calls.length).toBeGreaterThan(reads));
+  await act(async () => {});
+  expect([name.value, replyTo.value]).toEqual(["Fernhill", "hello@acme.test"]);
 });
 
 it("connects a self-hosted tool with the installation URL and the complete credential", async () => {
