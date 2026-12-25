@@ -9,6 +9,7 @@ from brindle.pro import auth, chat_link
 from brindle.service.errors import ServiceError
 
 
+@pytest.mark.variant("a sidecar or linked home missing from the deny list opens saved messages to an agent")
 def test_agent_storage_denies_cover_sidecars_and_aliases(brindle_home, tmp_path, monkeypatch):
     database = tmp_path / "state.sqlite"
     database.touch()
