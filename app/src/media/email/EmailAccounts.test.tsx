@@ -87,7 +87,7 @@ it("saves the sender on Enter, without leaving the field", async () => {
       // Type after the field is mounted, before passive mount effects run.
       fireEvent.change(screen.getByLabelText("Sender name"), { target: { value: "Fernhill" } });
     }, []);
-    return <EmailPane client={client} data={{ ...DATA, accounts: [account] }} selected={account.id} reload={async () => {}} onSelect={() => {}} />;
+    return <EmailPane client={client} data={{ ...DATA, accounts: [account] }} selected={account.id} reload={async () => true} onSelect={() => {}} />;
   }
 
   const view = render(null);
@@ -101,11 +101,66 @@ it("saves the sender on Enter, without leaving the field", async () => {
   view.rerender(<OpenAccount account={{ ...ACCOUNT, live: true }} />);
   expect(name.value).toBe("Draft");
   view.rerender(<OpenAccount account={saved} />);
-  expect(name.value).toBe("Fernhill");
+  expect(name.value).toBe("Draft");
 
   fireEvent.change(name, { target: { value: "Another draft" } });
   await act(async () => { view.rerender(<OpenAccount account={{ ...saved, id: "another-account" }} />); });
   expect(screen.getByLabelText<HTMLInputElement>("Sender name").value).toBe("Fernhill");
+});
+
+/** Mailchimp connected and its sender form open; each save waits for `finish`. */
+async function openSender() {
+  let saved = ACCOUNT;
+  const waiting: (() => void)[] = [];
+  const client = open() as ReturnType<typeof open> & { updateMediaEmailAccount: ReturnType<typeof vi.fn> };
+  client.mediaEmail.mockImplementation(async () => ({ ...DATA, accounts: [saved] }));
+  client.updateMediaEmailAccount = vi.fn((_id: string, changes: Partial<EmailAccount>) => new Promise((resolve) => {
+    waiting.push(() => { saved = { ...saved, ...changes }; resolve(saved); });
+  }));
+  fireEvent.click(await screen.findByRole("button", { name: /Connect an email tool/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Mailchimp/ }));
+  fireEvent.change(screen.getByLabelText(/Mailchimp api key/i), { target: { value: "abc-us21" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  const name = await screen.findByLabelText<HTMLInputElement>("Sender name");
+  return {
+    client, name, replyTo: screen.getByLabelText<HTMLInputElement>("Reply-to address"),
+    finish: () => act(async () => { waiting.shift()!(); }),
+    saved: () => saved, elsewhere: (changes: Partial<EmailAccount>) => { saved = { ...saved, ...changes }; },
+  };
+}
+
+it("keeps what is typed in the next field while the last one saves", async () => {
+  const { name, replyTo, finish } = await openSender();
+  fireEvent.change(name, { target: { value: "Fernhill" } });
+  fireEvent.keyDown(name, { key: "Enter" });
+  fireEvent.change(replyTo, { target: { value: "hello@acme.test" } });
+  await finish();
+  expect([name.value, replyTo.value]).toEqual(["Fernhill", "hello@acme.test"]);
+});
+
+it("saves a name put back while the change to it was still saving", async () => {
+  const { client, name, finish, saved } = await openSender();
+  const before = name.value;
+  fireEvent.change(name, { target: { value: "Fernhill" } });
+  fireEvent.keyDown(name, { key: "Enter" });
+  fireEvent.change(name, { target: { value: before } });
+  fireEvent.blur(name);
+  await finish();
+  expect(client.updateMediaEmailAccount).toHaveBeenCalledTimes(2);
+  await finish();
+  expect([name.value, saved().senderName]).toEqual([before, before]);
+});
+
+it("shows a name changed elsewhere after one typed here was undone", async () => {
+  const { name, replyTo, finish, elsewhere } = await openSender();
+  const before = name.value;
+  fireEvent.change(name, { target: { value: "Fernhill" } });
+  fireEvent.change(name, { target: { value: before } });
+  fireEvent.blur(name);
+  elsewhere({ senderName: "Renamed" });
+  fireEvent.click(screen.getByRole("switch", { name: "Pause emails" }));
+  await finish();
+  expect([name.value, replyTo.value]).toEqual(["Renamed", ""]);
 });
 
 it("connects a self-hosted tool with the installation URL and the complete credential", async () => {
