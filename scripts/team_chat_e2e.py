@@ -1932,12 +1932,12 @@ SECTIONS["po"] = section_po
 
 def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, str]]:
     """Each card's section in a run of its own: its own server, store and daemons. The server limits each
-    address's signed-in calls a minute (``bearer_ip``), and in a local run both daemons and this driver
-    are one address, so the sections together would exceed it where separate devices never would."""
+    address's signed-in calls a minute (``bearer_ip``), and in a local run every device is one address, so
+    each caller is counted apart (SERVER_LAUNCHER), as separate devices are."""
     results: list[tuple[str, str, str]] = []
     for card in cards:
         try:
-            with Run(keep) as run:
+            with Run(keep, per_caller=True) as run:
                 SECTIONS[card](run)
                 results += run.results
         except Failed as e:
