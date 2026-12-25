@@ -216,8 +216,10 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
     : state === "rejected" ? `Declined by ${mine ? "you" : to}${at}` : STATES[state];
   const blockedPlan = code === "taken" && holder ? `${holder} has the plan.`
     : code === "claimed" && holder ? `${holder} is building the plan.` : stopped || "You need edit access to accept this plan.";
-  const note = !settledPlan && request.text && <blockquote className="whitespace-pre-wrap break-words text-sm text-ink-2" data-remote="request-text">{request.text}</blockquote>;
   const noteAbove = plan && compact;
+  const note = !settledPlan && request.text && <blockquote data-remote="request-text" className={noteAbove
+    ? "mb-2 whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]"
+    : "whitespace-pre-wrap break-words text-sm text-ink-2"}>{request.text}</blockquote>;
   return <>
     {noteAbove && note}
     <article className={plan ? canAnswer ? "grid gap-2 rounded-md bg-surface-2 px-4 py-3" : "grid gap-[3px]"

@@ -277,7 +277,7 @@ export interface ChatRequestDTO {
   kind?: "work" | "proposal";
   state?: string;
   from?: ChatBy;
-  to?: { sub: string };
+  to?: { sub: string; name?: string | null; handle?: string | null };
   conv?: string;
   seq?: number;
   title?: string;
