@@ -3774,6 +3774,12 @@ class DB:
         self._move_agent_roles()
         if "merged_at" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(session_prs)")}:
             self.conn.execute("ALTER TABLE session_prs ADD COLUMN merged_at REAL")
+        # Older versions recorded a PR under the reviewer reading it: never its own (session_review.open_pr_for_head).
+        reviewers = "WHERE root_id IN (SELECT id FROM agents WHERE mode = 'review')"
+        if self.conn.execute(f"SELECT 1 FROM session_prs {reviewers}").fetchone():
+            with self.tx() as c:
+                c.execute(f"DELETE FROM session_pr_heads {reviewers}")
+                c.execute(f"DELETE FROM session_prs {reviewers}")
         health_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(launch_health)")}
         if "token" not in health_cols:
             self.conn.execute("ALTER TABLE launch_health ADD COLUMN token TEXT NOT NULL DEFAULT ''")

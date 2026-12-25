@@ -18,7 +18,7 @@ const ROWS: { id: OrgSettingName; name: string; help: string }[] = [
   // Team chat r2 (UC-34, UC-91, UC-92): the chat switches and admin limits, saved for everyone.
   { id: "team_chat", name: "Team chat", help: "Channels, direct messages and threads." },
   { id: "brindle_in_channels", name: "@brindle in channels", help: "brindle's AI agent is a member of every channel. It answers from the Library board and passes questions and work requests on. Its name always carries “AI · brindle”. It never accepts work; the owner does." },
-  { id: "brindle_restricted_plans", name: "@brindle can name restricted plans", help: "In a channel, it can give the name and progress of a plan that some people there can't open. It never shares what the plan says." },
+  { id: "brindle_restricted_plans", name: "@brindle can name restricted plans", help: "In a channel, it can give the name and progress of a plan or document that some people there can't open. It never shares what it says." },
   { id: "brindle_web_search", name: "@brindle can search the web", help: "Sends a short question based on the message. Your plans and the rest of the chat aren't sent." },
   { id: "slack", name: "Slack", help: "Channels can be linked to Slack channels. Slack gets channel messages only, @brindle's included; no direct messages or approvals." },
   { id: "outside_agents", name: "Outside agents", help: "Agents outside brindle can join channels with a token." },

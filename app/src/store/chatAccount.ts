@@ -14,6 +14,12 @@ export interface ChatAccount {
 
 type AccountView = Pick<ChatState, "on" | "org" | "me" | "gen">;
 
+/* Whether Team chat's own controls are offered: chat is on, and the server has Team chat at all (one that
+   doesn't answers `unavailable` while `on` stays true). */
+export function chatServed(chat: Pick<ChatState, "on" | "link">): boolean {
+  return chat.on && chat.link !== "unavailable";
+}
+
 /* The verified account now, or null while chat is off or the daemon has not yet said who is signed in. */
 export function verifiedChatAccount(chat: AccountView): ChatAccount | null {
   const sub = chat.me?.sub;
