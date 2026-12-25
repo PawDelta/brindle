@@ -2658,14 +2658,18 @@ def _refuse_open_draft(db, p: dict, v: dict | None) -> None:
 
 def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None) -> int:
     """The message telling the supervisor a link gives plan ``plan_id`` to (``--session`` may name
-    another one), queued in the transaction that moves or imports it."""
-    from brindle import plans
+    another one), queued in the transaction that moves or imports it. A comparison with the code, or
+    an update to as-built, the session before it was asked for is asked of this one."""
+    from brindle import plan_as_built, plans
 
     text = (f"Plan {plan_id} is now linked to this session: you are building it. Read it with read_plan, and link "
             f"each task to its card with plan_worker={plan_id}:<card>.")
     done = _done(db, plan_id, block)
     if done:
         text += " Already merged: " + ", ".join(done) + "."
+    owed = plan_as_built.owed_message(c, plans._row(db, plan_id), db.latest_plan_version(plan_id)["version"])
+    if owed is not None:
+        text += "\n\n" + owed
     return plans._queue_message(c, root_id, text, plan_id=plan_id)
 
 

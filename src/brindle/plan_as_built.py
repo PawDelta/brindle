@@ -267,6 +267,15 @@ def _message(p: dict, row: dict, differences: list[dict]) -> str:
     return _fix_message(p, row, to_fix) if to_fix else _compare_message(p, row, differences)
 
 
+def owed_message(c: sqlite3.Connection, p: dict, version: int) -> str | None:
+    """What the session holding plan ``p`` still owes the person on ``version``: its comparison or its
+    update, as first asked. None when it isn't the session's turn. For a session the plan moves to."""
+    row = _row(c, p["id"], version)
+    if row is None or row["state"] not in (COMPARING, UPDATING):
+        return None
+    return _message(p, row, _differences(c, p["id"], version))
+
+
 def _pass_to_session(db: DB, plan_id: str, version: Any, check: Callable[[sqlite3.Connection, dict, dict | None], bool],
                      move: Callable[[sqlite3.Connection, dict, dict | None, float], None], *, approval: Any,
                      now: float | None = None) -> dict:

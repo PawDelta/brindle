@@ -18,6 +18,7 @@ from brindle.service import sessions
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plan_session_closed import worktree_session  # noqa: F401 - fixture
+from test_plan_link import supervisor, written_plan
 from test_plan_taken import built_here, library  # noqa: F401 - library is a fixture
 from test_plan_version_routes import app, build_version_1, pid  # noqa: F401 - fixtures
 from test_plans import AUTH, TOKEN, session, work  # noqa: F401 - session is a fixture
@@ -645,6 +646,22 @@ def test_update_of_a_shared_plan_tells_the_approvers_and_does_not_wait_for_them(
 
 
 # -- all of it ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state, tool", [
+    ("comparing", "report_plan_differences"),
+    pytest.param("updating", "propose_as_built", marks=pytest.mark.variant(
+        "the other request a session can be answering when its plan moves")),
+])
+def test_linking_a_plan_mid_comparison_asks_the_session_it_moves_to(db, session, state, tool):  # noqa: F811
+    boss, _ = session
+    pid = written_plan(db, boss, build=True)
+    supervisor(db, boss, "other")
+    compared(db, pid, state, [("a", "accepted")] if state == "updating" else [], commit="abc1234def")
+    plan_ownership.link_session(db, pid, "other")
+    assert len([m for m in messages(db, "other") if tool in m]) == 1
+    plan_ownership.link_session(db, pid, "other")       # linked again: not asked twice
+    assert len([m for m in messages(db, "other") if tool in m]) == 1
 
 
 @pytest.mark.variant("the update made a second build claim, for a version nobody builds, and progress stopped")
