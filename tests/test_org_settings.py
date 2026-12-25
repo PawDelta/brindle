@@ -36,6 +36,33 @@ def library(team, monkeypatch):
     return team
 
 
+def test_web_search_switch_saves_with_the_chat_version(library, monkeypatch):
+    from brindle.daemon import org_settings
+    from brindle.pro.chat_link import ChatError
+
+    key = "brindle_web_search"
+    chat = {"settings": {"team_chat": True, key: True}, "version": 7}
+
+    class Chat:
+        def settings(self):
+            return deepcopy(chat)
+
+        def put_settings(self, body):
+            if body["if_version"] != chat["version"]:
+                raise ChatError(409, "conflict")
+            chat["settings"][key] = body[key]
+            chat["version"] += 1
+
+    monkeypatch.setattr(org_settings, "_chat_api", lambda ent: Chat())
+    _, state = _send("GET", "/v1/org-settings")
+    edit = {"org_id": ORG, "actor_sub": state["actor_sub"], "name": key,
+            "previous": state["chat"]["version"], "value": "off"}
+    code, saved = _send("PUT", "/v1/org-settings", edit)
+    assert code == 200 and saved["chat"]["settings"][key] is False
+    assert _send("PUT", "/v1/org-settings", {**edit, "value": "on"})[0] == 409
+    assert chat["settings"][key] is False
+
+
 def test_disk_modes_replace_and_clear_with_chat_version(library, monkeypatch):
     from brindle.daemon import org_settings
     from brindle.pro.chat_link import ChatError

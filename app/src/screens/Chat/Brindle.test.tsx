@@ -64,6 +64,35 @@ it("inline sources open what the reader may see and link nothing else", () => {
   expect(navigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "docs", conv: "c_general", card: "adoc_1" });
 });
 
+it("a web source opens in the browser for a reader without Library access", () => {
+  const url = "https://example.org/guide?chapter=2";
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  const navigate = vi.fn();
+  try {
+    render(<MessageRow me="u_reader" client={client} navigate={navigate} message={{
+      seq: 1, by: { kind: "brindle" }, kind: "message", text: "See the guide.",
+      sources: [{ kind: "web", id: url, title: "Guide", detail: "Example Research" }],
+    }} />, { wrapper: within_(chatStore(["brindle"], "u_reader")) });
+    const sources = within(screen.getByTestId("sources"));
+    const link = sources.getByRole("link", { name: "Guide" });
+    expect(link.getAttribute("href")).toBe(url);
+    expect(sources.getByText(/Example Research/).closest("a")).toBeNull();
+    fireEvent.click(link);
+    expect(opened).toHaveBeenCalledWith(url, "_blank", "noopener");
+    expect(navigate).not.toHaveBeenCalled();
+  } finally {
+    opened.mockRestore();
+  }
+});
+
+it("shows a web source with a non-HTTPS address as plain text", () => {
+  render(<SourcesLink navigate={vi.fn()} sources={[
+    { kind: "web", id: "http://example.org/guide", title: "Guide", detail: "Example Research", linked: true },
+  ]} />);
+  const sources = within(screen.getByTestId("sources"));
+  expect(sources.getByText("Guide").closest("button, a")).toBeNull();
+});
+
 const PEOPLE = [
   { kind: "person" as const, sub: "u_maya", handle: "maya", member: true },
   { kind: "person" as const, sub: "brindle", handle: "brindle", member: true, ai: true },
@@ -103,16 +132,19 @@ it("@brindle's name in Members opens its card, which offers no direct message", 
 
 // The daemon reports no features while Team chat is off, so the settings alone decide.
 it.each([
-  ["a server with @brindle", { team_chat: true, brindle_in_channels: true }, true],
-  ["a server without it", { team_chat: true }, false],
-  ["switched off, so an admin can switch it on again", { team_chat: true, brindle_in_channels: false }, true],
-  ["Team chat off, with @brindle still on", { team_chat: false, brindle_in_channels: true }, true],
-])("Organization has @brindle's row for %s", async (_when, chat, shown) => {
+  ["a server with both settings", { team_chat: true, brindle_in_channels: true, brindle_web_search: true }, true, true],
+  ["a server with neither setting", { team_chat: true }, false, false],
+  ["an older server with @brindle off", { team_chat: true, brindle_in_channels: false }, true, false],
+  ["Team chat off, with @brindle on and web search off", { team_chat: false, brindle_in_channels: true, brindle_web_search: false }, true, true],
+])("Organization shows the settings sent by %s", async (_when, chat, brindleShown, searchShown) => {
   const settings = { org_id: "o_acme", actor_sub: "u_me", can_edit_org: true, can_edit_groups: true, policy: { switches: {}, groups: {} },
     chat: { available: true, version: 1, settings: chat } } as unknown as OrgSettings;
   render(<Organization client={{ orgSettings: async () => settings, setOrgSetting: vi.fn() }} />, { wrapper: within_(chatStore([])) });
   await screen.findByTestId("org-setting-team_chat");
-  expect(!!screen.queryByTestId("org-setting-brindle_in_channels")).toBe(shown);
+  expect(!!screen.queryByTestId("org-setting-brindle_in_channels")).toBe(brindleShown);
+  const search = screen.queryByTestId("org-setting-brindle_web_search");
+  expect(!!search).toBe(searchShown);
+  if (search) expect((within(search).getByRole("button") as HTMLButtonElement).disabled).toBe(!chat.team_chat);
 });
 
 /* A request @brindle passed on is work for the person it names, whichever plan it is about. */
