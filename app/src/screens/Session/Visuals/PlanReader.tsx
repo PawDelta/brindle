@@ -1348,6 +1348,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const feedback = threads.filter((t) => !t.question);
   const lastProposal = Math.max(0, ...proposals.map((r) => r.rev));
   const followUp = plan.state === "redirected" && !teammate && builds && !historical;
+  // Its session ended: Send back continues that session, or starts one, with the whole verdict.
+  const ended = plan.state === "closed" && plan.rev > 0 && !teammate && builds && !historical;
   const feedbackAuthor = (author: string) => author === "person" || (followUp && author.startsWith("teammate:"));
   const unsentThreads = feedback.filter((t) => feedbackAuthor(t.author) && t.status === "open" && !t.sent);
   // A reply that asked brindle went to it at once, as a question thread does: Send back never
@@ -1363,7 +1365,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const replyThreads = feedback.filter((t) => t.status === "open").map((t) => t.id);
   const typedReply = useSyncExternalStore(subscribePlanDrafts, () => typedReplies(draftScope, replyThreads)
     .some(({ draft }) => !(canAskBrindle && mentionsBrindle(draft.text, draft.picked))));
-  const nothingNew = followUp && !feedbackCount && !typedReply && (!typedComment ||
+  // A stopped session may never have acted on what it was sent: Send back restarts it, with or without more.
+  const sessionStopped = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => !!store?.getState().workspaces
+    .some((ws) => ws.agents?.some((a) => a.id === plan.session && (a.status === "paused" || a.status === "failed"))));
+  const nothingNew = followUp && !sessionStopped && !feedbackCount && !typedReply && (!typedComment ||
     (canAskBrindle && mentionsBrindle(typedComment.text, typedComment.pickedMentions)));
   const drafts = Object.fromEntries(plan.decisions.flatMap((d) => (drafted(d) ? [[d.id, drafted(d)!]] : [])));
   // Something the person wrote that brindle hasn't had (a comment, reply or suggested edit): Send
@@ -1376,11 +1381,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       && !item.body.question && (item.state === "waiting" || item.state === "sending" || item.state === "waiting_on_text")));
   /* Send back: the person's picks and threads go to the supervisor, who writes the next revision.
      Approving and building are their own steps (runStep, approveAndBuild). */
-  const sendBackOn = JSON.stringify([plan.id, plan.rev, reviewVersion, frozen?.id, open, followUp, builds, !!historical]);
+  const sendBackOn = JSON.stringify([plan.id, plan.rev, reviewVersion, frozen?.id, open, followUp, ended, builds, !!historical]);
   const sendBackNow = useRef(sendBackOn);
   sendBackNow.current = sendBackOn;
   const sendBackVerdict = async () => {
-    if (historical || readOnly || !client?.decidePlan || (!open && !followUp) || nothingNew || busy) return;
+    if (historical || readOnly || !client?.decidePlan || (!open && !followUp && !ended) || nothingNew || busy) return;
     // The verdict collects posted threads. Finish the open comment first, only on this version.
     if (typedComment &&
         (!(await sendDraft()) || !alive.current || sendBackNow.current !== sendBackOn)) return;
@@ -1398,7 +1403,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const shown = { rev: plan.rev, on_screen_version: receivedPlan.version?.version ?? null };
     const now = await send(async () => {
       // An approved version takes no verdict: what was written goes back on a new draft of it.
-      const redraft = !followUp && receivedPlan.phase === "approved" && !!client.startPlanDraft;
+      const redraft = !followUp && !ended && receivedPlan.phase === "approved" && !!client.startPlanDraft;
       const rev = redraft ? (await client.startPlanDraft!(plan.id, shown)).plan.rev : plan.rev;
       return client.decidePlan!(plan.id, {
         rev, approved: false, comments: [], note: "",
@@ -2048,7 +2053,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         <span className="text-xs text-ink-3">Reviewers can approve once the author asks for approval.</span>
       </div>
       <div className="flex items-center gap-2">
-        {(followUp || (open && builds && !teammate && !historical)) && sendBack}
+        {(followUp || ended || (open && builds && !teammate && !historical)) && sendBack}
         <button type="button" className={button} onClick={() => { setEditing(null); chrome?.onMode("viewing"); }}>Done editing</button>
       </div>
     </>
@@ -2070,7 +2075,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </Menu>
     )}
   </>;
-  const decidedLine = plan.state === "closed" ? "Closed: its session ended"
+  const decidedLine = plan.state === "closed" ? (ended ? "Closed: its session ended. Send back reopens it in a session." : "Closed: its session ended")
     : plan.state === "cancelled" ? "This plan closed before building. Its tasks wait for brindle's decision on each."
     : plan.state === "approved" ? `Build started for ${latestVersion != null ? versionName({ version: latestVersion }) : `r${plan.rev}`}.`
     : plan.state === "writing" ? "brindle is writing this plan."
@@ -2401,7 +2406,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             }>
               {chrome?.onBack && <button type="button" className={button} onClick={chrome.onBack}>Back to the session</button>}
             </PlanFooterRow>
-          ) : <PlanFooterRow status={decidedBar}>{followUp && sendBack}</PlanFooterRow>}
+          ) : <PlanFooterRow status={decidedBar}>{(followUp || ended) && sendBack}</PlanFooterRow>}
           {error && !net && <p role="alert" className="m-0 basis-full text-right text-xs text-fail">{error}</p>}
         </footer>
           </PlanBar>
@@ -2586,7 +2591,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             </div>
 
           </>
-        ) : <>{decidedBar}{followUp && <div className="flex items-center gap-2">{sendBack}</div>}</>)}
+        ) : <>{decidedBar}{(followUp || ended) && <div className="flex items-center gap-2">{sendBack}</div>}</>)}
         {error && !net && error !== gate?.unconfirmed?.message && <p role="alert" className="col-span-full text-xs text-fail">{error}</p>}
       </footer>
       </ReviewRail></div>

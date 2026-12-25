@@ -5,15 +5,18 @@ import os
 import time
 
 import pytest
+from starlette.testclient import TestClient
 
-from brindle import agents, cull, mcp_server, plans, procs, tasks, tmux, view, visual_offers, visuals
+from brindle import (agents, cull, mcp_server, plan_docs, plan_find, plan_ownership, plan_reattach, plans, procs, tasks, tmux, view,
+                     visual_offers, visuals)
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon.app import build_app
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import shared_docs
 from brindle.service import inbox, sessions
 from brindle.service.errors import ServiceError
 from test_plan_versions import library  # noqa: F401 - a fixture
-from test_plans import PLAN, session, work  # noqa: F401 - session is a fixture
+from test_plans import AUTH, PLAN, TOKEN, session, work  # noqa: F401 - session is a fixture
 
 
 @pytest.fixture
@@ -246,3 +249,118 @@ def test_cancelled_resume_keeps_session_plan_closed(db, session, monkeypatch):
 
     assert plans.get(db, pid)["state"] == "closed"
     assert pid not in {i.visual_id for i in inbox.items(db, None)}
+
+
+@pytest.mark.parametrize("ended", [
+    pytest.param("closed", marks=pytest.mark.variant("regression: Send back on a closed session's plan was refused")),
+    pytest.param("removed", marks=pytest.mark.variant("regression: a plan with no session had nobody to revise it")),
+    pytest.param("paused", marks=pytest.mark.variant("regression: the verdict waited for a chat nobody restarted")),
+    pytest.param("approved", marks=pytest.mark.variant("an approved version takes no verdict: it needs a new draft")),
+    pytest.param("sent", marks=pytest.mark.variant("already sent back, then stopped: pressed again with nothing new")),
+    pytest.param("failed", marks=pytest.mark.variant("a crashed chat left the verdict waiting, as a paused one did")),
+])
+def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, worktree_session, monkeypatch, ended):
+    root, pid = worktree_session
+    new = []
+
+    def start_session(db_, repo_root):
+        db_.add_agent(Agent("fresh", root.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%2",
+                            None, time.time()))
+        new.append(repo_root)
+        return "fresh"
+
+    monkeypatch.setattr(plan_ownership, "_start_session", start_session)
+    monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    if ended == "approved":
+        plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    elif ended not in ("paused", "failed"):     # sent back before, and its session ended without revising it
+        plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, "Name the owner.")
+        plans.decide(db, pid, 1, False, note="Shorter.", approval=PERSON_IN_APP)
+    assert view._stopped_root(db, db.get_agent(root.id), set(), time.time() + 3600)
+    if ended == "failed":
+        db.set_status(root.id, "failed")
+    elif ended not in ("paused", "sent"):
+        sessions.close_session(db, root.id)
+    if ended == "removed":
+        db.conn.execute("DELETE FROM agents WHERE id=?", (root.id,))
+        db.conn.commit()
+    body = {"rev": 1, "approved": False, "picks": {}, "comments": [], "note": "Cover migration."}
+    if ended == "sent":         # as the app sends it for a plan already sent back
+        body |= {"note": "", "follow_up": True}
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.post(f"/v1/plans/{pid}/decide", json={**body, "rev": 9}).status_code == 409
+        before = db.get_agent(root.id)
+        assert new == [] and (before is None or before.status in ("paused", "failed"))  # a stale screen starts nothing
+        sent = client.post(f"/v1/plans/{pid}/decide", json=body)
+        assert sent.status_code == 200, sent.text
+        if ended != "sent":
+            assert client.post(f"/v1/plans/{pid}/decide", json=body).status_code == 409     # pressed twice: sent once
+    owner = "fresh" if ended == "removed" else root.id
+    assert len(new) == (ended == "removed")
+    assert (sent.json()["state"], sent.json()["session"]) == ("redirected", owner)
+    supervisor = db.get_agent(owner)
+    assert supervisor.status == "idle" and supervisor.dismissed_at is None
+    got = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (owner,))]
+    if ended != "sent":
+        assert sum("Cover migration." in m for m in got) == 1
+    if ended in ("closed", "removed", "sent"):      # what it was sent before still reaches it
+        assert "Name the owner." in got[-1] and plans.SENT_BACK_BLANK not in got[-1]
+        assert "Shorter." in got[-1]
+    revised = plans.propose(db, supervisor, "# Test plan\n\n## Goal\n\nCover migration.", plan_id=pid)
+    assert (revised["rev"], revised["state"]) == (sent.json()["rev"] + 1, "open")
+
+
+@pytest.mark.variant("continuing a failed chat closes its window: one still running must be left alone")
+def test_send_back_leaves_a_failed_chat_that_still_runs(db, worktree_session, monkeypatch):
+    root, pid = worktree_session
+    db.set_status(root.id, "failed")
+    monkeypatch.setattr(plan_find, "_live", lambda db_, owner: True)
+    body = {"rev": 1, "approved": False}
+    assert plan_reattach.for_send_back(db, pid, body) == (body, False)
+    db.conn.execute("UPDATE plans SET state='redirected' WHERE id=?", (pid,))
+    db.conn.commit()
+    with pytest.raises(ServiceError) as nothing:        # nothing would be sent, so it doesn't look sent
+        plan_reattach.for_send_back(db, pid, {**body, "follow_up": True})
+    assert nothing.value.code == "nothing_new"
+    assert db.get_agent(root.id).status == "failed"
+
+
+@pytest.mark.parametrize("refused", [
+    pytest.param({}, marks=pytest.mark.variant("review: a window still showing it open started a session, then got 409")),
+    pytest.param({"follow_up": True, "note": "x" * (visuals.MAX_NOTE + 1)},
+                 marks=pytest.mark.variant("review: feedback refused after the session had already started")),
+])
+def test_a_refused_send_back_starts_no_session(db, worktree_session, monkeypatch, refused):
+    root, pid = worktree_session
+    monkeypatch.setattr(plan_ownership, "_start_session", lambda *args: pytest.fail("a session was started"))
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    plans.decide(db, pid, 1, False, note="Shorter.", approval=PERSON_IN_APP)
+    assert view._stopped_root(db, db.get_agent(root.id), set(), time.time() + 3600)
+    os.rmdir(db.get_workspace(root.workspace_id).path)      # it can't be continued: only a new session could take it
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        got = client.post(f"/v1/plans/{pid}/decide", json={"rev": 1, "approved": False, **refused})
+    assert got.status_code in (400, 409)
+    assert (plans.get(db, pid)["root_id"], plans.get(db, pid)["state"]) == (root.id, "redirected")
+
+
+@pytest.mark.parametrize("newer", [
+    pytest.param("approved", marks=pytest.mark.variant("review: an older closed plan started a session on every press")),
+    pytest.param("open", marks=pytest.mark.variant("a session never holds two unapproved plans: refused, none started")),
+])
+def test_send_back_on_a_running_sessions_older_closed_plan(db, worktree_session, monkeypatch, newer):
+    root, pid = worktree_session
+    monkeypatch.setattr(plan_ownership, "_start_session", lambda *args: pytest.fail("a session was started"))
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    monkeypatch.setattr(plan_find, "_live", lambda db_, owner: True)
+    db.conn.execute("UPDATE plans SET state='closed' WHERE id=?", (pid,))
+    db.conn.commit()
+    visual_offers.person_spoke(db, root, "Make a planning doc.")
+    other = plans.propose(db, root, "# Newer plan\n\n## Goal\n\nSomething else.")["id"]
+    if newer == "approved":
+        plans.decide(db, other, 1, True, approval=PERSON_IN_APP, then_build=True)
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        got = client.post(f"/v1/plans/{pid}/decide", json={"rev": 1, "approved": False, "note": "Cover migration."})
+    assert got.status_code == (200 if newer == "approved" else 409), got.text
+    assert plans.get(db, pid)["root_id"] == root.id
+    assert plans.get(db, pid)["state"] == ("redirected" if newer == "approved" else "closed")

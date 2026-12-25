@@ -1863,6 +1863,21 @@ def _comments(raw: Any, section_ids: set[str]) -> list[dict]:
     return out
 
 
+def _feedback(db: DB, p: dict, picks: Any, comments: Any, note: Any) -> tuple[dict, dict, dict, list[dict], str | None]:
+    """What the person sends with a verdict on plan ``p``, checked: the section titles, their picks
+    (over the ones confirmed on the doc), the own answers those name, their comments and note."""
+    from brindle import plan_answers, plan_docs
+
+    titles = anchors(p)
+    picks = {**plan_docs.confirmed(db, p), **_picks(picks, p["decisions"], plan_answers.choices(db.conn, p))}
+    own = plan_answers.chosen(db.conn, p, picks)     # picks that name an own answer: the verdict quotes its words
+    comments = _comments(comments, set(titles))
+    note = visuals._text(note, "note", visuals.MAX_NOTE)
+    visuals._refuse_secrets([("your note", note), *((f"your comment on {titles[c['section']]}", c["text"])
+                                                    for c in comments)])
+    return titles, picks, own, comments, note
+
+
 def _own_answer(a: dict, teammates: dict[str, str]) -> str:
     """How the supervisor reads a picked own answer: whose, and its words."""
     from brindle.plan_docs import PERSON
@@ -2159,7 +2174,7 @@ def _finish_approval_reply(db_path: str, plan_id: str, root_id: str, lease: IO[b
 def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, comments: Any = None,
            note: Any = None, *, approval: Any, attachments: Any = None, confirmed: bool = False,
            version: Any = None, on_screen_version: Any = NOT_SAID, expected_hold: str | None = None,
-           reply: ApprovalReply | None = None, then_build: bool = False) -> dict:
+           reply: ApprovalReply | None = None, then_build: bool = False, again: bool = False) -> dict:
     """The person's verdict on the revision on their screen (``rev``, with the plan version
     it showed in ``on_screen_version``):
     approve, or redirect with their picks and per-section comments. Only a
@@ -2194,7 +2209,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     heard from the Library, and the gate is still read in the verdict's own
     transaction. Once the Library has answered, the verdict is on the plan as
     that answer left it (:func:`caught_up`): on a live doc, ``version`` (the
-    frozen version on screen) approves the revision it came in as."""
+    frozen version on screen) approves the revision it came in as. ``again``: it was sent
+    back before and its session stopped without revising it (plan_reattach), so that feedback still stands."""
     from brindle import agents, approval_sources, inbox_team, plan_docs
 
     visuals.require_enabled()
@@ -2251,15 +2267,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     if approved and version is not None and unconfirmed is None:
         # A frozen version is approved as its own text, as it came in here, never the draft's cached one.
         doc_templates.require(db, p["id"], doc_templates.SIGN_OFF, plan_docs.revision(db, p["id"])["sections"])
-    titles = anchors(p)
-    from brindle import plan_answers
-
-    picks = {**plan_docs.confirmed(db, p), **_picks(picks, p["decisions"], plan_answers.choices(db.conn, p))}
-    own = plan_answers.chosen(db.conn, p, picks)     # picks that name an own answer: the verdict quotes its words
-    comments = _comments(comments, set(titles))
-    note = visuals._text(note, "note", visuals.MAX_NOTE)
-    visuals._refuse_secrets([("your note", note), *((f"your comment on {titles[c['section']]}", c["text"])
-                                                    for c in comments)])
+    titles, picks, own, comments, note = _feedback(db, p, picks, comments, note)
     if unconfirmed is not None:
         held = _hold_approval(db, p, unconfirmed, was_ready, {"rev": rev, "version": version, "picks": picks,
                                                               "comments": comments, "note": note,
@@ -2329,7 +2337,10 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         if claimed:
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
-            doc, doc_record, threads = plan_docs.pending(db, p)
+            doc, doc_record, threads = plan_docs.pending(db, p, again=p["decision"]["rev"] if again else None)
+            if again:
+                doc.insert(0, "They sent it back before, and its session stopped before revising it. All they asked "
+                              "for, then and now, is here.")
             if not approved and not doc and not comments and not note:
                 # Questions take a separate delivery path. A redirect can follow the
                 # question immediately, before its background delivery has finished.
