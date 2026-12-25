@@ -63,6 +63,38 @@ it("names the people in the filters, on the cards and in the reader, and shows n
   expect(readable()).not.toContain("u_");
 });
 
+it("drops the answer to an earlier listing, and asks only once about an id however often the plans are listed again", async () => {
+  const client = daemon();
+  const list = client.docs;
+  client.docs = async (query?: { scope?: string }) => (query?.scope === "user" ? { docs: [] } : list());
+  let late: ((got: { people: SharePersonDTO[] }) => void) | undefined;
+  client.designPeople.mockImplementation(async () => ({ people: [] }));
+  client.designPeople.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+  render(<DocsView client={client} />);
+  const asked = () => client.designPeople.mock.calls.map(([id]) => id).sort();
+  const show = (scope: string) => fireEvent.click(within(screen.getByRole("group", { name: "Scope" })).getByRole("button", { name: scope }));
+  const listed = async () => {
+    await waitFor(() => expect(options("Reviewer")).toEqual(["A teammate", "A teammate (2)"]));
+    await act(async () => {});
+  };
+  await waitFor(() => expect(late).toBeDefined());
+
+  show("Mine");
+  await waitFor(() => expect(screen.queryByRole("combobox", { name: "Reviewer" })).toBeNull());
+  await act(async () => late!({ people: [{ ...DANA, id: "u_gone", display_name: "Gil Roy" }] }));
+  show("Everyone's");
+  await listed();
+  // The answer no listing took is asked for again, and the one that came too late is not shown.
+  await waitFor(() => expect(asked()).toEqual(["cloud", "coedit", "coedit", "outbox"]));
+  expect(readable()).not.toContain("Gil Roy");
+
+  show("Mine");
+  await waitFor(() => expect(screen.queryByRole("combobox", { name: "Reviewer" })).toBeNull());
+  show("Everyone's");
+  await listed();
+  expect(asked()).toHaveLength(4);
+});
+
 it("drops a name that arrives after the account changed", async () => {
   const store = createAppStore();
   const signIn = (org: string) => store.dispatch({ type: "account", account: { signed_in: true, org_id: org } as AccountInfo });

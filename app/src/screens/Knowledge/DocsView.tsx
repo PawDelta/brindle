@@ -658,7 +658,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       return { id: d.id, design, canEdit: record?.can_edit ?? d.can_edit, ask: !d.draft && isDesign(d, record),
         ids: [d.created_by, ...(design?.reviewers ?? []).map((r) => r.sub), ...(design?.sign_offs ?? []).map((s) => s.sub)] };
     }),
-  ]);
+  ], planChanges);
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set(scopedDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();

@@ -1,7 +1,7 @@
 /* The people the Library shows, by the account id its records hold, which is never shown itself.
    A name comes from a plan's own ownership block, else from that plan's people list
    (designPeople), read only for an id still unnamed, one plan at a time until all are named,
-   and once per id until the Library changes or is listed again. */
+   and once per id until the Library changes. */
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { AnalysisDocDetail, DaemonClient } from "../../api/client";
@@ -42,13 +42,18 @@ export const detailPeople = (id: string, d: AnalysisDocDetail): PlanPeople => ({
   ids: [...(d.revisions ?? []).map((r) => r.author), ...(d.threads ?? []).map((t) => t.author), ...signOffRows(d.design).map((r) => r.sub)] });
 
 /* The lookup for a view over `plans`. `listing` is what the view listed them from (null while it is
-   still being read, when nothing is asked): an answer to an earlier one is dropped. */
-export function usePeople(client: PeopleClient, repo: string | undefined, listing: object | null, plans: PlanPeople[]): Who {
+   still being read, when nothing is asked): an answer to an earlier one is dropped. `planChanges` is
+   what the view saw of plan events, if it lists again on them. */
+export function usePeople(client: PeopleClient, repo: string | undefined, listing: object | null, plans: PlanPeople[], planChanges = ""): Who {
   const signIn = useLibrarySignIn();
   const changes = useLibraryChanges();
-  const generation = `${signIn}|${changes}`;
+  const generation = `${signIn}|${changes}|${planChanges}`;
   const reading = JSON.stringify([repo ?? null, generation]);
-  const era = useMemo(() => ({ asked: new Set<string>(), busy: false }), [client, reading, listing]);
+  // Ids whose answer is in, kept however often the plans are listed again.
+  const asked = useMemo(() => new Set<string>(), [client, reading]);
+  // One read at a time for a listing. A dropped answer marks nothing, and the next listing asks
+  // again, which joins the read if it is still out (sharedPeople).
+  const era = useMemo(() => ({ busy: false }), [asked, listing]);
   const eraNow = useRef(era);
   eraNow.current = era;
 
@@ -65,7 +70,7 @@ export function usePeople(client: PeopleClient, repo: string | undefined, listin
   }, [client, repo, reading, shows]);
 
   // Names read from people lists stay across listings, for the account and repo they were read for.
-  const account = JSON.stringify([repo ?? null, viewer?.id ?? null]);
+  const account = JSON.stringify([signIn, repo ?? null, viewer?.id ?? null]);
   const [read, setRead] = useState(() => ({ account: "", names: new Map<string, string>() }));
   const recorded = new Map<string, string>();
   for (const { design } of plans) {
@@ -82,18 +87,19 @@ export function usePeople(client: PeopleClient, repo: string | undefined, listin
 
   useEffect(() => {
     if (!client.designPeople || listing === null || era.busy || viewer?.reading !== reading) return;
-    const wanted = (id: string | undefined): id is string => !!id && !named(id) && !era.asked.has(accountOf(id));
+    const wanted = (id: string | undefined): id is string => !!id && !named(id) && !asked.has(accountOf(id));
     const open = plans.filter((p) => p.ask !== false && p.ids.some(wanted));
     // The people list is for a plan's editors: one the viewer can edit is asked first.
     const plan = open.find((p) => p.canEdit) ?? open[0];
     if (!plan) return;
-    for (const id of plan.ids) if (wanted(id)) era.asked.add(accountOf(id));
+    const ids = plan.ids.filter(wanted).map(accountOf);
     era.busy = true;
     sharedPeople(client as Pick<DaemonClient, "designPeople">, plan.id, repo, generation)
       .then((got) => got?.people ?? [], () => [])
       .then((people) => {
         if (eraNow.current !== era) return;
         era.busy = false;
+        for (const id of ids) asked.add(id);
         setRead((had) => {
           const names = new Map(had.account === account ? had.names : []);
           for (const p of people) {
