@@ -67,9 +67,11 @@ export async function signInToMediaServer(client: DaemonClient, signal: AbortSig
   try {
     const intent = captureMediaSwitchIntent(client);
     return await signInToMedia(async (code, verifier) => {
-      signal.throwIfAborted();
-      options.onExchange?.();
-      const { result: session, switchState } = await withMediaSwitchWrite(client, () => client.exchangeMediaSession(code, verifier), {
+      const { result: session, switchState } = await withMediaSwitchWrite(client, () => {
+        options.onExchange?.();
+        return client.exchangeMediaSession(code, verifier);
+      }, {
+        signal,
         intent: (result) => result.connected ? intent() : undefined,
         // Navigation can cancel browser continuation after submission. Readers still need the saved session.
         onConfirmed: () => publishSession(client, signal),
@@ -102,7 +104,7 @@ export function syncMediaStore(client: DaemonClient): Promise<void> {
 export async function recoverMediaStore(client: DaemonClient, routed: string): Promise<void> {
   try {
     const url = new URL(routed);
-    // An explicit connection change already owns the outcome of applying its switch preference.
+    // The active confirmation handles its own switch refusal before releasing the gate.
     if (url.pathname === "/v1/media/switch" && isConfirmingMediaSwitch(client)) return;
     const store = url.searchParams.get("_media_store") ?? undefined;
     if (store !== heldMediaStore(client)) return;
