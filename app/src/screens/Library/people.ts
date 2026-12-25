@@ -19,8 +19,8 @@ const FIXED = new Map([["person", "You"], ["supervisor", "brindle"]]);
 /* A teammate's comment on a plan kept here carries their account id behind a prefix. */
 const accountOf = (id: string) => id.replace(/^teammate:/, "");
 
-/* The first of `names` that names the person: a Library with none for them sends their id. */
-export const givenName = (id: string, ...names: (string | null | undefined)[]) => names.find((name) => !!name && name !== id) || undefined;
+/* The first of `names` that names the person: a record with none for them sends their id or UNNAMED. */
+export const givenName = (id: string, ...names: (string | null | undefined)[]) => names.find((name) => !!name && name !== id && name !== UNNAMED) || undefined;
 
 export const WhoContext = createContext<Who>((id) => FIXED.get(id) ?? UNNAMED);
 export const useWho = (): Who => useContext(WhoContext);

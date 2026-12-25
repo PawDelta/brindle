@@ -1,5 +1,5 @@
 /* The Library shows people by name and never by their account id. */
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AccountInfo, DaemonClient, LibraryPerson } from "../../api/client";
 import { DocsView } from "../Knowledge/DocsView";
@@ -18,6 +18,11 @@ const REVIEWS: Record<string, object> = {
   release: { ready: false, ownership: { author: { id: "u_ada", name: "Ada Park" }, owner: null } },
 };
 const DANA: LibraryPerson = { sub: "u_dana", display_name: "Dana Kim", email: "dana@x.com" };
+/* The daemon names a comment's author where the record does, and else sends its placeholder. */
+const COMMENTS = [
+  { id: 1, author: "teammate:u_dana", author_name: "A teammate", text: "Which machine?", replies: [] },
+  { id: 2, author: "teammate:u_left", author_name: "Eve Stone", text: "Both.", replies: [] },
+];
 
 function daemon() {
   const base = library();
@@ -28,7 +33,7 @@ function daemon() {
     docs: async () => ({ docs: docs.map((d) => ({ ...d, created_by: AUTHORS[d.id] })) }),
     doc: async (id: string) => {
       const got = await base.doc(id);
-      return REVIEWS[id] ? { ...got, design: { ...got.design, ...REVIEWS[id] } } : got;
+      return REVIEWS[id] ? { ...got, threads: id === "cloud" ? COMMENTS : [], design: { ...got.design, ...REVIEWS[id] } } : got;
     },
     // Open to every member, where a plan's own people list is refused to all but its editors.
     libraryPeople: vi.fn(async (): Promise<{ people: LibraryPerson[]; me?: string }> => ({ people: [DANA], me: "u_me" })),
@@ -56,6 +61,8 @@ it("names the people in the filters, on the cards and in the reader, and shows n
   fireEvent.click(card("cloud"));
   const approvals = await screen.findByRole("region", { name: "Approvals" });
   expect(approvals.textContent).toContain("Dana Kim");
+  const comments = screen.getByRole("region", { name: "Comments" });
+  expect([...comments.querySelectorAll("b")].map((b) => b.textContent)).toEqual(["Dana Kim", "Eve Stone"]);
   expect(readable()).not.toContain("u_");
 });
 

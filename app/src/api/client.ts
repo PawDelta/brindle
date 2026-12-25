@@ -1079,7 +1079,7 @@ export interface AnalysisDocDetail extends AnalysisDoc {
   shared_with: DocScope[];
   /* Optional plan record fields, using the plan engine's DTO names. */
   revisions?: { rev: number; author: string; source: string; title?: string | null; changed: string[]; at: number }[];
-  threads?: { id: number; author: string; text: string; replies: { text: string }[]; status?: string }[];
+  threads?: { id: number; author: string; author_name?: string | null; text: string; replies: { text: string }[]; status?: string }[];
   decisions?: { id: string; title: string; mine?: string | null; confirmed?: string | null; options: { id: string; label: string }[] }[];
   verdict?: { approved: boolean; picks?: Record<string, string> } | null;
   /* A shared design's review state (shared-designs-api.md: GET /analysis-docs/{id} `design`):

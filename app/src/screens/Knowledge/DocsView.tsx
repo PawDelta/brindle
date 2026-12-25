@@ -29,7 +29,7 @@ import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecord
 import { LibraryList, type LibraryListClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 import { useOwnership } from "../Library/PlanOwnership";
-import { detailPeople, peopleOptions, usePeople, useWho, WhoContext, type PlanPeople } from "../Library/people";
+import { detailPeople, givenName, peopleOptions, usePeople, useWho, WhoContext, type PlanPeople } from "../Library/people";
 
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient
   & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>;
@@ -51,9 +51,9 @@ function profileReader(id: string, label: "plan-render" | "design-render", reade
   return libraryTimingEnabled() ? <ReaderTiming key={id} label={label}>{reader}</ReaderTiming> : reader;
 }
 
-function RecordAuthor({ author }: { author: string }) {
+function RecordAuthor({ author, name }: { author: string; name?: string | null }) {
   const who = useWho();
-  if (author !== "supervisor") return <>{author && who(author)}</>;
+  if (author !== "supervisor") return <>{author && (givenName(author, name) ?? who(author))}</>;
   return <span className="inline-flex items-center gap-1 align-middle" data-author="brindle"><BrindleAvatar small />brindle</span>;
 }
 
@@ -383,7 +383,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             </section>}
             {!!doc.threads?.length && <section className={`${card} flex flex-col gap-1 px-s2 py-s1`} aria-label="Comments">
               <h3 className={label}>Comments</h3>
-              {doc.threads.map((t) => <div key={t.id}><b><RecordAuthor author={t.author} /></b><p>{t.text}</p>{t.replies.map((r, i) => <p key={i} className="pl-s2 text-ink-2">{r.text}</p>)}</div>)}
+              {doc.threads.map((t) => <div key={t.id}><b><RecordAuthor author={t.author} name={t.author_name} /></b><p>{t.text}</p>{t.replies.map((r, i) => <p key={i} className="pl-s2 text-ink-2">{r.text}</p>)}</div>)}
             </section>}
             {doc.summary && (
               <div className={`${card} flex flex-col gap-1 border-branch/40 px-s2 py-s1`}>
