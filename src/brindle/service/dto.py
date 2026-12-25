@@ -483,7 +483,7 @@ class MediaOfferDTO(_DTO):
 
 
 class WaitingApprovalDTO(_DTO):
-    """The approval outstanding on a specific version of a plan."""
+    """What the person waits for on a specific version of a plan: an approval, or its author's revision."""
 
     plan: int | str
     version: int
@@ -491,6 +491,9 @@ class WaitingApprovalDTO(_DTO):
     approved_by: list[PersonDTO]
     asked_at: float | None = None  # epoch seconds, when the source knows
     holding_up: str | None = None  # what this approval blocks, when known
+    # "revision": the person requested changes and waits for the author (waiting_on) to revise it.
+    needs: Literal["approval", "revision"] = "approval"
+    requested: str | None = None  # what the person asked to change, when known
 
 
 class InboxRelatedTargetDTO(_DTO):
