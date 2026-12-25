@@ -2079,9 +2079,12 @@ def _sign_off_owed(db, plan_id: str, review: dict, me: str, rev: int | None) -> 
 
 
 def _building_unclaimed(db, p: dict, v: dict | None, review: dict) -> bool:
-    from brindle import plan_progress
+    """Whether version ``v`` builds here with no claim stored. Never one marked shipped: a claim is a
+    Build, which would move it back."""
+    from brindle import plan_progress, plans
 
-    return (v is not None and v["state"] in plan_progress.BUILDING and p["state"] in plan_progress.BUILT_STATES
+    return (v is not None and v["state"] in plan_progress.BUILDING and v["state"] != plans.V_SHIPPED
+            and p["state"] in plan_progress.BUILT_STATES
             and plan_progress.claim_of(review) is None)
 
 
