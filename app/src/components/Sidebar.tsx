@@ -58,6 +58,7 @@ import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
 import { chatDraftKey, convMark } from "../store/chat";
+import { chatServed } from "../store/chatAccount";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { PersonAvatar } from "./PersonAvatar";
@@ -1027,7 +1028,7 @@ const sheetOnly = (a: Extract<Route, { screen: "session" }>, b: Extract<Route, {
 
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
-  const chat = useAppState((s) => s.chat.on);
+  const chat = useAppState((s) => chatServed(s.chat));
   // Drop open creation forms and project suggestions together on an account change.
   const chatAccount = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const railOpen = inProfileRail(route);

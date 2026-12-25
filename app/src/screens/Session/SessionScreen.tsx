@@ -26,6 +26,7 @@ import { roleOf } from "../../components/Sidebar";
 import { OpenSessionContext, PanesReadyContext, panesReadyFor } from "../../store/panes";
 import { SessionsContext } from "../../store/sessions";
 import type { AppStore } from "../../store/store";
+import { chatServed } from "../../store/chatAccount";
 import { useAppState } from "../../store/useStore";
 import { AgentMenu, SessionMenu, closeSessionLabel, type CloseSessionItem } from "./AgentMenu";
 import { ChatBox, type ChatBoxTyping } from "./Chat/ChatBox";
@@ -254,7 +255,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   const repoChannels = useRepoChannels(client, [repo]);
   const channelLink = practice ? null : repoChannels.linkOf(repo);
   // Without Team chat the box says what it always did.
-  const chatOn = useAppState((s) => s.chat.on);
+  const chatOn = useAppState((s) => chatServed(s.chat));
   const supervisorSays = chatOn ? supervisorPlaceholder(channelLink) : undefined;
   // Opening a session the engine hasn't brought back yet asks it to do this one next; no answer matters.
   const comingBack = pendingHere;
@@ -381,7 +382,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
       {/* An open visual takes the whole window; the session's own chrome waits, mounted, for Back. */}
       <div className="contents" hidden={showVisual}>
       <SessionBar
-        visuals={<><OfferChip client={client} root={root} /><VisualsButton visuals={visuals.visuals} onOpen={openVisual} /></>}
+        visuals={<><OfferChip client={client} root={root} /><VisualsButton visuals={visuals.visuals} expected={visuals.expected} failed={visuals.failed} onRetry={visuals.reload} onOpen={openVisual} /></>}
         client={client}
         root={root}
         repo={repo}
