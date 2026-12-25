@@ -12,6 +12,7 @@
 
 import { useContext, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { libraryPicked, useReaderDoc } from "../store/libraryReader";
+import { chatServed } from "../store/chatAccount";
 import { StoreContext } from "../store/useStore";
 import type { AnalysisDoc, FolderGroup, FolderVisibility } from "../api/client";
 import type { RepoDTO } from "../api/schema";
@@ -161,7 +162,7 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
   const view = libraryView(route);
   // r2: Team rules is a Team chat entry, listed while chat is on (or while it is the view open).
   const store = useContext(StoreContext);
-  const chatOn = useSyncExternalStore(store?.subscribe ?? noStore, () => !!store?.getState().chat?.on);
+  const chatOn = useSyncExternalStore(store?.subscribe ?? noStore, () => !!store && chatServed(store.getState().chat));
   const backConv = route.channelPlans ?? route.conv;
   const backName = useSyncExternalStore(store?.subscribe ?? noStore,
     () => backConv ? store?.getState().chat.convs[backConv]?.name : undefined);
