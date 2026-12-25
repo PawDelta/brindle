@@ -37,6 +37,7 @@ import { StateMark } from "../../components/StateMark";
 import { button, card, field, h2, label, lede, main, notice as alert, quiet, title } from "../../components/ui";
 import { isPaused, providerName } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
+import { chatServed } from "../../store/chatAccount";
 import { useAppState } from "../../store/useStore";
 import { PracticeRow } from "../Onboarding/Demo";
 import { FirstRun } from "./FirstRun";
@@ -174,7 +175,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
   const [prompt, setPrompt] = useState("");
   const [options, setOptions] = useState(false);
-  const chatOn = useAppState((s) => s.chat.on);
+  const chatOn = useAppState((s) => chatServed(s.chat));
   const [chatPrivate, setChatPrivate] = useState(false);
   const [branch, setBranch] = useState("");
   const [sessionName, setSessionName] = useState("");

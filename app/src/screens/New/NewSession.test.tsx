@@ -210,11 +210,12 @@ describe("NewSession", () => {
     expect(started).toEqual(instead === "fail" ? [undefined, "codex", undefined] : [undefined, instead === "switch" ? "codex" : instead]);
   });
 
-  it.each([false, true])("starts a session from the composer past a running one, and opens it (Team chat on: %s)", async (chatOn) => {
+  it.each(["off", "unavailable", "live"] as const)("starts a session from the composer past a running one, and opens it (Team chat: %s)", async (link) => {
+    const chatOn = link === "live";
     const { daemon, store, onOpen } = setup();
     const prompt = await screen.findByLabelText("What should brindle work on?");
     // As App's useChatSync would, once Team chat is on for the signed-in account.
-    if (chatOn) act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_team", me: { sub: "u_me", notify: "all" }, conversations: [] } }));
+    if (link !== "off") act(() => store.dispatch({ type: "chat_state", state: { on: true, link, org: "o_team", me: { sub: "u_me", notify: "all" }, conversations: [] } }));
     fireEvent.change(prompt, { target: { value: "Add a cache" } });
     // Branch and session name wait behind Options; so does privacy, only with Team chat on.
     fireEvent.click(screen.getByRole("button", { name: /Options/ }));
