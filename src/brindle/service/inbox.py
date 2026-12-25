@@ -550,6 +550,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
     visual_items, visual_questions = _visual_items(db, repo_root)
     # Waiting approvals: add this repo's rows for the resolved feed owner before grouping.
+    # Older desktops group these under From the team and can still show a fresh dot or toast.
+    # Desktops with the shelf suppress both for this kind.
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'

@@ -10931,6 +10931,18 @@
               "default": null,
               "title": "Asked At"
             },
+            "holding_up": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Holding Up"
+            },
             "plan": {
               "anyOf": [
                 {
@@ -30028,6 +30040,18 @@
           ],
           "default": null,
           "title": "Asked At"
+        },
+        "holding_up": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Holding Up"
         },
         "plan": {
           "anyOf": [

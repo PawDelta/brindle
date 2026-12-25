@@ -487,6 +487,7 @@ class WaitingApprovalDTO(_DTO):
     waiting_on: list[PersonDTO]
     approved_by: list[PersonDTO]
     asked_at: float | None = None  # epoch seconds, when the source knows
+    holding_up: str | None = None  # what this approval blocks, when known
 
 
 class InboxRelatedTargetDTO(_DTO):

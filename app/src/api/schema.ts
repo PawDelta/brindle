@@ -1936,6 +1936,7 @@ export interface SignoffDTO {
 export interface WaitingApprovalDTO {
   approved_by: PersonDTO[];
   asked_at?: number | null;
+  holding_up?: string | null;
   plan: number | string;
   version: number;
   waiting_on: PersonDTO[];
