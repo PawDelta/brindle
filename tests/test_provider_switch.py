@@ -569,6 +569,30 @@ def test_switch_judges_an_unpinned_supervisor_by_its_launch_default(db, repo, wo
     assert offer is not None and offer.to_provider == provider
 
 
+@pytest.mark.variant("a model set in one session's worktree must not decide the offer of a session elsewhere in the repo")
+def test_quota_offer_judges_the_model_of_the_sessions_own_worktree(db, repo, world, spawned, monkeypatch):
+    from brindle import policy
+    from brindle.pro import team_policy
+
+    _session(db, repo)
+    ws = workspaces.create(db, str(repo), "feat/own-model").workspace
+    db.add_agent(Agent("tree", ws.id, "supervisor", "claude", None, "interactive", "running", "@2", None, NOW))
+    db.add_autopilot("tree")
+    world["installed"] = {"claude", "codex"}
+    world["quotas"] = {"claude": _limited("claude", NOW + HOUR)}
+    org = team_policy.OrgPolicy(org_id="org", version=1, allowed_models=("gpt-6.3-astra",))
+    monkeypatch.setattr(team_policy.ProPolicy, "policy", lambda self: org)
+    monkeypatch.setattr(policy, "plugin", lambda *a: team_policy.ProPolicy(ws.repo_root))
+    monkeypatch.setattr("brindle.providers.codex_default_model",
+                        lambda cwd, **kw: "gpt-6.3-astra" if cwd == ws.path else "gpt-5-mini")
+
+    [offer] = provider_switch.sweep(db, NOW)
+
+    assert (offer.root_id, offer.to_provider) == ("tree", "codex")
+    assert [i.request_id for i in provider_switch.inbox_items(db, None, now=NOW)] == [offer.id]
+    assert provider_switch.switch(db, offer.id, NOW).provider == "codex"
+
+
 @pytest.mark.variant("a rate-limited target provider is skipped by the switch, via provider_health")
 def test_switch_passes_over_a_rate_limited_target(db, repo, world, monkeypatch):
     from brindle import provider_health
