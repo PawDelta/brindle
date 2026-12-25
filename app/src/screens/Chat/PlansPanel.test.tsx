@@ -102,7 +102,12 @@ it("opens the channel's Plans on the Board and clears the channel through All pl
   await within(board).findByText(firstPlan.title);
   const cards = () => [...board.querySelectorAll("[data-card]")].map((card) => card.getAttribute("data-card"));
   expect(cards().sort()).toEqual([firstPlan.id, teamPlan.id].sort());
-  expect(within(board).getByText(titleOnly.title).closest("button, a, [data-card]")).toBeNull();
+  const unavailable = within(board).getByText(titleOnly.title);
+  expect(unavailable.closest("li")?.textContent).toBe(titleOnly.title);
+  expect(unavailable.closest("button, a, [data-card]")).toBeNull();
+  fireEvent.click(unavailable);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByTestId("library-board")).toBe(board);
   fireEvent.click(screen.getByRole("button", { name: /← # Search/ }));
   fireEvent.click(within(screen.getByTestId("plans-panel")).getByRole("button", { name: "Board" }));
   fireEvent.click(screen.getByRole("button", { name: "All plans" }));
