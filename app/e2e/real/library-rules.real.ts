@@ -428,8 +428,8 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
   await expect(theirs).toContainText(closed.title);
   await expect(theirs.getByRole("button", { name: closed.title })).toHaveCount(0);
   await expect(theirs.getByRole("link")).toHaveCount(0);
-  await theirs.locator('[data-action="library-ask"]').click();
-  await expect(theirs.locator('[data-action="library-ask"]')).toHaveAttribute("data-state", "sent");
+  await theirs.getByRole("button", { name: "Ask for access", exact: true }).click();
+  await expect(theirs.getByRole("status")).toHaveAttribute("data-state", "sent");
 
   await inbox("owner");
   const request = page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]').filter({ hasText: closed.title });

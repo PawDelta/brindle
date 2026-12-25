@@ -37,15 +37,19 @@ describe("l2 Library in chat", () => {
         return { links: [{ doc, stage: "approved" }] };
       },
     } satisfies Pick<DaemonClient, "chatLibraryLinks">;
-    const card = (sub: string) => render(
+    const card = (sub: string, post = message) => render(
       <StoreContext.Provider value={chatStore(sub)}>
-        <MessageRow message={message} me={sub} client={client as DaemonClient} navigate={vi.fn()} />
+        <MessageRow message={post} me={sub} client={client as DaemonClient} navigate={vi.fn()} />
       </StoreContext.Provider>
     ).container;
-    const stale = card(ME);
+    const stale = card(ME, { ...message, library: [{ ...message.library![0], stage: "in-review" }] });
+    const fallback = stale.querySelector<HTMLElement>('[data-doc="doc_plan"]')!;
+    expect(fallback.querySelector("[data-stage]")).toBeNull();
+    expect(fallback.dataset.access).toBe("unknown");
     const fresh = card(other);
     await act(async () => release());
-    expect(stale.querySelector("[data-stage]")).toBeNull();
+    expect(fallback.querySelector("[data-stage]")).toBeNull();
+    expect(fallback.dataset.access).toBe("unknown");
     expect(fresh.querySelector("[data-stage=approved]")).toBeTruthy();
   });
 
@@ -68,6 +72,31 @@ describe("l2 Library in chat", () => {
     expect(screen.getAllByTestId("chat-library-card").map((card) => card.dataset.access))
       .toEqual(["closed", "closed"]);
     expect(chatLibraryLinks).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a closed plan closed while it is read again, when that read fails, and when nothing links it", async () => {
+    let answer!: { resolve(links: { links: [] }): void; reject(e: Error): void };
+    const chatLibraryLinks = vi.fn<DaemonClient["chatLibraryLinks"]>()
+      .mockImplementationOnce(async () => ({ links: [{ doc: "doc_plan", access: false }] }))
+      .mockImplementation(() => new Promise((resolve, reject) => { answer = { resolve, reject }; }));
+    const store = chatStore();
+    render(<StoreContext.Provider value={store}>
+      <MessageRow message={message} me={ME} client={{ chatLibraryLinks } as unknown as DaemonClient} navigate={vi.fn()} />
+    </StoreContext.Provider>);
+    const access = () => screen.getByTestId("chat-library-card").dataset.access;
+    await waitFor(() => expect(access()).toBe("closed"));
+    const changed = (id: number) => act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id, ts: 1, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
+    await changed(1);
+    expect(access()).toBe("closed");
+    await act(async () => answer.reject(new Error("offline")));
+    expect(access()).toBe("closed");
+    await changed(2);
+    await act(async () => answer.resolve({ links: [] }));
+    expect(chatLibraryLinks).toHaveBeenCalledTimes(3);
+    expect(access()).toBe("closed");
   });
 
   it("refreshes only the changed document and ignores its older in-flight read", async () => {
@@ -113,9 +142,10 @@ describe("l2 Library in chat", () => {
     store.dispatch({ type: "chat_state", state });
     const signOffs = [{ sub: "u_maya", rev: 2 }, { sub: "u_jon", rev: 2 }, { sub: ME, rev: 1 }];
     const review = { rev: 2, reviewers: [ME, "u_maya", "u_jon"].map((sub) => ({ sub, required: true })), sign_offs: signOffs };
+    const legacyPlan = { ...message, library: [{ ...message.library![0], kind: "feature" }] };
     const daemon = new FakeDaemon({
-      libraryDocs: [{ doc_id: "doc_plan", kind: "plan", title: "Billing plan", design: review }],
-      chat: { state, messages: { c_general: [message] }, threads: {}, pending: [], members: {}, people: [] },
+      libraryDocs: [{ doc_id: "doc_plan", kind: "feature", title: "Billing plan", design: review }],
+      chat: { state, messages: { c_general: [legacyPlan] }, threads: {}, pending: [], members: {}, people: [] },
     });
     const client = daemon.client();
     const loadLinks = client.chatLibraryLinks.bind(client);
@@ -123,15 +153,18 @@ describe("l2 Library in chat", () => {
     vi.spyOn(client, "chatLibraryLinks").mockImplementation(async (...args) => {
       const links = await loadLinks(...args);
       if (denied && links.review) links.review.can_sign_off = null;
+      // Older daemons can return the reader model's kind alongside the review.
+      for (const link of links.links) link.kind = "feature";
       return links;
     });
     render(<StoreContext.Provider value={store}>
-      <MessageRow message={message} me={ME} client={client} navigate={navigate} />
+      <MessageRow message={legacyPlan} me={ME} client={client} navigate={navigate} />
     </StoreContext.Provider>);
     const element = screen.getByTestId("chat-library-card");
     const card = within(element);
     await card.findByText(/2 of 3 approvals/);
-    expect(element.querySelector("[data-action=library-review], [data-action=library-ask]")).toBeNull();
+    expect(card.getByText("Plan")).toBeTruthy();
+    expect(element.querySelector("[data-action=library-review]")).toBeNull();
 
     const refresh = (id: number) => act(async () => store.dispatch({ type: "stream", message: {
       type: "event", id, ts: id, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
@@ -148,35 +181,30 @@ describe("l2 Library in chat", () => {
     expect(card.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
-  it("l2 a closed document that isn't a plan has nothing to ask for", async () => {
-    const client = { chatLibraryLinks: async () => ({ links: [{ doc: "doc_plan", access: false, kind: "analysis" }] }) } as unknown as DaemonClient;
-    render(<StoreContext.Provider value={chatStore()}>
-      <MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />
-    </StoreContext.Provider>);
-    const card = await screen.findByTestId("chat-library-card");
-    await waitFor(() => expect(card.dataset.access).toBe("closed"));
-    expect(card.querySelector("[data-action=library-ask]")).toBeNull();
-  });
-
-  it("l2 a member without access sees only the linked document's title, and can ask for access", async () => {
-    const writeSharedDesign = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
+  it("labels a closed attachment and lets the reader ask for access once", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const writeSharedDesign = vi.fn(() => pending);
     const client = {
-      chatLibraryLinks: async () => ({ links: [{ doc: "doc_plan", access: false, stage: "approved" }] }), writeSharedDesign,
+      chatLibraryLinks: async () => ({ links: [{ doc: "doc_plan", access: false, stage: "approved" }] }),
+      writeSharedDesign,
     } as unknown as DaemonClient;
     render(<StoreContext.Provider value={chatStore()}>
       <MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />
     </StoreContext.Provider>);
     const card = await screen.findByTestId("chat-library-card");
     await waitFor(() => expect(card.dataset.access).toBe("closed"));
-    expect(card.querySelector("a, [data-stage], [data-action=library-open]")).toBeNull();
-
-    // A request that fails says so and can be sent again; one that arrives can't be sent twice.
-    const ask = card.querySelector<HTMLButtonElement>("[data-action=library-ask]")!;
-    await act(async () => fireEvent.click(ask));
-    expect([ask.dataset.state, ask.disabled, !!within(card).queryByRole("alert")]).toEqual(["failed", false, true]);
-    await act(async () => fireEvent.click(ask));
-    expect([ask.dataset.state, ask.disabled, !!within(card).queryByRole("alert")]).toEqual(["sent", true, false]);
-    expect(writeSharedDesign).toHaveBeenLastCalledWith("doc_plan", "access-requests", { role: "comment" }, expect.objectContaining({ org: "team", sub: ME }));
+    expect(within(card).getByText("Plan")).toBeTruthy();
+    expect(card.querySelector("[data-action=library-open], a, [data-stage]")).toBeNull();
+    const ask = within(card).getByRole("button", { name: "Ask for access" });
+    act(() => {
+      fireEvent.click(ask);
+      fireEvent.click(ask);
+    });
+    await act(async () => finish());
+    expect(within(card).getByRole("status").dataset.state).toBe("sent");
+    expect(ask.isConnected).toBe(false);
+    expect(writeSharedDesign).toHaveBeenCalledTimes(1);
   });
 
   it("resubmits a lost teammate request once per recipient and clears it on account change", async () => {

@@ -1,44 +1,59 @@
-/* A Library document in a message: its title, with a link and stage for readers with access, and
-   Ask for access on a plan for the others (the server takes requests for plans only). */
-
 import type { ReactElement } from "react";
 import type { ChatLibraryReviewDTO } from "../../api/schema";
 import { button } from "../../components/ui";
 import type { ChatLibraryLinkDTO } from "../../store/chat";
 import { BOARD_STAGES, signOffs } from "../Library/libraryStages";
+import type { useRequestAccess } from "../Library/useRequestAccess";
+import { LockIcon } from "../Session/Visuals/DocFreeze";
+import { attachmentDetails, attachmentLabel, attachmentLine, attachmentLink, attachmentTitle } from "./attachmentStyles";
+
+function kindLabel(kind: string | undefined, plan: boolean) {
+  if (kind === "decision") return "Decision";
+  if (kind === "backlog_item") return "Task";
+  if (kind === "plan" || plan) return "Plan";
+  if (kind === "design") return "Design";
+  return "Doc";
+}
 
 export interface LibraryCardProps {
   link: ChatLibraryLinkDTO;
+  postedPlan: boolean;
   review?: ChatLibraryReviewDTO | null;
   me?: string;
+  request: ReturnType<typeof useRequestAccess>;
   onOpen(): void;
-  onAsk(): void;
-  /* The access request: on its way, received, or refused. */
-  asked?: "sending" | "sent" | "failed";
 }
 
-export function LibraryCard({ link, review, me, onOpen, onAsk, asked }: LibraryCardProps): ReactElement {
-  const access = link.access !== false;
-  const canAsk = !access && (link.kind === "plan" || link.kind === "design");
+export function LibraryCard({ link, postedPlan, review, me, request, onOpen }: LibraryCardProps): ReactElement {
+  const closed = link.access === false;
   const title = link.title || "Untitled";
-  const stage = access && link.stage ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
-  const approvals = access && link.stage === "in-review" ? signOffs(review) : null;
+  const label = kindLabel(link.kind, postedPlan || !!(link.stage || review));
+  const stage = !closed ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
+  const approvals = stage && link.stage === "in-review" ? signOffs(review) : null;
   const canSign = review?.can_sign_off;
   const needsReview = (canSign === undefined || canSign === true)
     && approvals?.people.some((p) => p.sub === me && p.required && !p.signed);
+  const canAsk = request.available && (label === "Plan" || label === "Design");
   return (
-    <div className="mt-1.5 flex items-start justify-between gap-3 text-sm leading-5 text-ink [overflow-wrap:anywhere]" data-testid="chat-library-card" data-doc={link.doc} data-access={access ? "open" : "closed"}>
-      <div className="min-w-0">
-        {access ? <button type="button" data-action="library-open" className="text-left font-semibold underline underline-offset-[3px]" onClick={onOpen}>{title}</button>
-          : <span>{title}</span>}
-        {stage && <p className="text-xs leading-[18px] text-ink-3" data-stage={link.stage}>
-          {stage}{!!approvals?.required && `, ${approvals.signed} of ${approvals.required} approvals`}
-        </p>}
-        {canAsk && asked === "failed" && <p role="alert" className="text-xs leading-[18px] text-fail">Couldn’t request access.</p>}
+    <div className={attachmentLine} data-testid="chat-library-card" data-doc={link.doc}
+      data-access={closed ? "closed" : link.access ? "open" : "unknown"}>
+      <span className={attachmentLabel}>{label}</span>
+      <div>
+        {closed ? <span className={attachmentTitle}>{title}</span>
+          : <button type="button" data-action="library-open" className={`${attachmentTitle} ${attachmentLink}`} onClick={onOpen}>{title}</button>}
+        {stage && <div className={`${attachmentDetails} flex flex-wrap items-center gap-x-3 gap-y-1`} data-stage={link.stage}>
+          <span>{needsReview ? "Needs your approval" : stage}{!!approvals?.required && ` · ${approvals.signed} of ${approvals.required} approvals`}</span>
+          {needsReview && <button type="button" data-action="library-review" className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onOpen}>Review</button>}
+        </div>}
+        {closed && <div className={`${attachmentDetails} flex flex-wrap items-center gap-x-3 gap-y-1`}>
+          <span className="inline-flex items-center gap-1.5"><LockIcon />Not shared with you</span>
+          {canAsk && (request.state === "sent"
+            ? <span role="status" data-state="sent">Access requested</span>
+            : <button type="button" className={attachmentLink} disabled={request.state === "sending"}
+              onClick={() => void request.ask()}>Ask for access</button>)}
+          {canAsk && request.state === "failed" && <span role="alert">Couldn’t request access.</span>}
+        </div>}
       </div>
-      {needsReview && <button type="button" data-action="library-review" className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onOpen}>Review</button>}
-      {canAsk && <button type="button" data-action="library-ask" data-state={asked} disabled={asked === "sending" || asked === "sent"}
-        className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onAsk}>{asked === "sent" ? "Access requested" : "Ask for access"}</button>}
     </div>
   );
 }

@@ -1,10 +1,10 @@
 /* What a message carries beside its text (Team chat card l2; docs/design/team-chat/spec.md, section 5.8):
    its files, each a download through this machine's daemon (kept here once fetched), and its Library
-   document as a LibraryCard. The card's stage and access are read once from the daemon
+   document as a LibraryCard. The card's stage and access are read from the daemon
    (client.chatLibraryLinks); until then, and when that read fails, the message's own snapshot (title and
    kind) is shown and Open is offered, since the Library itself still decides what the person may read. */
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
 import type { ChatLibraryReviewDTO } from "../../api/schema";
@@ -13,6 +13,8 @@ import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/c
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useLibraryDocChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
+import { useRequestAccess } from "../Library/useRequestAccess";
+import { attachmentDetails, attachmentLabel, attachmentLine, attachmentLink, attachmentTitle } from "./attachmentStyles";
 import { LibraryCard } from "./LibraryCard";
 
 export interface MessageAttachmentsProps {
@@ -74,46 +76,57 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
   const fileSize = size(file.size);
   const fileName = file.name || "file";
   return (
-    <li className="mt-0.5 text-xs leading-5 text-ink-3 [overflow-wrap:anywhere]" data-testid="chat-file" data-file={file.file}>
-      <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
-        aria-label={`Download ${fileName}`} className="mr-2 max-w-full text-left text-ink underline underline-offset-[3px] disabled:opacity-50"
-        onClick={download}>{fileName}</button>
-      {fileSize && <span className="whitespace-nowrap">{fileSize}</span>}
-      {file.masked && <span data-field="masked">{fileSize && " · "}secrets masked</span>}
-      {error && <p role="alert" className="text-fail">{error}</p>}
+    <li className={attachmentLine} data-testid="chat-file" data-file={file.file}>
+      <span className={attachmentLabel}>{file.type?.startsWith("image/") ? "Image" : "File"}</span>
+      <div>
+        <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
+          aria-label={`Download ${fileName}`} className={`${attachmentTitle} ${attachmentLink} disabled:opacity-50`}
+          onClick={download}>{fileName}</button>
+        {(fileSize || file.masked) && <p className={attachmentDetails}>
+          {fileSize && <span className="whitespace-nowrap">{fileSize}</span>}
+          {file.masked && <span data-field="masked">{fileSize && " · "}secrets masked</span>}
+        </p>}
+        {error && <p role="alert" className={`${attachmentDetails} text-fail`}>{error}</p>}
+      </div>
     </li>
   );
 }
 
+const noSubscribe = () => () => {};
+
 function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void }) {
-  const { doc } = shown;
+  const { doc, title, kind, stage: postedStage } = shown;
   const store = useContext(StoreContext);
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
+  const fresh = () => !!(store && account && chatAccountFresh(store.getState().chat, account));
+  const current = useSyncExternalStore(store?.subscribe ?? noSubscribe, fresh);
   const generation = useLibraryDocChanges(doc);
-  const [details, setDetails] = useState<{ link: ChatLibraryLinkDTO; generation: number; review?: ChatLibraryReviewDTO | null }>();
-  const link = { ...shown, ...details?.link };
-  const [asked, setAsked] = useState<"sending" | "sent" | "failed">();
+  const [details, setDetails] = useState<{
+    link: ChatLibraryLinkDTO; client: DaemonClient; generation: number; review?: ChatLibraryReviewDTO | null;
+  }>();
+  // A plan the person can't open stays closed until a newer answer says otherwise.
+  const latest = current && details?.client === client
+    && (details.generation === generation || details.link.access === false) ? details : undefined;
+  const access = latest && (latest.link.access ?? true);
+  const postedPlan = kind === "plan" || (!!postedStage && kind !== "decision" && kind !== "backlog_item");
+  const link = { doc, title: latest?.link.title ?? title, kind: latest?.link.kind ?? kind,
+    access, stage: access ? latest?.link.stage : undefined };
+  const request = useRequestAccess(client, doc, account, fresh);
   useEffect(() => {
+    setDetails((previous) => current && previous?.client === client && previous.link.access === false ? previous : undefined);
+    if (!current || !store || !account) return;
     let live = true;
-    setDetails((previous) => previous?.link.access === false ? previous : undefined);
-    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
-      if (!live || !chatAccountFresh(store.getState().chat, account)) return;
+      if (!live || !chatAccountFresh(store.getState().chat, account) ||
+        (store.getState().libraryDocChanges.get(doc) ?? 0) !== generation) return;
       const link = got.links.find((l) => l.doc === doc);
-      setDetails({ link: link ?? { doc, access: false }, generation, review: link?.access ? got.review : undefined });
-      if (link?.access) setAsked(undefined);   // access lost again later can be asked for again
+      setDetails((previous) => ({ link: link ?? { ...previous?.link, doc, access: false }, client, generation,
+        review: link && link.access !== false ? got.review : undefined }));
     }, () => undefined);
     return () => { live = false; };
-  }, [client, doc, generation, store, account]);
-  const ask = () => {
-    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
-    setAsked("sending");
-    client.writeSharedDesign(doc, "access-requests", { role: "comment" }, account)
-      .then(() => setAsked("sent"), () => setAsked("failed"));
-  };
+  }, [client, doc, generation, store, account, current]);
   return (
-    <LibraryCard link={link} me={account?.sub} review={details?.generation === generation ? details.review : undefined}
-      asked={asked} onAsk={ask}
+    <LibraryCard link={link} postedPlan={postedPlan} me={account?.sub} review={latest?.review} request={request}
       onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
 }

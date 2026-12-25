@@ -28,7 +28,7 @@ const post = (seq: number, fields: Partial<ChatPostDTO> = {}): ChatPostDTO =>
 
 function mount() {
   const state: ChatStateDTO = { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me", notify: "all" },
-    conversations: [channel("c_general"), channel("c_dev"), channel("c_random", { muted: true })] };
+    conversations: [channel("c_general"), channel("c_dev"), channel("c_random", { muted: true }), channel("d_jon", { type: "dm" })] };
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], chat: {
     state, threads: {}, pending: [], members: {}, people: [],
     messages: { c_general: [post(1), post(2), post(3), post(4, { text: "@me @ana can you look?",
@@ -73,6 +73,10 @@ describe("chat marks", () => {
     await arrive("c_dev", { head: 4, unread: true });
     expect(side("c_dev").dataset.mark).toBe("unread");
     expect(side("c_dev").querySelector("[data-testid=conv-count]")).toBeNull();
+    // So does a direct message: a number is only for mentions.
+    await arrive("d_jon", { head: 4, unread: true });
+    expect(side("d_jon").dataset.mark).toBe("unread");
+    expect(side("d_jon").querySelector("[data-testid=conv-count]")).toBeNull();
     expect(notify).toHaveBeenCalledTimes(1);
     expect(count).toHaveBeenLastCalledWith(1);
 
