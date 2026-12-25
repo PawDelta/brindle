@@ -593,6 +593,27 @@ def test_quota_offer_judges_the_model_of_the_sessions_own_worktree(db, repo, wor
     assert provider_switch.switch(db, offer.id, NOW).provider == "codex"
 
 
+@pytest.mark.variant("a model only the daemon's environment still has must not decide which providers a session can move to")
+def test_switch_judges_the_model_in_the_sessions_own_environment(db, repo, world, monkeypatch, tmp_path):
+    from brindle import antigravity, policy
+    from brindle.pro import team_policy
+
+    ws = _session(db, repo)
+    world["installed"] = {"claude", "antigravity"}
+    world["quotas"] = {"claude": _limited("claude", NOW + HOUR)}
+    org = team_policy.OrgPolicy(org_id="org", version=1, allowed_models=("gemini-4-hydrogen",))
+    monkeypatch.setattr(team_policy.ProPolicy, "policy", lambda self: org)
+    monkeypatch.setattr(policy, "plugin", lambda *a: team_policy.ProPolicy(ws.repo_root))
+    monkeypatch.setattr(antigravity, "settings_path", lambda: tmp_path / "none.json")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3-pro")
+    monkeypatch.setattr(tmux, "inherited_env", lambda session:
+                        {"GEMINI_MODEL": "gemini-4-hydrogen"} if session == ws.tmux_session else {})
+
+    assert "antigravity" in {target["provider"] for target in session_switch.targets(db, "root", NOW)}
+    offer = provider_switch.maybe_offer(db, "root", NOW)
+    assert offer is not None and offer.to_provider == "antigravity"
+
+
 @pytest.mark.variant("a rate-limited target provider is skipped by the switch, via provider_health")
 def test_switch_passes_over_a_rate_limited_target(db, repo, world, monkeypatch):
     from brindle import provider_health
