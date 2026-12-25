@@ -9,16 +9,17 @@ export type ChannelPlanFeedClient = Pick<DaemonClient, "chatMembers" | "chatChan
 
 export interface ChannelPlanFeed {
   teamIds: ReadonlySet<string>;
+  openableIds: ReadonlySet<string>;
   titles: ReadonlyMap<string, string>;
   denied: boolean;
 }
 
-const empty: ChannelPlanFeed = { teamIds: new Set(), titles: new Map(), denied: false };
+const empty: ChannelPlanFeed = { teamIds: new Set(), openableIds: new Set(), titles: new Map(), denied: false };
 const denied: ChannelPlanFeed = { ...empty, denied: true };
 const noSubscribe = () => () => undefined;
 
-/* The channel's team shares and the titles the server allows its members to see.
-   Openable plans are read through the Library. */
+/* The channel's team shares, links outside the loaded conversation, and titles
+   its members may see. Openable plans are read through the Library. */
 export function useChannelPlanFeed(client: Partial<ChannelPlanFeedClient> | null | undefined,
   conv: string | null | undefined, chat: LibraryChat | null): ChannelPlanFeed {
   const store = useContext(StoreContext);
@@ -40,9 +41,13 @@ export function useChannelPlanFeed(client: Partial<ChannelPlanFeedClient> | null
     void Promise.all([client.chatMembers(conv, chat.account), client.chatChannelPlans(conv, chat.account)]).then(
       ([roster, { plans }]) => {
         if (!current()) return;
+        const openableIds = new Set<string>();
         const titles = new Map<string, string>();
-        for (const plan of plans) if (plan.can_open === false) titles.set(plan.id, plan.title);
-        setRead({ scope, feed: { teamIds: new Set(roster.teams?.map((team) => team.id)), titles, denied: false } });
+        for (const plan of plans ?? []) {
+          if (plan.can_open === true) openableIds.add(plan.id);
+          if (plan.can_open === false) titles.set(plan.id, plan.title);
+        }
+        setRead({ scope, feed: { teamIds: new Set(roster.teams?.map((team) => team.id)), openableIds, titles, denied: false } });
       },
       (error: unknown) => {
         if (current() && error instanceof DaemonError &&

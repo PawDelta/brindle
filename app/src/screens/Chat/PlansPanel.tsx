@@ -49,7 +49,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const org = chat?.account.org ?? null;
   const me = chat?.account.sub ?? "";
   const changes = useLibraryChanges();
-  const { denied, teamIds, titles: titleOnly } = useChannelPlanFeed(client, channel.conv, chat);
+  const { denied, teamIds, openableIds, titles: titleOnly } = useChannelPlanFeed(client, channel.conv, chat);
   const active = !denied;
   const { docs, records: read } = useLibraryDocs(client, active && !!client.docs && !!client.doc, changes);
   const means = useOwnership(client, undefined, (id) => read.get(id)?.design?.ownership);
@@ -67,7 +67,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
     return [id, effective && effective !== ownership && record.design
       ? { ...record, design: { ...record.design, ownership: effective } } : record];
   })), [read, means]);
-  const links = useMemo(() => channelPlanLinks(messages), [messages]);
+  const links = useMemo(() => channelPlanLinks(messages, openableIds), [messages, openableIds]);
   const { inaccessibleDocIds } = links;
   const now = Date.now() / 1000;
   const source = { channel, teamIds, titleOnly, org, ...links, docs: active ? docs : [], records, queue, now };
@@ -75,7 +75,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const stage = (doc: AnalysisDoc) => stageOf(doc, queue, records.get(doc.id));
   const reviewIds = JSON.stringify(visible.filter((doc) => stage(doc) === "in-review").map((doc) => doc.id).sort());
   const history = usePlanHistory(client, reviewIds, read);
-  const questions = planQuestions(visible, records, inbox.filter((item) => !actions.hidden.has(itemKey(item))), me);
+  const questions = planQuestions(source.docs, records, inbox.filter((item) => !actions.hidden.has(itemKey(item))), me);
   const input: ChannelPlansInput = { ...source, history, questionDocIds: new Set(questions.keys()), me };
   const groups = groupChannelPlans(input);
   const approved = orderedColumn(groups.approved, board.order?.columns?.approved ?? []);

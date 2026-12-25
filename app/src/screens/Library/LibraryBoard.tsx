@@ -14,6 +14,7 @@ import type { InboxItemDTO } from "../../api/schema";
 import { StoreContext } from "../../store/useStore";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { StateMark, stateAppearance } from "../../components/StateMark";
+import type { LibraryDocs } from "../../components/useLibraryDocs";
 import { useChatFeature } from "../Chat/people";
 import { planQuestions } from "../Chat/channelPlans";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
@@ -314,6 +315,7 @@ function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
 export const localCardIds = (docs: AnalysisDoc[]) => new Set(docs.filter((d) => d.draft || d.local_only).map((d) => d.id));
 
 type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+  questionSource?: LibraryDocs;
   unavailable?: { id: string; title: string }[];
   taskClient?: TaskClient;
   taskRepo?(id: string): string | undefined;
@@ -351,7 +353,7 @@ export function LibraryBoard(props: LibraryBoardProps) {
 const NO_INBOX: InboxItemDTO[] = [];
 const noStore = () => () => undefined;
 
-function Board({ docs, unavailable, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat,
+function Board({ docs, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat,
   taskClient, taskRepo, taskDraftState, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
@@ -393,7 +395,9 @@ function Board({ docs, unavailable, localIds, queue, records: read, folderOf, on
   const sorted = newestFirst(latestRows(docs.filter((d) => !d.archived), records));
   const selected = sorted.find((doc) => doc.id === task?.id);
   const me = means?.viewer.id ?? chat?.account.sub;
-  const question = selected ? planQuestions(sorted, records, inbox, me ?? "").get(selected.id) : undefined;
+  const questionRecords = questionSource?.records ?? read;
+  const question = selected ? planQuestions(questionSource?.docs ?? docs,
+    questionRecords === read ? records : withApplied(questionRecords, means), inbox, me ?? "").get(selected.id) : undefined;
   useEffect(() => {
     if (task && !selected) setTask(undefined);
   }, [task, selected]);

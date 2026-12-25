@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App";
 import { DaemonClient, DaemonError, type SharedDesign } from "../../api/client";
+import { ONBOARDED_KEY } from "../../api/providers";
 import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
@@ -14,7 +16,7 @@ import { StoreContext } from "../../store/useStore";
 import { UsageProvider } from "../../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
-import { connectDaemon, inTestContext } from "../../test/harness";
+import { connectDaemon, inTestContext, renderApp } from "../../test/harness";
 import { clearChatDrafts } from "../Session/Chat/Composer";
 import { Notifications } from "../Settings/Notifications";
 import { DirectPeopleProvider } from "./sidebarPeople";
@@ -55,6 +57,49 @@ function fakeChat(messages: ChatPostDTO[]) {
 }
 
 describe("Chat", () => {
+  it.each(["chat", "inbox"] as const)("returns to the narrow %s when its sidebar row is picked with a plan preview open", async (surface) => {
+    localStorage.setItem(ONBOARDED_KEY, "1");
+    vi.stubGlobal("innerWidth", 959);
+    try {
+      const channel = { conv: "c_general", type: "channel", name: "general", head: 1 };
+      const offer = { request: "wr_offer", kind: "work" as const, offer: "plan" as const, state: "submitted", conv: channel.conv,
+        from: { kind: "person" as const, sub: "u_maya" }, to: { sub: "u_me" }, mine: "assignee" as const,
+        title: "Update the cache", about: { plan: "doc_plan" }, actions: ["accept", "reject"] };
+      const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [channel] };
+      const daemon = new FakeDaemon({
+        inbox: [{ kind: "chat_work_request", reason: offer.title, inbox_group: "needs_you", item_key: "chat-req:wr_offer",
+          chat: { key: "chat-req:wr_offer", org: state.org, conv: channel.conv, request: offer.request, waiting: true, offer: "plan" } }],
+        chat: { state, messages: { [channel.conv]: [message(1, offer.title, { kind: "work_request", request: offer.request })] },
+          threads: {}, pending: [], members: {}, people: [], requests: [offer] },
+      });
+      const { client, store, sync } = connectDaemon(daemon);
+      const route = surface === "chat" ? { screen: "chat", conv: channel.conv } as const : { screen: "inbox" } as const;
+      renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={route} />);
+      const section = await screen.findByRole("region", { name: surface === "chat" ? "#general" : "Inbox" });
+      const card = await within(section).findByTestId("work-request");
+      fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
+      expect(screen.getByTestId("request-plan-panel")).toBeTruthy();
+      expect(section.hidden).toBe(true);
+
+      const sidebar = within(screen.getByRole("complementary", { name: "Sidebar" }));
+      const pick = surface === "chat" ? sidebar.getByRole("button", { name: "general" }) : sidebar.getByTestId("inbox-link");
+      fireEvent.click(pick);
+      expect(screen.queryByTestId("request-plan-panel")).toBeNull();
+      expect(section.hidden).toBe(false);
+
+      vi.stubGlobal("innerWidth", 1024);
+      act(() => window.dispatchEvent(new Event("resize")));
+      fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
+      const widePreview = screen.getByTestId("request-plan-panel");
+      expect(section.hidden).toBe(false);
+      fireEvent.click(pick);
+      expect(screen.getByTestId("request-plan-panel")).toBe(widePreview);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("c1 a message arriving by event shows in the open channel without a reload", async () => {
     const rows = [message(1, "first")];
     const { client, emit, reads } = fakeChat(rows);

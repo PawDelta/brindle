@@ -17,7 +17,8 @@ export interface LibraryDocs {
 const NONE: LibraryDocs = { docs: [], records: new Map() };
 
 /* `again`: bumped to read them again (libraryReader.libraryChanged: a folder made, a design moved). */
-export function useLibraryDocs(client: DaemonClient | null | undefined, active: boolean, again = 0): LibraryDocs {
+export function useLibraryDocs(client: (Pick<DaemonClient, "docs" | "doc"> & Partial<Pick<DaemonClient, "meta" | "libraryWorkItems">>) | null | undefined,
+  active: boolean, again = 0): LibraryDocs {
   const signIn = useLibrarySignIn();
   const [got, setGot] = useState<LibraryDocs & { owner: string }>();
   const planChanges = useLibraryPlanChanges(active);

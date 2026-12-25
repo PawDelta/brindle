@@ -1,10 +1,12 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocHistoryEntry, SharedDesign } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import type { InboxItemDTO } from "../../api/schema";
 import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { SessionsContext } from "../../store/sessions";
+import { useLibraryChanges, useLibraryPlanChanges, useLibrarySignIn } from "../../store/libraryReader";
 import { itemDecision, itemKey } from "../Inbox/items";
 import { QuestionMenu } from "../Inbox/QuestionMenu";
 import type { InboxActions } from "../Inbox/useInboxActions";
@@ -214,23 +216,47 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   </>;
 }
 
+function temporaryPlanReadFailure(error: unknown): boolean {
+  return error instanceof DaemonError && error.code !== "account_changed" &&
+    (error.status === 0 || error.status === 429 || error.status >= 500);
+}
+
 /* A request can link to a plan outside the channel's board. Read it with the same
    Library access as the full plan and keep the request in view alongside it. */
 export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen }: {
   client: DaemonClient; doc: string; folded?: boolean; onClose(): void; onOpen(): void;
 }) {
-  const [read, setRead] = useState<{ plan: SharedDesign; detail?: AnalysisDocDetail } | null>();
+  const signIn = useLibrarySignIn();
+  const changes = useLibraryChanges();
+  const planChanges = useLibraryPlanChanges(true);
+  const scope = useMemo(() => ({ client, doc, signIn }), [client, doc, signIn]);
+  const [result, setResult] = useState<{ scope: typeof scope; data: { plan: SharedDesign; detail?: AnalysisDocDetail } | null }>();
+  const read = result?.scope === scope ? result.data : undefined;
   const plan = read?.plan;
   const account = useAppState((s) => s.chat.me?.sub);
   useEffect(() => {
     let live = true;
-    setRead(undefined);
-    void Promise.all([client.sharedDesign(doc), client.doc(doc).catch(() => undefined)]).then(
-      ([plan, detail]) => { if (live) setRead({ plan, detail }); },
-      () => { if (live) setRead(null); },
+    const current = () => live && signIn.current();
+    const planRead = client.sharedDesign(doc);
+    const detailRead = client.doc(doc).then(
+      (detail) => ({ detail, keepPrevious: false }),
+      (error: unknown) => ({ detail: undefined, keepPrevious: temporaryPlanReadFailure(error) }),
+    );
+    void Promise.all([planRead, detailRead]).then(
+      ([plan, { detail, keepPrevious }]) => {
+        if (!current()) return;
+        setResult((prior) => ({
+          scope,
+          data: { plan, detail: keepPrevious && prior?.scope === scope ? prior.data?.detail : detail },
+        }));
+      },
+      (error: unknown) => {
+        if (!current()) return;
+        setResult((prior) => temporaryPlanReadFailure(error) && prior?.scope === scope ? prior : { scope, data: null });
+      },
     );
     return () => { live = false; };
-  }, [client, doc, account]);
+  }, [client, doc, signIn, scope, changes, planChanges]);
   const ownership = read?.detail?.design?.ownership;
   const owner = ownership?.owner;
   const phase = plan?.phase ?? (read?.detail && stageOf(read.detail, new Map(), read.detail));
