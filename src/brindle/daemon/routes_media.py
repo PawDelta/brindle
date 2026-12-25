@@ -3,7 +3,7 @@
 ``GET /v1/media/switch`` returns ``{"enabled": bool, "available": bool}``.
 ``PUT /v1/media/switch`` takes ``{"enabled": bool}``.
 ``GET /v1/media/today`` (today's agenda),
-``GET /v1/media/sources``, ``PUT /v1/media/sources/{id}/rule`` (``{"rule":
+``GET|POST /v1/media/sources``, ``PUT /v1/media/sources/{id}/rule`` (``{"rule":
 "<the person's words>"}``) and ``GET /v1/media/accounts``. For staff who turn
 Media off, the reads answer empty and open no Media database.
 
@@ -18,6 +18,7 @@ Set up, Pause and Team (``brindle.media.onboarding``): ``GET|PUT
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import closing
 from datetime import datetime
 from typing import Any
@@ -115,7 +116,7 @@ def start_connect(db: DB, params: dict, body: dict) -> Any:
         platform = Platform(params["platform"])
     except ValueError:
         raise ServiceError("platform_unavailable", "This network can't be connected yet.", 404) from None
-    with hosted.connect_client() as client:
+    with hosted.connect_client(params.get(server_client.STORE_PARAM)) as client:
         return JSONResponse(client.start_connect(platform), headers={"Cache-Control": "no-store"})
 
 
@@ -253,16 +254,24 @@ def get_sources(db: DB, params: dict, body: dict) -> Any:
     with closing(MediaStore()) as store:
         if not store.switched_on() or not store.exists():
             return out
-        for row in store.conn.execute("SELECT * FROM media_sources ORDER BY created_at, id"):
-            visibility = Visibility(row["visibility"])
-            rule = _stored_rule(row["rule_json"]) or rules.default_rule(visibility).text
-            count = store.conn.execute("SELECT COUNT(*) FROM media_source_items WHERE source_id = ?",
-                                       (row["id"],)).fetchone()[0]
-            out["sources"].append({
-                "id": row["id"], "name": row["name"], "kind": _SOURCE_KINDS.get(row["kind"], "upload"),
-                "detail": f"{count} item{'s' if count != 1 else ''} read" + (", paused" if row["paused"] else ""),
-                "visibility": visibility.value, "rule": rule})
+        out["sources"] = [_source_data(store, row) for row in store.conn.execute(
+            "SELECT * FROM media_sources ORDER BY created_at, id")]
     return out
+
+
+def _source_data(store: MediaStore, row: sqlite3.Row) -> dict[str, Any]:
+    visibility = Visibility(row["visibility"])
+    rule = _stored_rule(row["rule_json"]) or rules.default_rule(visibility).text
+    count = store.conn.execute("SELECT COUNT(*) FROM media_source_items WHERE source_id = ?",
+                               (row["id"],)).fetchone()[0]
+    return {"id": row["id"], "name": row["name"], "kind": _SOURCE_KINDS.get(row["kind"], "upload"),
+            "detail": f"{count} item{'s' if count != 1 else ''} read" + (", paused" if row["paused"] else ""),
+            "visibility": visibility.value, "rule": rule}
+
+
+def post_source(db: DB, params: dict, body: dict) -> Any:
+    with closing(MediaStore()) as store:
+        return _source_data(store, onboarding.add_source(store, body, SystemClock()))
 
 
 def _stored_rule(raw: str | None) -> str | None:
@@ -414,6 +423,7 @@ ROUTES = [
     Route("/v1/media/today", _endpoint(get_today), methods=["GET"]),
     Route("/v1/media/today/draft", _endpoint(post_draft_pass), methods=["POST"]),
     Route("/v1/media/sources", _endpoint(get_sources), methods=["GET"]),
+    Route("/v1/media/sources", _endpoint(post_source), methods=["POST"]),
     Route("/v1/media/sources/{id}/rule", _endpoint(put_source_rule), methods=["PUT"]),
     Route("/v1/media/accounts", _endpoint(get_accounts), methods=["GET"]),
     *REVIEW_ROUTES,

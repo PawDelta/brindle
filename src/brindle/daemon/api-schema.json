@@ -31569,6 +31569,10 @@
       "path": "/v1/media/sources"
     },
     {
+      "method": "POST",
+      "path": "/v1/media/sources"
+    },
+    {
       "method": "PUT",
       "path": "/v1/media/sources/{id}/rule"
     },
