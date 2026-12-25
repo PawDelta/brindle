@@ -65,8 +65,8 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
-it("answers an old teammate plan request without a checkout or a handover card", async () => {
-  const request: ChatRequestDTO = { ...waiting, from: { kind: "person", sub: "u_maya" }, about: { plan: "doc_index" } };
+it.each([agent, { kind: "person", sub: "u_maya" }] as const)("answers an old plan request from %j without a checkout or a handover card", async (from) => {
+  const request: ChatRequestDTO = { ...waiting, from, about: { plan: "doc_index" } };
   const { card, chatAct } = mount(request);
   expect(card.dataset.kind).toBe("work");
   expect(within(card).queryByRole("combobox")).toBeNull();

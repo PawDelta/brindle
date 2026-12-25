@@ -2147,8 +2147,7 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         view = _server(link.api.request, request).get("request") or {}
         conv = str(view.get("conv") or "")
         offer = _takes_plan(view)
-        legacy_plan = view.get("offer") is None and not view.get("via") and (
-            (view.get("from") or {}).get("kind") == "person" and bool((view.get("about") or {}).get("plan")))
+        legacy_plan = view.get("offer") is None and not view.get("via") and bool((view.get("about") or {}).get("plan"))
 
         def live() -> bool:
             return memberships(conv)

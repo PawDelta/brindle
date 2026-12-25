@@ -805,6 +805,31 @@ describe("the Inbox queue", () => {
     expect(row("question").dataset.open).toBeUndefined();
   });
 
+  it("recognizes a collapsed offer missing its Inbox marker after the request listing recovers", async () => {
+    const offer = { request: "wr_offer", offer: "plan" as const, state: "completed", conv: "c_general", to: { sub: "u_me" } };
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: offer.conv }] };
+    const item: InboxItemDTO = { kind: "chat_work_request", reason: "Asked for work", inbox_group: "from_team",
+      item_key: "chat-req:wr_offer", excerpt: "Update the cache",
+      chat: { key: "chat-req:wr_offer", org: state.org, conv: offer.conv, request: offer.request, waiting: false,
+        sender: { kind: "person", sub: "u_maya" } } };
+    const { daemon, client, store } = mount([item], {
+      chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [offer] },
+    }, (_daemon, client) => {
+      vi.spyOn(client, "chatRequests").mockRejectedValueOnce(new Error("offline"))
+        .mockImplementation(async ({ open } = {}) => ({ requests: open ? [] : [offer], more: false }));
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state }));
+    const row = await screen.findByTestId("chat-row");
+    await waitFor(() => expect(client.chatRequests).toHaveBeenCalled());
+    expect(row.dataset.offer).toBeUndefined();
+    expect(screen.queryByTestId("work-request")).toBeNull();
+    act(() => daemon.publish("chat.changed", { payload: { org: state.org, what: "request", request: offer.request } }));
+    await waitFor(() => expect(row.dataset.offer).toBe("plan"));
+    expect(within(row).getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(screen.queryByTestId("work-request")).toBeNull();
+  });
+
   it("opens an offered plan beside the Inbox request and shows sign-offs for the displayed revision", async () => {
     const offer = { request: "wr_offer", kind: "work" as const, offer: "plan" as const, state: "submitted", conv: "c_general",
       from: { kind: "person" as const, sub: "u_maya" }, to: { sub: "u_me" }, mine: "assignee" as const,

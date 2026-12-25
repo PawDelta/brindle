@@ -106,7 +106,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const no = "Decline";
   const why = "Why are you declining it?";
   const planId = typeof request.about?.plan === "string" && request.about.plan ? request.about.plan : null;
-  const legacyPlan = request.offer == null && !request.via && request.from?.kind === "person" && !!planId;
+  const legacyPlan = request.offer == null && !request.via && !!planId;
   const [details, setDetails] = useState<{ request: ChatRequestDTO; design?: SharedDesign; doc?: AnalysisDocDetail }>();
   const design = details?.request === request ? details.design : undefined;
   useEffect(() => {
