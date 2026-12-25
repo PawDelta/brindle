@@ -9,7 +9,7 @@ import { useChatFeature } from "../Chat/people";
 import { WorkRequest, useWorkRequest, type WorkRequestProps } from "../Chat/WorkRequest";
 import { ChatSenderAvatar, routeOf, senderOf } from "./ChatRows";
 import { seenAt } from "./items";
-import { ageOf, teamKeys, unread, type Row } from "./queue";
+import { ageOf, isStopped, teamKeys, unread, type Row } from "./queue";
 
 export interface WorkRequestRowProps {
   row: Row;
@@ -47,7 +47,7 @@ export function WorkRequestRow({ row, client, navigate, open, stacked, offerList
   const own = chat.request_role === "sender";
   const plan = !own && !chat.via && (got.request ? got.request.offer === "plan" && !got.request.via : chat.offer === "plan" || offerListed);
   // Not waiting: news of a settled request, their own or one sent to them.
-  const waiting = !!chat.waiting;
+  const waiting = isStopped(item);
   const asking = !waiting ? undefined : own ? "question" : "work";
   const asks = plan ? "asks you to take this plan"
     : asking === "question" ? "asked you a question" : asking ? "asks for work" : "· a work request";

@@ -122,15 +122,8 @@ async function room(opts: { members?: string[]; visibility?: string } = {}): Pro
 const sectionRows = (p: Page, section: "inbox-waiting" | "inbox-team") =>
   p.getByTestId(section).locator('[data-testid="chat-row"], [data-testid="inbox-row"]');
 
-/* The Inbox's filter buttons by their key (InboxQueue's FILTERS). */
-const filter = (p: Page, key: string) => p.getByTestId("inbox-filter").locator(`button[data-filter="${key}"]`);
-
-/* Who the "From other agents and brindle" filter's rows are from. */
-const AGENTS = ["agent", "brindle"];
-
-/* A mix for the member's Inbox (UC-26, UC-29): a mention by the owner in each of two channels (a person), the
-   owner's request to take a plan (a person, waiting) and planner-bot's work request (an agent, waiting). The
-   person's waiting request is the older, so "people first" is not just "oldest first" reversed. */
+/* A mix for the member's Inbox (UC-26, UC-29, UC-83): two mentions by the owner, the
+   owner's waiting plan offer and planner-bot's waiting work request. */
 async function seedInbox(): Promise<{ conv: string; words: Record<string, string> }> {
   const conv = await room();
   const other = await room();
@@ -232,8 +225,8 @@ step(1, "UC-27 [inbox] the owner's direct messages are one row in the member's I
   await expect(row.locator('[data-field="count"]')).toContainText("2");
 });
 
-step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number (what waits on the member, and the team's new messages, a mention raising it); people's rows first; the first-use hint is dismissed for good", async () => {
-  await seedInbox();
+step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number, stopped rows lead the waiting list, and the first-use hint stays dismissed", async () => {
+  const { words } = await seedInbox();
   const member = page("member");
   // Waiting on you supplies the number. Unread messages get their own dot.
   const n = Number(await member.getByTestId("waiting-count").textContent());
@@ -245,13 +238,11 @@ step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's In
   await expect(member.getByTestId("team-count").getByRole("img")).toHaveAccessibleName(`${fresh} new`);
   await expect(sidebar(member).getByTestId("inbox-badge")).toHaveText(String(n));
 
-  // Within Waiting on you, every row from a person comes before every other.
-  const from = await sectionRows(member, "inbox-waiting").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.from ?? ""));
-  const lastPerson = from.lastIndexOf("person");
-  const firstOther = from.findIndex((f) => f !== "person");
-  expect(lastPerson).toBeGreaterThanOrEqual(0);
-  expect(firstOther).toBeGreaterThanOrEqual(0);
-  expect(lastPerson).toBeLessThan(firstOther);
+  await expect(chatRow(member, "chat_work_request", words.take)).toHaveAttribute("data-state", "waiting");
+  await expect(chatRow(member, "chat_work_request", words.agent)).toHaveAttribute("data-state", "waiting");
+  const stopped = await sectionRows(member, "inbox-waiting").evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute("data-state") === "waiting" || !!row.querySelector('[aria-label="Waiting on you"]')));
+  expect(stopped.slice(0, stopped.lastIndexOf(true) + 1)).not.toContain(false);
 
   // The first-use hint: there until Got it, and gone once the app is opened again.
   const hint = member.getByTestId("chat-hint");
@@ -262,49 +253,33 @@ step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's In
   await expect(member.getByTestId("chat-hint")).toHaveCount(0);
 });
 
-step(1, "UC-26 [inbox] the filter row by who an item is from counts each kind; each filter shows only its rows, and All shows them all again; no chat row is from a supervisor", async () => {
-  await seedInbox();
+step(1, "UC-26 [inbox] messages and requests from different senders share the Inbox, and the session filter is available", async () => {
+  const { words } = await seedInbox();
   const member = page("member");
-  const all = member.getByTestId("inbox-queue").locator('[data-testid="chat-row"], [data-testid="inbox-row"]');
-  const total = await all.count();
-  await expect(filter(member, "all").getByTestId("filter-count")).toHaveText(String(total));
+  await absent(member, "inbox-filter");
+  await expect(member.getByRole("combobox", { name: "Filter Inbox by session" })).toBeVisible();
+  await expect(chatRow(member, "chat_mention", words.mention)).toHaveAttribute("data-from", "person");
+  await expect(chatRow(member, "chat_work_request", words.agent)).toHaveAttribute("data-from", "agent");
   await expect(member.locator('[data-testid="chat-row"][data-from="own_supervisor"]')).toHaveCount(0);
-  const kinds: Record<string, string[]> = { people: ["person"], agents: AGENTS };
-  for (const [key, froms] of Object.entries(kinds)) {
-    const n = Number(await filter(member, key).getByTestId("filter-count").textContent());
-    expect(n, `the ${key} filter counts at least one row`).toBeGreaterThan(0);
-    await filter(member, key).click();
-    await expect(filter(member, key)).toHaveAttribute("aria-pressed", "true");
-    await expect(all).toHaveCount(n);
-    const shown = await all.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.from ?? ""));
-    for (const f of shown) expect(froms, `a row from ${f} under ${key}`).toContain(f);
-  }
-  await filter(member, "all").click();
-  await expect(all).toHaveCount(total);
 });
 
-step(1, "UC-83 [inbox] the member's chosen filter is kept after a reload, and the owner's Inbox keeps its own", async () => {
-  await seedInbox();
+step(1, "UC-83 [inbox] an old sender filter leaves every sender's rows available after a reload", async () => {
+  const { words } = await seedInbox();
   // The owner has a chat row of their own: the member's mention.
   const { conv } = await drive<{ conv: string }>("room", { name: `is-${tag()}` });
   const said = `a note for the owner ${tag()}`;
   await drive("post", { who: "member", conv, text: `@owner ${said}`, to: ["owner"] });
   const owner = await toInbox("owner");
   await expect(chatRow(owner, "chat_mention", said)).toHaveCount(1);
-  await expect(filter(owner, "all")).toHaveAttribute("aria-pressed", "true");
 
   const member = page("member");
-  await filter(member, "agents").click();
+  await member.evaluate(() => localStorage.setItem("brindle.inbox.filter:member", "agents"));
   await reopen("member");
-  await expect(filter(member, "agents")).toHaveAttribute("aria-pressed", "true");
-  const shown = await member.getByTestId("inbox-queue").locator('[data-testid="chat-row"]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.from ?? ""));
-  expect(shown.length).toBeGreaterThan(0);
-  for (const f of shown) expect(AGENTS).toContain(f);
+  await absent(member, "inbox-filter");
+  for (const word of Object.values(words)) await expect(member.getByTestId("inbox-queue")).toContainText(word);
 
-  // The owner's screen is theirs: still All.
   await reopen("owner");
-  await expect(filter(owner, "all")).toHaveAttribute("aria-pressed", "true");
-  await filter(member, "all").click();
+  await expect(chatRow(owner, "chat_mention", said)).toHaveCount(1);
 });
 
 /* ---- Part 2: mentions and the picker ---- */

@@ -24,15 +24,21 @@ export function partOf(item: InboxItemDTO): Part {
   return TEAM_KINDS.includes(item.kind) ? "team" : "wait";
 }
 
-/* What's stopped comes first: an agent stopped on the person, then a sign-in or setup that stops work,
-   then what a teammate or brindle is waiting on. Kinds not named keep the engine's order, last. */
+/* Use the same waiting state as the row markers. An unsent draft uses chat.waiting
+   for retention, but is shown as refused rather than waiting on an answer. */
+export const isStopped = (item: InboxItemDTO) =>
+  item.chat ? item.kind !== "chat_unsent" && !!item.chat.waiting : partOf(item) === "wait";
+
+const isPersonMessage = (item: InboxItemDTO) => item.chat && (item.chat.sender_kind ?? "person") === "person";
+const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(item) ? 1 : 2;
+
+/* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
 const WAIT_ORDER = [
   "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
   "proposed_checks", "plan_paused", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
 ];
 const rank = (item: InboxItemDTO) => {
-  // A message from a person comes first within Waiting on you (UC-29).
-  if (item.chat && (item.chat.sender_kind ?? "person") === "person") return -1;
+  if (isPersonMessage(item)) return -1;
   const at = WAIT_ORDER.indexOf(item.kind);
   return at < 0 ? WAIT_ORDER.length : at;
 };
@@ -98,7 +104,10 @@ const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_per
    two or more review requests from one person, or notices from the org, are one row as well. */
 export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
   const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
-  const ordered = part === "wait" ? mine.map((item, at) => ({ item, at })).sort((a, b) => rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item) : mine;
+  const ordered = part === "wait"
+    ? mine.map((item, at) => ({ item, at })).sort((a, b) =>
+      priority(a.item) - priority(b.item) || rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item)
+    : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();
   for (const item of ordered) {
