@@ -1190,22 +1190,18 @@ def client_activity(session: str) -> float | None:
     return max(times) if times else None
 
 
-ATTACH_SECONDS = 5      # activity this soon after a client attached is the attach itself
-
-
 def last_input(*, typed: bool = False) -> float | None:
     """When anyone last typed in any brindle session: the latest input of any
     client attached to brindle's server, or None with nobody attached.
-    ``typed``: a person's input only. Attaching sets a client's activity, and a
-    view the app attaches by itself answers tmux's focus request a moment
-    later, so activity within ``ATTACH_SECONDS`` of attaching is left out, as
-    is a client whose attach time isn't given. Later focus changes do count."""
-    proc = _tmux("list-clients", "-F", "#{client_activity} #{client_created}", check=False)
+    ``typed``: a person's input only. The app attaches its views by itself,
+    which sets their activity, so those clients are left out: the app says
+    itself when the person uses it. A terminal is attached by a person."""
+    proc = _tmux("list-clients", "-F", "#{client_activity}\t#{client_control_mode}\t#{session_name}", check=False)
     if proc.returncode != 0:
         return None
-    rows = [row for row in map(str.split, proc.stdout.splitlines()) if row and row[0].isdigit()]
-    times = [float(row[0]) for row in rows
-             if not typed or (len(row) > 1 and float(row[0]) - float(row[1]) > ATTACH_SECONDS)]
+    rows = [row for row in (line.split("\t", 2) for line in proc.stdout.splitlines())
+            if len(row) == 3 and row[0].isdigit()]
+    times = [float(at) for at, control, session in rows if not (typed and DIALECT.is_app_view(control, session))]
     if rows and isinstance(DIALECT, Psmux):
         times += DIALECT.view_typed("-a")
     return max(times) if times else None
@@ -2037,6 +2033,10 @@ class Dialect:
         clients = _tmux("list-clients", "-F", "#{pane_id}\t#{session_name}", check=False, server=server)
         return clients.returncode == 0 and any(
             line.startswith(f"{pane}\t{VIEW_PREFIX}") for line in clients.stdout.splitlines())
+
+    def is_app_view(self, control: str, session: str) -> bool:
+        """Whether a client (its ``client_control_mode`` and ``session_name``) is one of the app's views."""
+        return session.startswith(VIEW_PREFIX)
 
 
 class Psmux(Dialect):
@@ -2877,6 +2877,9 @@ class Psmux(Dialect):
             return False
         clients = _tmux("list-clients", "-F", "#{client_control_mode}\t#{session_name}", check=False, server=server)
         return clients.returncode == 0 and f"1\t{session}" in clients.stdout.splitlines()
+
+    def is_app_view(self, control: str, session: str) -> bool:
+        return control == "1"
 
 
 def dialect_for(platform: str) -> Dialect:

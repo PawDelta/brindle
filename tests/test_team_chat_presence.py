@@ -16,7 +16,7 @@ from test_chat_link import FakeApi, FakeClock, FakeConnection, FakeTransport
 
 from brindle import tmux
 from brindle.daemon import routes_chat
-from brindle.pro import chat_link
+from brindle.pro import auth, chat_link
 from brindle.pro.chat_link import ChatError, ChatLink
 
 EVERY = json.loads((Path(__file__).parent / "fixtures" / "team_brindle" / "presence_heartbeat.json")
@@ -30,7 +30,9 @@ class PresenceApi(FakeApi):
     def bootstrap(self) -> dict:
         return {**super().bootstrap(), "features": self.features}
 
-    def presence(self) -> None:
+    def presence(self, wanted) -> None:
+        if not wanted():
+            return
         self.calls.append(("presence",))
         if self.down:
             raise ChatError(503, "unavailable")
@@ -261,12 +263,46 @@ def test_the_heartbeat_runs_only_while_offered_and_on(monkeypatch):
     asyncio.run(scenario())
 
 
-@pytest.mark.variant("attaching a view sets a client's activity: with typed=True it is not the person")
-def test_an_attach_alone_is_not_typing(monkeypatch):
-    # activity, created: one client has sent nothing since attaching, one only answered tmux's focus
-    # request a moment after it (a view attached by itself does), and one's attach time comes back empty, so
-    # what it typed can't be told from its attach.
-    rows = "200 200\n102 101\n90 50\n300 \n"
-    monkeypatch.setattr(tmux, "_tmux", lambda *args, **kw: SimpleNamespace(returncode=0, stdout=rows))
-    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
-    assert (tmux.last_input(), tmux.last_input(typed=True)) == (300, 90)
+def test_turning_presence_off_stops_a_beat_waiting_for_a_token(monkeypatch):
+    api, sent = PresenceApi(), []
+    client = SimpleNamespace(base="https://pro.test", call=lambda *a, **kw: sent.append(a) or (200, {}))
+    real = chat_link.ChatApi(api.org, session=lambda: (client, object()), device=lambda: "device")
+    monkeypatch.setattr(api, "presence", real.presence, raising=False)
+
+    async def scenario():
+        async with connected(monkeypatch, api) as at:
+            await at.minutes.idle()
+            loop = asyncio.get_running_loop()
+            turn_off = [True]
+
+            class Renewing:
+                def grant(self, *_):
+                    if turn_off.pop():
+                        asyncio.run_coroutine_threadsafe(at.link.switched_off("chat_off"), loop).result()
+                        renewed.set()
+                    return "token", 1
+
+            renewed = threading.Event()
+            monkeypatch.setattr(auth, "_warm_for", lambda store: Renewing())
+            typed_ago(monkeypatch, at.clock, 1)
+            [beating] = scheduled(at.link)
+            at.clock.now += EVERY
+            at.minutes.release()
+            await asyncio.gather(beating, return_exceptions=True)
+            assert await asyncio.to_thread(renewed.wait, 10)
+            await loop.shutdown_default_executor()      # the send's own thread has ended
+            assert sent == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("dialect,rows", [
+    (tmux.Dialect(), f"200\t0\t{tmux.VIEW_PREFIX}1-1\n102\t0\tproj\n90\t0\tother\n"),
+    pytest.param(tmux.Psmux(), "200\t1\tproj\n102\t0\tproj\n",
+                 marks=pytest.mark.variant("on Windows a view is a control client on the pane's own session")),
+])
+def test_a_terminal_just_attached_is_the_person_and_the_apps_own_view_is_not(monkeypatch, dialect, rows):
+    monkeypatch.setattr(tmux, "_tmux", lambda *args, **kw: SimpleNamespace(
+        returncode=0, stdout=rows if args[0] == "list-clients" else ""))
+    monkeypatch.setattr(tmux, "DIALECT", dialect)
+    assert (tmux.last_input(), tmux.last_input(typed=True)) == (200, 102)

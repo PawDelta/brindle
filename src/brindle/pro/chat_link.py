@@ -214,19 +214,22 @@ class ChatApi:
                 raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for")
         return client.base, cur.get("access_token") or ""
 
-    def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
+    def _call(self, method: str, tail: str, body: dict | None = None, **extra: Any) -> dict:
         """``/orgs/<org>/chat<tail>`` as the signed-in account, with the device id."""
         from brindle.pro import auth
 
-        return self._request(method, f"/orgs/{self.org}/chat{tail}", auth.JSONBody(body) if body is not None else None)
+        return self._request(method, f"/orgs/{self.org}/chat{tail}",
+                             auth.JSONBody(body) if body is not None else None, **extra)
 
-    def _request(self, method: str, path: str, form: dict | None) -> dict:
-        """``path`` as the signed-in account, with the device id; a refusal raises ``ChatError``."""
+    def _request(self, method: str, path: str, form: dict | None, **extra: Any) -> dict:
+        """``path`` as the signed-in account, with the device id; a refusal raises ``ChatError``.
+        ``extra``: for ``auth.authed``."""
         from brindle.pro import analysis_docs, auth
 
         client, store = (self._session or analysis_docs._session)()
         self._only_pinned_account()      # after the credentials are taken: they are not newer than this check
-        extra = {} if self.pinned_sub is None else {"expect": self._record_is_pinned(client)}
+        if self.pinned_sub is not None:
+            extra["expect"] = self._record_is_pinned(client)
         try:
             status, reply = auth.authed(client, store, method, path, form,
                                         headers={"X-Brindle-Device-Id": self._device()}, **extra)
@@ -253,8 +256,9 @@ class ChatApi:
     def bootstrap(self) -> dict:
         return self._call("GET", "")
 
-    def presence(self) -> None:
-        self._call("PUT", "/presence", {})
+    def presence(self, wanted: Callable[[], bool]) -> None:
+        """``wanted``: asked right before it is sent, however long the token took."""
+        self._call("PUT", "/presence", {}, wanted=wanted)
 
     def register_device(self) -> None:
         """The device record's public key: the install's Ed25519 key, the one the device id is made from."""
@@ -2346,10 +2350,13 @@ class ChatLink:
         in memory for the next heartbeat; nothing is sent here."""
         self.person_at = self._clock()
 
+    def _presence_on(self) -> bool:
+        return bool(self._upload and self.live and self.off is None and self._presence_offered and not self._stopping)
+
     def _follow_presence(self) -> None:
         """One heartbeat loop while the link is live, chat is on and the last accepted bootstrap offers
         ``presence``; none otherwise. Synchronous: no beat comes due between a change and this."""
-        if not (self._upload and self.live and self.off is None and self._presence_offered):
+        if not self._presence_on():
             if self._presence is not None:
                 self._presence.cancel()
                 self._presence = None
@@ -2368,7 +2375,7 @@ class ChatLink:
             try:
                 if not self._beat_wait() and await self._person_here():
                     self._beat_due = self._clock() + PRESENCE_EVERY
-                    await self._server(self.api.presence)
+                    await self._server(self.api.presence, self._presence_on)
             except Exception:  # noqa: BLE001 - presence never drops the link
                 log.debug("brindle: the presence heartbeat failed", exc_info=True)
             if not await self._busy_wait(self._beat_wait() or PRESENCE_EVERY):
@@ -2384,9 +2391,6 @@ class ChatLink:
         except tmux.TmuxError:
             typed = None
         at = max((t for t in (typed, self.person_at) if t is not None), default=None)
-        # Asked again: disconnected or stopped while tmux was read, nothing goes out.
-        if not self.live or self._stopping:
-            return False
         return at is not None and self._clock() - at < PRESENCE_FRESH
 
     # s2: the local sessions (section 5.11)
