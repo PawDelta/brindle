@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from brindle import codemap, entry, pidctl, tmux
@@ -262,6 +262,9 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
     if provider == "antigravity":
         from brindle import antigravity, autopilot
 
+        # A GEMINI_MODEL the pane gets only from tmux is in ``env``, not in the profile or this process.
+        if chosen := effective.get("GEMINI_MODEL"):
+            profile = replace(profile, env={**profile.env, "GEMINI_MODEL": chosen})
         if model := autopilot.effective_profile_model(profile, repo_root):
             return model
         # None for a pick brindle can't name: with no --model, agy runs its own setting.
