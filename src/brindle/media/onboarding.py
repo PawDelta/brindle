@@ -13,6 +13,7 @@ from __future__ import annotations
 import getpass
 import json
 import re
+import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -22,7 +23,8 @@ from brindle.media import hosted, settings
 from brindle.media import voice as voices
 from brindle.media.clock import Clock
 from brindle.media.queue import PILOT, _set_draft_state
-from brindle.media.sources.website import public_web_url
+from brindle.media.sources.github import valid_repo
+from brindle.media.sources.website import public_web_url, website_url
 from brindle.media.store import MediaStore
 from brindle.media.types import DraftState, Platform
 from brindle.service.errors import ServiceError
@@ -31,6 +33,7 @@ VOICES = ("Plain", "Warm", "Technical")
 ROLES = ("Owner", "Approver", "Outreach", "Viewer")
 APPROVERS = ("Owner", "Approver")           # the roles that may approve a launch's private posts
 _SOURCE_KINDS = {"site": "website", "website": "website", "github": "github", "feed": "rss", "rss": "rss"}
+_SOURCE_LIMIT = 50
 _CHOICES = ("approver", "phone", "hold")
 _HELD = ("scheduled", "deferred")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -103,27 +106,21 @@ def _free_id(conn, table: str, base: str) -> str:
 
 
 def _source_key(kind: str, config: Any) -> tuple:
-    """What makes a source the same source, from its stored configuration. A GitHub repo is the same whatever its case.
-    A feed or site is its address: only the scheme and host are case-insensitive (the user info, path and query are
-    not: ``/News`` and ``/news`` are two pages). Raises ValueError for a configuration that isn't a valid address."""
+    """Identify repos case-insensitively and feeds or websites by the URL their connector fetches."""
     if kind == "github":
         return ("github", config["repo"].lower())
-    url = urlsplit(config["url"])
-    if url.scheme not in ("http", "https") or not url.hostname:
-        raise ValueError("not a web address")
-    userinfo = url.netloc.rpartition("@")[0]
-    return (url.scheme, userinfo, url.hostname, url.port, url.path, url.query, url.fragment)    # hostname is lowercased
+    url = website_url(config["url"])[0] if kind == "website" else public_web_url(config["url"])
+    return ("web", url)
 
 
 def _source_config(kind: str, name: str) -> dict[str, str]:
     """The configuration a typed source name means, refusing a name that isn't one."""
     if kind == "github":
-        if not re.fullmatch(r"[\w.-]+/[\w.-]+", name):
+        if not valid_repo(name):
             raise _invalid("a GitHub source is owner/name")
         return {"repo": name}
     config = {"url": name if "://" in name else f"https://{name}"}
     try:
-        public_web_url(config["url"])       # the connectors' own check: a source they would always refuse is never saved
         _source_key(kind, config)
     except (ValueError, TypeError):
         raise _invalid("that isn't a public web address") from None
@@ -143,12 +140,44 @@ def _github_repo(address: str) -> str | None:
     return f"{parts[0]}/{parts[1].removesuffix('.git')}"
 
 
-def _stored_key(kind: str, row) -> tuple | None:
+def _stored_key(row) -> tuple | None:
     """The identity of a source already stored, or None for a row whose configuration can't be read (it never matches)."""
     try:
-        return _source_key(kind, json.loads(row["config_json"]))
-    except (ValueError, TypeError, KeyError, AttributeError):
+        return _source_key(row["kind"], json.loads(row["config_json"]))
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
+
+
+def _save_source(conn: sqlite3.Connection, kind: str, name: str, now: str) -> sqlite3.Row:
+    """Find or insert a source under the store's write lock."""
+    config = _source_config(kind, name)
+    if kind != "github" and (repo := _github_repo(name)):
+        kind, name = "github", repo
+        config = _source_config(kind, name)
+    key = _source_key(kind, config)
+    # A web address is the same source whether it has been read as a feed or as a website.
+    same = ("rss", "website") if kind in ("rss", "website") else (kind, kind)
+    for row in conn.execute("SELECT * FROM media_sources WHERE kind IN (?, ?) ORDER BY created_at, id", same):
+        if _stored_key(row) == key:
+            return row
+    if conn.execute("SELECT COUNT(*) FROM media_sources").fetchone()[0] >= _SOURCE_LIMIT:
+        raise _invalid("a team can save up to 50 sources")
+    source_id = _free_id(conn, "media_sources", f"src-{slug(name)}")
+    conn.execute(
+        "INSERT INTO media_sources (id, kind, name, config_json, created_at) VALUES (?, ?, ?, ?, ?)",
+        (source_id, kind, name, json.dumps(config), now),
+    )
+    return conn.execute("SELECT * FROM media_sources WHERE id = ?", (source_id,)).fetchone()
+
+
+def add_source(store: MediaStore, body: dict, clock: Clock) -> sqlite3.Row:
+    address = _text(body.get("address"), "address", limit=200)
+    if not store.switched_on():
+        raise ServiceError("conflict", "Media is off", 409)
+    with store.transaction() as conn:
+        if not store.switched_on():
+            raise ServiceError("conflict", "Media is off", 409)
+        return _save_source(conn, "website", address, clock.now().isoformat())
 
 
 def save_setup(store: MediaStore, body: dict, clock: Clock, *, start_drafting: bool = False) -> dict[str, Any]:
@@ -167,18 +196,15 @@ def save_setup(store: MediaStore, body: dict, clock: Clock, *, start_drafting: b
         handle = _text(a.get("handle"), "handle", limit=120)
         parsed_accounts.append((f"{platform.value}-{slug(handle)}", platform, handle))
     sources = body.get("sources", [])
-    if not isinstance(sources, list) or len(sources) > 50:
+    if not isinstance(sources, list) or len(sources) > _SOURCE_LIMIT:
         raise _invalid("sources must be a list")
-    parsed_sources = []
+    typed_sources = []
     for s in sources:
         if not isinstance(s, dict) or s.get("kind") not in _SOURCE_KINDS:
             raise _invalid("a source is a kind and a name")
         kind = _SOURCE_KINDS[s["kind"]]
         name = _text(s.get("name"), "name", limit=200)
-        if kind != "github" and (repo := _github_repo(name)):
-            kind, name = "github", repo
-        config = _source_config(kind, name)      # a malformed address is refused here, before anything is written
-        parsed_sources.append((f"src-{slug(name)}", kind, name, config, _source_key(kind, config)))
+        typed_sources.append((kind, name))
     samples = _texts(body.get("samples", []), "samples")
     never = _texts(body.get("neverSay", []), "neverSay")
     voice_name = body.get("voice")
@@ -202,13 +228,8 @@ def save_setup(store: MediaStore, body: dict, clock: Clock, *, start_drafting: b
                             (platform.value, handle)).fetchone() is None:
                 conn.execute("INSERT INTO media_accounts (id, platform, handle, created_at) VALUES (?, ?, ?, ?)",
                              (_free_id(conn, "media_accounts", base), platform.value, handle, now))
-        for base, kind, name, config, key in parsed_sources:
-            # an address is the same source whether it has been read as a feed or as a website
-            same = ("rss", "website") if kind in ("rss", "website") else (kind, kind)
-            if not any(_stored_key(kind, row) == key for row in conn.execute(
-                    "SELECT config_json FROM media_sources WHERE kind IN (?, ?)", same)):
-                conn.execute("INSERT INTO media_sources (id, kind, name, config_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                             (_free_id(conn, "media_sources", base), kind, name, json.dumps(config), now))
+        for kind, name in typed_sources:
+            _save_source(conn, kind, name, now)
         current = voices.load(store)
         wanted = replace(current, tone=voice_name, banned_phrases=tuple(never), examples=tuple(samples))
         if replace(wanted, version=0) != replace(current, version=0):
