@@ -19,6 +19,9 @@ import { ageOf, teamKeys, unread, type Row } from "./queue";
 export interface ChatRowsProps {
   row: Row;
   client: DaemonClient;
+  open: boolean;
+  stacked: boolean;
+  onToggle(): void;
   navigate(route: Route): void;
   onRead(keys: string[]): void;
 }
@@ -123,10 +126,9 @@ export function ChatRows(props: ChatRowsProps): ReactElement {
   return props.row.items[0].kind === "chat_unsent" ? <Unsent {...props} /> : <MessageRow {...props} />;
 }
 
-function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElement {
+function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: ChatRowsProps): ReactElement {
   const item = row.items[0];
   const chat = item.chat!;
-  const [open, setOpen] = useState(false);
   const isUnread = unread(row);
   const waiting = row.items.some((i) => i.chat?.waiting);
   const who = senderOf(item);
@@ -142,14 +144,17 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
   const rule = item.kind === "chat_rule_suggestion";
   const followed = item.kind === "chat_thread_reply" && !!chat.root;
   const openMessage = go && (
-    <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
+    <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go" data-primary={open || undefined}
       onClick={() => { read(); navigate(go); }}>{item.kind === "chat_mention" ? "Reply" : "Open"}</button>
   );
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={item.kind} data-key={row.key}
       data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "person"}
+      data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isUnread || undefined}
       aria-label={`${who}${where ? ` in ${where}` : ""}`}>
-      <div className="iq-r">
+      <div className="iq-r" onClick={rule ? undefined : (event) => {
+        if (!(event.target as HTMLElement).closest("button")) onToggle();
+      }}>
         <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
@@ -157,7 +162,9 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
             <div className="iq-t" data-field="title">Rule suggestion: {item.excerpt}</div>
             {where && <div className="iq-m truncate">{where}</div>}
           </> : <>
-            <div className="iq-t whitespace-pre-wrap" data-field="title">{item.excerpt ? excerptWithMentions(item.excerpt) : item.reason}</div>
+            <button type="button" className="iq-t text-left" data-field="title" aria-expanded={open} onClick={onToggle}>
+              {item.excerpt ? excerptWithMentions(item.excerpt) : item.reason}
+            </button>
             <div className="iq-m">
               <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
               {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
@@ -168,12 +175,12 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
           {followed ? (
             <button type="button" className="btn btn-secondary iq-go text-xs" aria-expanded={open} data-testid="chat-row-show"
-              onClick={() => setOpen((o) => !o)}>{open ? "Hide" : "Show"}</button>
-          ) : openMessage}
+              onClick={onToggle}>{open ? "Hide" : "Show"}</button>
+          ) : (!open || rule) && openMessage}
         </div>
       </div>
-      {followed && open && <div className="iq-body flex gap-2 px-[46px] pb-2" data-field="body">
-        {openMessage}<Unfollow client={client} chat={chat} read={read} />
+      {open && !rule && <div className="iq-body" data-field="body">
+        <div className="iq-acts">{openMessage}{followed && <Unfollow client={client} chat={chat} read={read} />}</div>
       </div>}
       {rule && chat.suggestion && (
         <div className="iq-body">

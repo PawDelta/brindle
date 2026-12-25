@@ -109,7 +109,7 @@ const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "prov
 /* Kinds whose one action goes somewhere other than the item's session (a doc, a plan, GitHub). */
 const ELSEWHERE = ["doc", "changes_requested", "signed_off", "pr_opened", "pr_failed"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
-const INLINE_MIN_WIDTH = 1000;
+const INLINE_MIN_WIDTH = 680;
 
 /* A grey line where an acted-on row stood, until the person leaves the Inbox; `after` is the row that followed it. */
 interface Line {
@@ -147,7 +147,7 @@ function titleOf(row: Row): string {
     case "question":
       return item.detail?.trim() || describeItem(item);
     case "review_requested":
-      return n > 1 ? `${n} plans from ${personName(item.from_person)}` : item.detail || "Plan";
+      return n > 1 ? `${n} plans from ${personName(item.from_person)}` : item.detail ? `Approve ${item.detail}` : "Approve plan";
     case "org_notice":
       return n > 1 ? `${n} notices from your ${item.detail || "admin"}` : item.reason;
     case "media_batch":
@@ -240,7 +240,7 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   switch (row.kind) {
     case "question":
       // A menu question's card names no session ("View in session ↗" is the way there).
-      if (menuQuestion(item)) return [<><b>{who ?? "An agent"}</b> asks</>, <span className="iq-wait">paused until you answer</span>];
+      if (menuQuestion(item)) return [<><b>{session ?? who ?? "An agent"}</b> <span className="iq-wait">stopped until you answer</span></>];
       return [<><b>{who ?? "An agent"}</b> asks</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "waiting":
       return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
@@ -640,7 +640,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     setHeldWork(null);
     setOpenKey(opening ? place : null);
     setMenu(null);
-    if (opening && (row.part === "team" || row.kind === "review_requested") && unread(row)) void markRead(row);
+    if (opening && row.kind !== "chat_thread_reply" &&
+      (row.part === "team" || row.kind === "review_requested" || row.items[0].chat) && unread(row)) void markRead(row);
   };
 
   /* The keyboard: J/K move, E done, H later, U put back, Enter sends or opens. Not while typing. */
@@ -673,7 +674,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       const last = [...lines].reverse().find((l) => l.entry.back) ?? triageState().done.find((d) => d.back);
       if (last) back(last.key);
     } else if (e.key === "Enter" && row) {
-      const el = [...(container.current?.querySelectorAll<HTMLElement>("[data-testid=inbox-row]") ?? [])].find((n) => n.dataset.key === row.key);
+      const el = [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])].find((n) => n.dataset.key === row.key);
       const box = el?.querySelector("textarea");
       if (box) box.focus();
       else el?.querySelector<HTMLElement>("[data-primary], [data-primary-wrap] button")?.click();
@@ -690,6 +691,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   /* New to the person: a team row the Library says is unread; any other row this page hasn't shown before. */
   const isNew = (row: Row) => (teamKeys(row).length > 0 ? unread(row) : row.items.some((i) => fresh.has(seenKey(i))));
+  const chatRow = (row: Row) => (
+    <ChatRows key={row.key} row={row} client={client} stacked={stacked} open={shownOpenKey === rowPlace(row)}
+      onToggle={() => toggle(row)} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(row)} />
+  );
 
   /* Rows and the grey lines of rows acted on, each line where its row stood. */
   const withLines = (rows: Row[], part: Part) => {
@@ -701,7 +706,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     }
     return out.map((x) => ("row" in x
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
-        ? <WorkRequestRow key={x.row.key} row={x.row} client={client} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
+        ? <WorkRequestRow key={x.row.key} row={x.row} client={client} stacked={stacked} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
           offerListed={x.row.items[0].chat.org === org && offerIds?.has(x.row.items[0].chat.request)}
           navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)}
           hold={(state) => {
@@ -715,7 +720,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             }
           }} />
         : x.row.items[0].chat
-        ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
+        ? chatRow(x.row)
         : <QueueRow key={x.row === openPlan ? reviewMountKey : rowPlace(x.row) === reviewMountKey ? `closed-review:${x.row.key}` : rowPlace(x.row)}
           row={x.row} stacked={stacked} open={shownOpenKey === rowPlace(x.row)} menu={menu === rowPlace(x.row) && !rowSending(x.row, actions)} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
@@ -804,8 +809,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         ) : (
           <>
             <section aria-label="Waiting on you" data-testid="inbox-waiting">
-              <h2 className="iq-sec-h text-ink!">Waiting on you <span className="n" data-testid="waiting-count">{waitCount}</span>
-                {waitCount > 0 && <span className="aside text-ink-3">what's stopped comes first</span>}</h2>
+              <h2 className="iq-sec-h">Waiting on you <span className="n" data-testid="waiting-count">{waitCount}</span></h2>
               {extraHere && waitingExtra}
               {waitCount === 0 && !drawnLines.some((l) => l.part === "wait") && (
                 <div className="iq-calm" data-testid="inbox-calm"><CheckIcon />Nothing is waiting on you.{ctx.working.agents > 0 && <span>{ctx.working.agents} agent{ctx.working.agents === 1 ? " is" : "s are"} working.</span>}</div>
@@ -815,17 +819,14 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             {(teamRows.length > 0 || teamLines) && (
               <section aria-label="From the team" data-testid="inbox-team">
                 <h2 className="iq-sec-h">From the team {newTeam.length > 0 && <span className="n" data-testid="team-count">{newTeam.length} new</span>}
-                  {unreadTeam.length > 0 && waitCount === 0
-                    ? <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>
-                    : <span className="aside">nothing here is waiting on you</span>}</h2>
+                  {unreadTeam.length > 0 && waitCount === 0 &&
+                    <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>}</h2>
                 {withLines(teamRows.filter((r) => r.kind !== "chat_thread_reply"), "team")}
                 {/* Replies in threads the person posted in or was mentioned in (c2, UC-14), each with Unfollow. */}
                 {teamRows.some((r) => r.kind === "chat_thread_reply") && (
                   <div role="group" aria-label="Threads you follow" data-testid="inbox-threads">
                     <h3 className="iq-sec-h text-[12.5px]">Threads you follow</h3>
-                    {teamRows.filter((r) => r.kind === "chat_thread_reply").map((r) => (
-                      <ChatRows key={r.key} row={r} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(r)} />
-                    ))}
+                    {teamRows.filter((r) => r.kind === "chat_thread_reply").map(chatRow)}
                   </div>
                 )}
               </section>

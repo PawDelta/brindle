@@ -86,7 +86,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const pastWorkers = useAppState((s) => s.pastWorkers);
   const synced = useAppState((s) => s.synced);
   const error = useAppState((s) => s.error);
-  const { find, repoOf, hidden, repos } = useSessions();
+  const { find, repoOf, hidden, repos, sessions } = useSessions();
   const actions = useInboxActions(client, refresh);
   const asks = usePermissionAsks(client, inbox);
   const permissionArea = useRef<HTMLDivElement>(null);
@@ -156,6 +156,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     if (synced && asks.loaded) pruneShown([...inbox.map(seenKey), ...asks.groups.flatMap((g) => g.items.map(askKey))], true);
   }, [inbox, asks.groups, asks.loaded]);
   const sessionTitle = session === null ? null : (find(session)?.name || (find(session)?.goal ?? session));
+  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, entry.name || entry.goal || entry.id]));
+  if (session !== null && sessionTitle) sessionOptions.set(session, sessionTitle);
 
   const sessionOf = (item: InboxItemDTO) => {
     const root = rootFor(item);
@@ -253,7 +255,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
 
   const content = (
     <section hidden={folded && !!requestPlan} className={folded && requestPlan ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
-      <PageHeader title="Inbox" lede="What the team needs from you, in one place.">
+      <PageHeader title="Inbox">
         {incoming && (
           <button type="button" className={quiet} data-testid="permission-notice"
             onClick={() => setPermissionVisit((current) => ({ ...incoming,
@@ -262,7 +264,17 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             Permission needed{incoming.title ? ` in ${incoming.title}` : ""}
           </button>
         )}
-        {sessionTitle && (
+        {onNavigate ? (
+          <select aria-label="Filter Inbox by session" className="max-w-full rounded-md border border-line-strong bg-canvas px-2 py-1 text-sm"
+            value={session ?? ""} onChange={(event) => {
+              const next = event.currentTarget.value;
+              if (!next && onShowAll) onShowAll();
+              else onNavigate(next ? { screen: "inbox", session: next } : { screen: "inbox" });
+            }}>
+            <option value="">All sessions</option>
+            {[...sessionOptions].map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+          </select>
+        ) : sessionTitle && (
           <p className="flex items-center gap-s1 text-sm text-ink-2" data-testid="inbox-session">
             <span>
               Only <span className="font-medium text-ink">{sessionTitle}</span>

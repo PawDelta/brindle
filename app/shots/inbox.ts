@@ -1,9 +1,12 @@
-/* The Inbox scenes (inbox-redesign.html's frames): the queue with what waits on the person and what the team
-   did, the same with only team news, all clear, loading, and many items. The people and titles are the
-   design's own; the agents are fixtures.ts's live session (sup-42). */
+/* Demo data and scene setup for the real Inbox screen. */
 
 import type { DaemonClient } from "../src/api/client";
 import type { InboxItemDTO, SharedDesignDTO } from "../src/api/schema";
+import { dismissChatHint } from "../src/store/storage";
+import type { FakeDaemon } from "../src/test/fakeDaemon";
+import { REPO } from "./fixtures";
+import { need, type Step } from "./sceneReady";
+import { teamChatScene } from "./teamChat";
 
 const person = (sub: string, name: string) => ({ sub, name });
 const ana = person("u_ana", "Ana Ruiz");
@@ -20,14 +23,118 @@ const signoffs = (doc: string, detail: string, signed: number, required: number,
   ({ kind: "signoff_progress", reason: `${signed} of ${required} signed off`, doc, detail, from_person: by, item_key: `signoffs:${doc}`, read, signoff: { rev: 2, signed, required, waiting }, inbox_group: "from_team" });
 const notice = (id: string, reason: string): InboxItemDTO => ({ kind: "org_notice", reason, detail: "admin", notice_id: id, inbox_group: "from_team" });
 
-const invite = question("a7aaa807", "pawdelta/desktop-ux-revamp", "Should an invite to an address that already has an account add them to the workspace right away, or still send the email?", "3");
+const invite: InboxItemDTO = {
+  ...question("a7aaa807", "pawdelta/desktop-ux-revamp", "Should an invite to someone who already has an account add them right away, or still send the email?", "3"),
+  choices: [{ id: "add", label: "Add them right away" }, { id: "email", label: "Still send the email" }],
+  related: [
+    { kind: "document", title: "Support promise", snippet: "People choose which teams they join.",
+      target: { kind: "document", id: 12, repo: REPO, section: "Team invitations" } },
+    { kind: "document", title: "Workspace invitation guide", snippet: "Existing accounts receive the same invitation email.",
+      target: { kind: "document", id: 13, repo: REPO, section: "Existing accounts" } },
+  ],
+};
 const prReady: InboxItemDTO = { kind: "pr_ready", reason: "PR ready for your approval", agent_id: "sup-42", workspace_id: "pawdelta", root_id: "sup-42", detail: "Saved filters on the search page" };
 const retries = [thread(31, chen, "3 comments", "Then we need a separate cap, or one bad endpoint retries forever."), thread(32, sam, "Commented", "Dead letters after the fifth try?")];
 const billing = notice("n-21", "Plans that change billing now need two reviewers.");
 const rateLimits = signoffs("d_rates", "Rate limits for the public API", 2, 3, chen, [sam], true);
 
-/* The design's main frame: three waits, three team rows. */
-export const inboxMain: InboxItemDTO[] = [invite, review("d_csv", "Add CSV export to reports"), prReady, ...retries, billing, rateLimits];
+const csv: SharedDesignDTO = {
+  id: "d_csv", title: "Add CSV export to reports", rev: 1, author: ana.sub, me: "u_david", state: "open",
+  can_comment: true, can_sign_off: true, created_at: 0, session: "Reports", queued: 4, split: [],
+  markdown: "", lede: "Every report gets a Download button. Reports over 10,000 rows are emailed as a link instead.",
+  sections: [
+    { id: "goals", title: "Not included", markdown: "Scheduled exports and Excel files." },
+    { id: "risks", title: "Risk", markdown: "Large exports could slow the database, so they run one at a time." },
+  ],
+  decisions: [
+    { id: "rows", title: "Should exports include archived rows?", options: [
+      { id: "all", label: "Yes, with a column that marks them" }, { id: "visible", label: "No, only what's on screen" },
+    ], votes: { all: [ana.sub] } },
+    { id: "expiry", title: "How long does the emailed link work?", options: [
+      { id: "short", label: "24 hours" }, { id: "long", label: "7 days" },
+    ], votes: { long: [ana.sub] } },
+  ],
+};
+
+export const inboxMain: InboxItemDTO[] = [invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady,
+  ...retries, billing, rateLimits];
+
+const shelfItems: InboxItemDTO[] = ["Audit log export", "Pricing page", "Webhook delivery with retries"].map((title, index) => ({
+  kind: "waiting_approval", reason: "Approval requested", detail: title, read: true, root_id: "sup-42",
+  waiting_approval: {
+    plan: `v_demo_${index}`, version: 1, waiting_on: [index === 2 ? sam : ana], approved_by: index === 0 ? [chen] : [],
+    asked_at: Date.now() / 1000 - (4 - index) * 86400, holding_up: "The build, 4 tasks",
+  },
+}));
+
+export function prepareInboxDesign(daemon: FakeDaemon): void {
+  const { chat, inbox } = teamChatScene();
+  const from = { kind: "person" as const, ...sam };
+  const direct = { id: "dm-sam:1", seq: 1, at: Date.now() / 1000 - 900, by: from,
+    text: "The release notes are ready for a look.", kind: "message" as const };
+  chat.state.conversations?.push({ conv: "dm-sam", type: "dm", head: 1, read_seq: 0, unread: true });
+  chat.messages["dm-sam"] = [direct];
+  chat.requests = [
+    { request: "wr_flag", kind: "work", state: "submitted", conv: "c_general", from, to: { sub: "u_david" },
+      mine: "assignee", title: "Rename the export flag", actions: ["accept", "reject"] },
+    { request: "wr_plan", kind: "work", state: "completed", offer: "plan", conv: "c_general", from, to: { sub: "u_david" },
+      mine: "assignee", title: "Improve search ranking", about: { plan: csv.id } },
+  ];
+  daemon.data.chat = chat;
+  if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
+  daemon.data.libraryDocs = [{ doc_id: csv.id, title: csv.title, kind: "design" }];
+  daemon.data.inbox = [
+    invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady, billing,
+    ...inbox,
+    { kind: "chat_direct", reason: "Messaged you", excerpt: direct.text, item_key: direct.id, read: false,
+      inbox_group: "from_team", from_person: sam,
+      chat: { key: direct.id, org: "o_acme", conv: "dm-sam", seq: direct.seq, sender: from, sender_kind: "person" } },
+    ...chat.requests.map((request): InboxItemDTO => {
+      const key = `chat-req:${request.request}`;
+      const waiting = request.state === "submitted";
+      return { kind: "chat_work_request", reason: "Asked for work", excerpt: request.title, item_key: key, read: !waiting,
+        inbox_group: waiting ? "needs_you" : "from_team", from_person: sam,
+        chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", request: request.request, waiting,
+          offer: request.offer, sender: from, sender_kind: "person" } };
+    }),
+    ...shelfItems,
+  ];
+  dismissChatHint();
+}
+
+const row = (kind: string) => `[data-testid="inbox-row"][data-kind="${kind}"]`;
+const openRow = (kind: string) => {
+  const item = need(document.querySelector(row(kind)), kind);
+  if (!item.hasAttribute("data-open")) need(item.querySelector<HTMLElement>('[data-testid="row-summary"]'), "row summary").click();
+};
+const shelfHeading = '.inbox-shelf-heading';
+export const inboxDesignSteps: Record<string, Step> = {
+  "inbox-rest": {
+    then: () => {
+      const open = document.querySelector('[data-open][data-key]');
+      open?.querySelector<HTMLElement>('[data-testid="row-summary"], button[data-field="title"]')?.click();
+    },
+    shows: () => {
+      need(document.querySelector('[data-kind="chat_mention"]'), "Team chat mention");
+      if (document.querySelector('[data-open][data-key]')) throw new Error("Inbox still has an open row");
+    },
+  },
+  "inbox-plan": {
+    then: () => openRow("review_requested"),
+    shows: () => { need(document.querySelector('.iq-plan-options input'), "inline plan decisions"); },
+  },
+  "inbox-related": {
+    then: () => openRow("question"),
+    shows: () => { need(document.querySelector('.iq-related li'), "related result"); },
+  },
+  "inbox-shelf": {
+    open: `css:${shelfHeading}`,
+    shows: () => { need(document.querySelector('.inbox-shelf-list [data-shelf-key]'), "expanded shelf row"); },
+  },
+  "inbox-empty": {
+    shows: () => { need(document.querySelector('[data-testid="all-clear"]'), "empty Inbox"); },
+  },
+};
 
 /* Nothing waiting, news only. */
 export const inboxNews: InboxItemDTO[] = [...retries, billing, rateLimits];
@@ -75,5 +182,5 @@ export function installThreads(client: DaemonClient): void {
         ] },
     ],
   } as unknown as SharedDesignDTO;
-  Object.assign(client, { sharedDesign: async () => design });
+  Object.assign(client, { sharedDesign: async (id: string) => id === csv.id ? csv : design });
 }

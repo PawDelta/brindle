@@ -151,7 +151,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
         if (open && selectedKey === key) closeSelection();
         else setSelected(item);
       }}>
-      <PersonAvatar name={person?.name ?? ""} sub={person?.sub} size={open ? "md" : "sm"} />
+      <PersonAvatar name={person?.name ?? ""} sub={person?.sub} size={open ? "md" : "sm"} quiet />
       <span className="min-w-0">
         <span className="block truncate font-medium text-ink" data-shelf-title>{item.detail || item.reason}</span>
         <span className="block truncate text-xs text-ink-2">
