@@ -239,7 +239,7 @@ def test_a_deleted_private_sessions_goal_stays_private_when_taken_back(db, repo,
     if how == "unrecorded":
         db.conn.execute("UPDATE goal_archives SET goal=json_remove(goal, '$.private')")
     if how == "older":
-        chat_cache.set_person(db, "org_1", "on_since", time.time())
+        chat_cache.set_person(db, "org_1", "on_since", time.time() + 1)    # a coarse clock may not have moved
     _supervisor(db, ws, "reopened")
     assert db.get_autopilot("reopened").goal == "Keep goals when sessions close"
     assert session_log.private_here(db, "reopened") is private
