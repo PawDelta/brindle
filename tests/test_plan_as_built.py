@@ -650,6 +650,8 @@ def test_update_of_a_shared_plan_tells_the_approvers_and_does_not_wait_for_them(
 
 @pytest.mark.parametrize("state, tool", [
     ("comparing", "report_plan_differences"),
+    pytest.param("undelivered", "report_plan_differences", marks=pytest.mark.variant(
+        "the request the first session hasn't had yet moves with the plan: a second one asks twice")),
     pytest.param("updating", "propose_as_built", marks=pytest.mark.variant(
         "the other request a session can be answering when its plan moves")),
 ])
@@ -657,7 +659,10 @@ def test_linking_a_plan_mid_comparison_asks_the_session_it_moves_to(db, session,
     boss, _ = session
     pid = written_plan(db, boss, build=True)
     supervisor(db, boss, "other")
-    compared(db, pid, state, [("a", "accepted")] if state == "updating" else [], commit="abc1234def")
+    if state == "undelivered":
+        plan_as_built.compare(db, pid, 1, 0, approval=PERSON_IN_APP)
+    else:
+        compared(db, pid, state, [("a", "accepted")] if state == "updating" else [], commit="abc1234def")
     plan_ownership.link_session(db, pid, "other")
     assert len([m for m in messages(db, "other") if tool in m]) == 1
     plan_ownership.link_session(db, pid, "other")       # linked again: not asked twice

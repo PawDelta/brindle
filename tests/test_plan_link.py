@@ -128,15 +128,17 @@ def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypat
     pytest.param("moved", po.CLAIMED, id="two-links-at-once"),
     pytest.param("planning", po.SESSION_HAS_PLAN, id="target-holds-another-plan", marks=pytest.mark.variant(
         "a session already holding a plan must refuse a second one, or that plan can never be built there")),
-    pytest.param("updated", "as_built", id="as-built-and-never-built", marks=pytest.mark.variant(
+    pytest.param("updated", "as_built", id="as-built-never-built", marks=pytest.mark.variant(
         "a plan that records the code as it is has nothing to build: a link must not start its build")),
+    pytest.param("updated-built", "as_built", id="as-built-once-built", marks=pytest.mark.variant(
+        "its build is over: a link must not start another")),
 ])
 def test_a_never_shared_link_is_refused_and_leaves_the_plan(db, session, monkeypatch, meanwhile, code):
     boss, _ = session
     other, third = supervisor(db, boss, "other"), supervisor(db, boss, "third")
-    pid = written_plan(db, boss)
+    pid = written_plan(db, boss, build=meanwhile == "updated-built")
     holder, phase = "boss", plans.phase(db, pid)
-    if meanwhile == "updated":
+    if meanwhile.startswith("updated"):
         as_built(db, pid)
     elif meanwhile == "planning":
         written_plan(db, other)
@@ -288,44 +290,35 @@ def test_linking_a_shared_plan_brings_the_copy_already_here(db, session, board, 
     assert "Presets per org" in visuals.page(db, pid, str(visuals.get(db, pid)["rev"])).read_text()
 
 
-@pytest.mark.parametrize("copy, code, asked", [
-    pytest.param("built", None, 2, id="built-here"),
-    pytest.param("built-unsent", None, 3, id="built-here-and-not-sent-yet", marks=pytest.mark.variant(
-        "the Library still has the version built: linking must keep the as-built text here, not take that one back")),
-    pytest.param("never-built", "as_built", 0, id="never-built"),
-    pytest.param(None, "as_built", 1, id="no-copy-here", marks=pytest.mark.variant(
+@pytest.mark.parametrize("copy, design, reads", [
+    pytest.param("never-built", {"rev": 4, "as_built": True}, 0, id="never-built"),
+    pytest.param("built", {"rev": 4, "as_built": True}, 0, id="built"),
+    pytest.param("taken", {"rev": 4}, 1, id="unmarked", marks=pytest.mark.variant(
+        "the Library may hold an as-built version with no mark: only the version here says what it is")),
+    pytest.param(None, {"rev": 4, "as_built": True}, 1, id="no-copy-here", marks=pytest.mark.variant(
         "only the Library knows it is as built: nothing is claimed or imported")),
 ])
-def test_linking_a_shared_as_built_plan_never_claims_it(db, session, board, monkeypatch, copy, code, asked):
+def test_a_shared_as_built_plan_is_never_linked(db, session, board, monkeypatch, copy, design, reads):
     boss, _ = session
     supervisor(db, boss, "other")
-    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if copy else None
-    if copy == "never-built":
-        db.conn.execute("UPDATE plan_versions SET state='approved', built_at=NULL WHERE plan_id=?", (pid,))
-    sent = copy != "built-unsent"
-    if pid:
-        as_built(db, pid, 4 if sent else None)
-        db.conn.execute("UPDATE plans SET rev=2, markdown='As the code has it.' WHERE id=?", (pid,))
-        db.conn.execute("UPDATE plan_versions SET rev=2 WHERE plan_id=? AND version=2", (pid,))
-    real, read = po._read_design, []
+    if copy:
+        pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+        if copy == "never-built":
+            db.conn.execute("UPDATE plan_versions SET state='approved', built_at=NULL WHERE plan_id=?", (pid,))
+        as_built(db, pid, library_rev=4)
+        if copy == "taken":
+            db.conn.execute("UPDATE plans SET state='taken' WHERE id=?", (pid,))
+    real = po._read_design
+    monkeypatch.setattr(po, "_read_design", lambda *a, **kw: {**real(*a, **kw), **design})
 
-    def design(doc_id, tail="", **kw):
-        read.append(tail)
-        held = {**ownership("build"), "build": {**ownership("build")["build"], "rev": 3}}
-        return {**real(doc_id, tail, **kw), **({"rev": 4, "as_built": True} if sent else {}), "ownership": held}
+    def held():
+        return [tuple(r) for table in ("plans", "plan_versions", "plan_shares")
+                for r in db.conn.execute(f"SELECT * FROM {table}")]
 
-    monkeypatch.setattr(po, "_read_design", design)
-    before = db.plan_versions(pid) if pid else []
-    if code:
-        refused(code, lambda: po.link_session(db, DOC, "other"))
-        assert db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == (1 if pid else 0)
-    else:
-        assert po.link_session(db, DOC, "other")["plan_id"] == pid
-        assert plans.get(db, pid)["root_id"] == "other"
-        assert plans.get(db, pid)["markdown"] == "As the code has it."
-    assert [(v["version"], v["state"]) for v in (db.plan_versions(pid) if pid else [])] == [
-        (v["version"], v["state"]) for v in before]
-    assert len(board.calls) == asked and (("POST" in [m for m, _ in board.calls]) is not sent)
+    before = held()
+    refused("as_built", lambda: po.link_session(db, DOC, "other"))
+    assert held() == before
+    assert [method for method, _ in board.calls] == ["GET"] * reads
 
 
 def test_a_link_that_cannot_write_the_new_page_keeps_the_old_ones(db, session, board, monkeypatch):
@@ -365,15 +358,18 @@ def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, sessi
 @pytest.mark.parametrize("meanwhile, code, left", [
     pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
     pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
+    pytest.param("updated", "as_built", [("boss", 1)], id="it-was-updated-to-as-built"),
 ])
 def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, monkeypatch, meanwhile, code, left):
     boss, _ = session
     other = supervisor(db, boss, "other")
-    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile == "draft" else None
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile != "planned" else None
     real = po._server
 
     def while_claiming(*a, **kw):
-        if pid:
+        if meanwhile == "updated":
+            as_built(db, pid)
+        elif pid:
             db.conn.execute("UPDATE plans SET rev=rev+1, state='open' WHERE id=?", (pid,))     # a draft opens
         else:
             written_plan(db, other)

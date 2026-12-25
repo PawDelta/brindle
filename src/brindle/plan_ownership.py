@@ -2665,8 +2665,9 @@ def _refuse_open_draft(db, p: dict, v: dict | None) -> None:
 def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None) -> int:
     """The message telling the supervisor a link gives plan ``plan_id`` to (``--session`` may name
     another one), queued in the transaction that moves or imports it. A comparison with the code, or
-    an update to as-built, the session before it was asked for is asked of this one."""
-    from brindle import plan_as_built, plans
+    an update to as-built, the session before it was asked for is asked of this one, unless that
+    request was still undelivered and came with the plan (``sessions._move_plan``)."""
+    from brindle import plan_as_built, plans, redact
 
     text = (f"Plan {plan_id} is now linked to this session: you are building it. Read it with read_plan, and link "
             f"each task to its card with plan_worker={plan_id}:<card>.")
@@ -2674,7 +2675,8 @@ def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None) -> int:
     if done:
         text += " Already merged: " + ", ".join(done) + "."
     owed = plan_as_built.owed_message(c, plans._row(db, plan_id), db.latest_plan_version(plan_id)["version"])
-    if owed is not None:
+    if owed is not None and c.execute("SELECT 1 FROM inbox WHERE agent_id=? AND delivered_at IS NULL"
+                                      " AND instr(body, ?) > 0", (root_id, redact.mask(owed))).fetchone() is None:
         text += "\n\n" + owed
     return plans._queue_message(c, root_id, text, plan_id=plan_id)
 
@@ -2739,7 +2741,7 @@ def _link_here(db, plan_id: str, root_id: str) -> dict:
     from brindle import plans, visuals
 
     p = plans._row(db, plan_id)
-    _refuse_never_built(_require_approved(db, p))
+    _refuse_as_built(_require_approved(db, p))
     visuals._unlocked(p["root_id"])
     _refuse_other_plan(db, root_id, plan_id)
     _refuse_other_repo(db, plan_id, root_id)
@@ -2749,32 +2751,17 @@ def _link_here(db, plan_id: str, root_id: str) -> dict:
             "session": root_id}
 
 
-def _refuse_never_built(v: dict | None) -> None:
-    """Refuse to link a plan updated to as-built that was never built, as its Build is refused. One
-    that was built can move to another session, its build with it."""
+def _refuse_as_built(v: dict | None) -> None:
+    """Refuse to link a plan whose version ``v`` is as built, as its Build is refused."""
     from brindle import plans
 
-    if v is not None and v["as_built_commit"] is not None and v["built_at"] is None:
+    if v is not None and v["as_built_commit"] is not None:
         raise plans.nothing_to_build(v["version"])
-
-
-def _as_built_claim(v: dict | None, view: dict, me: str) -> dict:
-    """The Library's ownership block for a link of a plan its design ``view`` records as built, whose
-    latest version here is ``v``: the claim account ``me`` holds on the version that was built, as an
-    as-built one is never claimed. Refused when there is no such build here."""
-    from brindle import plan_progress, plans
-
-    block = view.get("ownership")
-    if (v is None or v["as_built_commit"] is None or v["built_at"] is None or not isinstance(block, dict)
-            or plan_progress.builder_of(block) != me or _owner_id(block) != me):
-        raise plans.nothing_to_build(v["version"] if v else None)
-    return block
 
 
 def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> dict:
     """``link_session`` of a shared plan: every check, then the Library's build claim (nothing
-    local before it is accepted; an as-built plan keeps the one it has, ``_as_built_claim``), then
-    the local copy moved or imported."""
+    local before it is accepted), then the local copy moved or imported."""
     from brindle import plans, visuals
 
     me, org = _account(client, store)
@@ -2792,27 +2779,30 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
         if now not in (seen, root_id):
             raise _moved_meanwhile(now)         # two links at once: the first wins
         _refuse_other_plan(db, root_id, pid)
-        latest = db.latest_plan_version(pid) if pid is not None else None
         if pid is not None:
             p = plans._row(db, pid)
             visuals._unlocked(p["root_id"])
             _refuse_other_repo(db, pid, root_id)
             _refuse_busy_holder(db, pid, root_id)
-            _refuse_open_draft(db, p, latest)
+            _refuse_open_draft(db, p, db.latest_plan_version(pid))
             if p["state"] != TAKEN:     # a taken copy is out of date: the Library's answer below decides
-                _refuse_never_built(latest)
+                _refuse_as_built(db.latest_plan_version(pid))
         view = _read_design(doc_id, client=client, store=store)
         if type(view.get("rev")) is not int:
             raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
         _content(view)                          # an unreadable revision stops here, before the claim
-        block = _as_built_claim(latest, view, me) if view.get("as_built") is True else None
+        if view.get("as_built") is True:
+            raise plans.nothing_to_build()
+        for v in db.plan_versions(pid) if pid is not None else ():
+            if v["library_rev"] == view["rev"]:     # the Library may hold it with no mark (as_built_write)
+                _refuse_as_built(v)
         detail = _detail(doc_id, client=client, store=store)
         view = {**view, "title": detail.get("title")}
         repo_root = None
         if pid is None:
             repo_root = _checkout(db, detail.get("repo_key"), org, roots=_session_repos(db, root_id), client=client,
                                   store=store)
-        elif block is None:      # approved here and not signed on the Library yet: signed first, as its own Build does
+        else:      # approved here and not signed on the Library yet: signed first, as its own Build does
             row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()
             if (_approved_version(db, pid)[1] == view["rev"]
                     and _sign_off_owed(db, pid, _loads(row["review"]), row["owner"], view["rev"])):
@@ -2820,8 +2810,7 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
                     _sign_approval(db, p, doc_id, view["rev"], client=client, store=store)
                 except Exception:  # noqa: BLE001 - the build route answers for itself
                     log.info("brindle: couldn't sign plan %s's approval before linking it", pid, exc_info=True)
-        if block is None:
-            block = _server(BUILD, doc_id, {"rev": view["rev"]}, client=client, store=store)
+        block = _server(BUILD, doc_id, {"rev": view["rev"]}, client=client, store=store)
         imported = pid is None
         try:
             if imported:
@@ -2881,15 +2870,12 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
             c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=? AND version=?",
                       (view["rev"], plan_id, v["version"]))
             stale = False
-        if v is not None and v["as_built_commit"] is not None and v["built_at"] is not None and (
-                view is None or view.get("as_built") is True
-                or view["rev"] in [e["library_rev"] for e in db.plan_versions(plan_id)]):
-            stale = False       # updated to as-built here: the Library has it, or still the version built
+        if p["state"] != TAKEN or not stale:
+            _refuse_as_built(v)         # again: it may have been updated during the Library calls
         title = None
         if stale:
             rev, title = _adopt(db, c, p, view, new, block, at)
         else:
-            _refuse_never_built(v)      # again: it may have been updated during the Library calls
             if v["state"] != plans.V_BUILDING:
                 _mark_version(c, plan_id, v["version"], plans.V_BUILDING, at)
             if old != root_id or v["built_at"] is None:     # when the session building it now began
