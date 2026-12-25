@@ -328,7 +328,7 @@ def records(store=None) -> list[dict]:
     return sorted(got, key=lambda r: -float(r.get("created_at") or 0))
 
 
-def _holding(server_id: str, store=None) -> dict | None:
+def holding(server_id: str, store=None) -> dict | None:
     """The one record of server doc ``server_id``: the one holding its server copy, or named by it."""
     return next((r for r in records(store) if server_id in (r.get("server_id"), r["doc_id"])), None)
 
@@ -341,8 +341,12 @@ def _matches(record: dict, query: dict) -> bool:
 
 def listed(query: dict | None = None, scope: dict | None = None, store=None) -> list[dict]:
     """The docs kept here as the server lists docs (``topic``, ``kind`` and
-    ``session`` filter them), each in the person's own ``scope``."""
+    ``session`` filter them), each in the person's own ``scope``.
+    ``archived_at``: when the person archived it here, else None. A record
+    holds that only while the server doesn't: with no server copy, or one
+    the server can't archive."""
     return [{**{k: r[k] for k in LISTED if k in r}, "doc_id": r["doc_id"], "local": True,
+             "archived_at": r.get("archived_at"),
              "local_only": not r.get("server_id"),
              **({"scope": scope} if scope else {})}
             for r in records(store) if _matches(r, query or {})]
@@ -440,6 +444,22 @@ def _upload(record: dict, client=None, store=None) -> str | None:
                      repo_key=record.get("repo_key"))
 
 
+def _hand_over_archive(record: dict, server_id: str, client, store) -> None:
+    """Give the archive a record holds to its server copy ``server_id``, which keeps it from then on (an
+    unarchive on the website must not be undone from here). A server that can't archive leaves it here."""
+    from brindle.pro import analysis_docs
+
+    if not record.get("archived_at"):
+        return
+    try:
+        analysis_docs.api("POST", f"/analysis-docs/{quote(server_id, safe='')}/archive", client=client, store=store)
+    except analysis_docs.Refused as e:
+        if not e.keeps_no_archive:
+            raise
+        return
+    update(record["doc_id"], store, archived_at=None)
+
+
 def server_copy(doc_id: str, client=None, store=None) -> str:
     """The server id of kept doc ``doc_id``, uploading it first if it has none
     (sharing a doc puts that one doc on the server). Raises RuntimeError when
@@ -447,12 +467,16 @@ def server_copy(doc_id: str, client=None, store=None) -> str:
     record = get(doc_id, store)
     if record is None:
         raise KeyError(doc_id)
-    if record.get("server_id"):
-        return record["server_id"]
-    server_id = _upload(record, client, store)
+    server_id = record.get("server_id")
     if not server_id:
-        raise RuntimeError("the plan couldn't be put on brindle's servers to share it")
-    update(doc_id, store, server_id=server_id)
+        server_id = _upload(record, client, store)
+        if not server_id:
+            raise RuntimeError("the plan couldn't be put on brindle's servers to share it")
+        update(doc_id, store, server_id=server_id)
+    try:
+        _hand_over_archive(record, server_id, client, store)
+    except Exception:  # noqa: BLE001 - the record still holds it, for the next share or move
+        log.info("archive of plan %s not handed to the server", doc_id, exc_info=True)
     return server_id
 
 
@@ -474,10 +498,15 @@ def _to_server(client, store) -> tuple[int, int]:
     moved = left = 0
     for record in records(store):
         try:
-            if not record.get("server_id") or not _on_server(record["server_id"], client, store):
-                if not _upload(record, client, store):
+            server_id = record.get("server_id")
+            if not server_id or not _on_server(server_id, client, store):
+                server_id = _upload(record, client, store)
+                if not server_id:
                     left += 1
                     continue
+                if record.get("archived_at"):   # a retry after a failed archive doesn't upload it again
+                    update(record["doc_id"], store, server_id=server_id)
+            _hand_over_archive(record, server_id, client, store)
             remove(record["doc_id"], store)     # the server copy is the doc now
             moved += 1
         except Exception:  # noqa: BLE001 - it stays here, listed, for the next try
@@ -493,7 +522,7 @@ def _to_local(sub: str, client, store) -> tuple[int, int]:
         return analysis_docs.api(method, path, client=client, store=store)
 
     moved = left = 0
-    query = urlencode({"scope_kind": "user", "scope_id": sub})
+    query = urlencode({"scope_kind": "user", "scope_id": sub, "archived": "1"})    # archived docs move too
     for listed_doc in api("GET", f"/analysis-docs?{query}").get("docs") or []:
         server_id = listed_doc.get("doc_id") if isinstance(listed_doc, dict) else None
         if not isinstance(server_id, str) or not ID_RE.fullmatch(server_id):
@@ -503,7 +532,7 @@ def _to_local(sub: str, client, store) -> tuple[int, int]:
         try:
             full = api("GET", path)
             shared = [s for s in full.get("scopes") or [] if isinstance(s, dict) and s.get("kind") in ("group", "org")]
-            held = _holding(server_id, store)
+            held = holding(server_id, store)
             meta = {**listed_doc, **full}
             if held is None:
                 held = add(full.get("files") or [], full.get("source"), doc_id=server_id, meta=meta,
@@ -527,7 +556,8 @@ def _to_local(sub: str, client, store) -> tuple[int, int]:
             log.info("plan %s kept on the server too", server_id, exc_info=True)
             left += 1
             continue
-        update(held["doc_id"], store, server_id=None)
+        update(held["doc_id"], store, server_id=None,       # its archive went with the server copy
+               archived_at=listed_doc.get("archived_at") or held.get("archived_at"))
         moved += 1
     return moved, left
 

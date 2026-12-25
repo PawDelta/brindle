@@ -11,24 +11,35 @@ import { libraryChanged } from "../../store/libraryReader";
 import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
 import { signOffs, taskProgress } from "./libraryStages";
 
-export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan">>;
+export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan" | "archiveDoc" | "unarchiveDoc">>;
+
+/* What a row's Archive (or Unarchive) button does, if it has one: a Library doc's archive is the
+   server's (the daemon falls back to this device's); a local draft's, or a doc's without a server
+   archive, is this device's, and takes a local plan. */
+export function archiveCall(doc: AnalysisDoc, client?: PlanArchiveClient): (() => Promise<unknown>) | null {
+  const onServer = !doc.draft && doc.archived_at !== undefined;
+  const id = onServer ? doc.id : doc.local_plan_id;
+  const action = onServer
+    ? (doc.archived ? client?.unarchiveDoc : client?.archiveDoc)
+    : (doc.archived ? client?.unarchivePlan : client?.archivePlan);
+  return id && action ? () => action.call(client, id) : null;
+}
 
 export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: PlanArchiveClient }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const id = doc.local_plan_id;
-  const action = doc.archived ? client?.unarchivePlan : client?.archivePlan;
-  if (!id || !action) return null;
+  const call = archiveCall(doc, client);
+  if (!call) return null;
 
   async function change() {
-    if (busy || !id || !action) return;
+    if (busy || !call) return;
     setBusy(true);
     setError(null);
     try {
-      await action.call(client, id);
+      await call();
       libraryChanged();
     } catch (e) {
-      setError(e instanceof Error ? plain(e.message) : "Could not update this plan's archive status.");
+      setError(e instanceof Error ? plain(e.message) : "Could not update the archive status.");
     } finally {
       setBusy(false);
     }

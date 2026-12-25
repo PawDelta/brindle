@@ -799,7 +799,7 @@ def _find(owner: str, p: dict, client, store, *, design: bool = True) -> str | N
     Library, or None. Raises when the Library can't be asked: not knowing
     must never lead to a second document. ``design`` False also finds a
     copy that isn't a design (an earlier approval's record)."""
-    query = urlencode({"scope_kind": "user", "scope_id": owner, "session": p["root_id"],
+    query = urlencode({"scope_kind": "user", "scope_id": owner, "session": p["root_id"], "archived": "1",
                        **({"design": "true"} if design else {})})
     docs = ad.api("GET", f"/analysis-docs?{query}", client=client, store=store).get("docs") or []
     hits = [d for d in docs if (d.get("source") or {}).get("ref") == p["id"]]

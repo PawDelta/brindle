@@ -30694,6 +30694,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/analysis-docs/{id}/archive"
+    },
+    {
+      "method": "POST",
       "path": "/v1/analysis-docs/{id}/export"
     },
     {
@@ -30707,6 +30711,10 @@
     {
       "method": "POST",
       "path": "/v1/analysis-docs/{id}/share"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/analysis-docs/{id}/unarchive"
     },
     {
       "method": "PUT",

@@ -3071,18 +3071,41 @@ def _docs_scope(spec: str) -> tuple[str, str]:
 
 
 @docs_app.command("list")
-def docs_list() -> None:
-    """List the documents in your library."""
-    from brindle.pro import analysis_docs
+def docs_list(archived: bool = typer.Option(False, "--archived", help="List only the documents you archived.")) -> None:
+    """List the documents in your library, without the ones you archived."""
+    from brindle.daemon.routes_read import _archive_listing
+    from brindle.pro import analysis_docs, local_library
 
     _docs_arm()
     try:
         sub = analysis_docs.require_entitlement().sub
     except RuntimeError as e:
         _fail(f"library: {e}")
-    resp = _docs_call("GET", f"/analysis-docs?scope_kind=user&scope_id={sub}")
-    for d in resp.get("docs") or []:
+    resp = _docs_call("GET", f"/analysis-docs?scope_kind=user&scope_id={sub}&archived=1")
+    kept_only = [d for d in local_library.listed() if d["local_only"]]
+    for d in _archive_listing(DB(), [*(resp.get("docs") or []), *kept_only], archived):
         typer.echo(f"{d.get('doc_id')}  v{d.get('version', 1)}  {d.get('title', '')}")
+
+
+def _docs_set_archived(doc_id: str, archived: bool) -> None:
+    from brindle.daemon.routes_actions import set_doc_archived
+
+    _docs_arm()
+    _run(set_doc_archived, DB(), doc_id, archived)
+
+
+@docs_app.command("archive")
+def docs_archive(doc_id: str = typer.Argument(..., help="Document id.")) -> None:
+    """Archive a document: it leaves your library listing. Others still see it."""
+    _docs_set_archived(doc_id, True)
+    typer.echo(f"Archived {doc_id}")
+
+
+@docs_app.command("unarchive")
+def docs_unarchive(doc_id: str = typer.Argument(..., help="Document id.")) -> None:
+    """Restore an archived document to your library listing."""
+    _docs_set_archived(doc_id, False)
+    typer.echo(f"Restored {doc_id}")
 
 
 @docs_app.command("show")
