@@ -265,7 +265,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </button>
         )}
         {onNavigate ? (
-          <select aria-label="Filter Inbox by session" className="max-w-full rounded-md border border-line-strong bg-canvas px-2 py-1 text-sm"
+          <select aria-label="Filter Inbox by session" className="iq-session-filter rounded-md border border-line-strong bg-canvas px-2 py-1 text-sm"
             value={session ?? ""} onChange={(event) => {
               const next = event.currentTarget.value;
               if (!next && onShowAll) onShowAll();

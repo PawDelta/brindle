@@ -7,6 +7,13 @@
   padding: 10px 0 4px;
 }
 
+.inbox-shelf-empty {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  color: var(--ink-2);
+  font-size: 15px;
+}
+
 .inbox-shelf[data-expanded="true"] {
   max-height: min(300px, 40%);
 }
@@ -17,7 +24,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  max-width: 860px;
+  max-width: 896px;
   padding: 2px 0 8px;
   text-align: left;
   font-size: 15px;
@@ -34,7 +41,7 @@
   display: flex;
   align-items: stretch;
   gap: 8px;
-  max-width: 860px;
+  max-width: 896px;
 }
 
 .inbox-shelf-previews > div {
@@ -44,7 +51,7 @@
 
 .inbox-shelf-list {
   min-height: 0;
-  max-width: 860px;
+  max-width: 896px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -56,7 +63,7 @@
   align-items: center;
   gap: 12px;
   width: 100%;
-  border-radius: var(--r-lg);
+  border-radius: var(--s-1);
   padding: 8px 0;
   font-size: 13.5px;
   text-align: left;
@@ -65,7 +72,7 @@
 .inbox-shelf-previews .inbox-shelf-row,
 .inbox-shelf-more {
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--s-1);
   height: 100%;
 }
 

@@ -1083,7 +1083,7 @@ function RowBody(props: RowProps & { title: string }) {
   const { row, ctx } = props;
   return (
     <div className="iq-body" data-testid="row-body">
-      <ItemLinks item={row.items[0]} ctx={ctx} />
+      <ItemLinks item={row.items[0]} ctx={ctx} showDocument={row.kind !== "review_requested"} />
       {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
     </div>
@@ -1132,7 +1132,7 @@ function RowContents(props: RowProps & { title: string }) {
 
   if (row.kind === "review_requested") {
     return <PlanReviewBody key={props.reviewAccount} items={row.items} senderName={personName(item.from_person)} client={props.client} draftOwner={actions.draftOwner}
-      sessionRootOf={ctx.sessionRoot} inactive={props.inactiveReview} onSelect={props.onReviewSelect}
+      sessionRootOf={ctx.sessionRoot} inactive={props.inactiveReview} onSelect={props.onReviewSelect} titleInRow={row.items.length === 1}
       triage={props.inactiveReview ? null : triage} onOpen={nav && ((i) => { markRead(); nav(sharedDesignRoute(i, ctx)); })}
       onReviewed={(verdict) => {
         if (row.items.length === 1) settle({ what: verdict === "approved" ? "Approved" : "Requested changes", text: title, where: "", back: false });

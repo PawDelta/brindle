@@ -5,10 +5,11 @@ import { isPlan, opensVisual, PLAN_CARD_KINDS } from "./items";
 export interface ItemLinksProps {
   item: InboxItemDTO;
   ctx: Pick<QueueContext, "goTo" | "repo" | "sessionTitle" | "onNavigate" | "openUrl"> & Partial<Pick<QueueContext, "review" | "sessionRoot">>;
+  showDocument?: boolean;
 }
 
 /** Context links at the start of an open row, using the screen's navigation. */
-export function ItemLinks({ item, ctx }: ItemLinksProps) {
+export function ItemLinks({ item, ctx, showDocument = true }: ItemLinksProps) {
   const links: { target: string; label: string; open(): void }[] = [];
   const navigate = ctx.onNavigate;
   const openUrl = ctx.openUrl;
@@ -18,7 +19,7 @@ export function ItemLinks({ item, ctx }: ItemLinksProps) {
 
   if (go && localPlan && !item.section) {
     links.push({ target: "plan", label: "Open plan", open: go });
-  } else if (navigate && item.doc != null && item.doc !== "") {
+  } else if (showDocument && navigate && item.doc != null && item.doc !== "") {
     const doc = item.doc;
     const section = item.section || undefined;
     links.push({

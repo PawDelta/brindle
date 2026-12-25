@@ -27,7 +27,7 @@ const invite: InboxItemDTO = {
   ...question("a7aaa807", "pawdelta/desktop-ux-revamp", "Should an invite to someone who already has an account add them right away, or still send the email?", "3"),
   choices: [{ id: "add", label: "Add them right away" }, { id: "email", label: "Still send the email" }],
   related: [
-    { kind: "document", title: "Support promise", snippet: "People choose which teams they join.",
+    { kind: "document", title: "Privacy notes, Consent", snippet: "People choose which teams they join.",
       target: { kind: "document", id: 12, repo: REPO, section: "Team invitations" } },
     { kind: "document", title: "Workspace invitation guide", snippet: "Existing accounts receive the same invitation email.",
       target: { kind: "document", id: 13, repo: REPO, section: "Existing accounts" } },
@@ -60,10 +60,10 @@ export const inboxMain: InboxItemDTO[] = [invite, { ...review(csv.id, csv.title)
   ...retries, billing, rateLimits];
 
 const shelfItems: InboxItemDTO[] = ["Audit log export", "Pricing page", "Webhook delivery with retries"].map((title, index) => ({
-  kind: "waiting_approval", reason: "Approval requested", detail: title, read: true, root_id: "sup-42",
+  kind: "waiting_approval", reason: "Approval requested", detail: title, read: true, root_id: "sup-42", doc: `d_shelf_${index}`,
   waiting_approval: {
     plan: `v_demo_${index}`, version: 1, waiting_on: [index === 2 ? sam : ana], approved_by: index === 0 ? [chen] : [],
-    asked_at: Date.now() / 1000 - (4 - index) * 86400, holding_up: "The build, 4 tasks",
+    asked_at: Date.now() / 1000 - (index + 2) * 86400, holding_up: `The build, ${[6, 3, 4][index]} tasks`,
   },
 }));
 
@@ -84,7 +84,7 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
   daemon.data.libraryDocs = [{ doc_id: csv.id, title: csv.title, kind: "design" }];
   daemon.data.inbox = [
-    invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady, billing,
+    invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady,
     ...inbox,
     { kind: "chat_direct", reason: "Messaged you", excerpt: direct.text, item_key: direct.id, read: false,
       inbox_group: "from_team", from_person: sam,
@@ -106,6 +106,7 @@ const row = (kind: string) => `[data-testid="inbox-row"][data-kind="${kind}"]`;
 const openRow = (kind: string) => {
   const item = need(document.querySelector(row(kind)), kind);
   if (!item.hasAttribute("data-open")) need(item.querySelector<HTMLElement>('[data-testid="row-summary"]'), "row summary").click();
+  item.scrollIntoView({ block: "start" });
 };
 const shelfHeading = '.inbox-shelf-heading';
 const offerRow = '[data-request="wr_plan"][data-testid="chat-row"]';
@@ -131,7 +132,8 @@ export const inboxDesignSteps: Record<string, Step> = {
   },
   "inbox-shelf": {
     open: `css:${shelfHeading}`,
-    shows: () => { need(document.querySelector('.inbox-shelf-list [data-shelf-key]'), "expanded shelf row"); },
+    then: () => need(document.querySelector<HTMLButtonElement>('.inbox-shelf-list [data-shelf-key]'), "first shelf row").click(),
+    shows: () => { need(document.querySelector('.inbox-shelf-list [data-shelf-key][aria-expanded="true"]'), "expanded shelf row"); },
   },
   "inbox-empty": {
     shows: () => { need(document.querySelector('[data-testid="all-clear"]'), "empty Inbox"); },

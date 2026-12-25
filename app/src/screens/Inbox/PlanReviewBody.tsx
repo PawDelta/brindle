@@ -33,6 +33,7 @@ export interface PlanReviewBodyProps {
   onReviewed(verdict: Verdict): void;
   triage: ReactNode;
   inactive?: boolean;
+  titleInRow?: boolean;
 }
 
 export function decisionCount(item: InboxItemDTO) {
@@ -70,13 +71,14 @@ type ReviewProps = Omit<PlanReviewBodyProps, "items" | "repoOf" | "sessionRootOf
   item: InboxItemDTO; repo?: string;
 };
 
-function ReviewHeading({ item, doc, reviewRev, onOpen }: Pick<ReviewProps, "item" | "onOpen"> & { doc?: SharedDesign | null; reviewRev?: number }) {
+function ReviewHeading({ item, doc, reviewRev, onOpen, titleInRow }: Pick<ReviewProps, "item" | "onOpen" | "titleInRow"> & { doc?: SharedDesign | null; reviewRev?: number }) {
+  const title = doc?.title || item.detail || "Plan";
   return <header className="iq-plan-heading">
     <div className="min-w-0">
-      <h3 className="m-0 text-sm font-semibold">{doc?.title || item.detail || "Plan"}</h3>
+      <h3 className={titleInRow && title === item.detail ? "sr-only" : "m-0 text-sm font-semibold"}>{title}</h3>
       <div className="iq-facts">{decisionCount(item)}{reviewRev != null && <span>Version {reviewRev}</span>}</div>
     </div>
-    {onOpen && <button type="button" className={quiet} onClick={() => onOpen(item)}>Review in Library</button>}
+    {onOpen && <button type="button" className={quiet} data-testid="review-in-library" onClick={() => onOpen(item)}>Open plan ↗</button>}
   </header>;
 }
 
@@ -86,7 +88,7 @@ function ScopedPlanReview({ sessionRoot, ...props }: ReviewProps & { sessionRoot
   const result = useInboxDesignRepo(client, String(item.doc), { repo, sessionRoot, orgVersion });
   if (result?.kind === "ready") return <InlinePlanReview {...props} repo={result.repo} />;
   return <div className="iq-plan-review">
-    <ReviewHeading item={item} onOpen={onOpen} />
+    <ReviewHeading item={item} onOpen={onOpen} titleInRow={props.titleInRow} />
     {result?.kind === "failed"
       ? <p role="alert">{result.error} <button type="button" className={quiet} onClick={() => setOrgVersion(n => n + 1)}>Read again</button></p>
       : <p role="status">Opening plan…</p>}
@@ -94,7 +96,7 @@ function ScopedPlanReview({ sessionRoot, ...props }: ReviewProps & { sessionRoot
   </div>;
 }
 
-function InlinePlanReview({ item, client, repo, senderName, draftOwner, onOpen, onReviewed, triage, inactive }: ReviewProps) {
+function InlinePlanReview({ item, client, repo, senderName, draftOwner, onOpen, onReviewed, triage, inactive, titleInRow }: ReviewProps) {
   const id = String(item.doc);
   const source = useMemo(() => sharedSource(client, id, repo), [client, id, repo]);
   const [readFailure, setReadFailure] = useState<unknown>(null);
@@ -210,7 +212,7 @@ function InlinePlanReview({ item, client, repo, senderName, draftOwner, onOpen, 
   const content = doc ?? lastDoc.current;
 
   return <div className="iq-plan-review">
-    <ReviewHeading item={item} doc={doc} reviewRev={reviewRev} onOpen={onOpen} />
+    <ReviewHeading item={item} doc={doc} reviewRev={reviewRev} onOpen={onOpen} titleInRow={titleInRow} />
     {doc && connectLive && <Suspense fallback={null}>
       <DocPresence client={client as Required<Pick<DaemonClient, "visualLive">>} visual={id} isAuthor={false}
         name={doc.teammate_names?.[doc.me] ?? "Reviewer"} mode="viewing" stripHost={null} onState={onLive} onCapability={setLiveCapability} />
