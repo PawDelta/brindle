@@ -2,8 +2,9 @@
    zoom it inside a round window, Save or Remove. The crop is kept as a 256px JPEG the engine stores
    (PUT /v1/profile/photo); the arithmetic is crop.ts's, the browser calls are image.ts's. */
 
-import { useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
 import type { DaemonClient } from "../../api/client";
+import { verifiedChatAccount } from "../../store/chatAccount";
 import { button as mediaButton, main as mediaMain } from "../../media/parts";
 import { plain } from "../../api/wording";
 import { LoadingButton } from "../LoadingButton";
@@ -12,6 +13,7 @@ import { notice, danger, main, quiet } from "../ui";
 import { MAX_ZOOM, MIN_ZOOM, VIEW, clampZoom, cropRect, frame, scaleOf, type Framing } from "./crop";
 import { ACCEPTED, MAX_PICK_BYTES, loadPhoto, renderPhoto, type Picked } from "./image";
 import { photoStoreOf, useProfilePhoto } from "./store";
+import { usePhotoChat } from "./team";
 
 const STEP = 12;
 const START: Framing = { zoom: MIN_ZOOM, x: 0, y: 0 };
@@ -19,6 +21,11 @@ const START: Framing = { zoom: MIN_ZOOM, x: 0, y: 0 };
 /* `media` draws the buttons as Media's; the sheet's surface follows from Media's root (media/palette.css). */
 export function ProfilePhotoSheet({ client, onClose, media = false }: { client: DaemonClient; onClose(): void; media?: boolean }) {
   const kept = useProfilePhoto();
+  const chat = usePhotoChat();
+  const teamOn = chat.on && chat.link !== "unavailable" && chat.me?.photo !== undefined;
+  const account = teamOn ? verifiedChatAccount(chat) : null;
+  const { org, sub, gen } = account ?? {};
+  const accountKey = account ? JSON.stringify([org, sub, gen]) : null;
   const input = useRef<HTMLInputElement>(null);
   const drag = useRef<{ pointer: number; from: { x: number; y: number }; at: Framing } | null>(null);
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -31,6 +38,23 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
   // Save and Remove share one guard: while either is out, the other (and a second press) does nothing.
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
+  const [pendingFor, setPendingFor] = useState<string | null>(null);
+  const [unsharedFor, setUnsharedFor] = useState<string | null>(null);
+  const [unsharedEdit, setUnsharedEdit] = useState(false);
+  const unshared = unsharedEdit || (accountKey !== null && unsharedFor === accountKey);
+  const changes = useRef(0);
+
+  useEffect(() => {
+    if (!accountKey || !org || !sub) return;
+    const began = changes.current;
+    let current = true;
+    void client.profilePhoto({ org, sub }).then(({ team_pending, team_unshared }) => {
+      if (!current || sending.current || began !== changes.current) return;
+      setPendingFor(team_pending ? accountKey : null);
+      setUnsharedFor(team_unshared ? accountKey : null);
+    }, () => undefined);
+    return () => { current = false; };
+  }, [client, org, sub, accountKey, chat.avatarRevision]);
 
   const choose = async (file: File | undefined) => {
     if (!file) return;
@@ -53,15 +77,21 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
     }
   };
 
-  const send = async (action: () => Promise<{ photo: string | null }>) => {
+  const send = async (action: () => ReturnType<DaemonClient["saveProfilePhoto"]>) => {
     if (sending.current) return;
     sending.current = true;
+    changes.current += 1;
     setBusy(true);
     setProblem(null);
     try {
-      const { photo } = await action();
+      const { photo, team_pending, team_unshared } = await action();
       photoStoreOf(client).set(photo);
-      onClose();
+      if (team_pending || team_unshared) {
+        setPicked(null);
+        setPendingFor(team_pending ? accountKey : null);
+        setUnsharedFor(null);
+        setUnsharedEdit(!!team_unshared);
+      } else onClose();
     } catch (e) {
       setProblem(plain(e instanceof Error ? e.message : String(e)));
     } finally {
@@ -97,8 +127,12 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
     move({ x: framing.x + by[0], y: framing.y + by[1] });
   };
 
-  const save = () => picked && !reading && send(() => client.saveProfilePhoto(renderPhoto(picked, cropRect(picked, framing))));
-  const remove = () => send(() => client.removeProfilePhoto());
+  const save = () => {
+    if (reading) return;
+    if (picked) void send(() => client.saveProfilePhoto(renderPhoto(picked, cropRect(picked, framing)), account ?? undefined));
+    else if (account && kept) void send(() => client.saveProfilePhoto(kept, account));
+  };
+  const remove = () => send(() => client.removeProfilePhoto(account ?? undefined));
 
   const scale = picked ? scaleOf(picked, framing.zoom) : 1;
   return (
@@ -106,11 +140,12 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
       label="Profile photo"
       title="Profile photo"
       fixed
+      centered={teamOn && !media}
       testId="profile-photo-sheet"
       onClose={onClose}
       footer={
         <>
-          <LoadingButton className={media ? mediaMain : main}disabled={!picked || reading || busy} busy={busy} onClick={save}>
+          <LoadingButton className={media ? mediaMain : main} disabled={(!picked && !(account && kept)) || reading || busy} busy={busy} onClick={save}>
             Save
           </LoadingButton>
           {kept && (
@@ -184,9 +219,17 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
             e.target.value = "";
           }}
         />
-        <button type="button" className={media ? mediaButton : quiet}onClick={() => input.current?.click()}>
+        <button type="button" className={media ? mediaButton : quiet} onClick={() => input.current?.click()}>
           {picked ? "Choose another" : "Choose image"}
         </button>
+        {teamOn && <p className="text-center text-xs text-ink-2">Your team sees this in Team chat, the Inbox and plans.</p>}
+        {(unshared || (accountKey && pendingFor === accountKey)) && (
+          <p role="status" className={notice}>
+            {kept
+              ? unshared ? "Saved on this Mac. The new photo wasn’t shared with your team." : "Saved on this Mac. Your team can’t see the new photo yet."
+              : "Removed from this Mac. Your team may still see the old photo."}
+          </p>
+        )}
         {problem && (
           <p role="alert" className={notice}>
             {problem}

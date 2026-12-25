@@ -445,6 +445,22 @@ class ChatApi:
         """The person's handle and notification settings: ``{"me": Me}``."""
         return self._call("PUT", "/me", body)
 
+    def set_photo(self, image: str | None) -> dict:
+        if image is None:
+            return self._call("DELETE", "/me/photo")
+        return self._call("PUT", "/me/photo", {"image": image})
+
+    def photo(self, sub: str) -> bytes | None:
+        from brindle.pro import auth
+
+        try:
+            data = self._call("GET", f"/people/{urllib.parse.quote(sub, safe='')}/photo").get(auth.BINARY_KEY)
+        except ChatError as e:
+            if e.status != 404:
+                raise
+            return None
+        return data if isinstance(data, bytes) else None
+
     # s2
     def session_status(self, session: str, body: dict) -> dict:
         """A session's status (``event`` start, state, milestone, renew or finish): ``{"tag", "expires_at",
@@ -822,6 +838,8 @@ class ChatLink:
         self.me: dict = {}
         self.off: str | None = None                 # the bootstrap's code while Team chat is off
         self.unavailable = False                    # the server has no Team chat (a 404): not off
+        self.photos: dict[tuple[str, str | int], str] = {}  # (subject, version), under cache_lock
+        self.photo_delivery = threading.Lock()
         self.live = False                           # connected and subscribed
         self._connected = False                     # connected since the last backoff
         self._dropped = False                       # this link closed the connection: the backoff keeps growing
@@ -863,6 +881,66 @@ class ChatLink:
     def forget_directory(self) -> None:
         with self._directory_lock:
             self._directory.clear()
+
+    def flush_photo(self, db: DB) -> str | None:
+        """Send an explicitly queued edit and return its delivery warning, if any."""
+        from brindle import profile_photo
+        from brindle.pro import auth
+
+        def owner() -> dict:
+            me = chat_cache.person(db, self.org, "me") or {}
+            if (self._stopping or active() is not self or self.off or self._gen != generation
+                    or not self.expected_sub or me.get("sub") != self.expected_sub):
+                return {}
+            return me
+
+        with self.photo_delivery:
+            with cache_lock:
+                generation = self._gen
+                me = owner()
+                queued = chat_cache.person(db, self.org, "photo_pending")
+                if not me:
+                    return "team_unshared"
+                if not queued or queued["sub"] != me.get("sub"):
+                    return None
+                # A process can stop after the local write but before the queue
+                # update. The file can veto a send, never authorize one.
+                if queued["image"] != profile_photo.load():
+                    chat_cache.finish_photo(db, self.org)
+                    return "team_unshared"
+            status = None
+            try:
+                got = self.api.set_photo(queued["image"])
+            except ChatError as e:
+                # Servers without the photo routes keep the existing local-only experience.
+                if e.status in (400, 413, 415, 422):
+                    status = "team_unshared"
+                elif e.status not in (404, 405, 501):
+                    return "team_pending"
+                got = None
+            except (auth.AuthError, OSError):
+                return "team_pending"
+            if got is not None and "photo" not in got:
+                return "team_pending"
+            with cache_lock:
+                me = owner()
+                if not me:
+                    return "team_unshared"
+                pending = chat_cache.person(db, self.org, "photo_pending")
+                if pending != queued:
+                    return "team_pending" if pending else None
+                chat_cache.finish_photo(db, self.org, {**me, "photo": got["photo"]} if got is not None else None,
+                                        refused_sub=me["sub"] if status == "team_unshared" else None)
+                self._publish(db, "state")
+            return status
+
+    def _flush_photo(self) -> None:
+        db = self._db_factory()
+        try:
+            self.flush_photo(db)
+        finally:
+            if self._db_factory is DB:
+                db.conn.close()
 
     def directory(self, sub: str, conv: str | None, kind: str) -> dict:
         """Share short-lived unfiltered directory reads across the open channel's screens."""
@@ -1117,6 +1195,8 @@ class ChatLink:
         await self._unsubscribe(conn, detached)
         await self._register_device(gen)
         await self._retain()
+        if await self._db(chat_cache.person, self.org, "photo_pending"):
+            await self._server(self._flush_photo)
         if self._conn is not None:
             for row in await self._db(chat_cache.convs, self.org):
                 if self._gen != gen:
@@ -2108,6 +2188,8 @@ class ChatLink:
 
     async def stop(self) -> None:
         self._stopping = True
+        with cache_lock:
+            self.photos.clear()
         self.disk_epoch = object()
         if self._ended is not None:
             self._ended.set()
@@ -2146,6 +2228,8 @@ def _forget_org(db: DB, org: str, sub: str | None) -> None:
     with cache_lock:
         owner = sub or (chat_cache.person(db, org, "me") or {}).get("sub")
         chat_cache.forget_org(db, org)
+        if _active is not None and _active.org == org:
+            _active.photos.clear()
     # The next bootstrap has no old conversation rows to report as gone.
     if owner:
         inbox_team.forget_conv(db, owner, org, None)

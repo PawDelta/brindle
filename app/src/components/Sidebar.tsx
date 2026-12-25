@@ -831,7 +831,7 @@ function ChatGroups({ route, navigate, repos, peopleFor }: Pick<SidebarProps, "r
           className={`mx-1 flex min-h-[30px] w-[calc(100%-8px)] items-center gap-2 rounded-[var(--r)] px-2 py-1 text-left text-sm leading-[22px] ${current ? "bg-here font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}>
           {r.type === "channel" ? <span className="w-5 shrink-0 text-center font-mono text-ink-3" aria-hidden="true">#</span> : people?.length ? (
             <span className="flex shrink-0 gap-0.5">
-              {people.slice(0, 2).map((p) => <PersonAvatar key={p.sub} name={p.name || p.handle || ""} quiet size="sm" />)}
+              {people.slice(0, 2).map((p) => <PersonAvatar key={p.sub} name={p.name || p.handle || ""} sub={p.sub ?? undefined} quiet size="sm" />)}
             </span>
           ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
           <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
