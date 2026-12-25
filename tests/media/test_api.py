@@ -1,5 +1,6 @@
 """The daemon's Media endpoints: the switch round-trip and the app's three screens' data."""
 
+import asyncio
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -130,9 +131,10 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.get(session).json()["connected"] is False
     assert MediaStore().switched_on()
 
-    assert client.post(session, json={"code": code, "code_verifier": verifier}).json() == {
-        "connected": True, "available": True,
-    }
+    local_store = client.get(session).json()["store"]
+    connected = client.post(session, json={"code": code, "code_verifier": verifier}).json()
+    assert (connected["connected"], connected["available"]) == (True, True)
+    assert connected["store"] not in (local_store, token)
     assert media("switch").json() == {"enabled": True, "available": True}
     for resource in ("today", "review"):
         assert media(resource).json() == remote[f"/api/media/{resource}"]
@@ -338,25 +340,18 @@ def test_add_source_invalid_address_or_media_off(api, address):
     assert api("GET", "/v1/media/sources").json()["sources"] == []
 
 
-@pytest.mark.parametrize(("before", "after"), [
-    pytest.param("team-a", "team-b", id="team-to-team"),
-    pytest.param("team-a", None, id="team-to-local", marks=pytest.mark.variant(
-        "A disconnected session must not fall through to the local store.")),
-    pytest.param(None, "team-a", id="local-to-team", marks=pytest.mark.variant(
-        "A request for the local store must not be forwarded to a newly connected team.")),
-])
-def test_media_write_refuses_a_store_change_during_staff_check(api, monkeypatch, before, after):
+@pytest.fixture
+def stores(monkeypatch):
+    """Selects local Media (None) or a team's session; ``forwarded`` lists what reached a team's server."""
     marker = settings.server_session_path()
     marker.parent.mkdir(parents=True, exist_ok=True)
 
     def set_session(revision):
         if revision is None:
-            marker.unlink()
+            marker.unlink(missing_ok=True)
         else:
             server_client.private_file.write_text(marker, revision)
 
-    if before is not None:
-        set_session(before)
     monkeypatch.setattr(server_client, "_vault", lambda: SimpleNamespace(load=lambda: {
         "revision": marker.read_text(encoding="ascii"), "token": "team-session",
     }))
@@ -369,6 +364,37 @@ def test_media_write_refuses_a_store_change_during_staff_check(api, monkeypatch,
         return 200, "application/json"
 
     monkeypatch.setattr(server_client, "_request", request)
+    return SimpleNamespace(set_session=set_session, forwarded=forwarded)
+
+
+STORE_CHANGES = [
+    pytest.param("team-a", "team-b", id="team-to-team"),
+    pytest.param("team-a", None, id="team-to-local", marks=pytest.mark.variant(
+        "A disconnected session must not fall through to the local store.")),
+    pytest.param(None, "team-a", id="local-to-team", marks=pytest.mark.variant(
+        "A request for the local store must not be forwarded to a newly connected team.")),
+]
+
+
+@pytest.mark.parametrize(("before", "after"), STORE_CHANGES)
+def test_media_write_refuses_a_store_change_before_it_reaches_the_daemon(api, stores, before, after):
+    stores.set_session(before)
+    named = {"_media_source": "server-if-connected",
+             "_media_store": api("GET", "/v1/media/server/session").json().get("store")}
+    stores.set_session(after)
+
+    for method, resource, body in (("POST", "sources", {"address": "example.com"}), ("PUT", "switch", {"enabled": False})):
+        refused = api(method, f"/v1/media/{resource}", params=named, json=body)
+        assert (refused.status_code, refused.json().get("error", {}).get("code")) == (409, "media_store_changing")
+    assert stores.forwarded == []
+    assert not MediaStore().exists()
+    # A read shows whichever store is selected now.
+    assert api("GET", "/v1/media/sources", params=named).status_code == 200
+
+
+@pytest.mark.parametrize(("before", "after"), STORE_CHANGES)
+def test_media_write_refuses_a_store_change_during_staff_check(api, monkeypatch, stores, before, after):
+    stores.set_session(before)
     checking, release = Event(), Event()
 
     def require_staff():
@@ -381,13 +407,41 @@ def test_media_write_refuses_a_store_change_during_staff_check(api, monkeypatch,
                               params={"_media_source": "server-if-connected"}, json={"address": "example.com"})
         try:
             assert checking.wait(5)
-            set_session(after)
+            stores.set_session(after)
         finally:
             release.set()
         refused = pending.result()
     assert (refused.status_code, refused.json().get("error", {}).get("code")) == (409, "media_store_changing")
-    assert forwarded == []
+    assert stores.forwarded == []
     assert not MediaStore().exists()
+
+
+def test_a_store_read_waits_for_a_session_change_still_running(monkeypatch, stores):
+    """The app reads the store after losing a change's reply: the change may not have ended yet."""
+    stores.set_session("team-a")
+    session = "/v1/media/server/session"
+    changing, release, reading = Event(), Event(), Event()
+
+    def exchange(code, verifier):
+        changing.set()
+        assert release.wait(5)
+        stores.set_session("team-b")
+
+    monkeypatch.setattr(server_client, "exchange_session", exchange)
+    with TestClient(build_app(TOKEN), headers=BEARER) as client, ThreadPoolExecutor(max_workers=2) as callers:
+        client.portal.call(lambda: asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=2)))
+        callers.submit(client.post, session, json={"code": "code", "code_verifier": "verifier"})
+        try:
+            assert changing.wait(5)
+            monkeypatch.setattr(settings, "require_staff", reading.set)
+            read = callers.submit(client.get, session)
+            assert reading.wait(5)
+            # The change holds one of the daemon's two threads, so the other runs work in order:
+            # once this later request is answered, a read that didn't wait has been answered too.
+            assert client.get("/v1/media/switch").status_code == 200
+        finally:
+            release.set()
+        assert read.result().json()["store"] == "team-b"
 
 
 def test_add_source_forwarded_when_hosted(api, monkeypatch):
@@ -409,8 +463,8 @@ def test_add_source_forwarded_when_hosted(api, monkeypatch):
     marker.parent.mkdir(parents=True, exist_ok=True)
     server_client.private_file.write_text(marker, Server.revision)
     monkeypatch.setattr(server_client.MediaServerClient, "connected", Server)
-    saved = api("POST", "/v1/media/sources", params={"_media_source": "server-if-connected"},
-                json={"address": address})
+    saved = api("POST", "/v1/media/sources", json={"address": address},
+                params={"_media_source": "server-if-connected", "_media_store": Server.revision})
     assert saved.json() == source
     assert not MediaStore().exists()
 

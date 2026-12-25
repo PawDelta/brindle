@@ -3,7 +3,11 @@ import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
 import { openExternal } from "../api/open";
 import type { DaemonClient } from "../api/client";
 import { DaemonError } from "../api/errors";
-import { captureMediaSwitchIntent, mediaStoreChanging, waitForMediaStoreChange, withMediaSwitchWrite } from "./enabled";
+import {
+  beginMediaStoreCheck, blockMediaStore, captureMediaSwitchIntent, firstMediaStoreCheck, mediaStoreBlock, mediaStoreChanging,
+  resumeMediaStore, waitForMediaStoreChange, withMediaSwitchWrite,
+} from "./enabled";
+import { heldMediaStore, holdMediaStore, type StoreSession } from "./serverClient";
 
 const shell = { ...oauthLoopback, openUrl: openExternal };
 let signingIn = false;
@@ -87,6 +91,43 @@ export async function disconnectMediaServer(client: DaemonClient) {
   } finally {
     signingIn = false;
   }
+}
+
+/* Ask the daemon which store it uses. Writes wait for the first answer. After that, the same store lifts a block left
+   by an unconfirmed change, and another one is a store change like any other. No answer leaves things as they are. */
+export async function syncMediaStore(client: DaemonClient): Promise<void> {
+  const begun = beginMediaStoreCheck(client);
+  const block = mediaStoreBlock(client);
+  if (mediaStoreChanging(client) && !block && !begun) return;
+  const first = firstMediaStoreCheck(client);
+  const held = heldMediaStore(client);
+  const revision = mediaSessionRevision(client);
+  let session: StoreSession | undefined;
+  let failure: unknown;
+  try {
+    session = await client.mediaServerSession();
+  } catch (error) {
+    failure = error;
+  }
+  // A change that began or ended meanwhile knows better than this read.
+  if (block !== mediaStoreBlock(client) || (mediaStoreChanging(client) && !block && !begun) ||
+      held !== heldMediaStore(client) || revision !== mediaSessionRevision(client)) return;
+  if (!session) {
+    const code = failure instanceof DaemonError ? failure.code : undefined;
+    if (first && code === "not_found") resumeMediaStore(client);      // a daemon from before team sessions
+    else if (first && code === "forbidden") resumeMediaStore(client, false);      // refuses every Media write itself
+    else if (begun) blockMediaStore(client);
+    return;
+  }
+  if (session.store === held) return resumeMediaStore(client);
+  if (first || (held === undefined && !block)) {
+    holdMediaStore(client, session.store);
+    // What was read before the store had a name may be another store's: it is read again before writes resume.
+    publishSession(client);
+    return resumeMediaStore(client);
+  }
+  const changed = session;
+  await withMediaSwitchWrite(client, async () => changed, { onConfirmed: () => publishSession(client) });
 }
 
 export async function signInToMedia<T>(

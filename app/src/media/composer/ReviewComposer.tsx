@@ -140,11 +140,10 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
         mode="approve"
         email={story.email}
         onDraftEmail={onDraftEmail && story.id === (story.group ?? story.id) ? async (doc, account) => {
-          const { canWrite, acceptReply } = captureAction();
+          const { acceptReply } = captureAction();
           const changes = [...edits(doc), ...plans(doc)];
           if (changes.length) await send(dispatch, changes);
           if (!(await acceptReply())) return;
-          if (!canWrite()) throw new Error("The email version could not be added.");
           return onDraftEmail(story, account);
         } : undefined}
         onEmailChanged={(email) => onEmailChanged?.(story, email)}
@@ -178,13 +177,12 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
         }}
         skipLabel="Skip"
         onSkip={async () => {
-          const { canWrite, acceptReply } = captureAction();
+          const { acceptReply } = captureAction();
           if (story.email && (story.email.state === "awaiting_approval" || story.email.state === "embargoed") && client) {
             const skipped = await client.decideMediaEmail(story.email.id, story.email.revision, { action: "skip" });
             if (!(await acceptReply())) return;
             onEmailChanged?.(story, skipped);
           }
-          if (!canWrite()) throw new Error("Couldn’t skip this story.");
           await send(dispatch, pending.map((version) => ({ type: "skip", story, version })));
           if (await acceptReply()) onNext();
         }}

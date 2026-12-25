@@ -1,7 +1,8 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DaemonClient, MediaServerSession } from "../../api/client";
-import { useMediaStoreChanging } from "../enabled";
+import { useMediaStoreChanging, useMediaStoreUnconfirmed } from "../enabled";
+import { StoreUnconfirmed } from "../ScreenState";
 import { disconnectMediaServer, mediaSessionRevision, signInToMediaServer, useMediaSessionRevision } from "../serverSignIn";
 
 const button = "rounded border border-line px-s2 py-1 disabled:opacity-50";
@@ -9,6 +10,7 @@ const button = "rounded border border-line px-s2 py-1 disabled:opacity-50";
 export function MediaServerSetting({ client }: { client: DaemonClient }) {
   const revision = useMediaSessionRevision(client);
   const changing = useMediaStoreChanging(client);
+  const unconfirmed = useMediaStoreUnconfirmed(client);
   const [loaded, setLoaded] = useState<{ client: DaemonClient; revision: number; session: MediaServerSession } | null>(null);
   const [phase, setPhase] = useState<"idle" | "browser" | "saving">("idle");
   const [error, setError] = useState<string>();
@@ -36,7 +38,9 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
   }, [client, revision]);
 
   const session = loaded?.client === client && loaded.revision === revision ? loaded.session : null;
-  if (!session || (!session.available && !session.connected)) return null;
+  if (!session || (!session.available && !session.connected)) {
+    return unconfirmed ? <div className="border-t border-line px-s2 py-s2 text-sm"><StoreUnconfirmed client={client} /></div> : null;
+  }
 
   async function update(disconnect: boolean) {
     if (attempt.current) return;
@@ -76,7 +80,8 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
         </div>
       </div>
       {phase === "browser" && <p role="status" className="text-sm text-ink-3">Finish signing in in your browser.</p>}
-      {error && <p role="alert" className="text-sm">{error}</p>}
+      {unconfirmed ? <div className="text-sm"><StoreUnconfirmed client={client} /></div>
+        : error && <p role="alert" className="text-sm">{error}</p>}
     </div>
   );
 }

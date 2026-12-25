@@ -227,8 +227,8 @@ export function Composer(props: ComposerProps) {
   const captureAction = useCaptureMediaAction(client);
   const enqueue = useCallback(<T,>(job: (action: MediaAction) => Promise<T>, action = captureAction()): Promise<T | undefined> => {
     const turn = chain.current.then(async () => {
-      if (!action.canWrite() && !(await action.acceptReply())) return;
-      if (action.canWrite()) return job(action);
+      if (!(await action.acceptReply())) return;
+      return job(action);
     }).catch(async (error: unknown) => {
       if (await action.acceptReply()) throw error;
       return undefined;
@@ -364,10 +364,9 @@ export function Composer(props: ComposerProps) {
     const fresh: Target = { platform: p, on: true, accountId: account?.id, handle: account?.handle, name: account?.name, followers: account?.followers, date: base?.date ?? "", time: base?.time ?? "09:00", ...change };
     return { ...d, targets: [...d.targets, fresh] };
   });
-  const decideEmail = async (decision: EmailDecision, { canWrite, acceptReply }: MediaAction) => {
+  const decideEmail = async (decision: EmailDecision, { acceptReply }: MediaAction) => {
     const current = emailRef.current;
     if (!current || !client) return;
-    if (!canWrite()) throw new Error("Encore could not keep the email version.");
     const next = await client.decideMediaEmail(current.id, current.revision, decision);
     if (await acceptReply()) adoptEmail(next);
   };
@@ -443,7 +442,6 @@ export function Composer(props: ComposerProps) {
         if (!(await action.acceptReply())) return;
         await saveEmailTime(action);
         if (!(await action.acceptReply())) return;
-        if (!action.canWrite()) throw new Error("That did not go through. The post is still here.");
         const email = emailRef.current;
         if (waitingEmail(email)) await onPrimary(next, email);
         else await onPrimary(next);

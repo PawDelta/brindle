@@ -116,7 +116,7 @@ def start_connect(db: DB, params: dict, body: dict) -> Any:
         platform = Platform(params["platform"])
     except ValueError:
         raise ServiceError("platform_unavailable", "This network can't be connected yet.", 404) from None
-    with hosted.connect_client() as client:
+    with hosted.connect_client(params.get(server_client.STORE_PARAM)) as client:
         return JSONResponse(client.start_connect(platform), headers={"Cache-Control": "no-store"})
 
 

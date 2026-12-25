@@ -270,12 +270,11 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
         await client.setMediaPause(account.id, { paused: true });
         if (await acceptReply()) await changed();
       })}
-      onPauseAll={() => void attempt(async ({ canWrite, acceptReply }) => {
+      onPauseAll={() => void attempt(async ({ acceptReply }) => {
         // Some accounts may be paused before one fails: whatever was written is read back, then the failure is shown.
         try {
           for (const a of accounts) {
             if (a.state !== "connected" || a.person) continue;
-            if (!canWrite()) throw new Error("Couldn’t pause all accounts.");
             await client.setMediaPause(a.id, { paused: true });
             if (!(await acceptReply())) return;
           }

@@ -8,6 +8,7 @@ import { FakeDaemon } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
 import { MEDIA_KEY } from "./enabled";
 import { handleMediaConnectLink } from "./connect/officialConnect";
+import { holdMediaStore } from "./serverClient";
 import { disconnectMediaServer } from "./serverSignIn";
 import { automationData, automationOffer as OFFER } from "../test/mediaOutreach";
 
@@ -18,7 +19,10 @@ beforeEach(() => {
   localStorage.clear();
   localStorage.setItem(ONBOARDED_KEY, "1");
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  holdMediaStore(new FakeDaemon().client(), undefined);      // every fake daemon has the same address
+});
 
 const session: SessionDTO = { id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: Date.now() / 1000 - 600, goal: "Ship ls --json" };
 
@@ -474,6 +478,86 @@ it("shows the newest answer about the engine's switch whatever order the answers
   expect(mediaEnabled()).toBe(false);
 });
 
+/* Gives the daemon a server session, and keeps the store each Media write named. */
+function withStore(daemon: FakeDaemon, session: () => Promise<Response> | Response) {
+  const writes: [string, string | null][] = [];
+  const fetch = daemon.fetch;
+  daemon.fetch = async (url, init) => {
+    const target = new URL(String(url));
+    if (target.pathname === "/v1/media/server/session") return session();
+    if (init?.method && init.method !== "GET" && target.pathname.startsWith("/v1/media/")) {
+      writes.push([target.pathname, target.searchParams.get("_media_store")]);
+    }
+    return fetch(url, init);
+  };
+  return writes;
+}
+
+it.each([
+  ["a team", "team", false],
+  ["an older daemon's unnamed store", undefined, false],
+  ["a team, once a failed check is made again", "team", true],
+])("sends no Media write until the daemon first says which store it uses: %s", async (_which, store, failsFirst) => {
+  const daemon = mediaDaemon();
+  let answer = held<Response>();
+  const session = vi.fn(() => answer.promise);
+  const writes = withStore(daemon, session);
+  const client = daemon.client();
+  show({ screen: "settings", tab: "general" }, daemon, client);
+  await waitFor(() => expect(session).toHaveBeenCalled());
+  const { setMediaEnabled } = await import("./enabled");
+
+  let flipped!: Promise<boolean>;
+  await act(async () => { flipped = setMediaEnabled(true, client); });
+  await expect(client.addMediaSource("example.com")).rejects.toMatchObject({ code: "media_store_changing" });
+  if (failsFirst) {
+    const failed = answer;
+    answer = held();
+    await act(async () => { failed.release(Response.json({ error: { code: "unavailable", message: "" } }, { status: 503 })); });
+    await waitFor(() => expect(document.querySelector("[data-store-unconfirmed]")).toBeTruthy());
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+  }
+  expect(writes).toEqual([]);
+  await act(async () => {
+    answer.release(Response.json({ available: true, connected: !!store, store }));
+    await flipped;
+  });
+  expect(writes).toEqual([["/v1/media/switch", store ?? null]]);
+});
+
+it("reads a screen again when the store is first named, as what it read before may be another store's", async () => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  const daemon = mediaDaemon();
+  const source = (name: string) => ({ id: name, name, detail: "", kind: "site" as const, visibility: "public" as const, rule: "" });
+  daemon.mediaAddedSources = [source("team-a.example")];
+  const answer = held<Response>();
+  withStore(daemon, () => answer.promise);
+  show({ screen: "media", view: "sources" }, daemon);
+  await screen.findAllByText("team-a.example");      // loaded behind the notice, while the store is unknown
+
+  daemon.mediaAddedSources = [source("team-b.example")];
+  await act(async () => { answer.release(Response.json({ available: true, connected: true, store: "team-b" })); });
+  await screen.findAllByText("team-b.example");
+  expect(screen.queryByText("team-a.example")).toBeNull();
+});
+
+it("names the new store after another caller moves from a team with Encore on to one with it off", async () => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  const daemon = mediaDaemon();
+  let store = "team-a";
+  const writes = withStore(daemon, () => Response.json({ available: true, connected: true, store }));
+  show({ screen: "settings", tab: "general" }, daemon);
+  const encore = () => screen.findByRole("switch", { name: "Encore" });
+  await waitFor(async () => expect((await encore()).getAttribute("aria-checked")).toBe("true"));
+
+  store = "team-b";
+  daemon.mediaOn = false;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await waitFor(async () => expect((await encore()).getAttribute("aria-checked")).toBe("false"));
+  fireEvent.click(await encore());
+  await waitFor(() => expect(writes).toEqual([["/v1/media/switch", "team-b"]]));
+});
+
 /* The Inbox with Media on, filtered to Media, where the automation offer waits. */
 async function offerCard() {
   localStorage.setItem(MEDIA_KEY, "1");
@@ -505,6 +589,7 @@ it("allows the Inbox offer: it is dismissed for good, its rule joins Automation,
   const total = automationData.rules.length;
   await waitFor(() => expect(card.getByRole("button", { name: /Automation/ }).textContent).toContain(String(total)));
   const disconnect = held<void>();
+  vi.spyOn(client, "mediaServerSession").mockResolvedValue({ available: true, connected: true });
   vi.spyOn(client, "disconnectMediaServer").mockImplementationOnce(async () => {
     await disconnect.promise;
     throw new Error("Disconnect was refused");

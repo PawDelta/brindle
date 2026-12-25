@@ -35,9 +35,15 @@ it("opens Add source from MediaScreen, dismisses it with Escape, and lists the s
   expect(address()).toBeNull();
 });
 
-it("keeps the typed address and allows another attempt after Add source fails", async () => {
+it.each(["an invalid address", "a store that changed elsewhere"])("keeps the typed address and allows another attempt after Add source fails (%s)", async (reason) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
+  if (reason !== "an invalid address") {
+    const fetch = daemon.fetch;
+    daemon.fetch = async (url, init) => init?.method === "POST" && new URL(String(url)).pathname === "/v1/media/sources"
+      ? Response.json({ error: { code: "media_store_changing", message: "The Media store changed." } }, { status: 409 })
+      : fetch(url, init);
+  }
   render(<MediaScreen enabled client={daemon.client()} view="sources" />);
 
   fireEvent.click(await screen.findByRole("button", { name: "Add source" }));

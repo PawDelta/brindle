@@ -25,15 +25,34 @@ _MODEL_IO_SECONDS = 60
 _ERROR_LIMIT = 8192
 _SERVER = urlsplit(DEFAULT_BASE)
 
+LOCAL_STORE = "local"
+STORE_PARAM = "_media_store"        # the store a request was meant for, as status() named it
+
 
 def _vault():
     return media_keychain("server-session", "brindle Media server session")
 
 
-def status() -> dict[str, bool]:
+def store_identity() -> str:
+    """An opaque name for the store Media uses now: the session marker's revision (never its token), or this Mac's."""
+    try:
+        return settings.server_session_path().read_text(encoding="ascii")
+    except FileNotFoundError:
+        return LOCAL_STORE
+
+
+def require_store(expected: str | None, selected: str) -> None:
+    """Refuse a write meant for another store. A caller that names none (``expected`` is None) is not checked."""
+    if expected is not None and expected != selected:
+        raise ServiceError("media_store_changing", "The Media store changed while the request was in progress.", 409)
+
+
+def status() -> dict[str, bool | str]:
+    store = store_identity()
     return {
-        "connected": settings.server_session_path().exists(),
+        "connected": store != LOCAL_STORE,
         "available": not airgap.enabled() and keystore.backend_name() in ("keychain", "secret-service"),
+        "store": store,
     }
 
 

@@ -114,7 +114,6 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
           let result: ReviewDecisionResult | undefined;
           for (const write of writes) {
             if (active.signal.aborted) return;
-            if (!canWrite()) throw new Error("Couldn’t save this decision.");
             const revision = batch.revisions.get(id);
             if (revision === undefined) throw new Error("This draft is no longer in the review.");
             result = await client.decideMediaReviewDraft(id, { ...write, revision });
@@ -134,7 +133,6 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
         }
         if (email) {
           if (active.signal.aborted) return;
-          if (!canWrite()) throw new Error("Couldn’t save this decision.");
           const writes = storyDecisions.map((action) => {
             const [id, [write]] = decisions(action);
             const revision = id === undefined ? undefined : batch.revisions.get(id);

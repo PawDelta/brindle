@@ -146,10 +146,9 @@ export function CalendarComposer({ client, post, today, accounts = [], readOnly,
           onEmailChanged?.();
         }}
         onDraftEmail={client && !locked ? async (doc, account) => {
-          const { canWrite, acceptReply } = captureAction();
+          const { acceptReply } = captureAction();
           await keep(doc);
           if (!(await acceptReply())) return;
-          if (!canWrite()) throw new Error("The email version could not be added.");
           const saved = kept.current;
           if (saved?.revision === undefined) throw new Error("The post could not be saved.");
           return client.draftMediaEmailVersion("post", account, saved.id, saved.revision);

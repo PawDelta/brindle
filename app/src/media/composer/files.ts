@@ -21,10 +21,9 @@ const drawn = new Map<string, string>();
 const draw = (blob: Blob) => (typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "");
 
 /* Hands the file to the engine and answers what the post carries for it. */
-export async function addFile(client: DaemonClient, file: Blob, { canWrite, acceptReply }: MediaAction): Promise<Attached | undefined> {
+export async function addFile(client: DaemonClient, file: Blob, { acceptReply }: MediaAction): Promise<Attached | undefined> {
   const fitted = await fitPicture(file);
-  if (!canWrite() && !(await acceptReply())) return;
-  if (!canWrite()) throw new Error("That file could not be added.");
+  if (!(await acceptReply())) return;
   const { url, kind } = await client.addMediaFile(fitted);
   if (!(await acceptReply())) return;
   drawn.set(url, draw(fitted));

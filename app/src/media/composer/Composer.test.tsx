@@ -89,7 +89,7 @@ it("opens Accounts from the email destination when no email tool is connected", 
   expect(screen.queryByRole("tab", { name: "Email newsletter" })).toBeNull();
 });
 
-it.each([false, true])("drafts an email version only if the Calendar save's session survives (disconnect fails: %s)", async (disconnectFails) => {
+it.each([false, true, "lost"] as const)("drafts an email version only if the Calendar save's session survives (disconnect fails: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   seedDemoEmail(daemon);
@@ -108,7 +108,7 @@ it.each([false, true])("drafts an email version only if the Calendar save's sess
   await firstWrite;
   await disconnectAroundReply(client);
 
-  if (disconnectFails) expect(screen.getByRole("tab", { name: "Email newsletter" })).toBeTruthy();
+  if (disconnectFails === true) expect(screen.getByRole("tab", { name: "Email newsletter" })).toBeTruthy();
   else expect(writes).toEqual([path]);
 });
 
