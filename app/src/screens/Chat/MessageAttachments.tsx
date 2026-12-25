@@ -92,6 +92,7 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
   const generation = useLibraryDocChanges(doc);
   const [details, setDetails] = useState<{ link: ChatLibraryLinkDTO; generation: number; review?: ChatLibraryReviewDTO | null }>();
   const link = { ...shown, ...details?.link };
+  const [asked, setAsked] = useState<"sending" | "sent" | "failed">();
   useEffect(() => {
     let live = true;
     setDetails((previous) => previous?.link.access === false ? previous : undefined);
@@ -103,8 +104,15 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
     }, () => undefined);
     return () => { live = false; };
   }, [client, doc, generation, store, account]);
+  const ask = () => {
+    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
+    setAsked("sending");
+    client.writeSharedDesign(doc, "access-requests", { role: "comment" }, account)
+      .then(() => setAsked("sent"), () => setAsked("failed"));
+  };
   return (
     <LibraryCard link={link} me={account?.sub} review={details?.generation === generation ? details.review : undefined}
+      asked={asked} onAsk={ask}
       onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
 }

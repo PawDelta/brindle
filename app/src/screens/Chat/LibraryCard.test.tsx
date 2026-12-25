@@ -148,17 +148,25 @@ describe("l2 Library in chat", () => {
     expect(card.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
-  it("l2 a member without access sees only the linked document's title", async () => {
+  it("l2 a member without access sees only the linked document's title, and can ask for access", async () => {
+    const writeSharedDesign = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
     const client = {
-      chatLibraryLinks: async () => ({ links: [{ doc: "doc_plan", access: false, stage: "approved" }] }),
+      chatLibraryLinks: async () => ({ links: [{ doc: "doc_plan", access: false, stage: "approved" }] }), writeSharedDesign,
     } as unknown as DaemonClient;
     render(<StoreContext.Provider value={chatStore()}>
       <MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />
     </StoreContext.Provider>);
     const card = await screen.findByTestId("chat-library-card");
     await waitFor(() => expect(card.dataset.access).toBe("closed"));
-    expect(card.textContent).toBe(message.library![0].title);
-    expect(card.querySelector("button, a, [data-stage]")).toBeNull();
+    expect(card.querySelector("a, [data-stage], [data-action=library-open]")).toBeNull();
+
+    // A request that fails says so and can be sent again; one that arrives can't be sent twice.
+    const ask = card.querySelector<HTMLButtonElement>("[data-action=library-ask]")!;
+    await act(async () => fireEvent.click(ask));
+    expect([ask.dataset.state, ask.disabled, !!within(card).queryByRole("alert")]).toEqual(["failed", false, true]);
+    await act(async () => fireEvent.click(ask));
+    expect([ask.dataset.state, ask.disabled, !!within(card).queryByRole("alert")]).toEqual(["sent", true, false]);
+    expect(writeSharedDesign).toHaveBeenLastCalledWith("doc_plan", "access-requests", { role: "comment" }, expect.objectContaining({ org: "team", sub: ME }));
   });
 
   it("resubmits a lost teammate request once per recipient and clears it on account change", async () => {

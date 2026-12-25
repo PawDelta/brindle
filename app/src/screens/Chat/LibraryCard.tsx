@@ -1,4 +1,5 @@
-/* A Library document in a message: its title, with a link and stage for readers with access. */
+/* A Library document in a message: its title, with a link and stage for readers with access, and
+   Ask for access for the others. */
 
 import type { ReactElement } from "react";
 import type { ChatLibraryReviewDTO } from "../../api/schema";
@@ -11,9 +12,12 @@ export interface LibraryCardProps {
   review?: ChatLibraryReviewDTO | null;
   me?: string;
   onOpen(): void;
+  onAsk(): void;
+  /* The access request: on its way, received, or refused. */
+  asked?: "sending" | "sent" | "failed";
 }
 
-export function LibraryCard({ link, review, me, onOpen }: LibraryCardProps): ReactElement {
+export function LibraryCard({ link, review, me, onOpen, onAsk, asked }: LibraryCardProps): ReactElement {
   const access = link.access !== false;
   const title = link.title || "Untitled";
   const stage = access && link.stage ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
@@ -29,8 +33,11 @@ export function LibraryCard({ link, review, me, onOpen }: LibraryCardProps): Rea
         {stage && <p className="text-xs leading-[18px] text-ink-3" data-stage={link.stage}>
           {stage}{!!approvals?.required && `, ${approvals.signed} of ${approvals.required} approvals`}
         </p>}
+        {!access && asked === "failed" && <p role="alert" className="text-xs leading-[18px] text-fail">Couldn’t request access.</p>}
       </div>
       {needsReview && <button type="button" data-action="library-review" className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onOpen}>Review</button>}
+      {!access && <button type="button" data-action="library-ask" data-state={asked} disabled={asked === "sending" || asked === "sent"}
+        className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onAsk}>{asked === "sent" ? "Access requested" : "Ask for access"}</button>}
     </div>
   );
 }
