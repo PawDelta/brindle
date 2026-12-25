@@ -763,6 +763,7 @@ def test_end_to_end_from_compare_to_the_as_built_version(app, db, pid, session, 
     pytest.param("deleted", marks=pytest.mark.variant("the branch went with the session: its commit is archived")),
     pytest.param("reused", marks=pytest.mark.variant("session branch names are taken again: the name leads to other work")),
     pytest.param("merged", marks=pytest.mark.variant("a merged plan is compared with the default branch as it is now")),
+    pytest.param("merged elsewhere", marks=pytest.mark.variant("review: a PR merged into another branch counted as merged")),
     pytest.param("unknown", marks=pytest.mark.variant("with no record of the code, comparing would name a wrong commit")),
 ])
 def test_compare_without_a_session_starts_from_the_code_the_plan_was_built_as(db, repo, worktree_session,  # noqa: F811
@@ -788,6 +789,11 @@ def test_compare_without_a_session_starts_from_the_code_the_plan_was_built_as(db
     if work == "merged":
         built = commit("later", built, "main")
         git.run(["push", "-q", "origin", "main"], str(repo))
+    if work == "merged elsewhere":
+        git.run(["update-ref", "refs/heads/release", built], str(repo))
+        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at, merged_at)"
+                        " VALUES (?, 'brindle/session', 'https://example.com/pull/1', ?, 1, 2)", (root.id, built))
+        db.conn.commit()
     if work == "deleted":
         disk.drop_branch(str(repo), "brindle/session", built)
     db.delete_agent(root.id)

@@ -705,17 +705,15 @@ def applied(repo_root: str, b: str, h: str) -> bool:
 def merged_pr(db, ws) -> bool:
     """Whether ``ws``'s branch landed through a session PR session_review saw
     merge, with nothing committed on it since the landing."""
-    return landed_by_pr(db, ws.branch, tip(ws.repo_root, ws.branch))
-
-
-def landed_by_pr(db, branch: str, sha: str | None) -> bool:
-    """:func:`merged_pr` for ``branch`` as it was at ``sha``."""
     row = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
                           " FROM session_prs"
                           " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                           " WHERE branch = ? AND merged_at IS NOT NULL"
-                          " AND landed IS NOT NULL", (branch,)).fetchone()
-    return row is not None and sha == row["landed"]
+                          " AND landed IS NOT NULL", (ws.branch,)).fetchone()
+    if row is None:
+        return False
+    tip = git.run(["rev-parse", f"refs/heads/{ws.branch}"], ws.repo_root, check=False).stdout.strip()
+    return tip == row["landed"]
 
 
 def tip(repo_root: str, branch: str) -> str | None:

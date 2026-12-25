@@ -3,6 +3,7 @@
 import asyncio
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -370,6 +371,52 @@ def test_send_back_on_a_running_sessions_older_closed_plan(db, worktree_session,
     assert got.status_code == (200 if newer == "approved" else 409), got.text
     assert plans.get(db, pid)["root_id"] == root.id
     assert plans.get(db, pid)["state"] == ("redirected" if newer == "approved" else "closed")
+
+
+@pytest.mark.variant("review: both plans passed the check for another open plan before either was open")
+def test_two_closed_plans_of_one_session_sent_back_at_once(db, worktree_session, monkeypatch):
+    root, pid = worktree_session
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    monkeypatch.setattr(plan_find, "_live", lambda db_, owner: True)
+    made = [pid]
+    for title in ("Second", "Newest"):      # the newest is approved, so neither older one is refused for it
+        db.conn.execute("UPDATE plans SET state='closed' WHERE id=?", (made[-1],))
+        db.conn.commit()
+        visual_offers.person_spoke(db, root, "Make a planning doc.")
+        made.append(plans.propose(db, root, f"# {title} plan\n\n## Goal\n\nSomething else.")["id"])
+    _, other, newest = made
+    plans.decide(db, newest, 1, True, approval=PERSON_IN_APP, then_build=True)
+    met, refused = threading.Event(), []        # met: the second is through, or waits for the first
+
+    def second():
+        try:
+            plan_reattach.for_send_back(DB(db.path), pid, {"rev": 1, "approved": False})
+        except ServiceError as e:
+            refused.append(e.code)
+        finally:
+            met.set()
+
+    thread = threading.Thread(target=second)
+    owner, building = plan_reattach._owner, plan_ownership._building
+
+    def checked(*args, **kwargs):
+        how = owner(*args, **kwargs)
+        if threading.current_thread() is not thread:
+            thread.start()
+            met.wait()
+        return how
+
+    def lock(db_, key):
+        if threading.current_thread() is thread and key == root.id:
+            met.set()
+        return building(db_, key)
+
+    monkeypatch.setattr(plan_reattach, "_owner", checked)
+    monkeypatch.setattr(plan_ownership, "_building", lock)
+    plan_reattach.for_send_back(db, other, {"rev": 1, "approved": False})
+    thread.join()
+    assert (plans.get(db, other)["state"], plans.get(db, pid)["state"]) == ("open", "closed")
+    assert refused == ["plan_live"]
 
 
 @pytest.fixture
