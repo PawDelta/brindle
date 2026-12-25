@@ -65,6 +65,12 @@ def comparison(db, pid):  # noqa: F811
     return plan_as_built._row(db.conn, pid, 1)
 
 
+def send_text(db, boss, plan_id, version, edits, **kwargs):
+    """The session answers the latest request it was given."""
+    turn = plan_as_built._row(db.conn, plan_id, version)["turn"]
+    return plan_as_built.propose(db, boss, plan_id, version, turn, edits, **kwargs)
+
+
 def building(db, pid):  # noqa: F811
     """What a comparison must leave alone while version 1 builds."""
     p = plans.get(db, pid)
@@ -258,15 +264,19 @@ def events(db, pid):  # noqa: F811
     return [e["id"] for e in plan_docs.timeline(db, pid)["events"]]
 
 
-@pytest.mark.parametrize("more, made", [
-    pytest.param([], 2, id="only-what-was-accepted",
+@pytest.mark.parametrize("edits, made", [
+    pytest.param([GOALS], 2, id="only-what-was-accepted",
                  marks=pytest.mark.variant("an eligible text must not wait for a second approval")),
-    pytest.param([{"op": "replace", "id": "risks", "markdown": "Two files to keep in step."}], None,
+    pytest.param([GOALS, {"op": "replace", "id": "risks", "markdown": "Two files to keep in step."}], None,
                  id="another-section-changed", marks=pytest.mark.variant("a change nobody accepted is read first")),
-    pytest.param([{"op": "add", "id": "files", "title": "Files", "markdown": "Two."}], None,
+    pytest.param([GOALS, {"op": "add", "id": "files", "title": "Files", "markdown": "Two."}], None,
                  id="a-section-added", marks=pytest.mark.variant("an accepted extra must not vouch for a new section")),
+    pytest.param([{**GOALS, "title": "Renamed"}], None, id="the-accepted-section-renamed",
+                 marks=pytest.mark.variant("review: accepting a difference in the text vouched for a new name")),
+    pytest.param([{"op": "remove", "id": "goals"}], None, id="the-accepted-section-removed",
+                 marks=pytest.mark.variant("review: accepting a difference in the text vouched for removing it")),
 ])
-def test_update_is_made_current_only_when_it_changes_nothing_else(db, pid, session, code, more, made):  # noqa: F811
+def test_update_is_made_current_only_when_it_changes_nothing_else(db, pid, session, code, edits, made):  # noqa: F811
     boss, _ = session
     build_version_1(db, pid)
     compared(db, pid, "updating", [("a", "accepted")], commit=code())
@@ -275,7 +285,7 @@ def test_update_is_made_current_only_when_it_changes_nothing_else(db, pid, sessi
                   " choice, reported_at) VALUES (?,1,'x',NULL,'extra','','A second file.','[\"src/presets.py\"]',"
                   "'accepted','accept',2)", (pid,))
 
-    got = plan_as_built.propose(db, boss, pid, 1, [GOALS, *more], now=40.0)
+    got = send_text(db, boss, pid, 1, edits, now=40.0)
 
     assert got["version"] == made
     assert comparison(db, pid)["state"] == ("done" if made else "proposed")
@@ -328,13 +338,13 @@ def test_update_holds_the_text_until_the_person_approves_it_as_the_next_version(
 
     head = code()                                       # the code moves before the text is sent
     with pytest.raises(ServiceError) as moved:
-        plan_as_built.propose(db, boss, pid, 1, EDITS)
+        send_text(db, boss, pid, 1, EDITS)
     assert moved.value.code == "code_moved" and comparison(db, pid)["as_built_rev"] is None
     plan_as_built.report(db, boss, pid, 1, head, [])    # checked again: nothing for the person to review
     assert (comparison(db, pid)["state"], comparison(db, pid)["commit_sha"]) == ("updating", head)
 
-    first = plan_as_built.propose(db, boss, pid, 1, [{"op": "lede", "markdown": "Not quite."}])
-    held = plan_as_built.propose(db, boss, pid, 1, EDITS)          # written again: the first one is dropped
+    first = send_text(db, boss, pid, 1, [{"op": "lede", "markdown": "Not quite."}])
+    held = send_text(db, boss, pid, 1, EDITS)          # written again: the first one is dropped
     shown = plan_as_built.changes(db, pid, 1)
     assert shown["revision"]["rev"] == held["rev"] and shown["previous"]["rev"] == 1
     assert [c["section"] for c in shown["changes"]] == [plan_docs.LEDE]
@@ -383,7 +393,7 @@ def test_update_of_a_version_nobody_built_needs_no_build_after_it(db, pid, sessi
     plans.approve_version(db, pid, plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP)["version"],
                           approval=PERSON_IN_APP)
     compared(db, pid, "updating", [("a", "accepted")], commit=code())
-    if plan_as_built.propose(db, boss, pid, 1, edits)["version"] is None:
+    if send_text(db, boss, pid, 1, edits)["version"] is None:
         plan_as_built.approve(db, pid, 1, comparison(db, pid)["turn"], approval=PERSON_IN_APP)
     with pytest.raises(ServiceError) as e:
         plans.build(db, pid, 2, approval=PERSON_IN_APP)
@@ -412,7 +422,7 @@ def test_update_can_be_checked_again_when_the_code_moves_under_the_text(db, pid,
     build_version_1(db, pid)
     checked = code()
     compared(db, pid, "updating", [("a", "accepted")], commit=checked)
-    plan_as_built.propose(db, boss, pid, 1, EDITS)
+    send_text(db, boss, pid, 1, EDITS)
     turn = comparison(db, pid)["turn"]
     with pytest.raises(ServiceError) as same:           # the code hasn't moved: the text stays with the person
         plan_as_built.report(db, boss, pid, 1, checked, [])
@@ -420,7 +430,7 @@ def test_update_can_be_checked_again_when_the_code_moves_under_the_text(db, pid,
 
     head = code()
     with pytest.raises(ServiceError) as moved:          # sent again, it says to report first
-        plan_as_built.propose(db, boss, pid, 1, EDITS)
+        send_text(db, boss, pid, 1, EDITS)
     assert moved.value.code == "code_moved"
     assert plan_as_built.report(db, boss, pid, 1, head, [])["state"] == "updating"
     row = comparison(db, pid)
@@ -428,14 +438,14 @@ def test_update_can_be_checked_again_when_the_code_moves_under_the_text(db, pid,
     with pytest.raises(ServiceError) as gone:           # the person's screen still shows the dropped text
         plan_as_built.approve(db, pid, 1, turn, approval=PERSON_IN_APP)
     assert gone.value.code == "not_proposed"
-    assert plan_as_built.propose(db, boss, pid, 1, EDITS)["version"] is None
+    assert send_text(db, boss, pid, 1, EDITS)["version"] is None
 
 
 def test_update_is_dropped_when_a_normal_draft_starts_and_the_choices_stay(db, pid, session, code):  # noqa: F811
     boss, _ = session
     build_version_1(db, pid)
     compared(db, pid, "updating", [("a", "accepted")], commit=code())
-    held = plan_as_built.propose(db, boss, pid, 1, EDITS)["rev"]
+    held = send_text(db, boss, pid, 1, EDITS)["rev"]
     turn = comparison(db, pid)["turn"]
 
     draft = plans.start_draft(db, pid, author=plan_docs.PERSON)
@@ -452,7 +462,7 @@ def test_update_asked_again_drops_the_text_and_passes_the_note_on(db, pid, sessi
     boss, _ = session
     build_version_1(db, pid)
     compared(db, pid, "updating", [("a", "accepted")], commit=code())
-    plan_as_built.propose(db, boss, pid, 1, EDITS)
+    send_text(db, boss, pid, 1, EDITS)
 
     def again(note):
         return plan_as_built.ask_for_update(db, pid, 1, comparison(db, pid)["turn"], note, approval=PERSON_IN_APP)
@@ -460,6 +470,7 @@ def test_update_asked_again_drops_the_text_and_passes_the_note_on(db, pid, sessi
     with pytest.raises(ServiceError) as blank:
         again(" ")
     assert blank.value.code == "invalid" and comparison(db, pid)["state"] == "proposed"
+    seen = comparison(db, pid)["turn"]
     before = len(messages(db, boss.id))
     assert again("Name both files.")["changed"]
     [told] = messages(db, boss.id)[before:]
@@ -467,6 +478,15 @@ def test_update_asked_again_drops_the_text_and_passes_the_note_on(db, pid, sessi
     with pytest.raises(ServiceError) as gone:
         plan_as_built.changes(db, pid, 1)
     assert gone.value.code == "not_found" and comparison(db, pid)["state"] == "updating"
+
+    with pytest.raises(ServiceError) as late:           # written before the session read the note
+        plan_as_built.propose(db, boss, pid, 1, seen, [GOALS])
+    assert late.value.code == "stale" and "Name both files." in late.value.message
+    assert comparison(db, pid)["state"] == "updating" and building(db, pid) == BUILDING_1
+    head = code()       # a report hands out the turn too, so it says what was asked as well
+    told = plan_as_built.report(db, boss, pid, 1, head, [])
+    assert (told["turn"], told["note"]) == (comparison(db, pid)["turn"], "Name both files.")
+    assert plan_as_built.propose(db, boss, pid, 1, told["turn"], [GOALS])["version"] == 2
 
 
 SUMMARY_EDIT = [{"op": "replace", "id": "summary", "markdown": "Workers run on two machines."}]
@@ -529,10 +549,10 @@ def test_update_of_a_live_draft_plan_is_written_into_the_draft_and_frozen(db, pa
     shared_docs.sync(db, plan_id, **net)
     compared(db, plan_id, "updating", [("a", "accepted")], commit=code(), section="summary")
     with pytest.raises(ServiceError) as structure:      # a live draft takes section text only
-        plan_as_built.propose(db, boss, plan_id, 1, [{"op": "remove", "id": "summary"}])
+        send_text(db, boss, plan_id, 1, [{"op": "remove", "id": "summary"}])
     assert structure.value.code == "live_sections" and comparison(db, plan_id)["state"] == "updating"
 
-    assert plan_as_built.propose(db, boss, plan_id, 1, SUMMARY_EDIT)["version"] == 2
+    assert send_text(db, boss, plan_id, 1, SUMMARY_EDIT)["version"] == 2
     rev, failed = plans.get(db, plan_id)["rev"], []
     for _ in range(4):
         try:
@@ -559,7 +579,7 @@ def test_update_of_a_live_draft_plan_is_written_into_the_draft_and_frozen(db, pa
     if case == "raced":     # the plan here never had the teammate's words: the next update still gets there
         compared(db, plan_id, "updating", [("a", "accepted")], commit=code(), section="summary", version=2)
         again = [{**SUMMARY_EDIT[0], "markdown": "Workers run on three machines."}]
-        assert plan_as_built.propose(db, boss, plan_id, 2, again)["version"] == 3
+        assert send_text(db, boss, plan_id, 2, again)["version"] == 3
         for _ in range(4):
             shared_docs.sync(db, plan_id, **net)
         assert lib.content["sections"][0]["markdown"] == "Teammate. Workers run on three machines."
@@ -584,7 +604,7 @@ def test_update_of_a_shared_plan_tells_the_approvers_and_does_not_wait_for_them(
     compared(db, plan_id, "review", [("a", "open")], commit=code(), section="summary")
     plan_as_built.choose(db, plan_id, 1, 2, [{"id": "a", "choice": "accept"}], approval=PERSON_IN_APP)
 
-    assert plan_as_built.propose(db, boss, plan_id, 1, SUMMARY_EDIT)["version"] == 2
+    assert send_text(db, boss, plan_id, 1, SUMMARY_EDIT)["version"] == 2
 
     def gate():
         out = plans.to_dto(db, plans.get(db, plan_id))
@@ -630,7 +650,7 @@ def test_end_to_end_from_compare_to_the_as_built_version(app, db, pid, session, 
     press("compare/choices", choices=[{"id": "a", "choice": "fix"}, {"id": "b", "choice": "accept"}])
     checked = report(difference("a", fixed=True))
     assert press("as-built")["plan"]["comparison"]["state"] == "updating"
-    mcp_server.propose_as_built(pid, 1, [mcp_server.PlanEdit(**GOALS)])    # no second approval
+    mcp_server.propose_as_built(pid, 1, comparison(db, pid)["turn"], [mcp_server.PlanEdit(**GOALS)])    # no second approval
 
     plan = app.get(f"/v1/plans/{pid}").json()
     assert [(v["version"], v["state"], v["as_built"]) for v in plan["versions"]] == [

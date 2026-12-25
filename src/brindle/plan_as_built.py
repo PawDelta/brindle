@@ -16,7 +16,7 @@ Whose turn it is (``plan_comparisons.state``), one row per version compared::
                                               review --choose, all accepted--> updating
                                               review --ask_for_update--> updating
     updating --report, the code moved: still settled--> updating, a new difference--> review
-    updating --propose, only accepted sections changed--> done (version N+1 exists)
+    updating --propose, only accepted sections' text changed--> done (version N+1 exists)
     updating --propose, anything else changed--> proposed --approve--> done
                                                  proposed --ask_for_update with a note--> updating
     review, updating, proposed, closed --compare--> comparing
@@ -416,7 +416,8 @@ def report(db: DB, caller: Agent | None, plan_id: str, version: Any, commit: Any
     left; until then the comparison stays ``comparing``. One made while ``updating`` stays there
     unless it leaves a difference in ``UNSETTLED``, which goes to ``review``. A report during ``review`` that changes
     anything still ends the screen the person is choosing on. ``visual.plan_changed`` is published.
-    Returns ``{state, unanswered}``: the ``to_fix`` ids not yet reported on."""
+    Returns ``{state, unanswered, turn, note}``: the ``to_fix`` ids not yet reported on, the turn to
+    send a text with (:func:`propose`), and what the person last asked for in it."""
     from brindle import plan_docs
 
     p, ws = _require_session(db, caller, plan_id)
@@ -486,8 +487,9 @@ def report(db: DB, caller: Agent | None, plan_id: str, version: Any, commit: Any
                   (at, head, p["id"], n))
         if state != row["state"] or state == REVIEW and (changed or head != row["commit_sha"]):
             _move(c, row, state, **dropped)
+        row = _row(c, p["id"], n)
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=p["rev"])
-    return {"state": state, "unanswered": unanswered}
+    return {"state": state, "unanswered": unanswered, "turn": row["turn"], "note": row["note"]}
 
 
 def _check_report(differences: Any, sections: set[str]) -> list[tuple[dict, bool]]:
@@ -663,8 +665,8 @@ def _update_message(p: dict, row: dict, differences: list[dict]) -> str:
     n = row["version"]
     lines = [
         f"The person asked you to update version {n} of plan {p['id']} to as-built: write the plan as the code has it "
-        f"with propose_as_built(plan_id=\"{p['id']}\", version={n}, edits=[...]). The edits apply to version {n}'s own "
-        "text: change the sections that differ from the code and leave the rest."
+        f"with propose_as_built(plan_id=\"{p['id']}\", version={n}, turn={row['turn']}, edits=[...]). The edits apply to version {n}'s own "
+        "text: change the text of the sections that differ from the code and leave the rest."
     ]
     if row["note"]:
         lines.append(f"They asked for this in the text: {row['note']}")
@@ -684,11 +686,13 @@ def _update_message(p: dict, row: dict, differences: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def propose(db: DB, caller: Agent | None, plan_id: str, version: Any, edits: Any, *, now: float | None = None) -> dict:
+def propose(db: DB, caller: Agent | None, plan_id: str, version: Any, turn: Any, edits: Any, *,
+            now: float | None = None) -> dict:
     """The session's as-built text, as ``edits`` (``plans._check_edits``, ``plans._apply_edits``)
     to version ``version``'s own text: always to that, so sending them again gives the same text.
     Refused ``not_updating`` unless the comparison is ``updating`` or ``proposed`` (which replaces
-    the text and discards the one before), ``code_moved`` or ``uncommitted`` unless the checkout is
+    the text and discards the one before), ``stale`` unless ``turn`` is the comparison's, so a text
+    written before the person asked for something else can't land (the refusal says what they ask), ``code_moved`` or ``uncommitted`` unless the checkout is
     still at ``commit_sha`` (:func:`_code_at`), ``unchanged`` if it reads like the version, and
     ``live_sections`` as the module says. A refusal leaves a text already with the person there.
     Checked as ``plans.propose`` checks a revision's text (sections, visuals, secrets). Decisions,
@@ -699,7 +703,7 @@ def propose(db: DB, caller: Agent | None, plan_id: str, version: Any, edits: Any
     which withdraws the current version's sign-offs. A text that changes only accepted sections
     then becomes the next version in this transaction (:func:`_finish`); any other waits in
     ``proposed``, leaving ``plans``, ``visuals`` and the Library untouched. Returns
-    ``{rev, version}``, ``version`` None while it waits."""
+    ``{rev, version, turn}``, ``version`` None while it waits, ``turn`` to replace it with."""
     from brindle import plan_docs
 
     p, ws = _require_session(db, caller, plan_id)
@@ -711,6 +715,10 @@ def propose(db: DB, caller: Agent | None, plan_id: str, version: Any, edits: Any
         row = _row(c, p["id"], n)
         if row is None or row["state"] not in (UPDATING, PROPOSED):
             raise ServiceError("not_updating", f"You haven't been asked to update version {n} to as-built.", 409)
+        if type(turn) is not int or turn != row["turn"]:
+            raise ServiceError("stale", "The comparison has moved on since you were given that turn. This is what the "
+                               f"person asks now:\n{_update_message(p, row, _differences(c, p['id'], n))}", 409,
+                               turn=row["turn"])
         return v, row
 
     v, row = writable(db.conn, p)
@@ -755,22 +763,17 @@ def propose(db: DB, caller: Agent | None, plan_id: str, version: Any, edits: Any
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev if made else p["rev"])
     if queued is not None:
         plans.push_queued(db, p["root_id"], queued)
-    return {"rev": rev, "version": made}
+    return {"rev": rev, "version": made, "turn": row["turn"] + 1}
 
 
 def _only_accepted(was: dict, lede: str, parts: list[dict], differences: list[dict]) -> bool:
     """Whether the text ``lede`` and ``parts`` changes nothing from revision ``was`` but sections an
-    accepted difference names: the lede (and so the title) is the same, no section is new, and every
-    other one is there, in order, reading the same. The texts are compared, never what the session
-    says it changed. An accepted ``extra`` names no section, so it vouches for no new one."""
+    accepted difference names, and only their text: the lede (and so the title) is the same, and so
+    are the sections there are, their order, titles, kinds and captions. The texts are compared, never
+    what the session says it changed. An accepted ``extra`` names no section, so it vouches for none."""
     named = {d["section"] for d in differences if d["state"] == ACCEPTED}
-
-    def others(sections: list[dict]) -> tuple[list[tuple], list[str]]:
-        rest = [s for s in sections if s["id"] not in named]
-        return _shape(rest), [s["markdown"] for s in rest]
-
-    return (lede == was["lede"] and {s["id"] for s in parts} <= {s["id"] for s in was["sections"]}
-            and others(parts) == others(was["sections"]))
+    return (lede == was["lede"] and _shape(parts) == _shape(was["sections"])
+            and all(s["id"] in named or s["markdown"] == old["markdown"] for s, old in zip(parts, was["sections"])))
 
 
 def _as_built_text(plan_id: str, edits: list[dict], was: dict) -> tuple[str, list[dict]]:
@@ -791,7 +794,7 @@ def _as_built_text(plan_id: str, edits: list[dict], was: dict) -> tuple[str, lis
 
 
 def _shape(sections: list[dict]) -> list[tuple]:
-    """What a live draft can't change: which sections there are, and all but their text."""
+    """What a live draft, or accepting a difference, can't change: which sections there are, and all but their text."""
     return [(s["id"], s["title"], s["kind"], s.get("caption")) for s in sections]
 
 
