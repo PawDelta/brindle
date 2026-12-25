@@ -2,9 +2,10 @@
    zoom it inside a round window, Save or Remove. The crop is kept as a 256px JPEG the engine stores
    (PUT /v1/profile/photo); the arithmetic is crop.ts's, the browser calls are image.ts's. */
 
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
 import type { DaemonClient } from "../../api/client";
 import { verifiedChatAccount } from "../../store/chatAccount";
+import { StoreContext } from "../../store/useStore";
 import { button as mediaButton, main as mediaMain } from "../../media/parts";
 import { plain } from "../../api/wording";
 import { LoadingButton } from "../LoadingButton";
@@ -17,15 +18,23 @@ import { usePhotoChat } from "./team";
 
 const STEP = 12;
 const START: Framing = { zoom: MIN_ZOOM, x: 0, y: 0 };
+// Link and photo availability can change during a reconnect to the same account.
+const photoIdentity = (chat: ReturnType<typeof usePhotoChat>) => JSON.stringify([chat.org, chat.me?.sub, chat.gen]);
 
 /* `media` draws the buttons as Media's; the sheet's surface follows from Media's root (media/palette.css). */
 export function ProfilePhotoSheet({ client, onClose, media = false }: { client: DaemonClient; onClose(): void; media?: boolean }) {
   const kept = useProfilePhoto();
   const chat = usePhotoChat();
+  const store = useContext(StoreContext);
+  const identity = photoIdentity(chat);
+  const identityCurrent = () => !store || photoIdentity(store.getState().chat) === identity;
+  const [openedFor] = useState(identity);
   const teamOn = chat.on && chat.link !== "unavailable" && chat.me?.photo !== undefined;
   const account = teamOn ? verifiedChatAccount(chat) : null;
-  const { org, sub, gen } = account ?? {};
-  const accountKey = account ? JSON.stringify([org, sub, gen]) : null;
+  // After an account change, Save requires a new selection instead of sharing the stored photo.
+  const canShareKept = account && kept && openedFor === identity;
+  const { org, sub } = account ?? {};
+  const accountKey = account ? identity : null;
   const input = useRef<HTMLInputElement>(null);
   const drag = useRef<{ pointer: number; from: { x: number; y: number }; at: Framing } | null>(null);
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -44,6 +53,17 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
   const unshared = unsharedEdit || (accountKey !== null && unsharedFor === accountKey);
   const changes = useRef(0);
 
+  useLayoutEffect(() => {
+    setPicked(null);
+    setFraming(START);
+    setReading(false);
+    setOver(false);
+    setProblem(null);
+    setUnsharedEdit(false);
+    drag.current = null;
+    return () => { selection.current++; };
+  }, [identity]);
+
   useEffect(() => {
     if (!accountKey || !org || !sub) return;
     const began = changes.current;
@@ -57,28 +77,29 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
   }, [client, org, sub, accountKey, chat.avatarRevision]);
 
   const choose = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || !identityCurrent()) return;
     const mine = ++selection.current;
     if (!ACCEPTED.includes(file.type) || file.size > MAX_PICK_BYTES) {
       setReading(false);
       return setProblem(ACCEPTED.includes(file.type) ? "That image is too big." : "Pick a PNG, JPEG or WebP image.");
     }
     setReading(true);
+    const current = () => mine === selection.current && identityCurrent();
     try {
       const next = await loadPhoto(file);
-      if (mine !== selection.current) return;
+      if (!current()) return;
       setPicked(next);
       setFraming(START);
       setProblem(null);
     } catch (e) {
-      if (mine === selection.current) setProblem(plain(e instanceof Error ? e.message : String(e)));
+      if (current()) setProblem(plain(e instanceof Error ? e.message : String(e)));
     } finally {
-      if (mine === selection.current) setReading(false);
+      if (current()) setReading(false);
     }
   };
 
   const send = async (action: () => ReturnType<DaemonClient["saveProfilePhoto"]>) => {
-    if (sending.current) return;
+    if (sending.current || !identityCurrent()) return;
     sending.current = true;
     changes.current += 1;
     setBusy(true);
@@ -86,6 +107,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
     try {
       const { photo, team_pending, team_unshared } = await action();
       photoStoreOf(client).set(photo);
+      if (!identityCurrent()) return;
       if (team_pending || team_unshared) {
         setPicked(null);
         setPendingFor(team_pending ? accountKey : null);
@@ -93,7 +115,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
         setUnsharedEdit(!!team_unshared);
       } else onClose();
     } catch (e) {
-      setProblem(plain(e instanceof Error ? e.message : String(e)));
+      if (identityCurrent()) setProblem(plain(e instanceof Error ? e.message : String(e)));
     } finally {
       sending.current = false;
       setBusy(false);
@@ -130,7 +152,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
   const save = () => {
     if (reading) return;
     if (picked) void send(() => client.saveProfilePhoto(renderPhoto(picked, cropRect(picked, framing)), account ?? undefined));
-    else if (account && kept) void send(() => client.saveProfilePhoto(kept, account));
+    else if (canShareKept) void send(() => client.saveProfilePhoto(kept, account));
   };
   const remove = () => send(() => client.removeProfilePhoto(account ?? undefined));
 
@@ -145,7 +167,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
       onClose={onClose}
       footer={
         <>
-          <LoadingButton className={media ? mediaMain : main} disabled={(!picked && !(account && kept)) || reading || busy} busy={busy} onClick={save}>
+          <LoadingButton className={media ? mediaMain : main} disabled={(!picked && !canShareKept) || reading || busy} busy={busy} onClick={save}>
             Save
           </LoadingButton>
           {kept && (

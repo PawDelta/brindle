@@ -124,10 +124,17 @@ def _can(view: dict, me: str, name: str) -> bool:
     return isinstance(own, dict) and bool(own.get(name) or own.get("can_edit"))
 
 
-def _can_sign(view: dict, me: str, author: Any) -> bool:
+def _history(view: dict) -> list[dict]:
+    return [r for r in view.get("revisions") or [] if isinstance(r, dict) and isinstance(r.get("rev"), int)
+            and r.get("source") in REVISION_SOURCES]
+
+
+def _can_sign(view: dict, me: str) -> bool:
     """Use the Library's decision, or infer eligibility on older servers."""
     if "can_sign_off" in view:
         return view["can_sign_off"] is True
+    history = _history(view)
+    author = history[0].get("author") if history else view.get("author")
     people = view.get("reviewers") or []
     return me == author or bool(view.get("policy_reviewers")) or any(isinstance(r, dict) and r.get("sub") == me for r in people)
 
@@ -152,8 +159,7 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
         decisions.append({**d, "votes": {option: [_who(s, me) for s in subs] for option, subs in cast.items()},
                           "confirmed": next((option for option, subs in cast.items() if me in subs), None),
                           "answers": _answers(view, d["id"], cast, me)})
-    history = [r for r in view.get("revisions") or [] if isinstance(r, dict) and isinstance(r.get("rev"), int)
-               and r.get("source") in REVISION_SOURCES]
+    history = _history(view)
     author = history[0].get("author") if history else view.get("author")
     threads = [t for t in (_thread(x, me) for x in view.get("threads") or []) if t]
     written = {}                                # the names the Library wrote win over the directory's
@@ -192,7 +198,7 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
         author=_who(author, me) if isinstance(author, str) else None,
         can_edit=_can(view, me, "can_edit"),     # may write in its live draft (the reader's Editing)
         can_comment=_can(view, me, "can_comment"), can_suggest=_can(view, me, "can_suggest"),
-        can_sign_off=review and _can_sign(view, me, author),
+        can_sign_off=review and _can_sign(view, me),
         sign_off=sign_off if sign_off in ("required", "optional") else None,
         sign_offs=sign_offs,
         access_request=view.get("access_request"),

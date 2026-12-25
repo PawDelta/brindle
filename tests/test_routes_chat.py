@@ -519,8 +519,9 @@ def test_plan_member_eligibility_is_scoped_to_the_requested_plan(monkeypatch):
 @pytest.mark.parametrize("status,code", [
     (403, "no_plan_access"),
     pytest.param(422, "invalid_request", marks=pytest.mark.variant("A synchronous non-access refusal keeps its own status and does not appear queued")),
+    pytest.param(202, None, marks=pytest.mark.variant("An older row or a held delivery lock leaves the offer for the link")),
 ])
-def test_ask_passes_on_plan_offer_refusal(monkeypatch, status, code):
+def test_ask_passes_on_plan_offer_refusal(db, monkeypatch, status, code):
     api = FakeApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
     api.members = lambda conv: {"members": [{"sub": "usr_jon"}]}
@@ -539,6 +540,27 @@ def test_ask_passes_on_plan_offer_refusal(monkeypatch, status, code):
     body = {
         "client_id": K1, "to": "usr_jon", "doc": "doc_plan", "title": "Billing plan",
     }
+    if status == 202:
+        doc = f"{api.org}/c_general"
+        delivered = []
+
+        def deliver(conv, tail, item):
+            delivered.append(item["idempotency_key"])
+            return {}
+
+        api.outbox_send = deliver
+        plan_outbox.queue_chat(db, api.sub, doc, (K2, "/messages", {"text": "already waiting"}))
+        reply = client.post(path, json=body)
+        assert (reply.status_code, reply.json()["state"], delivered) == (202, "waiting", [])
+        asyncio.run(chat_link.active().drain_outbox())
+        assert delivered == [K2, K1]
+        # A delivery can still own the lock after its last pending row was settled.
+        with plan_outbox.chat_delivery_lock(db, api.sub, doc):
+            reply = client.post(path, json={**body, "client_id": "another-offer"})
+            assert (reply.status_code, reply.json()["state"], delivered) == (202, "waiting", [K2, K1])
+        asyncio.run(chat_link.active().drain_outbox())
+        assert delivered == [K2, K1, "another-offer"]
+        return
     reply = client.post(path, json=body)
     assert (reply.status_code, reply.json()["error"]["code"]) == (status, code)
     allowed = True

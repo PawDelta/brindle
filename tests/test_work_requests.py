@@ -46,6 +46,7 @@ class RequestsApi(FakeApi):
 
     def __init__(self) -> None:
         super().__init__(convs={CONV: [], OTHER: []})
+        self.pinned_sub = self.sub
         self.requests = {"req_1": work_request("req_1", "Rewrite the index", REQUEST_TEXT),
                          "req_2": work_request("req_2", "Bump the parser")}
         self.acts: list[tuple[str, dict]] = []
@@ -68,8 +69,9 @@ class RequestsApi(FakeApi):
                 row["state"] = "completed"
             if row["from"]["kind"] == "agent":
                 row["preset"] = "restricted"
+        if action in ("accept", "reject"):
             # The server's exchange names who acted, from the authenticated caller (chat._by).
-            row["exchange"] = [*row["exchange"], {"at": 1, "type": "accepted", "text": "", "by": {
+            row["exchange"] = [*row["exchange"], {"at": 1, "type": action + "ed", "text": "", "by": {
                 "kind": "person", "sub": row["to"]["sub"], "device": self.accepted_by_device or self.device_id()}}]
         return {"request": dict(row)}
 
@@ -180,9 +182,49 @@ def test_withdrawn_write_during_request(accepting, monkeypatch, during):
     assert not any(r["state"] == "waiting" for r in plan_outbox.chat_rows(db, api.sub, f"{ORG}/{CONV}"))
 
 
-def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing(accepting):
+@pytest.mark.parametrize("lost_reply", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("A committed plan answer with a lost reply must settle the outbox")),
+])
+def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing(
+    accepting, monkeypatch, lost_reply,
+):
     """An explicit handover settles once, without a checkout or a session."""
     api, launched, client, _repo = accepting
+    if lost_reply:
+        act = api.act
+        db = DB()
+        doc = f"{ORG}/{CONV}"
+        cases = [
+            ("accept", "completed", {}, "sent"),
+            ("reject", "rejected", {}, "sent"),
+            ("accept", "completed", {"device": "e" * 32}, "refused"),
+            ("reject", "rejected", {"sub": "usr_other"}, "refused"),
+        ]
+
+        def commit_without_reply(request, body):
+            act(request, body)
+            api.requests[request]["exchange"][-1]["by"].update(other_actor)
+            raise chat_link.ChatError(503, "unavailable")
+
+        receipts = []
+        for i, (action, state, other_actor, _) in enumerate(cases):
+            request = f"offer_{i}"
+            api.requests[request] = dict(work_request(request, "Billing plan"), offer="plan",
+                                         about={"plan": "doc_tokenizer"},
+                                         **{"from": {"kind": "person", "sub": "usr_maya"}})
+
+            with monkeypatch.context() as patch:
+                patch.setattr(api, "act", commit_without_reply)
+                queued = client.post(f"/v1/chat/requests/{request}/act", json={"action": action})
+            assert queued.status_code == 202
+            assert api.requests[request]["state"] == state
+            asyncio.run(chat_link.active().drain_outbox())
+            row = plan_outbox.chat_row_in_doc(db, api.sub, doc, f"act-{action}-{request}")
+            receipts.append(row["state"])
+        assert receipts == [expected for _, _, _, expected in cases]
+        assert launched == []
+        return
     api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, offer="plan",
                                  **{"from": {"kind": "person", "sub": "usr_maya"}})
     path = "/v1/chat/requests/req_1/act"

@@ -24,7 +24,7 @@ export interface WorkRequestProps {
   /* The Inbox row gives the sender, and may already say it came via @brindle. */
   inboxShowsBrindle?: boolean;
   inboxTitle?: string;
-  holdInboxRow?(hold: boolean): void;
+  holdInboxRow?(state: "acting" | "completed" | "release"): void;
   navigate?(route: Route): void;
   onOpen?(): void;
   openLabel?: string;
@@ -160,7 +160,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
     const current = generation.current;
     if (busy || !fresh(current)) return;
-    holdInboxRow?.(true);
+    holdInboxRow?.("acting");
     setBusy(true);
     setError(null);
     setRefusal(undefined);
@@ -177,7 +177,8 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       if (plan && !acted.pending) setAnswer({ before: request, after: acted.request });
       setRejecting(false);
       if (acted.session && checkout) onStarted?.(acted.session, checkout);
-      if ((!plan || acted.request.state !== "completed") && (!acted.session || checkout)) holdInboxRow?.(false);
+      if (plan && acted.request.state === "completed") holdInboxRow?.("completed");
+      else if (!acted.session || checkout) holdInboxRow?.("release");
       if (!acted.pending) onDone();
     }, (e: unknown) => {
       if (!fresh(current)) return;
@@ -209,7 +210,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
     setBusy(false);
     if (root) {
       onStarted?.(session, root);
-      holdInboxRow?.(false);
+      holdInboxRow?.("release");
     }
     else setError("Couldn't find the session's checkout on this Mac.");
   };
