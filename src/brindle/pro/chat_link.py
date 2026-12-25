@@ -966,6 +966,8 @@ class ChatLink:
         self._outbound_again: set[str] = set()      # conversations woken while their delivery was in flight
         self._session_out: dict[str, asyncio.Task] = {}     # session root -> its one delivery in flight
         self._session_again: set[str] = set()       # roots woken while their delivery was in flight
+        self._missed: dict[str, asyncio.Task] = {}  # the read after AppSync failed to deliver an event
+        self._missed_again: set[str] = set()        # conversations with another such failure meanwhile
         self._ended: asyncio.Event | None = None    # set when this connection ends: a busy wait stops there
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None     # the loop ``run`` runs on, for ``wake``
@@ -1522,8 +1524,8 @@ class ChatLink:
             conv = self._subs[sub]
             if conv == "":
                 self._kick_person()
-            else:
-                self._spawn(self._since_joined(conv))
+            else:       # a burst is one read and at most one more: it leaves other channels their turn
+                self._one_delivery(self._missed, self._missed_again, conv, self._read_missed)
         elif kind == "subscribe_error" and sub in self._subs:
             conv = self._subs.pop(sub)
             self.subscribed.discard(conv)
@@ -1655,6 +1657,13 @@ class ChatLink:
         so reconnect (with backoff), which reads what is owed."""
         if self._transient_read(error) and conv in self.members:
             await self._reconnect(conn)
+
+    async def _read_missed(self, conv: str) -> None:
+        while True:
+            self._missed_again.discard(conv)
+            await self._since_joined(conv)
+            if conv not in self._missed_again:
+                return
 
     async def _since_joined(self, conv: str) -> None:
         """A conversation joined while connected: the bootstrap that listed it was read before its

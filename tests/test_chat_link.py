@@ -1856,19 +1856,22 @@ class ConversationRefusingConnection(FakeConnection):
 
 
 def test_an_event_the_server_failed_to_broadcast_is_read_at_once():
-    """AppSync's ``broadcast_error`` leaves the subscription up, so only keepalives may follow it."""
+    """AppSync's ``broadcast_error`` leaves the subscription up, so only keepalives may follow it. A burst
+    reads once and once more, not once each: the reads share a limit with every other conversation."""
     api = FakeApi(convs={"c_general": []})
     conn = ConversationRefusingConnection(times=0)
     link = conn.link = ChatLink(api, FakeTransport(conn), clock=FakeClock())
-    seen = []
+    seen, before, reads = [], [], []
 
     async def lose_an_event():
         api.log["c_general"].append(message("c_general", 1, "lost"))
         sub = next(f["id"] for f in conn.sent if f.get("channel") == channel(ORG, "c_general"))
-        conn.frames += [json.dumps({"type": "broadcast_error", "id": sub, "errors": []}), '{"type": "ka"}']
+        before.append(api.calls.count(("events", "c_general", 0)))
+        conn.frames += [json.dumps({"type": "broadcast_error", "id": sub, "errors": []})] * 5 + ['{"type": "ka"}']
 
     async def look():
         seen.extend(await link._db(cached, "c_general"))
+        reads.append(sum(c[:2] == ("events", "c_general") for c in api.calls) - before[0])
 
     conn.idle = [lose_an_event, look]
 
@@ -1879,7 +1882,7 @@ def test_an_event_the_server_failed_to_broadcast_is_read_at_once():
             await link.stop()
 
     asyncio.run(scenario())
-    assert seen == [1]
+    assert seen == [1] and 1 <= reads[0] <= 2
 
 
 @pytest.mark.parametrize("fail_refresh", [
