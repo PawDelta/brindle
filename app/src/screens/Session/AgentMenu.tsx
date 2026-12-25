@@ -609,6 +609,9 @@ function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
         </p>
       )}
       {!choices && !error && <p role="status" className="text-xs text-ink-3">Loading providers…</p>}
+      {choices && !error && !choices.targets.some((item) => item.available && !item.current) && (
+        <p role="status" className="text-xs text-ink-3">No other provider is available for this session.</p>
+      )}
       {error && <p role="alert" className="text-xs text-sap">{error.text}</p>}
       <div className="mt-1 flex gap-1.5">
         <LoadingButton className={`${main} rounded-md border-pass bg-pass py-1 text-xs font-semibold text-canvas hover:bg-pass/90`} busy={busy} disabled={!selected || busy} onClick={() => void submit()}>Switch</LoadingButton>
