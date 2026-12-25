@@ -1147,6 +1147,8 @@ export interface AnalysisDocDetail extends AnalysisDoc {
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
     can_edit?: boolean; can_comment?: boolean;
+    /* Its owner updated the approved plan to match the code: this version is never built, and asks nobody's sign-off. */
+    as_built?: boolean;
     /* Every version frozen so far, and the newest one's number. */
     versions?: DesignVersion[]; latest_version?: number;
     /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */

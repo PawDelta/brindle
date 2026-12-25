@@ -19,7 +19,7 @@ import { button, field, main, quiet } from "../../components/ui";
 import { libraryChanged, useLibraryChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { CloudLoginStatus, useCloudLogin } from "../Inbox/CloudSignIn";
-import { stageOf } from "./libraryStages";
+import { isAsBuilt, stageOf } from "./libraryStages";
 import { Face } from "./parts";
 import { givenName, useWho, type Who } from "./people";
 
@@ -343,13 +343,15 @@ function OwnershipSignIn({ signIn }: { signIn(): Promise<Job> }) {
 
 /* The actions the server allows this viewer, each as the mock places them, and, on an approved or
    building plan, the line that says why it offers nothing. One request at a time per plan. */
-export function OwnershipActions({ docId, ownership, rev, means, approved, tasks, panelAsk }: {
+export function OwnershipActions({ docId, ownership, rev, asBuilt = false, means, approved, tasks, panelAsk }: {
   docId: string;
   ownership: PlanOwnershipDTO;
   /* The plan's tasks, which name the workers a release stopped. */
   tasks?: DesignTaskDTO[] | null;
   /* The judged revision Build claims. */
   rev?: number | null;
+  /* That revision records the plan as built (isAsBuilt): it has no Build. */
+  asBuilt?: boolean;
   means: Ownership;
   /* The plan is approved, building or shipped: its status lines show. Otherwise only its actions. */
   approved: boolean;
@@ -437,7 +439,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
     else if (state === "unassigned" && !can.take && !can.build && !can.assign) lines.push({ state: "no-actions", text: "Someone with edit access can take this, or assign it to you." });
     else if (state === "owned" && !mine && panelAsk === undefined) lines.push({ state: "owned-by-other", text: `${nameOf(owner, viewer, who)} owns this and has not started building.` });
     else if ((state === "claimed" || state === "building") && !mine) lines.push({ state: "built-by-other", text: `${nameOf(owner, viewer, who)} is building this.` });
-    else if (state === "claimed" && mine) lines.push({ state: "claimed-not-started", text: "Build claimed, not started. Press Build again to pick it up." });
+    else if (state === "claimed" && mine && !asBuilt) lines.push({ state: "claimed-not-started", text: "Build claimed, not started. Press Build again to pick it up." });
     if (lastRelease && !owner) {
       const done = lastRelease.done?.length ?? 0;
       const branches = lastRelease.branches?.length ?? 0;
@@ -505,7 +507,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
       )}
       {lines.map((l) => <span key={l.state} data-state={l.state} className="basis-full">{l.text}</span>)}
       {can.take && btn("take", "Take it", take, true)}
-      {can.build && buildRev != null && btn("build", "Build", build, mine || !can.take)}
+      {can.build && !asBuilt && buildRev != null && btn("build", "Build", build, mine || !can.take)}
       {movable.includes("shipped") && btn("move", "Mark shipped", () => move("shipped"), false, "move-shipped")}
       {movable.includes("approved") && btn("move", "Undo shipped", () => move("approved"), false, "move-approved")}
       {panelAsk}
@@ -557,7 +559,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, onActiv
   onLastRelease?(release: PlanLastReleaseDTO | null): void;
 }) {
   const who = useWho();
-  const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; rev: number | null; stage: string; tasks?: DesignTaskDTO[] } | null>(null);
+  const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; rev: number | null; asBuilt: boolean; stage: string; tasks?: DesignTaskDTO[] } | null>(null);
   const recorded = read?.docId === docId ? read.ownership : null;
   const means = useOwnership(client, repo, (id) => (id === docId ? recorded : null));
   // An action here asks the Library again (libraryChanged): this strip reads the plan again with it.
@@ -565,13 +567,13 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, onActiv
   useEffect(() => {
     if (!means) return;
     let live = true;
-    client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, rev: d.design?.rev ?? null, stage: stageOfDetail(docId, d), tasks: d.tasks }), () => {});
+    client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, rev: d.design?.rev ?? null, asBuilt: isAsBuilt(d), stage: stageOfDetail(docId, d), tasks: d.tasks }), () => {});
     return () => { live = false; };
     // Read again when the gate opens or the Library changes, not on every new `means`.
   }, [client, docId, repo, !!means, changes]);
   const ownership = means?.effective(docId, recorded);
   // Active only while this strip offers a Build itself (as OwnershipActions does): otherwise the reader keeps its own.
-  const active = !readOnly && !!means && !!ownership && !!read && !!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null;
+  const active = !readOnly && !!means && !!ownership && !!read && !read.asBuilt && !!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null;
   // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.
   useLayoutEffect(() => { onActive?.(active); }, [active, onActive]);
   const lastRelease = (means && ownership?.last_release) || null;
@@ -606,7 +608,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, onActiv
           <ShippedBy ownership={ownership} viewer={viewer} />
         </>
       )}
-      {footer && <OwnershipActions key={docId} docId={docId} ownership={ownership} rev={read.rev} means={means} approved={approved} tasks={read.tasks} />}
+      {footer && <OwnershipActions key={docId} docId={docId} ownership={ownership} rev={read.rev} asBuilt={read.asBuilt} means={means} approved={approved} tasks={read.tasks} />}
     </div>
   );
 }

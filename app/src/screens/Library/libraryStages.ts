@@ -57,8 +57,12 @@ export function needsYou(id: string, queue: Queue): "review" | "changes" | null 
 
 const live = (tasks?: DesignTaskDTO[] | null) => (tasks ?? []).filter((t) => t.state !== "cancelled");
 
+/* The plan is as the code has it: this machine's copy says so, or the Library where there is none. */
+export const isAsBuilt = (record?: Pick<DesignRecord, "as_built" | "design"> | null): boolean => !!(record?.as_built || record?.design?.as_built);
+
 function approved(record?: DesignRecord | null): boolean {
   const design = record?.design;
+  if (design?.as_built) return true;     // nobody signs an as-built version
   // The Library's ready flag says the required review is satisfied, even if no one had to sign.
   return !!(record?.verdict?.approved || (design?.ready && design.rev != null
     && design.sign_offs?.some((signer) => signer.rev === design.rev)));

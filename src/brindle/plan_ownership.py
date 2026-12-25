@@ -304,6 +304,8 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
                 # Build is the only one the author's Library reader shows.
                 return _build_written_here(db, doc_id, rev, reply=reply) if new_session else None
             view = _approved_view(doc_id, rev, client=client, store=store)
+            if view.get("as_built") is True:
+                raise plans.nothing_to_build()      # it records the plan as built: nothing claimed or imported
             _content(view)                  # an unreadable revision stops here, before the claim
             detail = _detail(doc_id, client=client, store=store)
             view = {**view, "title": detail.get("title")}     # the doc's title, which the design's view lacks
@@ -624,7 +626,8 @@ def _detail(doc_id: str, *, client=None, store=None) -> dict:
 
 def _approved_view(doc_id: str, rev: int, *, client=None, store=None) -> dict:
     """The design at revision ``rev``, the one on the card: the head, or that revision's text
-    with the head's votes, author and repository key when the head has moved on."""
+    with the head's votes, author and repository key when the head has moved on. ``as_built`` is that
+    revision's own."""
     view = _read_design(doc_id, client=client, store=store)
     if view.get("rev") == rev:
         return view
@@ -632,7 +635,9 @@ def _approved_view(doc_id: str, rev: int, *, client=None, store=None) -> dict:
     votes = {d.get("id"): d.get("votes") for d in view.get("decisions") or [] if isinstance(d, dict)}
     decisions = [{**d, "votes": votes.get(d.get("id"))} for d in old.get("decisions") or [] if isinstance(d, dict)]
     return {**view, **{k: old[k] for k in ("lede", "sections", "split", "ask") if k in old},
-            "decisions": decisions, "rev": rev}
+            "decisions": decisions, "rev": rev,
+            "as_built": any(isinstance(v, dict) and v.get("rev") == rev and v.get("as_built") is True
+                            for v in view.get("versions") or [])}
 
 
 def _imported(conn, doc_id: str, owner: str | None, rev: int) -> str | None:
