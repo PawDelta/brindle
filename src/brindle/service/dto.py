@@ -491,7 +491,11 @@ class WaitingApprovalDTO(_DTO):
 
 
 class InboxRelatedTargetDTO(_DTO):
-    kind: Literal["document", "shared_plan", "session"]
+    """A local_plan opens the local plan reader by repo-local v_… id.
+    A shared_plan opens by its Library document id.
+    """
+
+    kind: Literal["document", "local_plan", "shared_plan", "session"]
     id: int | str
     section: str | None = None
     repo: str | None = None

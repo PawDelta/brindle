@@ -10286,6 +10286,7 @@
           "type": "object"
         },
         "InboxRelatedTargetDTO": {
+          "description": "A local_plan opens the local plan reader by repo-local v_\u2026 id.\nA shared_plan opens by its Library document id.",
           "properties": {
             "id": {
               "anyOf": [
@@ -10301,6 +10302,7 @@
             "kind": {
               "enum": [
                 "document",
+                "local_plan",
                 "shared_plan",
                 "session"
               ],
@@ -11498,6 +11500,7 @@
     "InboxRelatedDTO": {
       "$defs": {
         "InboxRelatedTargetDTO": {
+          "description": "A local_plan opens the local plan reader by repo-local v_\u2026 id.\nA shared_plan opens by its Library document id.",
           "properties": {
             "id": {
               "anyOf": [
@@ -11513,6 +11516,7 @@
             "kind": {
               "enum": [
                 "document",
+                "local_plan",
                 "shared_plan",
                 "session"
               ],
@@ -11596,6 +11600,7 @@
       "type": "object"
     },
     "InboxRelatedTargetDTO": {
+      "description": "A local_plan opens the local plan reader by repo-local v_\u2026 id.\nA shared_plan opens by its Library document id.",
       "properties": {
         "id": {
           "anyOf": [
@@ -11611,6 +11616,7 @@
         "kind": {
           "enum": [
             "document",
+            "local_plan",
             "shared_plan",
             "session"
           ],

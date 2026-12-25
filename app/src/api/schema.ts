@@ -1904,12 +1904,15 @@ export interface InboxRelatedDTO {
   title: string;
 }
 /**
+ * A local_plan opens the local plan reader by repo-local v_… id.
+ * A shared_plan opens by its Library document id.
+ *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "InboxRelatedTargetDTO".
  */
 export interface InboxRelatedTargetDTO {
   id: number | string;
-  kind: "document" | "shared_plan" | "session";
+  kind: "document" | "local_plan" | "shared_plan" | "session";
   repo?: string | null;
   revision?: number | null;
   section?: string | null;
