@@ -1414,11 +1414,14 @@ def test_an_accept_the_library_refuses_holds_the_text_until_it_goes_through(db, 
     assert len(sent(backend, f"POST {DESIGN}/threads/1")) == 2
 
 
-def test_acceptances_replay_in_order_on_the_text_each_was_made_on(db, parts, backend):
+def test_acceptances_replay_in_order_on_the_text_each_was_made_on(db, parts, backend, monkeypatch):
     pid, lib, net = parts
     sd.share(db, pid, TEAM, **net)
-    plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 1, "summary", 0, "Workers", "Hosts"), 1)
-    plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 2, "summary", 0, "Hosts", "Agents"), 2)
+    with monkeypatch.context() as m:        # both in one tick of a coarse clock, as on Windows
+        tick = time.time()
+        m.setattr(time, "time", lambda: tick)
+        plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 1, "summary", 0, "Workers", "Hosts"), 1)
+        plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 2, "summary", 0, "Hosts", "Agents"), 2)
 
     # The suggestion can't be made yet: nothing goes past it, and the text waits.
     lib.refuse_suggest = True
