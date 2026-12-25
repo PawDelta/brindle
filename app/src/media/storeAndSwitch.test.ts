@@ -309,12 +309,14 @@ it("fails a queued switch press when neither the exchange nor the recovery read 
   expect(mediaEnabled()).toBe(false);
 });
 
-it.each([true, false])("carries On into a replacement team on an old engine (write reply received: %s)", async (received) => {
-  const daemon = engine("team-a", { "team-a": true, "team-b": false }, ({ method }) => {
-    if (method === "POST") daemon.store = "team-b";
+it.each(["nothing", "the write's reply", "the switch read"])("carries On into a replacement team on an old engine that loses %s", async (lost) => {
+  let unread = false;
+  const daemon = engine("team-a", { "team-a": true, "team-b": false }, ({ method, path }) => {
+    if (method === "POST") { daemon.store = "team-b"; unread = lost === "the switch read"; }
+    if (unread && method === "GET" && path === "/v1/media/switch") { unread = false; throw new Error("The daemon didn't answer"); }
   });
   daemon.names = false;
-  daemon.loseWriteReply = !received;
+  daemon.loseWriteReply = lost === "the write's reply";
   const client = tauriClient();
   await syncMediaStore(client);
   expect(mediaEnabled()).toBe(true);

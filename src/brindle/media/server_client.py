@@ -8,13 +8,14 @@ import queue
 import re
 import time
 from base64 import urlsafe_b64decode
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from contextvars import copy_context
+from functools import partial
 from io import BytesIO
 from shutil import copyfileobj
 from threading import BoundedSemaphore, Thread
-from typing import BinaryIO
+from typing import BinaryIO, NoReturn, TypeVar
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
@@ -28,8 +29,12 @@ _IO_SECONDS = 10
 _MODEL_IO_SECONDS = 60
 _SWITCH_SECONDS = 3     # how long current() waits in all for a team's switch before it answers without it
 _STORE_READS = 3        # how often current() starts again because the store moved under it
-_switch_reads = BoundedSemaphore(4)     # the switch reads that may be out at once, those nobody waits for any more included
+_SIGN_IN_SECONDS = 15   # how long a sign-in, which keeps the session locked, waits in all for each answer
+# The requests of each kind that may be out at once, those nobody waits for any more included.
+_switch_reads = BoundedSemaphore(4)
+_sign_in_requests = BoundedSemaphore(4)
 _ERROR_LIMIT = 8192
+T = TypeVar("T")
 _SERVER = urlsplit(DEFAULT_BASE)
 
 LOCAL_STORE = "local"
@@ -77,31 +82,50 @@ def current() -> dict[str, bool | str | None]:
 def _switch_of(store: str, until: float) -> bool | None:
     if store == LOCAL_STORE:
         return settings.is_enabled(MediaStore())
-    slots = _switch_reads
-    if until <= time.monotonic() or not slots.acquire(blocking=False):
-        return None
-    answer: queue.SimpleQueue[bool | None] = queue.SimpleQueue()
 
-    def read() -> None:
+    def read() -> bool | None:
+        client = MediaServerClient.connected()
+        return client.switch() if client is not None and client.revision == store else None
+
+    try:
+        return _in_time(read, until, _switch_reads)
+    except Exception:       # whatever is wrong with the switch, its store still has a name
+        return None
+
+
+def _in_time(call: Callable[[], T], until: float, slots: BoundedSemaphore) -> T:
+    """What ``call`` returns or raises, or a ServiceError if that takes longer than ``until``.
+
+    On a thread of its own: a socket's limit is per step, so a slow server could hold its caller for far longer, and so
+    could the keychain. The thread keeps its slot until the call ends, so stalled ones can't pile up."""
+    late = ServiceError("unavailable", "Could not reach the Media server.", 503)
+    if until <= time.monotonic() or not slots.acquire(blocking=False):
+        raise late
+    answer: queue.SimpleQueue[Callable[[], T]] = queue.SimpleQueue()
+
+    def run() -> None:
         try:
-            client = MediaServerClient.connected()
-            answer.put(client.switch() if client is not None and client.revision == store else None)
-        except ServiceError:
-            answer.put(None)
+            result = call()
+            answer.put(lambda: result)
+        except Exception as exc:
+            answer.put(partial(_raise, exc))
         finally:
             slots.release()
 
-    # On a thread of its own: a socket's limit is per step, so a slow server could hold the store's name for far longer,
-    # and so could the keychain. The thread keeps its slot until its read ends, so stalled ones can't pile up.
     try:
-        Thread(target=copy_context().run, args=(read,), name="media-switch", daemon=True).start()
+        Thread(target=copy_context().run, args=(run,), name="media-server", daemon=True).start()
     except RuntimeError:        # no room for another thread
         slots.release()
-        return None
+        raise late from None
     try:
-        return answer.get(True, max(0, until - time.monotonic()))
+        outcome = answer.get(True, max(0, until - time.monotonic()))
     except queue.Empty:
-        return None
+        raise late from None
+    return outcome()
+
+
+def _raise(exc: Exception) -> NoReturn:
+    raise exc
 
 
 def _require_empty_local_queue(store: MediaStore) -> None:
@@ -150,7 +174,7 @@ def set_session(token: str, *, locked_store: MediaStore | None = None, enable: b
         raise ServiceError("invalid", "Enter a valid Media session token.")
     client = MediaServerClient(token)
     try:
-        hosted_on = client.switch()
+        hosted_on = _in_time(client.switch, time.monotonic() + _SIGN_IN_SECONDS, _sign_in_requests)
     except ServiceError as error:
         # The code is spent, so only a refused session stops here. The status says so (403 is a 401 too): the code and
         # the words may be the server's own, and stay out of the answer.
@@ -185,8 +209,9 @@ def set_session(token: str, *, locked_store: MediaStore | None = None, enable: b
                 raise
         if enable and not hosted_on:
             # The saved session can still be used to enable hosted Media if this request fails.
-            with BytesIO(b'{"enabled": true}') as body, BytesIO() as output, suppress(ServiceError):
-                client.request("PUT", "/media/switch", "", body, "application/json", output)
+            until = time.monotonic() + _SIGN_IN_SECONDS
+            with suppress(ServiceError):
+                _in_time(lambda: client.turn_on(until), until, _sign_in_requests)
 
 
 def exchange_session(code: str, verifier: str, enable: bool | None = None) -> None:
@@ -197,11 +222,12 @@ def exchange_session(code: str, verifier: str, enable: bool | None = None) -> No
         raise ServiceError("unavailable", "Media sign-in is unavailable.", 503)
     with _local_runner() as store:
         _require_empty_local_queue(store)
-        set_session(_redeem_code(code, verifier), locked_store=store, enable=enable)
+        token = _in_time(lambda: _redeem_code(code, verifier), time.monotonic() + _SIGN_IN_SECONDS, _sign_in_requests)
+        set_session(token, locked_store=store, enable=enable)
 
 
 def _redeem_code(code: str, verifier: str) -> str:
-    with BytesIO(json.dumps({"code": code, "code_verifier": verifier}).encode()) as body, BytesIO() as output:
+    with BytesIO(json.dumps({"code": code, "code_verifier": verifier}).encode()) as body, _ShortReply() as output:
         http_status, _ = _request("POST", "/auth/signin/brindle/exchange", {"Content-Type": "application/json"}, body, output)
         if http_status != 200:
             raise ServiceError("media_sign_in", "The Media server refused the sign-in.", 403 if http_status == 401 else 502)
@@ -238,6 +264,19 @@ class _ShortReply(BytesIO):
         return super().write(data)
 
 
+class _TimelyBody(BytesIO):
+    """A request nobody waits for any more isn't sent: it could undo what the person did since."""
+
+    def __init__(self, data: bytes, until: float):
+        super().__init__(data)
+        self._until = until
+
+    def read(self, size: int | None = -1) -> bytes:
+        if time.monotonic() >= self._until:
+            raise ValueError("Too late to send")
+        return super().read(size)
+
+
 class MediaServerClient:
     def __init__(self, token: str, *, revision: str = ""):
         self._token = token
@@ -261,6 +300,10 @@ class MediaServerClient:
         if not isinstance(enabled, bool):
             raise ServiceError("media_server", "The server returned an invalid Media response.", 502)
         return enabled
+
+    def turn_on(self, until: float) -> None:
+        with _TimelyBody(b'{"enabled": true}', until) as body, _ShortReply() as output:
+            self.request("PUT", "/media/switch", "", body, "application/json", output)
 
     def posting_identity(self) -> tuple[str, str]:
         # The claim only supplies the URL's team. The server verifies the signed token and membership.

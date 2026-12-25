@@ -191,11 +191,11 @@ export async function changeMediaStore(
   media.changes++;
   hold(client, "changing");
   let session: MediaServerSession;
-  let legacy = false;
+  let legacy: string | undefined;      // the store an older engine signed in to
   try {
     const reply = await send(enable);
     session = await complete(client, reply);
-    legacy = reply.enabled === undefined;
+    if (reply.enabled === undefined && reply.connected) legacy = reply.store;
   } catch (error) {
     // The change may have gone through all the same. Only the store's name tells.
     writes = media.writes;
@@ -211,9 +211,10 @@ export async function changeMediaStore(
     }
   }
   const stillOn = enable && (!media.click || media.click.failed || media.click.on);
-  if (signIn && legacy && stillOn && session.connected && session.store && session.enabled === false) {
+  // Also if its switch couldn't be read: the write names the store.
+  if (signIn && legacy && stillOn && session.store === legacy && !session.enabled) {
     try {
-      const { enabled } = await client.setMediaSwitch(true, session.store);
+      const { enabled } = await client.setMediaSwitch(true, legacy);
       session = { ...session, enabled };
     } catch (error) {
       // The store may be another one by now, or the switch saved even if its reply was lost.

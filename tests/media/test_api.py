@@ -472,7 +472,12 @@ def test_switch_and_store_are_one_stores_when_the_team_changes_during_the_read(a
     assert (answer["store"], answer["enabled"]) == (after or "local", enabled)
 
 
-def test_switch_and_store_read_stops_at_a_reply_too_long_for_a_switch(monkeypatch):
+@pytest.mark.parametrize("call", [
+    lambda client: client.switch(),
+    pytest.param(lambda client: client.turn_on(time.monotonic() + 60), marks=pytest.mark.variant(
+        "A sign-in's own write is answered while the session is locked, so its reply is capped too.")),
+])
+def test_switch_and_store_read_stops_at_a_reply_too_long_for_a_switch(monkeypatch, call):
     body = BytesIO(b'{"enabled": true}' + b" " * 2**22)
 
     class Connection:
@@ -491,7 +496,7 @@ def test_switch_and_store_read_stops_at_a_reply_too_long_for_a_switch(monkeypatc
 
     monkeypatch.setattr(server_client.http.client, "HTTPSConnection", Connection)
     with pytest.raises(server_client.ServiceError):
-        server_client.MediaServerClient("token").switch()
+        call(server_client.MediaServerClient("token"))
     assert body.tell() < 2**20
 
 
@@ -607,6 +612,60 @@ def test_switch_and_store_after_a_sign_in_that_says_whether_to_turn_on(
     assert answer["connected"] and answer["store"] == server_client.store_identity() != before
     assert answer["enabled"] is enabled
     assert team["enabled"] is enable
+
+
+@pytest.mark.parametrize(("stalled", "status"), [
+    pytest.param("POST", 503, marks=pytest.mark.variant("The code's exchange holds the local runner while it waits.")),
+    pytest.param("GET", 200, marks=pytest.mark.variant("The code is spent by the first read, so the session is kept without it.")),
+    ("PUT", 200),
+])
+def test_switch_and_store_sign_in_ends_when_the_server_stalls(api, monkeypatch, signing_in, stalled, status):
+    redeem = server_client._redeem_code
+    signing_in("team-a")
+    monkeypatch.setattr(server_client, "_redeem_code", redeem)
+    release, ended, waits, sent = Event(), Event(), [], []
+    late = SimpleNamespace(monotonic=lambda: float("inf"))
+
+    class Wait(queue.Queue):
+        """Time runs out as soon as the stalled request is at the server, however long its thread took to get there."""
+
+        def __init__(self):
+            super().__init__()
+            waits.append(self)
+
+        def get(self, block=True, limit=None):
+            assert limit is not None and limit <= server_client._SIGN_IN_SECONDS
+            answer = super().get(True, 30)
+            if answer is None:
+                raise queue.Empty
+            return answer
+
+    def request(method, path, headers, body, output, **kwargs):
+        if method == stalled:
+            if waits:
+                waits[-1].put(None)
+            assert release.wait(5)
+            try:
+                sent.append(body and body.read())
+            finally:
+                ended.set()
+        return _reply(output, {"session_token": "next-session"} if method == "POST" else {"enabled": False})
+
+    monkeypatch.setattr(server_client, "queue", SimpleNamespace(SimpleQueue=Wait, Empty=queue.Empty))
+    monkeypatch.setattr(server_client, "_request", request)
+    try:
+        response = api("POST", SESSION, json={"code": "code", "code_verifier": "v" * 43, "enable": True})
+        store = server_client.store_identity()
+        with monkeypatch.context() as later:
+            later.setattr(server_client, "time", late)
+            release.set()
+            assert ended.wait(5)
+    finally:
+        release.set()
+    assert response.status_code == status
+    assert (store != "team-a") is (status == 200)
+    if stalled == "PUT":
+        assert sent == []       # turning on, once nobody waits for it, could undo an Off pressed since
 
 
 @pytest.mark.parametrize("status", [
