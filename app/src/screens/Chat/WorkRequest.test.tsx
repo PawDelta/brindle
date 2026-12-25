@@ -21,19 +21,31 @@ it("keeps an offered plan during a refresh and connection loss, then clears it w
   const plan = { id: doc, title: "Review the index repair", lede: "Private implementation notes", split: [], rev: 1 } as unknown as SharedDesign;
   const client = new FakeDaemon().client();
   const read = vi.spyOn(client, "sharedDesign").mockResolvedValueOnce(plan);
+  const details = vi.spyOn(client, "doc").mockResolvedValue({
+    id: doc, files: [], mentions: [], shared_with: [],
+    design: { rev: 1, latest_version: 3, ownership: { author: { id: "u_author" }, owner: { id: "u_owner", name: "Morgan Lee" }, can: {} } },
+  });
   let disconnect!: (error: Error) => void;
   read.mockImplementationOnce(() => new Promise((_, reject) => { disconnect = reject; }));
+  const updated = { ...plan, lede: "Review the rollout sequence." };
+  read.mockResolvedValueOnce(updated);
   read.mockRejectedValue(new DaemonError("forbidden", "Access refused", 403));
   render(<StoreContext.Provider value={store}>
     <RequestPlanPanel client={client} doc={doc} onClose={() => {}} onOpen={() => {}} />
   </StoreContext.Provider>);
   await screen.findByText(plan.lede);
+  const metadata = screen.getByText(/Morgan Lee/).textContent;
 
   await act(async () => libraryChanged());
   expect(screen.getByText(plan.lede)).toBeTruthy();
   expect(disconnect).toBeTypeOf("function");
   await act(async () => disconnect(new DaemonError("unreachable", "Connection lost", 0)));
   expect(screen.getByText(plan.lede)).toBeTruthy();
+
+  details.mockRejectedValueOnce(new DaemonError("unreachable", "Connection lost", 0));
+  await act(async () => libraryChanged());
+  expect(screen.getByText(updated.lede)).toBeTruthy();
+  expect(screen.getByText(/Morgan Lee/).textContent).toBe(metadata);
 
   vi.useFakeTimers();
   try {
@@ -45,7 +57,8 @@ it("keeps an offered plan during a refresh and connection loss, then clears it w
       await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS);
     });
     expect(screen.queryByText(plan.title)).toBeNull();
-    expect(screen.queryByText(plan.lede)).toBeNull();
+    expect(screen.queryByText(updated.lede)).toBeNull();
+    expect(screen.queryByText(/Morgan Lee/)).toBeNull();
     expect(screen.getByRole("status")).toBeTruthy();
   } finally {
     vi.useRealTimers();

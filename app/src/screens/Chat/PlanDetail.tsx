@@ -216,6 +216,11 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   </>;
 }
 
+function temporaryPlanReadFailure(error: unknown): boolean {
+  return error instanceof DaemonError && error.code !== "account_changed" &&
+    (error.status === 0 || error.status === 429 || error.status >= 500);
+}
+
 /* A request can link to a plan outside the channel's board. Read it with the same
    Library access as the full plan and keep the request in view alongside it. */
 export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen }: {
@@ -232,13 +237,22 @@ export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen 
   useEffect(() => {
     let live = true;
     const current = () => live && signIn.current();
-    void Promise.all([client.sharedDesign(doc), client.doc(doc).catch(() => undefined)]).then(
-      ([plan, detail]) => { if (current()) setResult({ scope, data: { plan, detail } }); },
+    const planRead = client.sharedDesign(doc);
+    const detailRead = client.doc(doc).then(
+      (detail) => ({ detail, keepPrevious: false }),
+      (error: unknown) => ({ detail: undefined, keepPrevious: temporaryPlanReadFailure(error) }),
+    );
+    void Promise.all([planRead, detailRead]).then(
+      ([plan, { detail, keepPrevious }]) => {
+        if (!current()) return;
+        setResult((prior) => ({
+          scope,
+          data: { plan, detail: keepPrevious && prior?.scope === scope ? prior.data?.detail : detail },
+        }));
+      },
       (error: unknown) => {
         if (!current()) return;
-        const temporary = error instanceof DaemonError && error.code !== "account_changed" &&
-          (error.status === 0 || error.status === 429 || error.status >= 500);
-        setResult((prior) => temporary && prior?.scope === scope ? prior : { scope, data: null });
+        setResult((prior) => temporaryPlanReadFailure(error) && prior?.scope === scope ? prior : { scope, data: null });
       },
     );
     return () => { live = false; };

@@ -904,7 +904,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       )}
       {boardShown && (
         <LibraryBoard docs={shown} unavailable={unavailable} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
-          questionSource={filteredListing ? fullLibrary : { docs: recordedDocs === docs ? docs : EMPTY_DOCS, records }}
+          questionSource={filteredListing ? fullLibrary : { docs: recordedDocs, records }}
           taskClient={client} taskDraftState={taskDraftState} taskRepo={(id) => inRepo ?? placements.get(id)?.repo ?? undefined} onOpenTaskLink={onOpenTaskLink} refresh={refresh}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={chat && boardChannelOf && (onPickChannel || "chatOrder" in client) ? boardChannelOf : null}

@@ -7,6 +7,7 @@ import type { InboxItemDTO } from "../../api/schema";
 import { LibraryRail } from "../../components/LibraryRail";
 import type { Route } from "../../routes";
 import type { ChatConvDTO } from "../../store/chat";
+import { libraryChanged } from "../../store/libraryReader";
 import { createAppStore } from "../../store/store";
 import { inTestStore } from "../../test/harness";
 import { FakeDaemon } from "../../test/fakeDaemon";
@@ -190,6 +191,33 @@ it("does not match a question by session when another readable plan is outside t
   fireEvent.click(board.getByText(firstPlan.title).closest("button")!);
   const task = within(screen.getByTestId("board-task-window"));
   expect(task.queryByRole("button", { name: "Answer" })).toBeNull();
+});
+
+it("keeps a drafted Board answer while refreshed Library records are pending", async () => {
+  const { client, store, view } = mount();
+  view.unmount();
+  render(inTestStore(<DocsView client={client} conv={first.conv} />, store));
+  const board = within(await screen.findByTestId("library-board"));
+  fireEvent.click((await board.findByText(firstPlan.title)).closest("button")!);
+  const task = within(screen.getByTestId("board-task-window"));
+  fireEvent.click(await task.findByRole("button", { name: "Answer" }));
+  fireEvent.click(task.getByTestId("question-other"));
+  const answer = task.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+  fireEvent.change(answer, { target: { value: "Keep both indexes during rollout." } });
+
+  const record = await client.doc(firstPlan.id);
+  let finish!: () => void;
+  vi.mocked(client.doc).mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(record); }));
+  const updated = { ...secondPlan, title: "Remove old records once verified" };
+  vi.mocked(client.docs).mockResolvedValue({ docs: [firstPlan, updated, teamPlan] });
+  await act(async () => libraryChanged());
+  try {
+    expect(board.getByText(updated.title)).toBeTruthy();
+    expect(task.getByRole("textbox", { name: "Your answer" })).toBe(answer);
+    expect(answer.value).toBe("Keep both indexes during rollout.");
+  } finally {
+    await act(async () => finish());
+  }
 });
 
 it("groups an unlinked team plan from the Library and puts the unavailable title last without an action", async () => {
