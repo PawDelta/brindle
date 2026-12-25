@@ -1,4 +1,32 @@
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from "react";
+import type { DaemonClient } from "../../api/client";
+
+export interface InboxPlace {
+  id: number;
+  row?: string;
+  tab: string;
+  after: string[];
+  scroll: number;
+}
+
+const places = new WeakMap<DaemonClient, Map<string, InboxPlace>>();
+let placeId = 0;
+
+/** Return to the same Inbox view when navigation unmounts the screen. */
+export function inboxPlace(client: DaemonClient, account: string | null, session: string | null): InboxPlace {
+  let scopes = places.get(client);
+  if (!scopes) {
+    scopes = new Map();
+    places.set(client, scopes);
+  }
+  const key = JSON.stringify([account, session]);
+  let place = scopes.get(key);
+  if (!place) {
+    place = { id: ++placeId, tab: "all", after: [], scroll: 0 };
+    scopes.set(key, place);
+  }
+  return place;
+}
 
 export interface InboxDraftKey {
   item: string;

@@ -37,6 +37,7 @@ import { verifiedChatAccount } from "../../store/chatAccount";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { InboxQueue, type QueueContext } from "./InboxQueue";
 import { InboxShelf } from "./InboxShelf";
+import { inboxPlace } from "./inboxDrafts";
 import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { StorageNudge } from "./StorageNudge";
@@ -89,6 +90,12 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const asks = usePermissionAsks(client, inbox);
   const permissionArea = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
+  const owner = useAppState((s) => s.account?.email ?? s.chatAccount.sub ?? null);
+  const place = inboxPlace(client, owner, session);
+  useLayoutEffect(() => {
+    const list = queue.current;
+    return () => { if (list) place.scroll = list.scrollTop; };
+  }, [place]);
   const editor = useRef<HTMLTextAreaElement | null>(null);
   const [permissionVisit, setPermissionVisit] = useState<{ key: string; card: string; scroll: number; focus: HTMLTextAreaElement | null } | null>(null);
 
@@ -273,6 +280,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         {session === null && <StorageNudge client={client} onNavigate={onNavigate} />}
         {(synced || !error) && (
           <InboxQueue
+            key={JSON.stringify([place.id, workRequest])}
             items={queued}
             synced={synced}
             fresh={fresh}
@@ -281,6 +289,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             refresh={refresh}
             ctx={ctx}
             workRequest={workRequest}
+            place={place}
+            scrollRef={queue}
             waitingExtra={permissionCards}
             waitingExtraCount={askGroups.length + permissions.length}
             showPermissions={!!permissionVisit}

@@ -18,7 +18,7 @@
    an unread team row has a dot and a bolder title, and opening it, or Done,
    marks it read on every machine. */
 
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import type { DaemonClient, LibraryPerson } from "../../api/client";
 import { CHAT_CHANGED } from "../../api/events";
 import type { OpenUrl } from "../../api/open";
@@ -41,7 +41,7 @@ import { MediaOffer } from "./MediaOffer";
 import { decisionCount, PlanReviewBody } from "./PlanReviewBody";
 import { ItemActionLink, ItemLinks } from "./ItemLinks";
 import { RelatedInfo } from "./RelatedInfo";
-import { useInboxDraft } from "./inboxDrafts";
+import { useInboxDraft, type InboxPlace } from "./inboxDrafts";
 import { menuQuestion, QuestionMenu } from "./QuestionMenu";
 import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
@@ -94,6 +94,8 @@ export interface InboxQueueProps {
   refresh(): Promise<void>;
   ctx: QueueContext;
   workRequest?: string;
+  place: InboxPlace;
+  scrollRef: RefObject<HTMLDivElement | null>;
   /* What else waits on the person, drawn first in Waiting on you (permission requests), and how many. */
   waitingExtra?: ReactNode;
   waitingExtraCount?: number;
@@ -286,7 +288,7 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   }
 }
 
-export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, workRequest, waitingExtra, waitingExtraCount = 0, showPermissions }: InboxQueueProps) {
+export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, workRequest, place, scrollRef, waitingExtra, waitingExtraCount = 0, showPermissions }: InboxQueueProps) {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const { org, me, gen, on } = chat;
@@ -376,7 +378,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   });
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   useEffect(() => onTriage(redraw), []);
-  const [tab, setTab] = useState("all");
+  const [tab, setTab] = useState(workRequest ? "all" : place.tab);
   /* Until the person chooses a row, show a waiting work request or the first waiting row. */
   const [openKey, setOpenKey] = useState<string | null | undefined>(undefined);
   // Opening a PR can remove its row before the person has followed the link.
@@ -429,11 +431,12 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const [picked, setPicked] = useState(() => ({ person, from: inboxFilter(person) }));
   const from = picked.person === person ? picked.from : inboxFilter(person);
   const [hint, setHint] = useState(() => !chatHintDismissed());
+  const namedRequest = (row: Row) => !!workRequest && row.kind === "chat_work_request" && row.items[0].chat?.request === workRequest;
   const byKind = (row: Row) => !kinds || kinds.includes(row.kind);
   const allWait = activeRows(queueItems, "wait", settledRows, prefs).filter(byKind);
   const allTeam = activeRows(queueItems, "team", settledRows, prefs).filter(byKind);
   const anyChat = [...allWait, ...allTeam].some((r) => r.items.some((i) => i.chat));
-  const shown = (row: Row) => !anyChat || from === "all" || fromOf(row.items[0]) === from;
+  const shown = (row: Row) => namedRequest(row) || !anyChat || from === "all" || fromOf(row.items[0]) === from;
   const waitRows = allWait.filter(shown).map(withNames);
   const teamRows = allTeam.filter(shown).map(withNames);
   const pickFrom = (next: InboxFilter) => {
@@ -450,12 +453,29 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   useEffect(() => {
     if (!synced || waitingForChatInbox || openKey !== undefined) return;
-    const returning = workRequest && order.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request === workRequest);
+    const returning = order.find(namedRequest);
     const request = waitRows.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request);
-    const row = returning || request || waitRows[0];
+    const remembered = order.find((row) => rowPlace(row) === place.row);
+    const following = place.after.find((key) => order.some((row) => rowPlace(row) === key));
+    const row = returning || remembered || order.find((row) => rowPlace(row) === following) || request || waitRows[0];
     const first = row ? rowPlace(row) : null;
     setOpenKey((current) => current === undefined ? first : current);
-  }, [synced, waitingForChatInbox, openKey, order, waitRows, workRequest]);
+  }, [synced, waitingForChatInbox, openKey, order, waitRows, workRequest, place]);
+
+  const restoring = useRef(true);
+  useLayoutEffect(() => {
+    if (!synced || waitingForChatInbox || openKey === undefined) return;
+    place.tab = tab;
+    if (restoring.current && scrollRef.current) {
+      scrollRef.current.scrollTop = !workRequest || place.row === openKey ? place.scroll : 0;
+      restoring.current = false;
+    }
+    const at = order.findIndex((row) => rowPlace(row) === openKey);
+    if (openKey === null || at >= 0) {
+      place.row = openKey ?? undefined;
+      place.after = at >= 0 ? order.slice(at + 1).map(rowPlace) : [];
+    }
+  }, [openKey, order, place, scrollRef, synced, tab, waitingForChatInbox, workRequest]);
 
   /* Read for this person in the Library; false, with the reason on the row, when the Library didn't take it. */
   const markRowsRead = (rows: Row[]): Promise<boolean> => {

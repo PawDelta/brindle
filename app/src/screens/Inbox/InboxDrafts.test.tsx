@@ -36,6 +36,42 @@ it("restores a draft and its selection when reopening the same item and revision
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
 });
 
+it("returns to the open Inbox row, scroll position and draft when the screen remounts", async () => {
+  const second = { ...question, agent_id: "second", request_id: "second", detail: "Pick a release date" };
+  const third = { ...question, agent_id: "third", request_id: "third", detail: "Pick a branch" };
+  const daemon = new FakeDaemon({ inbox: [question, second, third] });
+  const { client, store, sync } = connectDaemon(daemon);
+  onTestFinished(() => sync.stop());
+  store.dispatch({ type: "chat_state", state: { on: false } });
+  const view = () => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} />, { client, store }, { daemon: true, sessions: true }));
+  const first = view();
+  await act(() => sync.refresh());
+  const row = screen.getAllByTestId("inbox-row")[1];
+  const key = row.dataset.key;
+  fireEvent.click(within(row).getByTestId("row-summary"));
+
+  const box = within(row).getByTestId<HTMLTextAreaElement>("answer-box");
+  box.focus();
+  fireEvent.change(box, { target: { value: "Release next Tuesday" } });
+  box.setSelectionRange(8, 12, "backward");
+  fireEvent.select(box);
+  screen.getByLabelText("Queue").scrollTop = 147;
+  first.unmount();
+
+  const returned = view();
+  const reopened = screen.getByTestId<HTMLTextAreaElement>("answer-box");
+  expect(reopened.closest("[data-testid=inbox-row]")?.getAttribute("data-key")).toBe(key);
+  expect(reopened.value).toBe("Release next Tuesday");
+  expect([reopened.selectionStart, reopened.selectionEnd, reopened.selectionDirection]).toEqual([8, 12, "backward"]);
+  expect(screen.getByLabelText("Queue").scrollTop).toBe(147);
+
+  returned.unmount();
+  daemon.data.inbox = [question, third];
+  await act(() => sync.refresh());
+  view();
+  expect(screen.getAllByTestId("inbox-row")[1].dataset.open).toBe("true");
+});
+
 it("keeps the focused draft through an arrival outside the session filter and returns after deciding", async () => {
   const asked = { ...question, root_id: "sup1" };
   const arrival = { ...paneEscalation, root_id: "another-session" };
