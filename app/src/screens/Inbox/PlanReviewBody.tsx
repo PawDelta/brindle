@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient, SharedDesign } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { liveReviewGate } from "../../api/liveReview";
@@ -10,7 +10,7 @@ import { LibraryNetworkNote, libraryNetwork } from "../Session/Visuals/LibraryNe
 import { useDoc } from "../Session/Visuals/PlanReader";
 import { planAfterWrite, sharedPlanUnavailable, sharedSource } from "../Session/Visuals/docSource";
 import { authorChoice, decisionDelivery, hasRequestedChanges, ownRequestState, reviewDecisions, reviewMoved, reviewRefusal, sharedReviewRights, useAcknowledgeDesignReceipts, validOption } from "../Session/Visuals/planReview";
-import { useInboxDraft } from "./inboxDrafts";
+import { useInboxDraft, useInboxDraftValue } from "./inboxDrafts";
 import { itemKey } from "./items";
 import { useInboxDesignRepo } from "./useInboxDesignRepo";
 
@@ -24,6 +24,7 @@ type Verdict = "approved" | "changes_requested";
 export interface PlanReviewBodyProps {
   items: readonly InboxItemDTO[];
   senderName: string;
+  draftOwner?: string | null;
   client: Pick<DaemonClient, "sharedDesign" | "writeSharedDesign"> & Partial<Pick<DaemonClient, "visualLive" | "onBus" | "doc" | "libraryFolders" | "acknowledgeDesignReceipts">>;
   repoOf?(item: InboxItemDTO): string | null;
   sessionRootOf?(item: InboxItemDTO): string | null;
@@ -61,33 +62,7 @@ export function PlanReviewBody({ items, repoOf, sessionRootOf, onSelect, ...prop
 
 type Point = { title: string; text: string };
 type Notes = Record<string, Point>;
-type EditNotes = (notes: Notes) => Notes;
 const EMPTY_NOTES: Notes = {};
-const ReviewNotesContext = createContext<{
-  drafts: Record<string, Notes>;
-  update(key: string, edit: EditNotes): void;
-} | null>(null);
-
-/** Added notes belong to the open Inbox, including while its editor is collapsed. */
-export function ReviewNotesProvider({ account, children }: { account: string | null; children: ReactNode }) {
-  const [stored, setStored] = useState<{ account: string; drafts: Record<string, Notes> }>();
-  const value = account ? {
-    drafts: stored?.account === account ? stored.drafts : {},
-    update(key: string, edit: EditNotes) {
-      setStored(old => {
-        const drafts = { ...(old?.account === account ? old.drafts : {}) };
-        const updated = edit(drafts[key] ?? EMPTY_NOTES);
-        if (Object.keys(updated).length) drafts[key] = updated;
-        else delete drafts[key];
-        return { account, drafts };
-      });
-    },
-  } : null;
-  useEffect(() => {
-    setStored(old => old?.account === account ? old : undefined);
-  }, [account]);
-  return <ReviewNotesContext.Provider value={value}>{children}</ReviewNotesContext.Provider>;
-}
 
 type Submission = { id: string; rev: number; me: string; verdict: Verdict };
 
@@ -119,7 +94,7 @@ function ScopedPlanReview({ sessionRoot, ...props }: ReviewProps & { sessionRoot
   </div>;
 }
 
-function InlinePlanReview({ item, client, repo, senderName, onOpen, onReviewed, triage, inactive }: ReviewProps) {
+function InlinePlanReview({ item, client, repo, senderName, draftOwner, onOpen, onReviewed, triage, inactive }: ReviewProps) {
   const id = String(item.doc);
   const source = useMemo(() => sharedSource(client, id, repo), [client, id, repo]);
   const [readFailure, setReadFailure] = useState<unknown>(null);
@@ -254,7 +229,7 @@ function InlinePlanReview({ item, client, repo, senderName, onOpen, onReviewed, 
     {!doc && !readError && <p role="status">Loading plan…</p>}
     {content && <ReviewContent key={content.me} visible={!!doc} plan={content} reviewRev={reviewRev ?? content.rev}
       frozenTexts={frozen ? live?.frozenTexts : null} senderName={senderName}
-      item={item} busy={busy} writable={writable} requestActive={!!queuedRequest || request === "changes_requested" || done === "changes_requested"}
+      item={item} draftOwner={draftOwner} busy={busy} writable={writable} requestActive={!!queuedRequest || request === "changes_requested" || done === "changes_requested"}
       triage={triage} confirmed={done} refused={refused}
       onVote={(decision, option) => { if (doc && writable) void write(() => source.vote(doc.rev, decision, option)); }}
       onVerdict={(verdict, text) => {
@@ -271,24 +246,26 @@ function InlinePlanReview({ item, client, repo, senderName, onOpen, onReviewed, 
   </div>;
 }
 
-function ReviewContent({ visible, plan, reviewRev, frozenTexts, senderName, item, busy, writable, requestActive, triage, confirmed, refused, onVote, onVerdict }: {
+function ReviewContent({ visible, plan, reviewRev, frozenTexts, senderName, item, draftOwner, busy, writable, requestActive, triage, confirmed, refused, onVote, onVerdict }: {
   visible: boolean;
   plan: SharedDesign; reviewRev: number; frozenTexts?: Map<string, string> | null; senderName: string; item: InboxItemDTO;
+  draftOwner?: string | null;
   busy: boolean; writable: boolean; requestActive: boolean; triage: ReactNode; confirmed: Verdict | null | undefined; refused?: Verdict;
   onVote(decision: string, option: string): void; onVerdict(verdict: Verdict, text: string): void;
 }) {
   const [editing, setEditing] = useState<{ section: string; title: string; rev: number } | null>(null);
-  const [localNotes, setLocalNotes] = useState<Notes>(EMPTY_NOTES);
   const [requesting, setRequesting] = useState(false);
   const [warning, setWarning] = useState(false);
   const messageBox = useRef<HTMLDivElement>(null);
   const draftRevision = useRef(reviewRev);
-  const noteKey = JSON.stringify([itemKey(item), plan.me]);
-  const sharedNotes = useContext(ReviewNotesContext);
-  const comments = sharedNotes ? sharedNotes.drafts[noteKey] ?? EMPTY_NOTES : localNotes;
-  const setComments = (edit: EditNotes) => sharedNotes ? sharedNotes.update(noteKey, edit) : setLocalNotes(edit);
+  const owner = draftOwner ?? plan.me;
+  const draftItem = [itemKey(item), item.doc, plan.me];
+  // Added section notes stay with the request as the author revises the plan.
+  const [comments, setComments] = useInboxDraftValue({
+    owner, item: JSON.stringify(["review-notes", ...draftItem]),
+  }, EMPTY_NOTES);
   const cleared = useRef<Verdict | null>(null);
-  const message = useInboxDraft({ item: JSON.stringify([itemKey(item), plan.me, "review"]), revision: draftRevision.current });
+  const message = useInboxDraft({ owner, item: JSON.stringify(["review-message", ...draftItem]), revision: draftRevision.current });
   const rights = sharedReviewRights(plan);
   const canComment = writable && rights.comment && !busy;
   useEffect(() => {
@@ -324,7 +301,7 @@ function ReviewContent({ visible, plan, reviewRev, frozenTexts, senderName, item
   </div>;
   const note = (section: string, title: string) => <>
     {editing?.section === section && <ReviewComment key={section} previous={comments[section]?.text}
-      draftKey={{ item: JSON.stringify([itemKey(item), plan.me, section]), revision: editing.rev }}
+      draftKey={{ owner, item: JSON.stringify(["review-comment", ...draftItem, section]), revision: editing.rev }}
       onAdd={text => { setComments(old => ({ ...old, [section]: { title, text } })); setEditing(null); }}
       onCancel={() => setEditing(null)} />}
     {comments[section] && <div className="iq-plan-point">
@@ -332,7 +309,7 @@ function ReviewContent({ visible, plan, reviewRev, frozenTexts, senderName, item
       {canComment && !editing && <button type="button" className={quiet} onClick={() => setComments(old => {
         const next = { ...old };
         delete next[section];
-        return next;
+        return Object.keys(next).length ? next : EMPTY_NOTES;
       })}>Remove</button>}
     </div>}
   </>;
@@ -390,7 +367,7 @@ function ReviewContent({ visible, plan, reviewRev, frozenTexts, senderName, item
         {points.map(({ title, text }, i) => <div key={i} className="iq-plan-point">
           <small>{title}</small><p className="whitespace-pre-wrap">{text}</p>
         </div>)}
-        <div className="iq-box" ref={messageBox}><textarea {...message.textarea} aria-label="Review message"
+        <div className="iq-box" ref={messageBox}><textarea {...message.textarea} aria-label="Review message" readOnly={!canComment || requestActive}
           placeholder={points.length ? "Add a message (optional)" : "What should change?"} /></div>
         {warning && <p role="alert">There’s nothing to send. Add a message, vote, or comment first.</p>}
       </section>}

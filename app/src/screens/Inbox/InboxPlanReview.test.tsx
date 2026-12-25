@@ -4,7 +4,10 @@ import { DaemonError } from "../../api/errors";
 import type { SharedDesignDTO } from "../../api/schema";
 import { PlanReviewBody } from "./PlanReviewBody";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 it("approves a plan inline against the revision read and settles after it is saved", async () => {
   let design: SharedDesignDTO = {
@@ -111,8 +114,9 @@ it("collects votes and finished comments in a draft before sending a change requ
     },
   };
   const settled: string[] = [];
-  render(<PlanReviewBody items={[{ kind: "review_requested", reason: "Review requested", doc: design.id }]}
+  const view = () => render(<PlanReviewBody items={[{ kind: "review_requested", reason: "Review requested", doc: design.id }]}
     client={client} senderName="Ana" repoOf={() => null} triage={null} onReviewed={verdict => settled.push(verdict)} />);
+  const { unmount } = view();
 
   const request = await screen.findByRole("button", { name: "Request changes" });
   fireEvent.click(request);
@@ -130,11 +134,22 @@ it("collects votes and finished comments in a draft before sending a change requ
   fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
 
   fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
+  const message = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Review message" });
+  fireEvent.change(message, { target: { value: "Keep the current export format." } });
+  message.setSelectionRange(5, 12, "backward");
+  fireEvent.select(message);
+  unmount();
+  view();
+  fireEvent.click(await screen.findByRole("button", { name: "Request changes" }));
+  const restored = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Review message" });
+  expect(restored.value).toBe("Keep the current export format.");
+  expect([restored.selectionStart, restored.selectionEnd, restored.selectionDirection]).toEqual([5, 12, "backward"]);
   expect(sent).toEqual([]);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
   expect(sent).toHaveLength(1);
   expect(sent[0]).toContain("Visible rows");
   expect(sent[0]).toContain("Specify a size limit.");
+  expect(sent[0]).toContain("Keep the current export format.");
   expect(settled).toEqual(["changes_requested"]);
 });
 

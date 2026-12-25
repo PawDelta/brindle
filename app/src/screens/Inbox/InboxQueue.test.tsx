@@ -409,7 +409,7 @@ describe("the Inbox queue", () => {
 
   const menu: InboxItemDTO = { ...asked, request_id: "q7", choices: [{ id: "1", label: "Redis" }, { id: "2", label: "SQLite" }] };
 
-  it("a question with menu choices lists them in order and a click answers with that choice", async () => {
+  it("a question with menu choices lists them in order and sends the selected choice on Answer", async () => {
     const { daemon } = mount([menu]);
     const card = await within(await opened("question")).findByTestId("question-card");
     expect(within(card).queryByTestId("answer-box")).toBeNull();
@@ -418,6 +418,11 @@ describe("the Inbox queue", () => {
     const picks = within(card).getAllByTestId("question-choice");
     expect(picks.map((b) => b.dataset.choice)).toEqual(["1", "2"]);
     fireEvent.click(picks[1]);
+    picks[1].focus();
+    fireEvent.keyDown(picks[1], { key: "h" });
+    expect(screen.getByTestId("later-menu")).toBeTruthy();
+    expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(0);
+    fireEvent.click(within(row("question")).getByTestId("answer-send"));
     await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", choice: "2" }]));
     await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
   });
@@ -519,6 +524,58 @@ describe("the Inbox queue", () => {
     expect(reply.querySelector('[data-avatar="brindle"]')).toBeNull();
   });
 
+  it("settles only the replied thread and keeps the other thread's editor in place", async () => {
+    const { client, daemon } = mount([comment(11, "u_chen", "c:11"), comment(12, "u_sam", "c:12")]);
+    const design = {
+      id: "ad_7", rev: 3,
+      threads: [11, 12].map((id) => ({ id, rev: 3, kind: "comment", status: "open", at: 0, author: "teammate:u_chen",
+        text: `Comment ${id}`, anchor: { kind: "text" }, replies: [] })),
+    } as unknown as SharedDesignDTO;
+    vi.spyOn(client, "sharedDesign").mockResolvedValue(design);
+    let confirm!: () => void;
+    vi.spyOn(client, "writeSharedDesign").mockImplementation(() => new Promise((resolve) => { confirm = () => resolve(design); }));
+    const [first, second] = await within(await opened("shared_doc_comment")).findAllByTestId("thread-form");
+    const readsBeforeReply = posts(daemon, "/inbox/read").length;
+    const waiting = within(second).getByTestId<HTMLTextAreaElement>("reply-box");
+    fireEvent.change(waiting, { target: { value: "Keep this draft" } });
+    const sent = within(first).getByTestId("reply-box");
+    fireEvent.change(sent, { target: { value: "Send this reply" } });
+    fireEvent.keyDown(sent, { key: "Enter" });
+    expect(first.isConnected).toBe(true);
+    expect(within(first).getByRole("status")).toBeTruthy();
+
+    await act(async () => confirm());
+    expect(first.isConnected).toBe(false);
+    expect(waiting.isConnected).toBe(true);
+    expect(waiting.value).toBe("Keep this draft");
+    expect(row("shared_doc_comment").dataset.open).toBe("true");
+    expect(posts(daemon, "/inbox/read").slice(readsBeforeReply).map((r) => r.body)).toEqual([{ item_keys: ["c:11"] }]);
+    expect(screen.getByTestId("inbox-line").dataset.what).toBe("Replied");
+  });
+
+  it("keeps an unsent reply private when a different account opens the same thread", async () => {
+    const { client, store } = mount([comment(11, "u_chen", "c:11")]);
+    const account = (subject: string) => act(() => store.dispatch({
+      type: "account", account: { signed_in: true, subject, email: `${subject}@example.com` },
+    }));
+    vi.spyOn(client, "sharedDesign").mockResolvedValue({
+      id: "ad_7", rev: 3,
+      threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0, author: "teammate:u_chen",
+        text: "Is a separate cap needed?", anchor: { kind: "text" }, replies: [] }],
+    } as unknown as SharedDesignDTO);
+    const reply = async () => within(await opened("shared_doc_comment")).findByTestId<HTMLTextAreaElement>("reply-box");
+    const box = await reply();
+    box.focus();
+    account("first");
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: "My unsent reply" } });
+
+    account("second");
+    expect((await reply()).value).toBe("");
+    account("first");
+    expect((await reply()).value).toBe("My unsent reply");
+  });
+
   it("Done (E) clears the open row and keeps it under Done today", async () => {
     const { client, daemon, store, sync, view } = mount([asked, review]);
     const counts: number[] = [];
@@ -547,10 +604,18 @@ describe("the Inbox queue", () => {
 
   it("an answer the engine refuses keeps the row open with the text and one line why", async () => {
     const { client } = mount([asked]);
-    vi.spyOn(client, "inboxAction").mockRejectedValue(new Error("the session closed meanwhile"));
+    let reject!: (reason: Error) => void;
+    const write = vi.spyOn(client, "inboxAction").mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
     const box = within(await opened("question")).getByTestId("answer-box");
     fireEvent.change(box, { target: { value: "Use Redis." } });
-    fireEvent.click(within(row("question")).getByTestId("answer-send"));
+    act(() => {
+      fireEvent.keyDown(box, { key: "Enter" });
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(write).toHaveBeenCalledOnce();
+    expect(row("question").dataset.open).toBe("true");
+    expect(within(row("question")).getByRole("status")).toBeTruthy();
+    await act(async () => reject(new Error("the session closed meanwhile")));
     await waitFor(() => expect(within(row("question")).getByRole("alert").textContent).toContain("the session closed meanwhile"));
     expect(row("question").dataset.open).toBe("true");
     expect((within(row("question")).getByTestId("answer-box") as HTMLTextAreaElement).value).toBe("Use Redis.");

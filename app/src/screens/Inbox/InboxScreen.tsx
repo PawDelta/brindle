@@ -18,7 +18,7 @@
    brindle X" once. On the whole Inbox, a quiet line (StorageNudge.tsx)
    when brindle could give back over 5 GB of disk, to Settings › Storage. */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { AppUpdates } from "../../api/tauri";
@@ -37,10 +37,11 @@ import { verifiedChatAccount } from "../../store/chatAccount";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { InboxQueue, type QueueContext } from "./InboxQueue";
 import { InboxShelf } from "./InboxShelf";
+import { inboxPlace } from "./inboxDrafts";
 import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { StorageNudge } from "./StorageNudge";
-import { askKey, forgetGone, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys } from "./items";
+import { askKey, forgetGone, isSetAside, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys } from "./items";
 import { useInboxActions } from "./useInboxActions";
 
 export interface InboxScreenProps {
@@ -88,24 +89,52 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const { find, repoOf, hidden, repos } = useSessions();
   const actions = useInboxActions(client, refresh);
   const asks = usePermissionAsks(client, inbox);
+  const permissionArea = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
+  const owner = actions.draftOwner;
+  const place = inboxPlace(client, owner, session);
+  const [queueView, setQueueView] = useState(() => ({ client, session, owner, key: place.id }));
+  if (queueView.client !== client || queueView.session !== session || queueView.owner !== owner) {
+    const accountLoaded = queueView.client === client && queueView.session === session && queueView.owner === null;
+    setQueueView({ client, session, owner, key: accountLoaded ? queueView.key : place.id });
+  }
+  useLayoutEffect(() => {
+    const list = queue.current;
+    return () => { if (list) place.scroll = list.scrollTop; };
+  }, [place]);
+  const editor = useRef<HTMLTextAreaElement | null>(null);
+  const [permissionVisit, setPermissionVisit] = useState<{ key: string; card: string; scroll: number; focus: HTMLTextAreaElement | null } | null>(null);
 
   useEffect(() => forgetGone(inbox), [inbox]);
 
   const agents = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []), [workspaces]);
-  const rootFor = (i: InboxItemDTO) => i.root_id ?? (i.agent_id ? rootOf(agents, i.agent_id, hidden) : null);
+  const rootFor = useCallback((i: InboxItemDTO) => i.root_id ?? (i.agent_id ? rootOf(agents, i.agent_id, hidden) : null), [agents, hidden]);
 
   // On one session: the items of any of its agents (the whole tree), none from elsewhere.
   // A request the permission items hold is theirs, not a row of its own.
-  const inSession = (i: InboxItemDTO) => session === null || rootFor(i) === session;
-  const here = useMemo(() => (session === null ? inbox : inbox.filter(inSession)).filter((i) => !actions.hidden.has(itemKey(i)) && !asks.held(i)), [inbox, session, agents, hidden, actions.hidden, asks.held]); // eslint-disable-line react-hooks/exhaustive-deps
-  const askGroups = useMemo(() => asks.groups
-    .map((g) => ({ ...g, items: g.items.filter((a) => !pastWorkers.includes(a.agent_id) && (session === null || a.root_id === session)) }))
-    .filter((g) => g.items.length > 0), [asks.groups, session, pastWorkers]);
+  const inSession = useCallback((i: InboxItemDTO) => session === null || rootFor(i) === session, [rootFor, session]);
+  const eligible = useMemo(() => inbox.filter((i) => !actions.hidden.has(itemKey(i)) && !asks.held(i)), [inbox, actions.hidden, asks.held]);
+  const here = useMemo(() => eligible.filter(inSession), [eligible, inSession]);
+  const availableAsks = useMemo(() => asks.groups
+    .map((g) => ({ ...g, items: g.items.filter((a) => !pastWorkers.includes(a.agent_id)) }))
+    .filter((g) => g.items.length > 0), [asks.groups, pastWorkers]);
+  const askGroups = availableAsks
+    .map((g) => ({ ...g, items: g.items.filter((a) => session === null || a.root_id === session || askKey(a) === permissionVisit?.key) }))
+    .filter((g) => g.items.length > 0);
   // A Team chat permission row (c2) mirrors a hold on the session's own machine: it is a chat row here,
   // answered where the hold is, not a local permission card.
-  const permissions = here.filter((i) => i.kind === "permission" && !i.chat);
+  const availablePermissions = eligible.filter((i) => i.kind === "permission" && !i.chat);
+  const permissions = availablePermissions.filter((i) => inSession(i) || seenKey(i) === permissionVisit?.key);
   const queued = here.filter((i) => !isWaitingApproval(i) && (i.kind !== "permission" || !!i.chat));
+  // A feed update can remove the editor before its send confirms. Keep it beside its surviving neighbors.
+  for (const { item, before, after } of actions.sending) {
+    if (!inSession(item) || inbox.some((i) => itemKey(i) === itemKey(item))) continue;
+    const positions = new Map(queued.map((i, at) => [itemKey(i), at]));
+    const following = after.find((key) => positions.has(key));
+    const previous = before.find((key) => positions.has(key));
+    const at = following !== undefined ? positions.get(following)! : previous !== undefined ? positions.get(previous)! + 1 : 0;
+    queued.splice(at, 0, item);
+  }
   const shelf = useMemo(() => here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval), [here]);
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
@@ -178,8 +207,32 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     working: { agents: working.length, sessions: new Set(working.map((a) => rootOf(agents, a.id, hidden) ?? a.id)).size },
   };
 
+  const permissionTargets = [
+    ...availableAsks.flatMap((group) => group.blocked ? [] : group.items.map((ask) => ({
+      key: askKey(ask), card: group.key, title: find(ask.root_id)?.name || find(ask.root_id)?.goal || ask.root_id,
+    }))),
+    ...availablePermissions.map((item) => ({ key: seenKey(item), card: seenKey(item), title: ctx.sessionTitle(item) })),
+  ].filter((target) => !isSetAside([target.key]));
+  const incoming = permissionTargets.find((target) => target.key !== permissionVisit?.key && fresh.has(target.key));
+  const visiting = permissionTargets.some((target) => target.key === permissionVisit?.key);
+  useLayoutEffect(() => {
+    if (!permissionVisit || !visiting) return;
+    const card = [...(permissionArea.current?.querySelectorAll<HTMLElement>("[data-testid=permission-card]") ?? [])]
+      .find((node) => node.dataset.key === permissionVisit.card || node.parentElement?.dataset.permissionKey === permissionVisit.card);
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView?.({ block: "nearest" });
+  }, [permissionVisit, visiting]);
+  useLayoutEffect(() => {
+    if (!permissionVisit || visiting) return;
+    setPermissionVisit(null);
+    const active = document.activeElement;
+    if (active !== document.body && !permissionArea.current?.contains(active)) return;
+    if (queue.current) queue.current.scrollTop = permissionVisit.scroll;
+    if (permissionVisit.focus?.isConnected) permissionVisit.focus.focus({ preventScroll: true });
+  }, [permissionVisit, visiting]);
+
   const permissionCards = (askGroups.length > 0 || permissions.length > 0) && (
-    <div className="flex flex-col gap-s1 pb-s1">
+    <div className="flex flex-col gap-s1 pb-s1" ref={permissionArea}>
       <PermissionAsks
         client={client}
         groups={askGroups}
@@ -191,7 +244,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         }}
       />
       {permissions.map((item) => (
-        <PermissionItemCard key={itemKey(item)} item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={sessionOf(item) && onOpen ? () => goTo(item) : undefined} />
+        <div className="contents" key={itemKey(item)} data-permission-key={seenKey(item)}>
+          <PermissionItemCard item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={sessionOf(item) && onOpen ? () => goTo(item) : undefined} />
+        </div>
       ))}
     </div>
   );
@@ -199,6 +254,14 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const content = (
     <section hidden={folded && !!requestPlan} className={folded && requestPlan ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
       <PageHeader title="Inbox" lede="What the team needs from you, in one place.">
+        {incoming && (
+          <button type="button" className={quiet} data-testid="permission-notice"
+            onClick={() => setPermissionVisit((current) => ({ ...incoming,
+              scroll: current?.scroll ?? queue.current?.scrollTop ?? 0, focus: current ? current.focus : editor.current,
+            }))}>
+            Permission needed{incoming.title ? ` in ${incoming.title}` : ""}
+          </button>
+        )}
         {sessionTitle && (
           <p className="flex items-center gap-s1 text-sm text-ink-2" data-testid="inbox-session">
             <span>
@@ -220,7 +283,11 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </button>
         </div>
       )}
-      <div ref={queue} className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto pb-s3" aria-label="Queue">
+      <div ref={queue} className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto pb-s3" aria-label="Queue"
+        onFocusCapture={(event) => {
+          if (event.target instanceof HTMLTextAreaElement) editor.current = event.target;
+          else if (!permissionArea.current?.contains(event.target)) editor.current = null;
+        }}>
         {update && appUpdates && (
           <section className="flex max-w-[920px] flex-col gap-s1" aria-label="This app">
             <AppUpdateCard key={`${update.kind}:${update.version}`} item={update} updates={appUpdates} openUrl={openUrl} />
@@ -229,6 +296,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         {session === null && <StorageNudge client={client} onNavigate={onNavigate} />}
         {(synced || !error) && (
           <InboxQueue
+            key={JSON.stringify([queueView.key, workRequest])}
             items={queued}
             synced={synced}
             fresh={fresh}
@@ -237,8 +305,11 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             refresh={refresh}
             ctx={ctx}
             workRequest={workRequest}
+            place={place}
+            scrollRef={queue}
             waitingExtra={permissionCards}
             waitingExtraCount={askGroups.length + permissions.length}
+            showPermissions={!!permissionVisit}
           />
         )}
       </div>
