@@ -951,7 +951,8 @@ def freeze_in_library(db: DB, p: dict, share: dict, head: Any) -> bool:
     before the as_built mark takes no ``seq`` and freezes those words with it. So
     ``plan_comparisons.library_rev`` keeps the revision the draft was at when
     the freeze was asked: a freeze made after it is taken as this version, extra words and all, even
-    when its answer was lost, rather than tried again on every sync. Those extra words are in the
+    when its answer was lost, rather than tried again on every sync. A freeze the Library refused
+    clears it. Those extra words are in the
     Library and not here, so a later update is compared with what the Library froze, and its change
     goes on top of them."""
     from brindle import plan_docs, plan_rebase
@@ -966,6 +967,10 @@ def freeze_in_library(db: DB, p: dict, share: dict, head: Any) -> bool:
             status, got = shared_docs.as_built_write(lambda b: call(method, tail, b), body, seq=draft["seq"])
         else:
             status, got = call(method, tail, body)
+        if tail == "/freeze" and 400 <= status < 500:       # refused: a freeze made from here on isn't this one
+            with db.tx() as c:
+                c.execute("UPDATE plan_comparisons SET library_rev=NULL WHERE plan_id=? AND as_built_rev=?",
+                          (p["id"], p["rev"]))
         if status != 200:
             log.info("plan %s: the Library refused the as-built text (%s), kept for the next sync", p["id"],
                      got.get("error"))
