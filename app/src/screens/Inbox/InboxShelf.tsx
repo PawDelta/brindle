@@ -83,7 +83,7 @@ export class InboxShelf extends Component<InboxShelfProps> {
 /** The bottom shelf owns expansion and selection. The screen supplies session-scoped rows. */
 function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<ShelfItem>();
   const [lastItems, setLastItems] = useState(items);
   const [arrivals, setArrivals] = useState(new Set<string>());
   const heading = useRef<HTMLButtonElement>(null);
@@ -91,6 +91,8 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
   const savedScroll = useRef(0);
   const focusRow = useRef(false);
   const id = useId();
+  const selectedKey = selected && versionKey(selected);
+  const liveSelection = selectedKey && items.find((item) => versionKey(item) === selectedKey);
 
   if (lastItems !== items) {
     setLastItems(items);
@@ -99,8 +101,8 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     if (next.size !== previous.size || [...next].some((key) => !previous.has(key))) {
       setArrivals(new Set([...next].filter((key) => !previous.has(key))));
     }
-    if (selected && !next.has(selected)) setSelected(undefined);
-    if (next.size === 0) setOpen(false);
+    if (liveSelection && liveSelection !== selected) setSelected(liveSelection);
+    if (next.size === 0 && !selected) setOpen(false);
   }
 
   useLayoutEffect(() => {
@@ -113,12 +115,19 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     const row = body.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
     row?.focus({ preventScroll: true });
     row?.scrollIntoView?.({ block: "nearest" });
-  }, [open, selected]);
+  }, [open, selectedKey]);
 
-  if (!items.length) return null;
+  if (!items.length && !selected) return null;
 
-  const sorted = [...items].sort((a, b) => Number(arrivals.has(versionKey(b))) - Number(arrivals.has(versionKey(a)))
+  // A feed update can arrive before an action's response. Keep the same keyed
+  // detail mounted so it can show the response even after its row has left the feed.
+  const shown = open && selected && !liveSelection ? [...items, selected] : [...items];
+  const sorted = shown.sort((a, b) => Number(arrivals.has(versionKey(b))) - Number(arrivals.has(versionKey(a)))
     || (b.waiting_approval.asked_at ?? 0) - (a.waiting_approval.asked_at ?? 0));
+  const closeSelection = () => {
+    setSelected(undefined);
+    if (!items.length) setOpen(false);
+  };
   const toggle = () => {
     if (open) {
       savedScroll.current = body.current?.scrollTop ?? 0;
@@ -134,12 +143,13 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     const who = names.length === waiting.length && names.length ? names.join(", ") : `${waiting.length} ${waiting.length === 1 ? "person" : "people"}`;
     const landed = arrivals.has(key);
     return <button type="button" className="inbox-shelf-row" data-arrived={landed || undefined} data-shelf-key={key}
-      aria-expanded={open && selected === key} onClick={() => {
+      aria-expanded={open && selectedKey === key} onClick={() => {
         if (!open) {
           focusRow.current = true;
           setOpen(true);
         }
-        setSelected(open && selected === key ? undefined : key);
+        if (open && selectedKey === key) closeSelection();
+        else setSelected(item);
       }}>
       <PersonAvatar name={person?.name ?? ""} sub={person?.sub} size={open ? "md" : "sm"} />
       <span className="min-w-0">
@@ -163,7 +173,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     <div id={id} ref={body} data-shelf-body className={open ? "inbox-shelf-list" : "inbox-shelf-previews"}>
       {(open ? sorted : sorted.slice(0, 3)).map((item) => <div key={versionKey(item)} className="min-w-0">
         {row(item)}
-        {open && selected === versionKey(item) && renderDetail(item, "details", () => setSelected(undefined))}
+        {open && selectedKey === versionKey(item) && renderDetail(item, "details", closeSelection)}
       </div>)}
       {!open && items.length > 3 && <button type="button" className="inbox-shelf-more" onClick={() => {
         heading.current?.focus({ preventScroll: true });

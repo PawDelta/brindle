@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
 import { teamNews, waitingCount } from "../../store/appUpdates";
@@ -39,6 +40,36 @@ it("shows three previews and restores the expanded shelf's scroll position", () 
   body.scrollTop = 0;
   fireEvent.click(toggle);
   expect(body.scrollTop).toBe(80);
+});
+
+it("shows the withdrawal receipt when the last wait disappears before the action resolves", async () => {
+  const item: ShelfItem = {
+    kind: "waiting_approval", reason: "Approval requested", detail: "Audit log export",
+    waiting_approval: { plan: "audit", version: 2, waiting_on: [{ sub: "ana" }], approved_by: [] },
+  };
+  let confirm!: () => void;
+  const action = new Promise<void>((resolve) => { confirm = resolve; });
+  function Detail({ item: shown, onClose }: { item: ShelfItem; onClose(): void }) {
+    const [confirmed, setConfirmed] = useState(false);
+    return confirmed ? <div role="status" data-plan={shown.waiting_approval.plan}>
+      <button type="button" onClick={onClose}>Close receipt</button>
+    </div> : <button type="button" onClick={async () => { await action; setConfirmed(true); }}>Withdraw</button>;
+  }
+  const draw = (items: ShelfItem[]) => <InboxShelf items={items}
+    renderDetail={(selected, _mode, onClose) => <Detail item={selected} onClose={onClose} />} />;
+  const { rerender } = render(draw([item]));
+  fireEvent.click(screen.getByRole("button", { name: /Audit log export/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Withdraw" }));
+
+  rerender(draw([]));
+  await act(async () => confirm());
+
+  const receipt = screen.getByRole("status");
+  expect(receipt.dataset.plan).toBe("audit");
+  const shelf = screen.getByRole("region", { name: "You're waiting on" });
+  expect(shelf.querySelector(".inbox-shelf-count")?.textContent).toBe("0");
+  fireEvent.click(within(receipt).getByRole("button"));
+  expect(screen.queryByRole("region", { name: "You're waiting on" })).toBeNull();
 });
 
 it("moves a handed-off plan out of the queue, keeps it on a failed read, and shows the reply as new", async () => {
