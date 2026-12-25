@@ -48,13 +48,13 @@ class Library:
         self.sign_offs, self.author, self.refuse_accept = [], "u_e", False
         self.answer_status, self.refuse_suggest = 200, False     # once committed, answer this; refuse before committing
         self.refuse_vote, self.draft, self.reject_section = False, None, None
-        self.frozen = None                          # the version frozen out of the live draft right now
+        self.frozen, self.seq = None, 1             # the version frozen out of the live draft right now; its last write
         self.as_built, self.before_mark = [], False     # revisions marked as built; a server without the mark
         self.title = "Cloud workers"               # the doc's entry; the design view carries no title
         remote.routes.update({
             f"GET {DESIGN}/people": lambda f, h: (200, {"people": []}),
             f"GET {BASE}": lambda f, h: (200, {"id": DOC, "version": self.rev, "title": self.title}),
-            f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "frozen": self.frozen, "snapshot": base64.b64encode(
+            f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "seq": self.seq, "frozen": self.frozen, "snapshot": base64.b64encode(
                 self.draft.export_snapshot()).decode(), "texts": {    # an empty text has no container, so no entry
                     sid: text for sid in ["lede", *(s["id"] for s in self.content["sections"])]
                     if (text := self.draft.text(sid))}}),

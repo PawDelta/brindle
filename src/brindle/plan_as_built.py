@@ -131,8 +131,8 @@ comment. They can comment as on any version, and later versions need their sign-
 
 * a revision has no field for the commit or the session (``shared_docs._content`` sends every field
   the API takes), so a teammate reading there sees none of them but what the comment says;
-* freeze only the text brindle read: words a teammate types between that read and the freeze are
-  frozen with the version (:func:`freeze_in_library`).
+* before the as_built mark, freeze only the text brindle read: words a teammate types between that
+  read and the freeze are frozen with the version (:func:`freeze_in_library`).
 """
 
 from __future__ import annotations
@@ -946,9 +946,10 @@ def freeze_in_library(db: DB, p: dict, share: dict, head: Any) -> bool:
     keeps them (``shared_docs.kept_text``).
 
     Words someone else wrote into the draft, found when it is read, are never overwritten and stop
-    the freeze: the version stands here and the Library keeps what it has. Words a teammate types
-    between that read and the freeze are frozen with it, because the Library freezes whatever its
-    draft then holds. So ``plan_comparisons.library_rev`` keeps the revision the draft was at when
+    the freeze: the version stands here and the Library keeps what it has. The freeze names the
+    draft's ``seq`` as read, so the Library refuses it when a teammate typed since. A Library from
+    before the as_built mark takes no ``seq`` and freezes those words with it. So
+    ``plan_comparisons.library_rev`` keeps the revision the draft was at when
     the freeze was asked: a freeze made after it is taken as this version, extra words and all, even
     when its answer was lost, rather than tried again on every sync. Those extra words are in the
     Library and not here, so a later update is compared with what the Library froze, and its change
@@ -962,7 +963,7 @@ def freeze_in_library(db: DB, p: dict, share: dict, head: Any) -> bool:
 
     def ask(method: str, tail: str, body: dict | None = None) -> dict | None:
         if tail == "/freeze":
-            status, got = shared_docs.as_built_write(lambda b: call(method, tail, b), body)
+            status, got = shared_docs.as_built_write(lambda b: call(method, tail, b), body, seq=draft["seq"])
         else:
             status, got = call(method, tail, body)
         if status != 200:

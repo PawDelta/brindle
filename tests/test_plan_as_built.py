@@ -477,7 +477,8 @@ SUMMARY_EDIT = [{"op": "replace", "id": "summary", "markdown": "Workers run on t
     pytest.param("lost", marks=pytest.mark.variant("a freeze whose answer is lost must not be sent twice")),
     pytest.param("newline", marks=pytest.mark.variant("the Library's text in another form is still the text before")),
     pytest.param("no overview", marks=pytest.mark.variant("the server makes no draft text for an empty one")),
-    pytest.param("raced", marks=pytest.mark.variant("a teammate's words frozen with it must not be tried for ever")),
+    pytest.param("raced", marks=pytest.mark.variant("a teammate's words an older server froze with it must not be tried for ever")),
+    pytest.param("unread", marks=pytest.mark.variant("a teammate's words the owner never read must not go out as built")),
     pytest.param("refused", marks=pytest.mark.variant("a refused new draft must not abort the rest of the send")),
     pytest.param("older server", marks=pytest.mark.variant("a server without the as_built mark must still get it")),
 ])
@@ -496,15 +497,19 @@ def test_update_of_a_live_draft_plan_is_written_into_the_draft_and_frozen(db, pa
     lib.open_draft()
     lib.frozen = lib.rev                                # version 1 is frozen out of the live draft
     monkeypatch.setattr(shared_docs, "relays", {DOC: Relay(lib)}, raising=False)
-    lose, refuse, typed = [case in ("lost", "raced")], [case == "refused"], [case == "raced"]
+    lose, refuse, typed = [case in ("lost", "raced")], [case == "refused"], [case in ("raced", "unread")]
 
-    lib.before_mark = case == "older server"
+    lib.before_mark = case in ("older server", "raced")
+    lib.seq = 5
 
     def freeze(form, headers):
         if refused := lib.mark(form):
             return refused
         if typed.pop() if typed else False:             # typed after the draft was read, before the freeze
             lib.draft.insert("summary", 0, "Teammate. ")
+            lib.seq += 1
+        if form.get("seq", lib.seq) != lib.seq:
+            return 409, {"error": "stale", "seq": lib.seq}
         lib.freeze()
         lib.as_built += [lib.rev] if form.get("as_built") else []
         if lose.pop() if lose else False:
@@ -532,8 +537,12 @@ def test_update_of_a_live_draft_plan_is_written_into_the_draft_and_frozen(db, pa
         except (auth.AuthError, ServiceError, RuntimeError) as e:
             failed.append(type(e))                      # the lost answer: a later sync goes on from there
 
+    if case == "unread":
+        assert not failed and lib.as_built == [] and lib.draft.text("summary").startswith("Teammate. ")
+        assert plans.get(db, plan_id)["rev"] == rev and lib.frozen is None
+        return
     assert failed == ([auth.AuthError] if case in ("lost", "raced") else [])
-    older = case == "older server"
+    older = lib.before_mark
     assert len(sent(backend, f"POST {DESIGN}/freeze")) == 1 + older and lib.frozen == lib.rev
     assert lib.as_built == ([] if older else [lib.rev])     # marked: its approvers are told, not asked
     held = lib.content["sections"][0]["markdown"]

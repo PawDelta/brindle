@@ -1987,11 +1987,13 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         log.info("shared doc %s: %s refused (%s)", head.doc_id, tail, resp.get("error"))
 
 
-def as_built_write(write, body: dict) -> tuple[int, dict]:
+def as_built_write(write, body: dict, **marks) -> tuple[int, dict]:
     """``write(body)`` for a version updated to match the code (brindle.plan_as_built): marked
     ``as_built``, so the Library tells its approvers and asks nobody. A Library that doesn't know the
-    mark (422), or doesn't hold the version before as approved, takes it as any other version."""
-    status, resp = write({**body, "as_built": True})
+    mark (422), or refuses it for this version (not_approved: a new review rule covers it, say),
+    takes it as any other version, which its approvers are asked about. ``marks``: what only a
+    Library that knows the mark takes."""
+    status, resp = write({**body, "as_built": True, **marks})
     if status == 422 or (status == 409 and resp.get("error") == "not_approved"):
         return write(body)
     return status, resp
