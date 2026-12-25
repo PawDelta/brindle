@@ -15,9 +15,10 @@ import { cardMove, changedAgo, docQueue, orderedColumn, stageOf, type DesignReco
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { seedDraftText } from "../Session/Chat/Composer";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
-import { channelPlanLinks, channelPlanRows, groupChannelPlans, planQuestions, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
+import { channelBoardRows, channelPlanLinks, channelPlanRows, groupChannelPlans, planQuestions, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
+import { useChannelPlanFeed } from "./useChannelPlanFeed";
 
 const NO_HISTORY = new Map<string, DocHistoryEntry[]>();
 const noRefresh = async () => {};
@@ -48,7 +49,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const org = chat?.account.org ?? null;
   const me = chat?.account.sub ?? "";
   const changes = useLibraryChanges();
-  const active = !!chat?.fresh(channel.conv);
+  const { active, teamIds, titleOnly } = useChannelPlanFeed(client, chat, channel);
   const { docs, records: read } = useLibraryDocs(client, active && !!client.docs && !!client.doc, changes);
   const means = useOwnership(client, undefined, (id) => read.get(id)?.design?.ownership);
   const board = useBoardOrder(chat, active && typeof client.chatOrder === "function" && typeof client.chatPutOrder === "function"
@@ -67,15 +68,14 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   })), [read, means]);
   const links = useMemo(() => channelPlanLinks(messages), [messages]);
   const { inaccessibleDocIds } = links;
-  const source = { channel, teamIds: new Set(channel.team_ids), org, ...links, docs: active ? docs : [], records };
-  const rows = channelPlanRows(source);
-  const visible = rows.filter((doc) => records.has(doc.id) && !inaccessibleDocIds.has(doc.id));
+  const now = Date.now() / 1000;
+  const source = { channel, teamIds, titleOnly, org, ...links, docs: active ? docs : [], records, queue, now };
+  const { visible } = channelBoardRows(source);
   const stage = (doc: AnalysisDoc) => stageOf(doc, queue, records.get(doc.id));
   const reviewIds = JSON.stringify(visible.filter((doc) => stage(doc) === "in-review").map((doc) => doc.id).sort());
   const history = usePlanHistory(client, reviewIds, read);
   const questions = planQuestions(visible, records, inbox.filter((item) => !actions.hidden.has(itemKey(item))), me);
-  const now = Date.now() / 1000;
-  const input: ChannelPlansInput = { ...source, queue, history, questionDocIds: new Set(questions.keys()), me, now };
+  const input: ChannelPlansInput = { ...source, history, questionDocIds: new Set(questions.keys()), me };
   const groups = groupChannelPlans(input);
   const approved = orderedColumn(groups.approved, board.order?.columns?.approved ?? []);
   const activePlans = visible.filter((doc) => stage(doc) !== "shipped");
@@ -196,8 +196,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
           {drafts && groups.drafting.length > 0 && <PlanGroup title="Drafting">
             {groups.drafting.map((doc) => <button key={doc.id} type="button" onClick={() => openPlan(doc)} className={`block w-full px-3 py-1.5 ${titleClass}`}>{planTitle(doc)}</button>)}
           </PlanGroup>}
-          {groups.unavailable.length > 0 && <ul className="mt-5 px-3 text-ink-3">
-            {groups.unavailable.map((doc) => <li key={doc.id} className="py-1.5">{doc.title}</li>)}
+          {groups.unavailable.length > 0 && <ul className="mt-5 pl-[38px] pr-3 text-ink-3">
+            {groups.unavailable.map(({ id, title }) => <li key={id} className="py-1.5">{title}</li>)}
           </ul>}
         </div>
         <footer className="mx-6 flex shrink-0 items-baseline gap-5 border-t border-line pb-5 pt-3.5 text-xs text-ink-3">

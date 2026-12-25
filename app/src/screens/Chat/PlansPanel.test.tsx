@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useState } from "react";
-import type { AnalysisDocDetail, SharedDesign } from "../../api/client";
+import type { AnalysisDocDetail, DaemonClient, SharedDesign } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import type { InboxItemDTO } from "../../api/schema";
 import { LibraryRail } from "../../components/LibraryRail";
 import type { Route } from "../../routes";
@@ -20,51 +21,65 @@ const scope = { kind: "org", id: "acme" };
 const firstPlan = { id: "first-plan", title: "Rebuild indexes", scope, kind: "plan", created_by: "me",
   source: { kind: "goal", ref: "v_first", session: "first-agent" } };
 const secondPlan = { id: "second-plan", title: "Clean up old records", scope, kind: "plan" };
+const team = { id: "search", name: "Search" };
+const teamPlan = { id: "team-plan", title: "Library plan title", scope: { kind: "team", id: team.id }, kind: "plan" };
+const titleOnly = { id: "locked-plan", title: "Title for channel members", can_open: false } as const;
+const staleTeamPlan = { ...teamPlan, id: titleOnly.id, title: "Old Library title" };
 const question: InboxItemDTO = {
   kind: "question", agent_id: "first-agent", root_id: "first-agent", reason: "Waiting for you",
   detail: "Which index should we keep?", request_id: "question-1",
   choices: [{ id: "1", label: "Keep the new index" }],
 };
 
-function mount(otherPlanInFirst = false) {
-  const daemon = new FakeDaemon({ inbox: [question] });
+function mount({ otherPlanInFirst = false, withTeam = false, prepare }: {
+  otherPlanInFirst?: boolean; withTeam?: boolean; prepare?: (client: DaemonClient) => void;
+} = {}) {
+  const state = { on: true, org: "acme", me: { sub: "me" }, conversations: [first, second] };
+  const daemon = new FakeDaemon({ inbox: [question], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [],
+    ...(withTeam && { channelTeams: { first: [team] }, channelPlans: { first: [
+      { id: teamPlan.id, title: "Server plan title", stage: "building", can_open: true }, titleOnly,
+    ] } }),
+  } });
   const client = daemon.client();
-  vi.spyOn(client, "docs").mockResolvedValue({ docs: [firstPlan, secondPlan] });
+  const docs = [firstPlan, secondPlan, teamPlan, ...(withTeam ? [staleTeamPlan] : [])];
+  vi.spyOn(client, "docs").mockResolvedValue({ docs });
   vi.spyOn(client, "doc").mockImplementation(async (id): Promise<AnalysisDocDetail> => ({
-    ...(id === firstPlan.id ? firstPlan : secondPlan), files: [], mentions: [], shared_with: [],
+    ...docs.find((doc) => doc.id === id)!, files: [], mentions: [], shared_with: [],
+    ...([teamPlan.id, staleTeamPlan.id].includes(id) && { verdict: { approved: true } }),
   }));
   const sharedDesign = vi.spyOn(client, "sharedDesign").mockResolvedValue({ lede: "Build a smaller index.", split: [], threads: [] } as unknown as SharedDesign);
   const store = createAppStore();
-  store.dispatch({ type: "chat_state", state: { on: true, org: "acme", me: { sub: "me" }, conversations: [first, second] } });
+  store.dispatch({ type: "chat_state", state });
   store.dispatch({ type: "snapshot", workspaces: [], inbox: [question] });
   const to = (channel: ChatConvDTO) => {
-    const linked = channel !== first ? [secondPlan] : otherPlanInFirst ? [firstPlan, secondPlan] : [firstPlan];
+    const linked = channel.conv !== first.conv ? [secondPlan] : otherPlanInFirst ? [firstPlan, secondPlan] : [firstPlan];
     return inTestStore(
       <PlansPanel client={client} channel={channel} messages={[{ seq: 1, library: linked.map(({ id }) => ({ doc: id, access: true })) }]}
         folded={false} onClose={() => {}} navigate={() => {}} />,
       store,
     );
   };
+  prepare?.(client);
   const view = render(to(first));
-  return { client, daemon, sharedDesign, switchChannel: () => view.rerender(to(second)) };
+  return { client, daemon, sharedDesign, store, showChannel: (channel: ChatConvDTO) => view.rerender(to(channel)) };
 }
 
 it("opens the channel's Plans on the Board and clears the channel through All plans", async () => {
-  const channel = { ...first, name: "Search", team_ids: ["search"] };
-  const teamPlan = { id: "team-plan", title: "Refresh search spelling", kind: "plan", scope: { kind: "team", id: "search" } };
-  const closed = { ...teamPlan, id: "closed", title: "Search permissions" };
+  const channel = { ...first, name: "Search" };
   const personal = { id: "personal", title: "Personal experiments", kind: "plan", scope: { kind: "user", id: "me" } };
-  const plans = [firstPlan, secondPlan, teamPlan, closed, personal];
-  const messages = [{ seq: 1, library: [{ doc: firstPlan.id, access: true }, { doc: closed.id, access: false }] }];
-  const client = new FakeDaemon().client();
+  const plans = [firstPlan, secondPlan, teamPlan, personal];
+  const messages = [{ seq: 1, library: [{ doc: firstPlan.id, access: true }] }];
+  const state = { on: true, org: "acme", me: { sub: "me" }, conversations: [channel, second] };
+  const client = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [],
+    channelTeams: { first: [team] }, channelPlans: { first: [titleOnly] },
+  } }).client();
   vi.spyOn(client, "docs").mockResolvedValue({ docs: plans });
   vi.spyOn(client, "doc").mockImplementation(async (id) => {
-    if (id === closed.id) throw new Error("Access denied");
     return { ...plans.find((plan) => plan.id === id)!, files: [], mentions: [], shared_with: [] };
   });
   vi.spyOn(client, "chatMessages").mockResolvedValue({ messages, head: 1 });
   const store = createAppStore();
-  store.dispatch({ type: "chat_state", state: { on: true, org: "acme", me: { sub: "me" }, conversations: [channel, second] } });
+  store.dispatch({ type: "chat_state", state });
 
   function App() {
     const [route, navigate] = useState<Route>({ screen: "chat", conv: channel.conv });
@@ -76,17 +91,18 @@ it("opens the channel's Plans on the Board and clears the channel through All pl
   }
   render(inTestStore(<App />, store));
   const panel = screen.getByTestId("plans-panel");
-  await within(panel).findByText(closed.title);
+  await within(panel).findByText(titleOnly.title);
   fireEvent.click(within(panel).getByRole("button", { name: /drafting/ }));
   const titles = within(panel).getAllByRole("button").map((button) => button.textContent);
   expect(titles).toEqual(expect.arrayContaining([firstPlan.title, teamPlan.title]));
   expect(titles).not.toContain(secondPlan.title);
   fireEvent.click(within(panel).getByRole("button", { name: "Board" }));
   const board = await screen.findByTestId("library-board");
+  await within(board).findByText(teamPlan.title);
   await within(board).findByText(firstPlan.title);
   const cards = () => [...board.querySelectorAll("[data-card]")].map((card) => card.getAttribute("data-card"));
   expect(cards().sort()).toEqual([firstPlan.id, teamPlan.id].sort());
-  expect(within(board).getByText(closed.title).closest("[data-card]")).toBeNull();
+  expect(within(board).getByText(titleOnly.title).closest("button, a, [data-card]")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /← # Search/ }));
   fireEvent.click(within(screen.getByTestId("plans-panel")).getByRole("button", { name: "Board" }));
   fireEvent.click(screen.getByRole("button", { name: "All plans" }));
@@ -95,6 +111,28 @@ it("opens the channel's Plans on the Board and clears the channel through All pl
   expect(within(all).getByText(secondPlan.title)).toBeTruthy();
   fireEvent.change(within(all).getByRole("combobox", { name: "Board channel" }), { target: { value: channel.conv } });
   await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
+});
+
+it("groups an unlinked team plan from the Library and puts the unavailable title last without an action", async () => {
+  mount({ withTeam: true });
+  const card = await screen.findByRole("button", { name: teamPlan.title });
+  const title = await screen.findByText(titleOnly.title);
+  expect(within(screen.getByRole("region", { name: "Next" })).getByRole("button", { name: teamPlan.title })).toBe(card);
+  expect(card.compareDocumentPosition(title)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(title.closest("a, button, [role=link]")).toBeNull();
+  expect(screen.queryByText("Server plan title")).toBeNull();
+  expect(screen.queryByText(staleTeamPlan.title)).toBeNull();
+});
+
+it("keeps the last listing during a failed refresh and drops its titles when access ends", async () => {
+  const { client, store, showChannel } = mount({ withTeam: true });
+  const title = await screen.findByText(titleOnly.title);
+  vi.spyOn(client, "chatChannelPlans").mockRejectedValueOnce(new DaemonError("unreachable", "Offline", 0));
+  await act(async () => showChannel({ ...first, head: 2 }));
+  expect(screen.getByText(titleOnly.title)).toBe(title);
+  await act(async () => store.dispatch({ type: "chat_conv", conv: first.conv, row: null }));
+  expect(screen.queryByText(titleOnly.title)).toBeNull();
+  expect(screen.queryByRole("button", { name: teamPlan.title })).toBeNull();
 });
 
 it("answers a plan question once through the Inbox action when clicked twice", async () => {
@@ -111,28 +149,33 @@ it("answers a plan question once through the Inbox action when clicked twice", a
 });
 
 it("drops the old plan read and question failure after switching channels", async () => {
-  const { client, sharedDesign, switchChannel } = mount();
+  let reveal!: (listing: Awaited<ReturnType<DaemonClient["chatChannelPlans"]>>) => void;
+  const { client, sharedDesign, showChannel } = mount({ prepare: (client) => {
+    vi.spyOn(client, "chatChannelPlans").mockImplementationOnce(() => new Promise((resolve) => { reveal = resolve; }));
+  } });
   let read!: (design: SharedDesign) => void;
   let reject!: (error: Error) => void;
   sharedDesign.mockImplementationOnce(() => new Promise((resolve) => { read = resolve; }));
   vi.spyOn(client, "inboxAction").mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
   fireEvent.click(await screen.findByRole("button", { name: firstPlan.title }));
   fireEvent.click(await screen.findByRole("menuitem", { name: question.choices![0].label }));
-  switchChannel();
+  showChannel(second);
   const panel = screen.getByTestId("plans-panel");
   await act(async () => {
     read({ lede: "Old plan details", split: [] } as unknown as SharedDesign);
     reject(new Error("Old question failed"));
+    reveal({ plans: [titleOnly] });
   });
   expect(within(panel).queryByText(firstPlan.title)).toBeNull();
   expect(within(panel).queryByText("Old plan details")).toBeNull();
+  expect(within(panel).queryByText(titleOnly.title)).toBeNull();
   expect(within(panel).queryByRole("alert")).toBeNull();
   fireEvent.click(await within(panel).findByRole("button", { name: "1 drafting" }));
   expect(within(panel).getByRole("button", { name: secondPlan.title })).toBeTruthy();
 });
 
 it("shows a comment's recorded time and attachments and the files behind a possible clash", async () => {
-  const { sharedDesign } = mount(true);
+  const { sharedDesign } = mount({ otherPlanInFirst: true });
   const sharedFile = "segment/writer.py";
   const at = 1_800_000_000;
   sharedDesign.mockImplementation(async (id) => ({
@@ -157,7 +200,7 @@ it("shows a comment's recorded time and attachments and the files behind a possi
 });
 
 it("names only the reviewer who still owes an approval after a plan is sent back", async () => {
-  const { client, sharedDesign } = mount(true);
+  const { client, sharedDesign } = mount({ otherPlanInFirst: true });
   const at = Date.now() / 1000 - 3 * 86_400;
   vi.mocked(client.doc).mockImplementation(async (id) => ({
     ...(id === secondPlan.id ? secondPlan : firstPlan), files: [], mentions: [], shared_with: [],

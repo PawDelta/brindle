@@ -8,6 +8,7 @@ interface ChannelPlanVisibility {
   teamIds: ReadonlySet<string>;
   linkedDocIds: ReadonlySet<string>;
   org: string | null;
+  titleOnly?: ReadonlyMap<string, string>;
 }
 
 export interface ChannelPlansInput extends ChannelPlanVisibility {
@@ -55,8 +56,8 @@ export function channelPlanLinks(messages?: readonly ChatPostDTO[]) {
 }
 
 /* The channel's Board and Plans rail use the same positive sharing evidence. */
-export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefined, { channel, teamIds, linkedDocIds, org }: ChannelPlanVisibility): boolean {
-  if (doc.archived || doc.local_only || doc.draft || (doc.kind !== "plan" && !isPlanDoc(doc, record))) return false;
+export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefined, { channel, teamIds, linkedDocIds, org, titleOnly }: ChannelPlanVisibility): boolean {
+  if (titleOnly?.has(doc.id) || doc.archived || doc.local_only || doc.draft || (doc.kind !== "plan" && !isPlanDoc(doc, record))) return false;
   const scopes = [doc.scope, ...(doc.scopes ?? []), ...(record?.shared_with ?? [])];
   const linkedRepo = !!doc.plan_repo && channel.links?.some((link) => doc.plan_repo === link.address || doc.plan_repo === link.repo_root);
   return scopes.some((scope) => scope?.kind === "team" && teamIds.has(scope.id))
@@ -80,6 +81,7 @@ export function channelBoardRows(input: ChannelPlanVisibility & Pick<ChannelPlan
       if (doc.title) unavailable.push({ id: doc.id, title: doc.title });
     } else visible.push(doc);
   }
+  for (const [id, title] of input.titleOnly ?? []) unavailable.push({ id, title });
   return { visible, unavailable };
 }
 
