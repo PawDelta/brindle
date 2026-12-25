@@ -2156,10 +2156,11 @@ def _sign_off_owed(db, plan_id: str, review: dict, me: str, rev: int | None) -> 
 def _building_unclaimed(db, p: dict, v: dict | None, review: dict) -> bool:
     """Whether version ``v`` builds here with no claim of it stored: none at all, or this account's
     own on an earlier version. Never when the claim is on a later one: another copy builds that.
-    Never for a version updated to as-built: the claim stays on the one that was built."""
-    from brindle import plan_progress
+    Never for a version updated to as-built: the claim stays on the one that was built. Never for one
+    marked shipped: a claim is a Build, which would move it back."""
+    from brindle import plan_progress, plans
 
-    if v is not None and v["as_built_commit"] is not None:
+    if v is not None and (v["as_built_commit"] is not None or v["state"] == plans.V_SHIPPED):
         return False
     if v is None or v["state"] not in plan_progress.BUILDING or p["state"] not in plan_progress.BUILT_STATES:
         return False

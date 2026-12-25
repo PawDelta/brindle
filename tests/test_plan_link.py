@@ -16,7 +16,7 @@ from brindle.db import Agent, Workspace
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plan_take import DOC, KEY, VIEW, Crash, board  # noqa: F401 - board is a fixture
-from test_plan_taken import approved_shared_plan, library, ownership  # noqa: F401 - library is a fixture
+from test_plan_taken import approved_shared_plan, library, mine, ownership  # noqa: F401 - library is a fixture
 from test_plans import AUTH, PLAN, TOKEN, session  # noqa: F401 - session is a fixture
 
 CARDS = [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]
@@ -224,6 +224,19 @@ def test_a_plan_the_library_records_as_shipped_leaves_its_session_free(db, sessi
     po.import_plan(db, DOC, VIEW, {**block, "build": {**block["build"], "state": "shipped"}}, root_id=boss.id)
     pid = written_plan(db, db.get_agent("other"))
     assert po.link_session(db, pid, boss.id)["session"] == boss.id
+
+
+def test_a_sync_never_builds_a_plan_marked_shipped(db, session, library, monkeypatch):
+    """Nobody pressed Build: a claim sent for it would also move it out of Shipped."""
+    pid = approved_shared_plan(db, session[0])
+    db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
+    mark = {"stage": "shipped", "by": {"id": "me", "name": "Me"}, "at": 1796009000}
+    block = {**mine(ownership("take")), "moved": mark, "last_move": mark}
+    po.apply_ownership(db, pid, block)
+    monkeypatch.setattr(po, "share_repo_key", lambda *a, **k: None)
+    library.clear()
+    po.at_sync(db, pid, {"ownership": block})
+    assert "build" not in [tail for _, tail, _ in library] and po.is_shipped(db, pid)
 
 
 def test_linking_a_plan_approved_here_signs_it_before_the_claim(db, session, library, monkeypatch):
@@ -482,6 +495,8 @@ def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db,
     supervisor(db, boss, "other")
     pid = written_plan(db, boss, build=True)
     reach_goal(db, "other")
+    # Windows' clock can read the same for the check and the link: put the check clearly before.
+    db.conn.execute("UPDATE milestones SET checked_at=checked_at-1 WHERE root_id='other'")
     po.link_session(db, pid, "other")
     assert ship_ready(db) == []
     reach_goal(db, "other")                            # a check passed since: the work may be this plan's
