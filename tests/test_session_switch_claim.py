@@ -1295,7 +1295,8 @@ def _accepted_request(db, root_id):
     session_log.record_request(db, root_id, "req_1", "c" * 32, "org_1", "restricted", 4, "usr_me", "agent")
 
 
-@pytest.mark.parametrize("marked", [True, pytest.param(False, marks=pytest.mark.variant(
+@pytest.mark.parametrize("marked", [pytest.param(True, marks=pytest.mark.variant(
+    "The request's mark alone keeps it, with no limits set")), pytest.param(False, marks=pytest.mark.variant(
     "It launches with its limits set, before the request's mark is written"))])
 def test_a_session_from_an_accepted_request_stays_with_its_supervisor(db, repo, quota_move, monkeypatch, marked):
     """Its permission limits and the owner's Stop are held by the session that accepted it."""
