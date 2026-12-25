@@ -671,6 +671,7 @@ def test_no_switch_offer_without_a_confirmed_limit_and_false_offers_are_withdraw
     assert provider_switch.maybe_offer(db, "a", NOW + 1) is not None
 
 
+@pytest.mark.variant("a press after the limit has gone must start nothing, and must not use up the next limit's offer")
 def test_accepting_an_offer_whose_limit_has_gone_keeps_the_session(db, repo, world, spawned):
     _session(db, repo)
     world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
