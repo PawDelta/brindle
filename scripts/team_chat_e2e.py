@@ -2008,7 +2008,7 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-32": [TOLD],
     "UC-33": [MARKS],
     "UC-34": ["app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save"],
-    "UC-36": [f"{CHAT}/LibraryCard.test.tsx::l2 a member without access sees only the linked document's title", CHAT_LIBRARY],
+    "UC-36": [f"{CHAT}/LibraryCard.test.tsx::labels a closed attachment and lets the reader ask for access once", CHAT_LIBRARY],
     "UC-37": ["tests/test_redact.py::test_l2_a_text_attachment_is_masked_before_upload"],
     "UC-39": ["tests/test_mcp_server.py::test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list"],
     "UC-40": [NOTICE],
