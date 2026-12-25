@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
+import { CommentIcon } from "../../components/icons";
 import { alert, quiet } from "../../components/ui";
 import type { ChatFollowedThread } from "../../store/chat";
 import { chatAccountFresh, type ChatAccount } from "../../store/chatAccount";
@@ -10,10 +11,10 @@ import { useAppState, useStore } from "../../store/useStore";
 
 const key = (conv: string, root: number) => `${conv}:${root}`;
 
-export function QuietThreads({ client, account, shown, heading, open }: {
+export function QuietThreads({ client, account, shown, heading, stacked, open }: {
   client: DaemonClient; account: ChatAccount;
   /* The threads the reply rows above already show, as `conv:root`. */
-  shown: string; heading: boolean; open(conv: string, root: number): void;
+  shown: string; heading: boolean; stacked: boolean; open(conv: string, root: number): void;
 }): ReactElement | null {
   const store = useStore();
   const [threads, setThreads] = useState<ChatFollowedThread[]>([]);
@@ -58,13 +59,21 @@ export function QuietThreads({ client, account, shown, heading, open }: {
       {heading && <h3 className="iq-sec-h text-[12.5px]">Threads you follow</h3>}
       {(error ?? unread) && <p className={alert} role="alert">{error ?? unread}</p>}
       {rows.map((t) => (
-        <div key={key(t.conv, t.root)} className="flex items-center gap-2 px-[10px] py-1 text-[13px]" data-key={key(t.conv, t.root)}>
-          <span className="min-w-0 flex-1 truncate text-ink">
-            {t.excerpt} <small className="text-ink-3">{t.conv_name ? `# ${t.conv_name}` : "Direct message"} · {t.replies} {t.replies === 1 ? "reply" : "replies"}
-              {t.last_reply_at ? ` · last reply ${new Date(t.last_reply_at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}</small>
-          </span>
-          <button type="button" className={`${quiet} px-1.5 text-xs`} onClick={() => open(t.conv, t.root)}>Open</button>
-          <button type="button" className={`${quiet} px-1.5 text-xs`} onClick={() => unfollow(t)}>Unfollow</button>
+        <div key={key(t.conv, t.root)} className="iq-item read" data-layout={stacked ? "stacked" : "inline"} data-key={key(t.conv, t.root)}>
+          <div className="iq-r">
+            <span className="iq-u" />
+            <span className="iq-av"><CommentIcon /></span>
+            <div className="iq-tx">
+              <div className="iq-t">{t.excerpt}</div>
+              <div className="iq-m">{t.conv_name ? `# ${t.conv_name}` : "Direct message"} · {t.replies} {t.replies === 1 ? "reply" : "replies"}
+                {t.last_reply_at ? ` · last reply ${new Date(t.last_reply_at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}
+              </div>
+            </div>
+            <div className="iq-end">
+              <button type="button" className="btn btn-secondary iq-go text-xs" onClick={() => open(t.conv, t.root)}>Open</button>
+              <button type="button" className={`${quiet} text-xs`} onClick={() => unfollow(t)}>Unfollow</button>
+            </div>
+          </div>
         </div>
       ))}
     </div>

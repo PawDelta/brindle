@@ -77,8 +77,8 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
   chat.requests = [
     { request: "wr_flag", kind: "work", state: "submitted", conv: "c_general", from, to: { sub: "u_david" },
       mine: "assignee", title: "Rename the export flag", actions: ["accept", "reject"] },
-    { request: "wr_plan", kind: "work", state: "completed", offer: "plan", conv: "c_general", from, to: { sub: "u_david" },
-      mine: "assignee", title: "Improve search ranking", about: { plan: csv.id } },
+    { request: "wr_plan", kind: "work", state: "submitted", offer: "plan", conv: "c_general", from, to: { sub: "u_david" },
+      mine: "assignee", title: csv.title, about: { plan: csv.id } },
   ];
   daemon.data.chat = chat;
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
@@ -108,6 +108,7 @@ const openRow = (kind: string) => {
   if (!item.hasAttribute("data-open")) need(item.querySelector<HTMLElement>('[data-testid="row-summary"]'), "row summary").click();
 };
 const shelfHeading = '.inbox-shelf-heading';
+const offerRow = '[data-request="wr_plan"][data-testid="chat-row"]';
 export const inboxDesignSteps: Record<string, Step> = {
   "inbox-rest": {
     then: () => {
@@ -116,6 +117,7 @@ export const inboxDesignSteps: Record<string, Step> = {
     },
     shows: () => {
       need(document.querySelector('[data-kind="chat_mention"]'), "Team chat mention");
+      need(document.querySelector('[data-testid="inbox-quiet-threads"] [data-key]'), "quiet followed thread");
       if (document.querySelector('[data-open][data-key]')) throw new Error("Inbox still has an open row");
     },
   },
@@ -134,7 +136,23 @@ export const inboxDesignSteps: Record<string, Step> = {
   "inbox-empty": {
     shows: () => { need(document.querySelector('[data-testid="all-clear"]'), "empty Inbox"); },
   },
+  "inbox-offer": {
+    open: `css:${offerRow} [data-field="title"]`,
+    then: () => {
+      const offer = need(document.querySelector(offerRow), "plan offer");
+      const actions = [...offer.querySelectorAll("button")];
+      need(actions.find((action) => action.textContent === "View the plan"), "View the plan").click();
+    },
+    shows: () => { need(document.querySelector('[data-testid="request-plan-panel"] h2'), "offered plan"); },
+  },
 };
+
+export function installInboxThreads(client: DaemonClient): void {
+  client.chatThreads = async () => ({ threads: [{
+    conv: "c_general", conv_name: "general", root: 1, excerpt: "Morning. The release branch is cut.",
+    replies: 0,
+  }] });
+}
 
 /* Nothing waiting, news only. */
 export const inboxNews: InboxItemDTO[] = [...retries, billing, rateLimits];

@@ -21,7 +21,7 @@ import { FakeDaemon, freshProviders } from "../src/test/fakeDaemon";
 import { ORGS, REPO, data } from "./fixtures";
 import { failSession, failedRoutes } from "./failedScenes";
 import { installLibrary, libraryInbox } from "./library";
-import { inboxDesignSteps, inboxMain, inboxMany, inboxNews, installThreads, prepareInboxDesign, seedDoneToday } from "./inbox";
+import { inboxDesignSteps, inboxMain, inboxMany, inboxNews, installInboxThreads, installThreads, prepareInboxDesign, seedDoneToday } from "./inbox";
 import { installLibraryUx, libraryUxScene, playLibraryUx, prepareLibraryUx } from "./libraryUx";
 import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
@@ -108,6 +108,7 @@ const SCENES: Record<string, Route> = {
   "inbox-related": { screen: "inbox" },
   "inbox-shelf": { screen: "inbox" },
   "inbox-empty": { screen: "inbox" },
+  "inbox-offer": { screen: "inbox" },
   // The session itself failed (its supervisor stopped with an error), and one worker that failed: failedScenes.ts.
   "session-failed": failedRoutes(REPO)["session-failed"],
   // Settings is tabs: the key and the sign-in are on Workers & providers, the health list on About.
@@ -582,6 +583,7 @@ if (scene === "team-brindle" || scene === "team-brindle-sam") teamBrindleScene(d
 if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (inboxScene) installThreads(client);
+if (inboxDesignSteps[scene] && scene !== "inbox-empty") installInboxThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });

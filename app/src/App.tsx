@@ -361,6 +361,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   }, [client]);
   // Until the sessions are known the app shows the empty state, quietly; then it lands.
   const [route, setRoute] = useState<Route | null>(initialRoute ?? null);
+  const [inboxNavOpen, setInboxNavOpen] = useState(false);
   /* Counts the navigations: one to the route already open still counts (Settings opens its tab again). */
   const [visit, setVisit] = useState(0);
   const page = useRef<HTMLElement>(null);
@@ -379,6 +380,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const libraryFrom = useRef<Route | null>(null);
   const go = useCallback((to: Route) => {
     const from = routeNow.current;
+    setInboxNavOpen(false);
     if (inRail(to) && (!from || !inRail(from))) {
       setSettingsFrom({ route: from ?? HOME, visit: visitNow.current, scroll: page.current?.scrollTop ?? 0 });
       restoreScroll.current = 0;
@@ -492,9 +494,10 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
       <AppCovered.Provider value={held}>
       <DirectPeopleProvider client={client}>
-      <div className="relative flex h-full bg-canvas text-ink">
+      <div className="relative flex h-full bg-canvas text-ink" data-inbox={shown.screen === "inbox" || undefined}>
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
-        <div className="contents" hidden={reading || mediaOpen} inert={held}>
+        <div id="desktop-navigation" className="contents" hidden={reading || mediaOpen} inert={held}
+          data-inbox-nav-open={shown.screen === "inbox" ? inboxNavOpen : undefined}>
           <Sidebar route={shown} navigate={navigate} onBackFromSettings={backFromSettings} onToggleLibrary={toggleLibrary} libraryCounts={libraryCounts} refresh={refresh ?? noop} openUrl={openUrl} />
         </div>
         {mediaOpen && shown.screen === "media" && (
@@ -503,6 +506,10 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
           </div>
         )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>
+          {shown.screen === "inbox" && <button type="button" className="inbox-nav-toggle btn btn-quiet"
+            aria-controls="desktop-navigation" aria-expanded={inboxNavOpen} onClick={() => setInboxNavOpen((open) => !open)}>
+            {inboxNavOpen ? "Hide navigation" : "Show navigation"}
+          </button>}
           {/* The sidebar is hidden over a full-window visual: its logo keeps a row of its own above the reader, and still goes Home. */}
           {reading && (
             <div className="flex shrink-0 items-center px-s3 pt-s2">

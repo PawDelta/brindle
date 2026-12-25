@@ -963,7 +963,7 @@ describe("the Inbox queue", () => {
     const client = { chatPrefs, chatThreads };
     const open = vi.fn();
     render(<StoreContext.Provider value={store}>
-      <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" heading open={open} />
+      <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" heading stacked open={open} />
     </StoreContext.Provider>);
     const group = await screen.findByTestId("inbox-quiet-threads");
     expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
@@ -1135,7 +1135,18 @@ describe("the Inbox queue", () => {
     const item: InboxItemDTO = { kind: "chat_work_request", reason: "Asked you to take this plan",
       inbox_group: "needs_you", item_key: "chat-req:wr_offer", excerpt: offer.title,
       chat: { key: "chat-req:wr_offer", org: state.org, conv: offer.conv, request: offer.request, waiting: true, offer: "plan" } };
-    vi.stubGlobal("innerWidth", 800);
+    const measures = new Map<Element, (width: number) => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        const measure = (width: number) => this.callback(
+          [{ target, contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver,
+        );
+        measures.set(target, measure);
+        measure(460);
+      }
+      disconnect() {}
+    });
     const { daemon, store, onNavigate } = mount([review, item], {
       chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [offer] },
     }, (_daemon, client) => {
@@ -1161,8 +1172,7 @@ describe("the Inbox queue", () => {
     await act(async () => { fireEvent.keyDown(window, { key: "e" }); });
     expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(0);
 
-    vi.stubGlobal("innerWidth", 1200);
-    act(() => { fireEvent(window, new Event("resize")); });
+    act(() => measures.get(screen.getByTestId("inbox-layout"))?.(840));
     expect(screen.getByTestId("inbox-queue").closest("[hidden]")).toBeNull();
     fireEvent.keyDown(window, { key: "j" });
     fireEvent.keyDown(window, { key: "e" });

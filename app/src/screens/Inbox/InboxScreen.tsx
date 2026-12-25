@@ -75,7 +75,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const accountGeneration = useAppState((s) => s.chatAccount.generation);
   const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
   const account = JSON.stringify(verifiedChatAccount(chat));
-  const { folded } = useRailWidth(960, "window");
+  const { setHost, folded } = useRailWidth(740);
   const [lastVisit, setLastVisit] = useState(visit);
   if (lastVisit !== visit) {
     setLastVisit(visit);
@@ -329,7 +329,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         <ShelfDetail item={item} ctx={ctx} />} />}
     </section>
   );
-  return <div className="flex min-h-0 min-w-0 flex-1">
+  return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1" data-testid="inbox-layout">
     {content}
     {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
       onClose={() => setOpenedPlan(undefined)} onOpen={() => onNavigate?.(requestPlan)} />}

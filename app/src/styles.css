@@ -476,6 +476,12 @@ body {
 .pill.pill-hollow::before { background: transparent; border: 1.5px solid currentColor; width: 5px; height: 5px; }
 
 /* Inbox rows share their spacing, unread mark and expanded surface across sources. */
+[data-inbox="true"] #desktop-navigation > .side { width: 264px; }
+.inbox-nav-toggle.btn { display: none; }
+@media (max-width: 939px) {
+  [data-inbox-nav-open="false"] > .side { display: none; }
+  .inbox-nav-toggle.btn { display: inline-flex; align-self: start; margin: 8px 0 0 18px; }
+}
 .iq { display: flex; flex-direction: column; gap: 26px; max-width: 860px; }
 .iq-sec-h { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 0 10px 6px 18px; font: 600 15px/1.5 var(--sans); color: var(--ink); }
 .iq-sec-h .n { font: 500 12px/1 var(--sans); color: var(--sap); }

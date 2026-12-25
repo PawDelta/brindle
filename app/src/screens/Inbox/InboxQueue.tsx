@@ -834,7 +834,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           </>
         )}
         {account && from === "all" && !kinds && (
-          <QuietThreads key={JSON.stringify(account)} client={client} account={account} heading={!teamRows.some((r) => r.kind === "chat_thread_reply")}
+          <QuietThreads key={JSON.stringify(account)} client={client} account={account} stacked={stacked} heading={!teamRows.some((r) => r.kind === "chat_thread_reply")}
             shown={teamRows.filter((r) => r.kind === "chat_thread_reply").flatMap((r) => r.items.map((i) => `${i.chat?.conv}:${i.chat?.root}`)).join(" ")}
             open={(conv, root) => ctx.onNavigate?.({ screen: "chat", conv, thread: root })} />
         )}
