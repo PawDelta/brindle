@@ -414,3 +414,13 @@ describe("native conversation", () => {
     expect(screen.getAllByTestId("turn").at(-1)!.querySelectorAll("[data-testid=step]").length).toBe(2);
   });
 });
+
+// Team chat s3: `told` is s3's prop on Conversation (docs/design/team-chat/spec.md, section 5.8).
+describe("native conversation, Team chat", () => {
+  it("s3 a Told-by card stays in view when its turn folds", () => {
+    const told = [{ by: "jon", text: "The index moved to v2.", at: 1_764_756_010 }];
+    render(<Conversation conversation={build(LONG)} agent="brindle" told={told} />);
+    expect(screen.getByTestId("told").textContent).toContain("The index moved to v2.");
+    expect(screen.getByTestId("told").closest("[data-testid=folded-work]")).toBeNull();
+  });
+});

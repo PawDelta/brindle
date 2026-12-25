@@ -8,14 +8,19 @@ import { BULLET, FENCE, HEADING, NUMBERED, RULE, inline } from "../../Knowledge/
 /* Inline code sits with 15px prose at 13px, on a 4px radius. */
 export const code = "rounded-[4px] bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-1 py-px font-mono text-[13px] text-ink";
 
-export function Prose({ text, tail }: { text: string; tail?: ReactNode }) {
+export function Prose({ text, tail, renderText, compact = false }: {
+  text: string;
+  tail?: ReactNode;
+  renderText?(text: string, key: string): ReactNode;
+  compact?: boolean;
+}) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   let end = lines.length;
   while (end > 0 && !lines[end - 1].trim()) end--;
   const blocks: ReactNode[] = [];
   let i = 0;
   const key = () => `b${blocks.length}`;
-  const span = (text: string, key: string, atEnd: boolean) => inline(text, key, code, !!tail && atEnd);
+  const span = (text: string, key: string, atEnd: boolean) => inline(text, key, code, !!tail && atEnd, renderText);
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) {
@@ -75,5 +80,5 @@ export function Prose({ text, tail }: { text: string; tail?: ReactNode }) {
     if (last) tail = undefined;
   }
   if (tail) blocks.push(<p key="tail">{tail}</p>);
-  return <div className="flex flex-col gap-3 text-[15px] leading-[24px] text-ink">{blocks}</div>;
+  return <div className={`flex flex-col text-ink ${compact ? "gap-1.5 text-sm leading-[21px] [overflow-wrap:anywhere]" : "gap-3 text-[15px] leading-[24px]"}`}>{blocks}</div>;
 }

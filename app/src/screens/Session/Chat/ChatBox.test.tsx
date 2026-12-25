@@ -5,8 +5,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it } from "vitest";
 import { DaemonClient, DaemonError } from "../../../api/client";
 import type { ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO } from "../../../api/schema";
+import { useState } from "react";
 import { nativeChat } from "../Native/chat";
 import { ChatBox, clearChatDrafts } from "./ChatBox";
+import { Composer, useDraftText } from "./Composer";
+import type { MentionScope } from "../Visuals/Mentions";
 
 afterEach(() => {
   cleanup();
@@ -347,6 +350,67 @@ describe("ChatBox paste/drop owner", () => {
     render(box);
     expect(editor().value).toBe("");
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
+  });
+
+  it("UC-20 the mention picker opens on words typed before the people arrived", () => {
+    const people = { repliesReach: false, people: [{ key: "u_maya", name: "maya", group: "member" as const }] };
+    function Box({ loaded }: { loaded?: typeof people }) {
+      const [text, setText] = useState("");
+      return <Composer value={text} onText={setText} onSend={async () => undefined} placeholder="Message #general" draftKey="f1-picker" attach={false} people={loaded} />;
+    }
+    const view = render(<Box />);
+    const box = screen.getByPlaceholderText("Message #general");
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "@may", selectionStart: 4, selectionEnd: 4 } });
+    view.rerender(<Box loaded={people} />);
+    expect(screen.getByTestId("mention-list").querySelectorAll("[role=option]")).toHaveLength(1);
+  });
+
+  it("UC-20 the mention picker finds a person by their full name, over two words", async () => {
+    const people = { repliesReach: false, people: [{ key: "u_sam", name: "sam", full: "Sam Okafor", group: "member" as const },
+      { key: "u_maya", name: "maya", group: "member" as const }] };
+    function Box({ scope }: { scope: MentionScope }) {
+      const [text, setText] = useDraftText("full-name");
+      return <Composer value={text} onText={setText} onSend={async () => undefined} placeholder="Message #general" draftKey="full-name" attach={false} people={scope} />;
+    }
+    const view = render(<Box scope={people} />);
+    const box = screen.getByPlaceholderText("Message #general");
+    fireEvent.change(box, { target: { value: "@sam oka", selectionStart: 8, selectionEnd: 8 } });
+    expect([...screen.getByTestId("mention-list").querySelectorAll("[role=option]")].map((o) => o.getAttribute("data-key"))).toEqual(["u_sam"]);
+    // In a direct message where @brindle exists, nobody is offered: it says where to ask.
+    view.rerender(<Box scope={{ ...people, askElsewhere: true }} />);
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1, selectionEnd: 1 } });
+    expect(screen.getByTestId("mention-none").dataset.none).toBe("direct");
+    expect(screen.queryByTestId("mention-list")).toBeNull();
+    // Enter closes it for that "@" alone: once the send empties the box, a new "@" says it again.
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1, selectionEnd: 1 } });
+    expect(screen.getByTestId("mention-none").dataset.none).toBe("direct");
+  });
+
+  it("Enter on a word that matches only @here sends it as typed, and never picks @here", async () => {
+    const sent: string[] = [];
+    function Box() {
+      const [text, setText] = useDraftText("only-here");       // what the channel's composer keeps its text in
+      return <Composer value={text} onText={setText} onSend={async (m) => { sent.push(m.text); }} placeholder="Message #general" draftKey="only-here" attach={false}
+        people={{ repliesReach: false, here: true, people: [{ key: "u_maya", name: "maya", group: "member" }] }} />;
+    }
+    render(<Box />);
+    const box = screen.getByPlaceholderText("Message #general") as HTMLTextAreaElement;
+    const type = () => fireEvent.change(box, { target: { value: "@all", selectionStart: 4, selectionEnd: 4 } });
+    type();
+    expect(screen.getByRole("option").getAttribute("aria-selected")).toBe("false");
+    // The key is released while the send is still in flight and the box still holds the text.
+    act(() => { fireEvent.keyDown(box, { key: "Enter" }); fireEvent.keyUp(box, { key: "Enter" }); });
+    expect(screen.queryByTestId("mention-list")).toBeNull();
+    await act(async () => {});
+    expect(sent).toEqual(["@all"]);
+    expect(screen.queryByTestId("mention-list")).toBeNull();
+    // Arrowing to it first is a choice.
+    type();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("@here ");
   });
 
   it("drop screenshot bytes without a path waits for Send", async () => {

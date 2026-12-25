@@ -6,7 +6,8 @@
 import { useEffect, useState } from "react";
 import type { AnalysisDoc, DaemonClient } from "../api/client";
 import { sharedDocs } from "../api/libraryReads";
-import { loadRecords, type DesignRecord } from "../screens/Library/libraryStages";
+import type { DesignRecord } from "../screens/Library/libraryStages";
+import { useLibraryRecords } from "./useLibraryRecords";
 import { useLibraryPlanChanges, useLibrarySignIn } from "../store/libraryReader";
 
 export interface LibraryDocs {
@@ -16,25 +17,27 @@ export interface LibraryDocs {
 const NONE: LibraryDocs = { docs: [], records: new Map() };
 
 /* `again`: bumped to read them again (libraryReader.libraryChanged: a folder made, a design moved). */
-export function useLibraryDocs(client: DaemonClient | null | undefined, active: boolean, again = 0): LibraryDocs {
-  // Each answer says whose Library it is: one from before a sign-in or organization change never shows.
-  const [got, setGot] = useState<{ owner: string; docs: LibraryDocs } | null>(null);
-  const planChanges = useLibraryPlanChanges(active);
+export function useLibraryDocs(client: (Pick<DaemonClient, "docs" | "doc"> & Partial<Pick<DaemonClient, "meta" | "libraryWorkItems">>) | null | undefined,
+  active: boolean, again = 0): LibraryDocs {
   const signIn = useLibrarySignIn();
+  const [got, setGot] = useState<LibraryDocs & { owner: string }>();
+  const planChanges = useLibraryPlanChanges(active);
+  const readRecords = useLibraryRecords(client, active);
   useEffect(() => {
     if (!active || !client) return;
     let live = true;
     // The Library's own list and board read the same at the same generation: one read for both.
-    const generation = `${signIn}|${again}|${planChanges}`;
+    const generation = signIn.generation(again, planChanges);
     sharedDocs(client, { drafts: true }, generation)
-      .then(async ({ docs }) => ({ docs, records: await loadRecords(client, docs, undefined, generation) }))
-      .then(
-        (next) => live && setGot({ owner: signIn, docs: next }),
-        () => live && setGot({ owner: signIn, docs: NONE }),
-      );
+      .then(async ({ docs }) => {
+        if (!live || !signIn.current()) return;
+        const records = await readRecords(docs, generation);
+        if (live && signIn.current()) setGot({ owner: signIn.key, docs, records });
+      })
+      .catch(() => { if (live && signIn.current()) setGot(undefined); });
     return () => {
       live = false;
     };
-  }, [client, active, again, planChanges, signIn]);
-  return got?.owner === signIn ? got.docs : NONE;
+  }, [client, active, again, planChanges, readRecords, signIn]);
+  return got?.owner === signIn.key ? got : NONE;
 }

@@ -1,9 +1,64 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
+import type { ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
-import { READY_TITLE, watchInbox } from "./notify";
+import { READY_TITLE, tauriSink, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
+
+function deletedMessage(root: number) {
+  return { type: "stream", message: { type: "event", id: 1, ts: 1000, kind: "inbox.changed",
+    repo_root: null, root_id: null, agent_id: null, workspace_id: null, task_id: null,
+    payload: { deleted_message: { org: "o_acme", sub: "u_me", conv: "c_general", root, seq: 4 } } } } as const;
+}
+
+it.each(["account switches during permission", "membership changes before toast fallback", "message deleted during permission"])("drops a chat notification when %s", async (scenario) => {
+  const store = createAppStore();
+  const state = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" as const }, conversations: [{ conv: "c_general" }] };
+  store.dispatch({ type: "chat_state", state });
+  const fallback = scenario === "membership changes before toast fallback";
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const sent: string[] = [];
+  let toasts = 0;
+  const sink = tauriSink({
+    isPermissionGranted: async () => fallback,
+    requestPermission: async () => { await pending; return "granted"; },
+    sendNotification: ({ body }) => sent.push(body),
+    registerActionTypes: async () => {},
+    onAction: async () => {},
+  }, undefined, fallback ? async () => {
+    if (++toasts > 1) return; // The restored row can raise its own native toast after rejoining.
+    await pending;
+    throw new Error("toast failed");
+  } : null);
+  const stop = watchInbox(store, { notify: sink.notify, count: () => {} });
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const mention: InboxItemDTO = { kind: "chat_mention", reason: "private", item_key: "chat:c_general:4",
+    chat: { key: "chat:c_general:4", org: state.org, conv: "c_general", seq: 4 } };
+  vi.useFakeTimers();
+  try {
+    snapshot();
+    snapshot(mention);
+    await vi.advanceTimersByTimeAsync(0);
+    if (fallback) expect(toasts).toBe(1);
+    if (scenario === "message deleted during permission") {
+      // A grouped row can already point at identical text in a different thread.
+      snapshot({ ...mention, chat: { ...mention.chat!, root: 7 } });
+      store.dispatch(deletedMessage(0));
+    } else {
+      store.dispatch({ type: "chat_state", state: fallback ? { ...state, conversations: [] } : { ...state, me: { ...state.me, sub: "u_other" } } });
+      store.dispatch({ type: "chat_state", state });
+      snapshot({ ...mention });
+    }
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([]);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
 
 it.each<InboxItemDTO>([
   { kind: "visual", visual_kind: "plan", visual_id: "v_plan", reason: "plan is ready" },
@@ -186,4 +241,83 @@ it("announces a prepared PR once per decision across gaps", () => {
   snapshot({ ...ready, request_id: "ready-2" });
   expect(notify).toHaveBeenCalledTimes(2);
   stop();
+});
+
+it("c2 pause holds a notification and raises it when the pause ends", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  try {
+    const store = createAppStore();
+    const notify = vi.fn();
+    const count = vi.fn();
+    const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+    const mention = (seq: number): InboxItemDTO => ({
+      kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: `chat:c_general:${seq}`,
+      excerpt: "@david can you look?", chat: { key: `chat:c_general:${seq}`, org: "o_acme", conv: "c_general", conv_name: "general", seq },
+    });
+    const stop = watchInbox(store, { notify, count });
+    snapshot();
+    const account = { on: true, org: "o_acme" };
+    store.dispatch({ type: "chat_state", state: { ...account, me: { notify: "all" } } });
+    snapshot(mention(1)); // still connecting
+    store.dispatch({ type: "chat_state", state: { ...account, me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] } });
+    snapshot(mention(2)); // preferences not loaded
+    expect(notify).not.toHaveBeenCalled();
+    // Paused for a minute from now.
+    store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 } });
+    snapshot(mention(4));
+    expect(notify).not.toHaveBeenCalled();
+    expect(count).toHaveBeenLastCalledWith(1);          // the Inbox number still moves while paused
+
+    const reply = { ...mention(4), item_key: "reply", chat: { ...mention(4).chat!, key: "reply", root: 7 } };
+    snapshot(mention(4), reply);
+    store.dispatch(deletedMessage(7));
+    expect.soft(store.getState().inbox).toEqual([mention(4)]);
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [mention(4), reply], since: 0 });
+    expect.soft(store.getState().inbox).toEqual([mention(4)]);
+
+    vi.advanceTimersByTime(59_000);
+    expect(notify).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);                       // the pause ends: what arrived is raised, once
+    expect(notify).toHaveBeenCalledTimes(1);
+    snapshot(mention(4), mention(5));                    // after the pause, a new one notifies at once
+    expect(notify).toHaveBeenCalledTimes(2);
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each<[string, ChatStateDTO]>([
+  ["conversation removed during refresh", { on: true, org: "o_acme", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 }, conversations: [] }],
+  ["sign-out", { on: false, why_off: "signed_out" }],
+  ["chat turned off", { on: false, why_off: "disabled", org: "o_acme" }],
+  // Another person, paused longer: the old wake would raise the first person's excerpt when it ends.
+  ["account switch", { on: true, org: "o_acme", me: { sub: "u_other", notify: "all", pause_until: 1_000 + 120 } }],
+])("c2 pause drops what it held on %s before the Inbox is read again", (_, next) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  try {
+    const store = createAppStore();
+    const notify = vi.fn();
+    const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+    const mention: InboxItemDTO = {
+      kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+      excerpt: "@david the private plan", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4 },
+    };
+    store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 },
+      conversations: [{ conv: "c_general" }] } });
+    let badge = 0;
+    const stop = watchInbox(store, { notify, count: (n) => { badge = n; } });
+    snapshot();
+    snapshot(mention);
+    expect(badge).toBe(1);
+    store.dispatch({ type: "chat_state", state: next });
+    expect.soft(badge).toBe(0);
+    vi.advanceTimersByTime(180_000);
+    expect(notify).not.toHaveBeenCalled();
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
 });

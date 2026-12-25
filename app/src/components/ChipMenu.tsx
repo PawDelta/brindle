@@ -32,18 +32,18 @@ export interface ChipMenuGroup {
 type Entry = ChipMenuItem | ChipMenuGroup | typeof SEPARATOR;
 const isGroup = (item: Entry): item is ChipMenuGroup => item !== SEPARATOR && "group" in item;
 
-const CHIP_BASE = "inline-flex h-7 items-center gap-1.5 whitespace-nowrap border px-2.5 text-[13px] text-ink bg-ink/5 hover:bg-ink/8 focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-50";
+const CHIP_BASE = "inline-flex h-7 items-center gap-1.5 whitespace-nowrap border px-2.5 text-[13px] text-ink hover:bg-ink/8 focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-50";
 /* The corners, footer leading and a row's states: the app's own, or "soft" (New session's composer: 6px chips
    and rows, a 10px menu; the picked row keeps its tint, and keyboard focus is a branch ring on any row). */
 const SHAPES = {
   app: {
     chip: "rounded-[var(--r)]", menu: "rounded-[var(--r)]", row: "rounded-[var(--r)]", footer: "",
-    item: (checked?: boolean) => `hover:bg-ink/6 focus-visible:bg-ink/6 ${checked ? "bg-branch-soft" : ""}`,
+    item: (checked?: boolean) => `hover:bg-ink/6 focus-visible:bg-ink/6 ${checked ? "bg-here" : ""}`,
   },
   soft: {
     chip: "rounded-[6px]", menu: "rounded-[10px]", row: "rounded-[6px]", footer: "leading-[17px]",
     item: (checked?: boolean) =>
-      `focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-branch ${checked ? "bg-branch-soft" : "hover:bg-ink/6 focus-visible:bg-ink/6"}`,
+      `focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink ${checked ? "bg-here" : "hover:bg-ink/6 focus-visible:bg-ink/6"}`,
   },
 };
 export const CHIP = `${CHIP_BASE} ${SHAPES.app.chip}`;
@@ -139,7 +139,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
       <button
         ref={button}
         type="button"
-        className={`${CHIP_BASE} ${shape.chip} ${open ? "border-branch" : tone === "ask" ? "border-sap/50" : "border-transparent"}`}
+        className={`${CHIP_BASE} ${shape.chip} ${open ? "border-transparent bg-here" : `bg-ink/5 ${tone === "ask" ? "border-line-strong" : "border-transparent"}`}`}
         aria-label={`${label}: ${value}`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -169,7 +169,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
           onKeyDown={keys}
         >
           {searchable && (
-            <label className={`mb-1 flex items-center gap-2 ${shape.row} border border-line px-2.5 py-[5px] text-ink-3 focus-within:border-branch`}>
+            <label className={`mb-1 flex items-center gap-2 ${shape.row} border border-line px-2.5 py-[5px] text-ink-3 focus-within:border-ink`}>
               <SearchIcon />
               <input
                 ref={search}
