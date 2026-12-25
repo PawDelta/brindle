@@ -221,6 +221,71 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
     assert sent == ["Decision: ledger", "Backlog"]
 
 
+@pytest.mark.parametrize("removed", [False, pytest.param(True, marks=pytest.mark.variant(
+    "Losing channel membership must also wake delivery for rows waiting on its links"))])
+def test_decisions_wait_for_channel_links_to_be_read_again(db, monkeypatch, removed):
+    import asyncio
+
+    from test_chat_link import FakeClock, FakeTransport
+
+    from brindle import chat_cache, plan_outbox
+    from brindle.pro import chat_link
+
+    org, owner, doc = "org_a", "usr_me", "org_a/library"
+    keep, remove = "github.com/acme/search", "github.com/acme/billing"
+    _mcp_process(monkeypatch, (org, owner))
+    for conv, repo in (("c_search", keep), ("c_billing", remove)):
+        _link_channel(db, org, [repo], conv=conv)
+        chat_cache.apply_events(db, org, conv, [{"t": "conv", "seq": 1, "changed": ["links"]}])
+        assert not chat_cache.repo_linked(db, org, repo)
+
+    kept, _ = knowledge.record_decision(db, keep, "cache", "Use Redis", session="lead")
+    dropped, _ = knowledge.record_decision(db, remove, "ledger", "Use Postgres", session="lead")
+    plan_outbox.queue_chat(db, owner, doc, ("proposal", "/library", {
+        "title": "Backlog", "text": "# Backlog", "name": "backlog_item.md"}), kind="decision")
+    assert [r["client_id"] for r in plan_outbox.chat_rows(db, owner, doc)] == [
+        kept["id"], dropped["id"], "proposal"]
+
+    api = chat_link.ChatApi(org)
+    link = chat_link.ChatLink(api, FakeTransport(), clock=FakeClock())
+    link.me = {"sub": owner}
+    link.members.update(("c_search", "c_billing"))
+    sent = []
+    monkeypatch.setattr(api, "_request", lambda method, path, form: sent.append(form["idempotency_key"])
+                        or {"id": "doc_1"})
+    monkeypatch.setattr(api, "conversation", lambda conv: {"conversation": {
+        "version": 2, "links": [keep] if conv == "c_search" else []}})
+
+    async def run():
+        link._loop = asyncio.get_running_loop()
+        try:
+            await link.drain_outbox()
+            assert sent == ["proposal"]
+            for decision in (kept, dropped):
+                row = plan_outbox.chat_row(db, owner, doc, decision["id"])
+                assert (row["state"], row["code"]) == ("waiting", None)
+
+            await link.reread_pending("c_search", link._epoch_of("c_search"))
+            await link._outbound["library"]
+            assert sent == ["proposal", kept["id"]]
+            assert plan_outbox.chat_row(db, owner, doc, dropped["id"])["state"] == "waiting"
+            if removed:
+                await link.drop("c_billing")
+            else:
+                await link.reread_pending("c_billing", link._epoch_of("c_billing"))
+            await link._outbound["library"]
+
+            assert sent == ["proposal", kept["id"]]
+            states = {r["client_id"]: (r["state"], r["code"]) for r in db.conn.execute(
+                "SELECT client_id, state, code FROM plan_outbox WHERE doc=?", (doc,))}
+            assert states == {kept["id"]: ("sent", None), dropped["id"]: ("refused", "unlinked_repo"),
+                              "proposal": ("sent", None)}
+        finally:
+            await link.stop()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("when", [
     pytest.param("queued", marks=pytest.mark.variant(
         "the switch itself must cancel the row: a switch back to public before delivery must not revive it")),
@@ -287,6 +352,8 @@ def _mcp_process(monkeypatch, account):
         "chat never on here, or switched off: the dropped cache means nothing is queued for a dead org")),
     pytest.param(None, True, False, False, id="signed-out", marks=pytest.mark.variant(
         "signed out: no owner to queue for")),
+    pytest.param(("org_a", "usr_other"), True, False, False, id="different-account", marks=pytest.mark.variant(
+        "A new account in the same organization cannot queue using the old account's cached links")),
     ("busy", True, False, False),                                # the sign-in can't be read: unknown is not signed in
     pytest.param("busy", "unlinked_repo", False, False, id="busy-unlinked", marks=pytest.mark.variant(
         "a decision that is never shared must not be reported as not shared")),
@@ -310,6 +377,8 @@ def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch,
                                         session="quiet" if private else "lead")
     rows = plan_outbox.chat_rows(db, "usr_me", "org_a/library")
     assert [(r["kind"], r["client_id"]) for r in rows] == ([("decision", made["id"])] if queued else [])
+    if isinstance(account, tuple) and account[1] != "usr_me":
+        assert plan_outbox.chat_rows(db, account[1], "org_a/library") == []
     # Only a decision that should have gone to the team and didn't says why.
     assert ("not_shared" in made) == (account == "busy" and cached is True)
     if queued:      # and so does one the server refuses later, where decisions are listed
@@ -356,15 +425,15 @@ def test_mcp_decisions_are_rechecked_when_the_daemon_changes_state_during_the_si
 
     monkeypatch.setattr(chat_link, "signed_in_account", read)
     if change == "after-link":
-        linked = chat_cache.repo_linked
+        link_state = chat_cache.repo_link_state
 
-        def check_then_switch_off(*args):
-            result = linked(*args)
-            monkeypatch.setattr(chat_cache, "repo_linked", linked)
-            assert result
+        def check_then_switch_off(*args, **kwargs):
+            result = link_state(*args, **kwargs)
+            monkeypatch.setattr(chat_cache, "repo_link_state", link_state)
+            assert result == "linked"
             chat_cache.forget_org(db, "org_a")
             return result
 
-        monkeypatch.setattr(chat_cache, "repo_linked", check_then_switch_off)
+        monkeypatch.setattr(chat_cache, "repo_link_state", check_then_switch_off)
     knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis for the cache", session="lead")
     assert plan_outbox.chat_rows(db, "usr_me", "org_a/library") == []
