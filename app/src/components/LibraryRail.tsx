@@ -162,13 +162,16 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
   // r2: Team rules is a Team chat entry, listed while chat is on (or while it is the view open).
   const store = useContext(StoreContext);
   const chatOn = useSyncExternalStore(store?.subscribe ?? noStore, () => !!store?.getState().chat?.on);
+  const backConv = route.channelPlans ?? route.conv;
+  const backName = useSyncExternalStore(store?.subscribe ?? noStore,
+    () => backConv ? store?.getState().chat.convs[backConv]?.name : undefined);
   const sources = SOURCES.filter((s) => s.id !== "rules" || chatOn || view === "rules");
   const readerDoc = useReaderDoc();     // the design open in the Docs reader (not route.doc: opening a row never sets it)
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tree = useMemo(() => folderTree(placedFolders(folders), docs, records, repos), [folders, docs, records, repos]);
   const designs = view === "docs" && !route.archived;
-  const picked = designs && !route.stage && !route.folder && !route.repo;
+  const picked = designs && !route.stage && !route.folder && !route.repo && !route.channelPlans;
   // The switch to List or Board keeps the folder picked: a row's route carries only what it picks.
   const go = (pick: Pick<LibraryRoute, "stage" | "folder" | "repo" | "archived">) => {
     libraryPicked();     // closes a design open in the reader: what was picked shows
@@ -184,8 +187,8 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
   };
   return (
     <div className="ink-controls flex min-h-0 flex-1 flex-col gap-1 overflow-auto" data-testid="library-rail">
-      <button type="button" onClick={onBack} className="self-start rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
-        ← Sessions
+      <button type="button" onClick={backConv ? () => navigate({ screen: "chat", conv: backConv }) : onBack} className="self-start rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
+        ← {backConv ? `# ${backName ?? backConv}` : "Sessions"}
       </button>
       <nav aria-label="Library" className="flex flex-col gap-px">
         <Row glyph="▤" label="All plans" count={counts.all} on={picked} onClick={() => go({})} />

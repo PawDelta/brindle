@@ -6,19 +6,23 @@
    A stage is a fact about the design, not something set by hand: a card never changes column by a drag. Within
    Drafting, In review and Approved a channel's members order the cards (Team chat r2), by drag or the arrows. */
 
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type DragEvent, type ReactNode, type SetStateAction } from "react";
 import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import { sharedOrder } from "../../api/libraryReads";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
+import type { InboxItemDTO } from "../../api/schema";
+import { StoreContext } from "../../store/useStore";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { useChatFeature } from "../Chat/people";
+import { planQuestions } from "../Chat/channelPlans";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
+import { BoardTaskWindow, type TaskClient, type TaskDraft } from "./BoardTaskWindow";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -69,7 +73,7 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
 
 /* The article draws the card; the button that opens the plan lies over its border (-m-px), so its
    click target and focus ring are the card's own. A footer's controls sit outside that button. */
-export function Card({ doc, record, queue, folder, onOpen, footer, owner, mine = false }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; folder?: { label: string; private: boolean }; onOpen(): void; footer?: ReactNode;
+export function Card({ doc, record, queue, folder, onOpen, footer, owner, mine = false }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; folder?: { label: string; private: boolean }; onOpen(trigger: HTMLButtonElement): void; footer?: ReactNode;
   /* Who owns a shared plan (PlanOwnership.OwnerLine) and whether it belongs to the viewer. */
   owner?: ReactNode; mine?: boolean }) {
   const stage = stageOf(doc.id, queue, record);
@@ -83,7 +87,7 @@ export function Card({ doc, record, queue, folder, onOpen, footer, owner, mine =
         type="button"
         data-doc={doc.id}
         data-needs-you={need ?? undefined}
-        onClick={onOpen}
+        onClick={(event) => onOpen(event.currentTarget)}
         className="-m-px grid grid-cols-[minmax(0,1fr)] gap-[7px] rounded-md border border-transparent px-3 pb-2.5 pt-[11px] text-left"
       >
         <span className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
@@ -289,15 +293,17 @@ function OrderArrows({ title, first, last, onMove }: { title: string; first: boo
 }
 
 /* r2 (UC-46): whose order the board shows, as a channel's name, and the channels it may show instead. */
-export type BoardChannelProps = { conv: string; name: string; channels: BoardChannel[]; pick(conv: string): void };
+export type BoardChannelProps = { conv: string; name: string; channels: BoardChannel[]; filter?: string; pick(conv: string): void };
 
 function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
   return (
     <label className="flex items-center gap-1.5" data-testid="board-channel" data-conv={channel.conv}>
-      <span>Order of</span>
-      {channel.channels.length > 1 ? (
-        <select className="rounded border border-line bg-canvas px-1 py-0.5 text-xs text-ink" aria-label="Channel whose order the board shows"
-          value={channel.conv} onChange={(e) => channel.pick(e.target.value)}>
+      <span>{channel.conv ? "Order of" : "Channel"}</span>
+      {!!channel.conv && !channel.filter && channel.channels.length > 0 && <span className="font-medium text-ink"># {channel.name}</span>}
+      {channel.channels.length > 0 ? (
+        <select className="rounded border border-line bg-canvas px-1 py-0.5 text-xs text-ink" aria-label="Board channel"
+          value={channel.filter ?? ""} onChange={(e) => channel.pick(e.target.value)}>
+          <option value="">All plans</option>
           {channel.channels.map((c) => <option key={c.conv} value={c.conv}># {c.name}</option>)}
         </select>
       ) : <span className="font-medium text-ink"># {channel.name}</span>}
@@ -308,6 +314,12 @@ function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
 export const localCardIds = (docs: AnalysisDoc[]) => new Set(docs.filter((d) => d.draft || d.local_only).map((d) => d.id));
 
 type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+  unavailable?: { id: string; title: string }[];
+  taskClient?: TaskClient;
+  taskRepo?(id: string): string | undefined;
+  taskDraftState?: [Map<string, TaskDraft>, Dispatch<SetStateAction<Map<string, TaskDraft>>>];
+  onOpenTaskLink?(url: string): void;
+  refresh?(): Promise<void>;
   /* A whole-order save must also exclude local cards hidden by search or other filters. */
   localIds?: ReadonlySet<string>;
   /* r2: the channel the order is, with its switcher (absent without one, or while Team chat is off). */
@@ -336,12 +348,22 @@ export function LibraryBoard(props: LibraryBoardProps) {
     chat={chat} order={order} proposals={proposals} channel={channel} />;
 }
 
-function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
+const NO_INBOX: InboxItemDTO[] = [];
+const noStore = () => () => undefined;
+
+function Board({ docs, unavailable, localIds, queue, records: read, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat,
+  taskClient, taskRepo, taskDraftState, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
   const brindle = useChatFeature("brindle");
   const [dragging, setDragging] = useState<{ id: string; column: string } | null>(null);
+  const boardElement = useRef<HTMLDivElement>(null);
+  const [task, setTask] = useState<{ id: string; restoreFocus(): void }>();
+  const localDraftState = useState(() => new Map<string, TaskDraft>());
+  const [drafts, setDrafts] = taskDraftState ?? localDraftState;
+  const store = useContext(StoreContext);
+  const inbox = useSyncExternalStore(store?.subscribe ?? noStore, () => store?.getState().inbox ?? NO_INBOX);
   useEffect(() => {
     if (focus) document.querySelector(`[data-doc="${CSS.escape(focus)}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [focus]);
@@ -367,6 +389,20 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
     return { ...got, footer: got.footer ? <div className="flex flex-wrap items-center gap-1.5">{got.footer}{asking}</div> : asking };
   };
   const sorted = newestFirst(latestRows(docs.filter((d) => !d.archived), records));
+  const selected = sorted.find((doc) => doc.id === task?.id);
+  const me = means?.viewer.id ?? chat?.account.sub;
+  const question = selected ? planQuestions(sorted, records, inbox, me ?? "").get(selected.id) : undefined;
+  useEffect(() => {
+    if (task && !selected) setTask(undefined);
+  }, [task, selected]);
+  const openCard = (id: string, trigger: HTMLButtonElement) => {
+    if (!taskClient) return onOpen(id);
+    setTask({ id, restoreFocus: () => {
+      const card = trigger.isConnected ? trigger : [...(boardElement.current?.querySelectorAll<HTMLButtonElement>("button[data-doc]") ?? [])]
+        .find((button) => button.dataset.doc === id);
+      card?.focus({ preventScroll: true });
+    } });
+  };
   const local = localCardIds(docs);
   localIds?.forEach((id) => local.add(id));
   const move = (column: OrderColumn, shown: string[], id: string, index: number) => {
@@ -386,11 +422,11 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
   };
   const changer = board.order?.changed_by;
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="library-board">
+    <div ref={boardElement} className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="library-board">
       {(channel || board.note || changer) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5 text-xs text-ink-3">
           {channel && <BoardChannelPick channel={channel} />}
-          {channel && brindle && <p data-testid="board-ask-brindle">To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</p>}
+          {channel?.conv && brindle && <p data-testid="board-ask-brindle">To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</p>}
           {(board.note || changer) && (
             <p role={board.note ? "alert" : undefined} data-testid="board-order-note">
               {board.note ?? `Order last changed by ${changer}${board.order?.changed_at ? `, ${changedAgo(board.order.changed_at)}` : ""}.`}
@@ -448,7 +484,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
                     className="rounded-md data-[focused]:outline data-[focused]:outline-2 data-[focused]:outline-offset-2 data-[focused]:outline-ink"
                     onDragStart={() => { if (arrows) setDragging({ id: d.id, column: column.id }); }} onDragEnd={() => setDragging(null)}
                     onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.stopPropagation(); drop(index)(e); }}>
-                    <Card doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={() => onOpen(d.id)} {...shown} />
+                    <Card doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={(trigger) => openCard(d.id, trigger)} {...shown} />
                   </div>
                 );
               })}
@@ -456,6 +492,18 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, archive
           );
         })}
       </div>
+      {!!unavailable?.length && <ul className="max-h-32 shrink-0 overflow-auto border-t border-line px-3 py-2 text-sm text-ink-3">
+        {unavailable.map(({ id, title }) => <li key={id} className="py-1">{title}</li>)}
+      </ul>}
+      {taskClient && task && selected && <BoardTaskWindow key={selected.id} client={taskClient} doc={selected}
+        repo={selected.draft?.repo ?? taskRepo?.(selected.id) ?? selected.plan_repo} record={records.get(selected.id)} queue={queue}
+        folder={folderOf(selected.id)?.label} means={means} me={me} question={question} refresh={refresh} restoreFocus={task.restoreFocus}
+        draft={drafts.get(selected.id)} updateDraft={(update) => setDrafts((current) => {
+          const changed = new Map(current);
+          changed.set(selected.id, update(current.get(selected.id) ?? { text: "" }));
+          return changed;
+        })}
+        onClose={() => setTask(undefined)} onOpen={() => { setTask(undefined); onOpen(selected.id); }} onOpenLink={onOpenTaskLink} />}
     </div>
   );
 }
