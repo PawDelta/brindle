@@ -283,8 +283,11 @@ def test_a_queued_answer_the_server_refuses_later_says_why_and_can_be_given_agai
     (False, "taken"),
     pytest.param(True, "taken", marks=pytest.mark.variant("An offline accept keeps the refusal returned by a later drain")),
     pytest.param(False, "shipped", marks=pytest.mark.variant("A shipped plan stops waiting even without a holder")),
+    pytest.param(False, "not_approved", marks=pytest.mark.variant("An approved sender-owned plan can be handed over even though ordinary Take is unavailable")),
 ])
 def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queued, code):
+    from brindle.pro import review_queue
+
     api, launched, client, _repo = accepting
     view = api.requests["req_1"]
     view.update(offer="plan", about={"plan": "doc_plan"}, **{"from": {"kind": "person", "sub": "usr_maya"}})
@@ -294,6 +297,8 @@ def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queue
     db = DB()
     assert inbox_team.items(api.sub, db)[0].chat.waiting
     path = "/v1/chat/requests/req_1"
+    accept = api.act
+    available = False
 
     def offline(*args):
         raise chat_link.ChatError(503, "unavailable")
@@ -301,6 +306,8 @@ def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queue
     holder = {"id": "usr_jon", "name": "Jon"}
 
     def refuse(*args):
+        if available:
+            return accept(*args)
         raise chat_link.ChatError(409, code, reply={"holder": holder} if code == "taken" else None)
 
     monkeypatch.setattr(api, "act", offline if queued else refuse)
@@ -317,6 +324,29 @@ def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queue
     item, = inbox_team.items(api.sub, db)
     assert not item.chat.waiting and item.inbox_group == inbox_team.FROM_TEAM
     assert not launched
+    if code != "shipped":
+        class Library:
+            def call(self, method, path, body, *, token):
+                if path == inbox_team.FEED:
+                    return 200, {"items": [feed]}
+                assert path == "/analysis-docs/doc_plan/design"
+                if code == "not_approved":
+                    return 200, {"can_edit": True, "rev": 3, "latest_version": 1,
+                                 "versions": [{"version": 1, "rev": 3, "state": "approved" if available else "asking"}],
+                                 "ownership": {"owner": {"id": "usr_maya"}, "can": {"take": False}}}
+                owner = None if available else holder
+                return 200, {"ownership": {"owner": owner, "can": {"take": available}}}
+
+        monkeypatch.setattr(review_queue, "account", lambda *_: (Library(), api.sub, "test-token"))
+        inbox_team.poll(db)
+        assert not inbox_team.items(api.sub, db)[0].chat.waiting
+        available = True
+        assert inbox_team.poll(db)
+        assert inbox_team.items(api.sub, db)[0].chat.waiting
+        assert client.get(path).json()["refused_code"] is None
+        again = client.post(f"{path}/act", json={"action": "accept"})
+        assert again.status_code == 200 and again.json()["request"]["state"] == "completed"
+        assert not inbox_team.items(api.sub, db) and not launched
 
 
 @pytest.mark.parametrize("start_fails", [

@@ -1838,12 +1838,16 @@ def _provider_for(repo: str) -> str:
 def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str, act: dict,
               *, live: Callable[[], bool], launch: dict | None = None) -> dict | None:
     """The act through the outbox, waited on: the server's Request after it, or None when the server
-    could not be reached (the row stays waiting and the link sends it). A refusal is raised; its row
-    is discarded so the person can act again."""
+    could not be reached (the row stays waiting and the link sends it). A refusal is raised.
+    A blocked plan offer is kept until the Library shows it can be taken again."""
     from brindle.pro.chat_link import ChatError
 
     conv, request = str(view.get("conv") or ""), str(view["request"])
     doc = f"{org}/{conv}"
+    plan_accept = _takes_plan(view) and act["action"] == "accept"
+    if plan_accept:
+        act = {**act, "plan": (view.get("about") or {}).get("plan"), "sender": (view.get("from") or {}).get("sub"),
+               "offer_attempt": uuid.uuid4().hex}
     got: dict[str, Any] = {}
 
     def send(tail: str, payload: dict) -> dict:
@@ -1863,13 +1867,26 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
     plan_outbox.deliver_chat(db, sub, doc, send)
     if "reply" in got:
         return got["reply"].get("request") or view
-    row = plan_outbox.chat_row(db, sub, f"{org}/", client_id) or {}
-    if row.get("state") == "refused":
-        plan_outbox.discard_chat(db, sub, doc, client_id)
-        error = got.get("error")
+    row = plan_outbox.chat_row_in_doc(db, sub, doc, client_id) or {}
+    error = got.get("error")
+    # A Library refresh can clear this attempt's blocker before the HTTP caller sees the refusal.
+    stopped_reply = plan_accept and isinstance(error, ChatError) and (
+        error.status == 404 or (error.status == 409 and error.code in plan_outbox.PLAN_OFFER_STOP_CODES))
+    if row.get("state") == "refused" or stopped_reply:
+        if row and not (plan_accept and plan_outbox.stopped_plan_offer(row)):
+            plan_outbox.discard_chat(db, sub, doc, client_id)
+        extra = {}
+        if plan_accept:
+            detail = error.reply if isinstance(error, ChatError) else row.get("body") or {}
+            if isinstance(detail.get("holder"), dict):
+                extra["holder"] = detail["holder"]
+            if type(detail.get("since")) in (int, float):
+                extra["since"] = detail["since"]
         if isinstance(error, ChatError):
-            raise _refusal(error)
-        raise ServiceError(row.get("code") or "refused", "the server refused this", 409)
+            reply = _refusal(error)
+            reply.extra.update(extra)
+            raise reply
+        raise ServiceError(row.get("code") or "refused", "the server refused this", 409, **extra)
     link.wake(conv)
     return None
 
@@ -2112,6 +2129,8 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         party = view.get("from") if act.action == "delete" else view.get("to")
         if (party or {}).get("sub") != sub:
             raise ServiceError("forbidden", f"{act.action} is not yours to take on this request", 403)
+        if _takes_plan(view) and view.get("state") != "submitted":
+            plan_outbox.discard_refused_acts(db, sub, f"{org}/{conv}", request)
         if act.action == "accept" and _takes_plan(view) and view.get("state") == "completed":
             return _acted(db, org, sub, view, None, None)
         if act.action == "accept":
@@ -2140,16 +2159,8 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if _takes_plan(view):
             # The server settles the offer and transfers ownership in the same mutation.
-            try:
-                after = _send_act(db, org, sub, link, view, client_id,
-                                  {"action": "accept", "expect": act.expect, "offer": "plan"}, live=live)
-            except ServiceError as e:
-                if e.code in ("taken", "claimed"):
-                    refusal = plan_outbox.refused_act(db, sub, doc, request)
-                    holder = refusal["body"].get("holder") if refusal else None
-                    if holder:
-                        e.extra["holder"] = holder
-                raise
+            after = _send_act(db, org, sub, link, view, client_id,
+                              {"action": "accept", "expect": act.expect, "offer": "plan"}, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if recovering:

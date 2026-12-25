@@ -93,6 +93,17 @@ it.each(["taken", "shipped"])("a queued plan accept refused as %s settles the ca
   expect(card.querySelector(`[data-code="${code}"]`)).toBeTruthy();
 });
 
+it("restores Accept on the open card after the Library clears an immediate refusal", async () => {
+  const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" } };
+  const { client, change } = live(request);
+  vi.mocked(client.chatAct).mockRejectedValueOnce(new DaemonError("taken", "Taken", 409));
+  render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
+  await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("unavailable"));
+  await change({ ...request });
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Accept" })).disabled).toBe(false);
+});
+
 it("reloads a plan offer on conflict and shows the server's explanation for other 409s", async () => {
   const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" } };
   const { client } = live(request);

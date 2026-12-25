@@ -478,11 +478,6 @@ def chat_notices(db, owner, doc, client_ids):
 
 def discard_chat(db, owner, doc, client_id):
     """The person discards a refused row: it is never sent. Whether one was removed."""
-    # The synchronous answer path discards work refusals so the person can try again.
-    # The plan card needs these refusals even after the synchronous call returns.
-    row = chat_row_in_doc(db, owner, doc, client_id)
-    if stopped_plan_offer(row) or (row and _plan_offer_accept(row["body"]) and row["code"] == "forbidden"):
-        return False
     return db.conn.execute("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
                            "AND state='refused'", (owner, doc, client_id)).rowcount > 0
 
@@ -500,6 +495,16 @@ def refused_act(db, owner, doc, request):
     return _chat_row(db.conn.execute(
         "SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='refused' "
         "AND tail IN (?,?) ORDER BY seq DESC LIMIT 1", (owner, doc, *_act_tails(request))).fetchone())
+
+
+def clear_stopped_plan_offer(db, owner, row):
+    """Clear the receipt we observed without clearing a newer refusal for the same offer."""
+    return db.conn.execute(
+        "DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND state='refused' "
+        "AND json_extract(payload, '$.offer')='plan' AND json_extract(payload, '$.action')='accept' "
+        "AND json_extract(payload, '$.offer_attempt') IS ?",
+        (owner, row["doc"], row["client_id"], row["body"].get("offer_attempt")),
+    ).rowcount == 1
 
 
 def discard_refused_acts(db, owner, doc, request):

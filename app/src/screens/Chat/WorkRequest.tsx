@@ -77,10 +77,10 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const [error, setError] = useState<string | null>(null);
   const [queued, setQueued] = useState<ChatRequestDTO | null>(null);
   const [answer, setAnswer] = useState<{ before: ChatRequestDTO; after: ChatRequestDTO }>();
-  const [refusal, setRefusal] = useState<{ request: string; code: string; holder?: string }>();
+  const [refusal, setRefusal] = useState<{ before: ChatRequestDTO; code: string; holder?: string }>();
   const plan = request.offer === "plan" && !request.via;
   const answered = answer?.before === request ? answer.after : request;
-  const code = refusal?.request === request.request ? refusal.code : answered.refused_action === "accept" ? answered.refused_code : null;
+  const code = refusal?.before === request ? refusal.code : answered.refused_action === "accept" ? answered.refused_code : null;
   const stopped = plan && answered.state === "submitted" && code ? offerStops.get(code) : undefined;
   const state = stopped ? "unavailable" : answered.state ?? "submitted";
   const pending = state === "submitted" && (!!request.pending_decision || queued === request);
@@ -118,7 +118,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const ownership = details?.request === request ? details.doc?.design?.ownership : undefined;
   const owner = ownership?.owner;
   const ownerName = personName(usePerson(owner?.id));
-  const holder = refusal?.request === request.request && refusal.holder
+  const holder = refusal?.before === request && refusal.holder
     || (owner?.id !== request.from?.sub ? owner?.name || ownerName : null);
   const stage = ownership?.build || design?.phase === "building" ? "Building"
     : design?.phase === "shipped" ? "Shipped"
@@ -177,7 +177,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       if (!fresh(current)) return;
       if (plan && body.action === "accept" && e instanceof DaemonError) {
         if (offerStops.has(e.code) || e.code === "forbidden") {
-          setRefusal({ request: request.request, code: e.code, holder: e.holder?.name ?? undefined });
+          setRefusal({ before: request, code: e.code, holder: e.holder?.name ?? undefined });
         } else if (e.status === 409 && refreshOffer.has(e.code)) {
           onDone();
         } else if (e.status === 409) {
