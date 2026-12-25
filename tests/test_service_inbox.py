@@ -10,6 +10,7 @@ from brindle import bus, identity_lock, workspaces
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import status as org_status
 from brindle.service import inbox
+from brindle.service.dto import InboxItemDTO, PersonDTO, WaitingApprovalDTO
 from test_plans import asked
 
 
@@ -197,6 +198,25 @@ def test_dismissal_only_hides_the_current_occurrence(db, repo, kind, monkeypatch
             inbox_action(restarted, {"id": "r1", "action": "dismiss"}, {"item": current[0].to_json()})
     finally:
         restarted.conn.close()
+
+
+def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatch):
+    waiting = WaitingApprovalDTO(plan="v_audit", version=1, waiting_on=[PersonDTO(sub="ana")], approved_by=[])
+    row = InboxItemDTO(kind="waiting_approval", reason="Approval requested", detail="Audit log", root_id="sup1",
+                       waiting_approval=waiting)
+    monkeypatch.setattr(inbox, "_team_items", lambda *_: [row])
+
+    def cards():
+        return [item.waiting_approval.version for item in inbox.items(db, None, snapshot_rows=[])
+                if item.waiting_approval is not None]
+
+    assert cards() == [1]
+    inbox.dismiss_item(db, row.to_json())
+    row = row.model_copy(update={"waiting_approval": waiting.model_copy(update={"holding_up": "The build"})})
+    assert cards() == []
+
+    row = row.model_copy(update={"waiting_approval": waiting.model_copy(update={"version": 2})})
+    assert cards() == [2]
 
 
 def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo):

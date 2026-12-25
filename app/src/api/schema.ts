@@ -103,6 +103,8 @@ export interface ApiSchema {
   InboxActionDTO: InboxActionDTO;
   InboxChoiceDTO: InboxChoiceDTO;
   InboxItemDTO: InboxItemDTO;
+  InboxRelatedDTO: InboxRelatedDTO;
+  InboxRelatedTargetDTO: InboxRelatedTargetDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
   MediaBestTimeDTO: MediaBestTimeDTO;
@@ -217,6 +219,7 @@ export interface ApiSchema {
   VisualChoiceDTO: VisualChoiceDTO;
   VisualDTO: VisualDTO;
   VisualOptionDTO: VisualOptionDTO;
+  WaitingApprovalDTO: WaitingApprovalDTO;
   WorkspaceDTO: WorkspaceDTO;
 }
 /**
@@ -1730,6 +1733,7 @@ export interface InboxItemDTO {
   product?: "media" | null;
   read?: boolean | null;
   reason: string;
+  related?: InboxRelatedDTO[] | null;
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
@@ -1740,6 +1744,7 @@ export interface InboxItemDTO {
   url?: string | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
+  waiting_approval?: WaitingApprovalDTO | null;
   workspace_id?: string | null;
 }
 /**
@@ -1889,6 +1894,30 @@ export interface PreflightActionDTO {
   path: string;
 }
 /**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "InboxRelatedDTO".
+ */
+export interface InboxRelatedDTO {
+  kind: "document" | "plan" | "session";
+  snippet: string;
+  target: InboxRelatedTargetDTO;
+  title: string;
+}
+/**
+ * A local_plan opens the local plan reader by repo-local v_… id.
+ * A shared_plan opens by its Library document id.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "InboxRelatedTargetDTO".
+ */
+export interface InboxRelatedTargetDTO {
+  id: number | string;
+  kind: "document" | "local_plan" | "shared_plan" | "session";
+  repo?: string | null;
+  revision?: number | null;
+  section?: string | null;
+}
+/**
  * A design's sign-off progress, as of its newest sign-off: ``signed`` of
  * ``required`` required reviewers on revision ``rev``, and who is still to sign.
  *
@@ -1900,6 +1929,20 @@ export interface SignoffDTO {
   rev: number;
   signed: number;
   waiting?: PersonDTO[];
+}
+/**
+ * The approval outstanding on a specific version of a plan.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "WaitingApprovalDTO".
+ */
+export interface WaitingApprovalDTO {
+  approved_by: PersonDTO[];
+  asked_at?: number | null;
+  holding_up?: string | null;
+  plan: number | string;
+  version: number;
+  waiting_on: PersonDTO[];
 }
 /**
  * A kept visual: outlives its session. Its page: /v1/kept-visuals/{id}/html.

@@ -31,6 +31,8 @@ export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", 
 /* Team rows told apart by their Library key, not an agent's id. */
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
 
+export const isWaitingApproval = (item: InboxItemDTO) => item.kind === "waiting_approval";
+
 export const KIND_LABEL: Record<string, string> = {
   doc: "Doc to read",
   review_requested: "Needs your approval",
@@ -275,6 +277,8 @@ export const itemKey = (item: InboxItemDTO) => {
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
+  } else if (isWaitingApproval(item)) {
+    id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
   } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;

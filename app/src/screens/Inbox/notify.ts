@@ -9,7 +9,7 @@ import type { InboxItemDTO } from "../../api/schema";
 import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
-import { OWNERSHIP_KINDS, describeItem, itemKey, kindLabel, prDecision } from "./items";
+import { OWNERSHIP_KINDS, describeItem, isWaitingApproval, itemKey, kindLabel, prDecision } from "./items";
 import { activeRows, chatNotifies, chatPaused, partOf } from "./queue";
 
 export interface InboxSink {
@@ -115,6 +115,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     }
     const prefs = chatPrefs(state);
     const canNotify = (item: InboxItemDTO) => {
+      if (isWaitingApproval(item)) return false;
       if (!item.chat) return true;
       if (!seenChat || !chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;
       return (prefs.notify === "all" || prefs.notify === "mentions") && chatNotifies(item, prefs);

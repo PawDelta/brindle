@@ -10253,6 +10253,106 @@
           "title": "InboxChoiceDTO",
           "type": "object"
         },
+        "InboxRelatedDTO": {
+          "properties": {
+            "kind": {
+              "enum": [
+                "document",
+                "plan",
+                "session"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "snippet": {
+              "title": "Snippet",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/InboxRelatedTargetDTO"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title",
+            "snippet",
+            "target"
+          ],
+          "title": "InboxRelatedDTO",
+          "type": "object"
+        },
+        "InboxRelatedTargetDTO": {
+          "description": "A local_plan opens the local plan reader by repo-local v_\u2026 id.\nA shared_plan opens by its Library document id.",
+          "properties": {
+            "id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "title": "Id"
+            },
+            "kind": {
+              "enum": [
+                "document",
+                "local_plan",
+                "shared_plan",
+                "session"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "repo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Repo"
+            },
+            "revision": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Revision"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "title": "InboxRelatedTargetDTO",
+          "type": "object"
+        },
         "MediaDraftDTO": {
           "properties": {
             "id": {
@@ -10810,6 +10910,72 @@
           ],
           "title": "SignoffDTO",
           "type": "object"
+        },
+        "WaitingApprovalDTO": {
+          "description": "The approval outstanding on a specific version of a plan.",
+          "properties": {
+            "approved_by": {
+              "items": {
+                "$ref": "#/$defs/PersonDTO"
+              },
+              "title": "Approved By",
+              "type": "array"
+            },
+            "asked_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked At"
+            },
+            "holding_up": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Holding Up"
+            },
+            "plan": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "title": "Plan"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            },
+            "waiting_on": {
+              "items": {
+                "$ref": "#/$defs/PersonDTO"
+              },
+              "title": "Waiting On",
+              "type": "array"
+            }
+          },
+          "required": [
+            "plan",
+            "version",
+            "waiting_on",
+            "approved_by"
+          ],
+          "title": "WaitingApprovalDTO",
+          "type": "object"
         }
       },
       "properties": {
@@ -11157,6 +11323,21 @@
           "title": "Reason",
           "type": "string"
         },
+        "related": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/InboxRelatedDTO"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related"
+        },
         "request_id": {
           "anyOf": [
             {
@@ -11285,6 +11466,17 @@
           "default": null,
           "title": "Visual Kind"
         },
+        "waiting_approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingApprovalDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "workspace_id": {
           "anyOf": [
             {
@@ -11303,6 +11495,176 @@
         "reason"
       ],
       "title": "InboxItemDTO",
+      "type": "object"
+    },
+    "InboxRelatedDTO": {
+      "$defs": {
+        "InboxRelatedTargetDTO": {
+          "description": "A local_plan opens the local plan reader by repo-local v_\u2026 id.\nA shared_plan opens by its Library document id.",
+          "properties": {
+            "id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "title": "Id"
+            },
+            "kind": {
+              "enum": [
+                "document",
+                "local_plan",
+                "shared_plan",
+                "session"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "repo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Repo"
+            },
+            "revision": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Revision"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "title": "InboxRelatedTargetDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "kind": {
+          "enum": [
+            "document",
+            "plan",
+            "session"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "snippet": {
+          "title": "Snippet",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/InboxRelatedTargetDTO"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "snippet",
+        "target"
+      ],
+      "title": "InboxRelatedDTO",
+      "type": "object"
+    },
+    "InboxRelatedTargetDTO": {
+      "description": "A local_plan opens the local plan reader by repo-local v_\u2026 id.\nA shared_plan opens by its Library document id.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "kind": {
+          "enum": [
+            "document",
+            "local_plan",
+            "shared_plan",
+            "session"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "InboxRelatedTargetDTO",
       "type": "object"
     },
     "KeptVisualDTO": {
@@ -29633,6 +29995,100 @@
         "label"
       ],
       "title": "VisualOptionDTO",
+      "type": "object"
+    },
+    "WaitingApprovalDTO": {
+      "$defs": {
+        "PersonDTO": {
+          "description": "A teammate: the Library's account id, and their profile name (None when they set none).",
+          "properties": {
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub"
+          ],
+          "title": "PersonDTO",
+          "type": "object"
+        }
+      },
+      "description": "The approval outstanding on a specific version of a plan.",
+      "properties": {
+        "approved_by": {
+          "items": {
+            "$ref": "#/$defs/PersonDTO"
+          },
+          "title": "Approved By",
+          "type": "array"
+        },
+        "asked_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asked At"
+        },
+        "holding_up": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Holding Up"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Plan"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "waiting_on": {
+          "items": {
+            "$ref": "#/$defs/PersonDTO"
+          },
+          "title": "Waiting On",
+          "type": "array"
+        }
+      },
+      "required": [
+        "plan",
+        "version",
+        "waiting_on",
+        "approved_by"
+      ],
+      "title": "WaitingApprovalDTO",
       "type": "object"
     },
     "WorkspaceDTO": {

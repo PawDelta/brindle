@@ -385,9 +385,13 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "plan_approved":
         # One per plan, version and approver, whatever name the approver is shown under later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
+    if item.kind == inbox_team.WAITING_APPROVAL and (waiting := item.waiting_approval) is not None:
+        # A dismissal belongs to the version shown, even as approval progress changes.
+        return json.dumps([item.kind, item.root_id, waiting.plan, waiting.version])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer"):
+              "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
+              "related", "waiting_approval"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -548,6 +552,11 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     reviews = _review_items(db, repo_root, me) if me is not None else []
     review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
     visual_items, visual_questions = _visual_items(db, repo_root)
+    # Waiting approvals: add this repo's rows for the resolved feed owner before grouping.
+    # Keep the local plan id in waiting_approval.plan, the Library doc_id in item.doc,
+    # the session root_id in item.root_id, and the plan title in item.detail.
+    # Older desktops group these under From the team and can still show a fresh dot or toast.
+    # Desktops with the shelf suppress both for this kind.
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
@@ -566,8 +575,10 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Fold only the question occurrence that an open choice visual represents.
     choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
                 if i.kind == "visual" and i.visual_id in visual_questions}
-    return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
-            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing] + _media_items(hidden)
+    visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
+               for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
+    # Related results: enrich visible question and comment rows here, after permission and dismissal filtering.
+    return visible + _media_items(hidden)
 
 
 def _media_items(hidden: set[str]) -> list[InboxItemDTO]:
