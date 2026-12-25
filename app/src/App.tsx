@@ -270,9 +270,9 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "new":
       return <NewSession key={`${route.repo ?? ""}|${route.add ?? ""}|${route.add ? visit : ""}`} client={client} onOpen={openSession} onStarted={(root, repo) => navigate({ screen: "session", root, repo, launched: true })} initialRepo={route.repo} add={route.add} pickFolder={pickFolder} refresh={refresh} onSignIn={() => navigate({ screen: "settings", section: "providers", ask: ++providerAsks })} />;
     case "inbox":
-      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} workRequest={route.workRequest} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
+      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} workRequest={route.workRequest} visit={visit} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
     case "chat":
-      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} refresh={refresh} />;
+      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} visit={visit} navigate={navigate} refresh={refresh} />;
     case "channels":
       return <ChannelsPage client={client} navigate={navigate} />;
     case "chat-request":

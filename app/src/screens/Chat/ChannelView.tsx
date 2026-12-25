@@ -34,6 +34,7 @@ export interface ChannelViewProps {
   conv: string;
   thread?: number;
   at?: number;
+  visit?: number;
   navigate(route: Route): void;
   refresh?(): Promise<void>;
 }
@@ -42,7 +43,7 @@ export function ChannelView(props: ChannelViewProps): ReactElement {
   return <ChatScope client={props.client}><Channel key={props.conv} {...props} /></ChatScope>;
 }
 
-function Channel({ client, conv, thread, at, navigate, refresh }: ChannelViewProps): ReactElement {
+function Channel({ client, conv, thread, at, visit, navigate, refresh }: ChannelViewProps): ReactElement {
   const row = useAppState((s) => s.chat.convs[conv]);
   const chat = useAppState((s) => s.chat.on);
   const whyOff = useAppState((s) => s.chat.whyOff);
@@ -63,7 +64,7 @@ function Channel({ client, conv, thread, at, navigate, refresh }: ChannelViewPro
   }
   return (
     <div className="flex min-h-0 min-w-0 flex-1" data-testid="channel-view" data-state="open">
-      <Open key={account} client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} refresh={refresh}
+      <Open key={account} client={client} row={row} thread={thread} at={at} visit={visit} navigate={navigate} folded={folded} refresh={refresh}
         onLeft={() => { if (stillViewing()) navigate({ screen: "channels" }); }} />
     </div>
   );
@@ -108,7 +109,7 @@ function Replies({ conv, message, count, onOpen }: { conv: string; message: Chat
   return <ReplyBox count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
 }
 
-function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Omit<ChannelViewProps, "conv"> & {
+function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLeft }: Omit<ChannelViewProps, "conv"> & {
   row: ChatConvDTO; folded: boolean; onLeft(): void;
 }) {
   const store = useStore();
@@ -169,13 +170,17 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
   const picked = (seq: number | undefined): Chosen | undefined => (seq === undefined ? undefined : { seq });
   const [target, setTarget] = useState(() => picked(thread ? undefined : at));
   const [replyAt, setReplyAt] = useState(() => picked(thread ? at : undefined));
-  const [route, setRoute] = useState({ thread, at });
-  if (route.thread !== thread || route.at !== at) {
-    setRoute({ thread, at });
-    setRoot(thread);
-    setTarget(picked(thread ? undefined : at));
-    setReplyAt(picked(thread ? at : undefined));
-    if (!thread && at !== undefined) setNarrowPlansOpen(false);
+  const [route, setRoute] = useState({ thread, at, visit });
+  const targetChanged = route.thread !== thread || route.at !== at;
+  if (targetChanged || route.visit !== visit) {
+    setRoute({ thread, at, visit });
+    if (folded || targetChanged) setRequestPlan(undefined);
+    if (targetChanged) {
+      setRoot(thread);
+      setTarget(picked(thread ? undefined : at));
+      setReplyAt(picked(thread ? at : undefined));
+      if (!thread && at !== undefined) setNarrowPlansOpen(false);
+    }
   }
   // A message older than the window's rows is read in before it is scrolled to.
   const loaded = !!w?.loaded;

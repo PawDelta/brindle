@@ -38,8 +38,8 @@ const DAY = 86_400;
 const changedAt = (doc: AnalysisDoc) => doc.updated_at ?? doc.created_at;
 export const planTitle = (doc: AnalysisDoc) => doc.title || "Plan";
 
-export function channelPlanLinks(messages?: readonly ChatPostDTO[]) {
-  const linkedDocIds = new Set<string>();
+export function channelPlanLinks(messages?: readonly ChatPostDTO[], openableIds?: ReadonlySet<string>) {
+  const linkedDocIds = new Set(openableIds);
   const inaccessibleDocIds = new Set<string>();
   for (const message of messages ?? []) {
     if (message.deleted) continue;
@@ -65,7 +65,7 @@ export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefi
 }
 
 export function channelPlanRows(input: ChannelPlanVisibility & Pick<ChannelPlansInput, "docs" | "records">): AnalysisDoc[] {
-  return latestRows(input.docs.filter((doc) => showsChannelPlan(doc, input.records.get(doc.id), input)), new Map(input.records));
+  return latestRows(input.docs.filter((doc) => showsChannelPlan(doc, input.records.get(doc.id), input)), input.records);
 }
 
 export function channelBoardRows(input: ChannelPlanVisibility & Pick<ChannelPlansInput, "docs" | "records" | "queue" | "now" | "inaccessibleDocIds">) {
@@ -94,19 +94,23 @@ export function waitingReason(doc: AnalysisDoc, queue: Queue, record: DesignReco
     && signOffs(record?.design)?.people.some((person) => person.sub === me && person.required && !person.signed) ? "review" : null;
 }
 
+/* Check the whole readable Library before a view picks which answers to show. */
 export function planQuestions(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord>, inbox: InboxItemDTO[], me: string) {
   const questions = new Map<string, InboxItemDTO>();
   for (const item of inbox) {
     if (item.kind !== "question" || item.chat) continue;
-    const candidates = docs.filter((doc) => {
+    const matches = docs.filter((doc) => {
       if (item.doc != null) return String(item.doc) === doc.id;
       if (item.visual_id) return item.visual_id === doc.source?.ref || item.visual_id === doc.local_plan_id;
-      const ownership = records.get(doc.id)?.design?.ownership;
       const session = item.root_id ?? item.agent_id;
       if (!session || !me) return false;
+      const record = records.get(doc.id);
+      const ownership = record?.design?.ownership;
       if (ownership?.build) return ownership.build.by.id === me && ownership.build.session === session;
-      return (ownership?.author.id ?? doc.created_by) === me && doc.source?.session === session;
+      return (doc.kind === "plan" || isPlanDoc(doc, record)) &&
+        (ownership?.author.id ?? doc.created_by) === me && doc.source?.session === session;
     });
+    const candidates = matches.length > 1 ? latestRows(matches, records) : matches;
     if (candidates.length === 1 && !questions.has(candidates[0].id)) questions.set(candidates[0].id, item);
   }
   return questions;

@@ -3,15 +3,54 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonError, type DaemonClient } from "../../api/client";
+import { DaemonError, type DaemonClient, type SharedDesign } from "../../api/client";
 import type { Route } from "../../routes";
 import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
+import { libraryChanged, PLAN_EVENTS_SETTLE_MS } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { FakeDaemon } from "../../test/fakeDaemon";
+import { RequestPlanPanel } from "./PlanDetail";
 import { WorkRequest, WorkRequestCard, WorkRequestPage } from "./WorkRequest";
 
 afterEach(cleanup);
+
+it("keeps an offered plan during a refresh and connection loss, then clears it when access is refused", async () => {
+  const store = createAppStore();
+  const doc = "offered-plan";
+  const plan = { id: doc, title: "Review the index repair", lede: "Private implementation notes", split: [], rev: 1 } as unknown as SharedDesign;
+  const client = new FakeDaemon().client();
+  const read = vi.spyOn(client, "sharedDesign").mockResolvedValueOnce(plan);
+  let disconnect!: (error: Error) => void;
+  read.mockImplementationOnce(() => new Promise((_, reject) => { disconnect = reject; }));
+  read.mockRejectedValue(new DaemonError("forbidden", "Access refused", 403));
+  render(<StoreContext.Provider value={store}>
+    <RequestPlanPanel client={client} doc={doc} onClose={() => {}} onOpen={() => {}} />
+  </StoreContext.Provider>);
+  await screen.findByText(plan.lede);
+
+  await act(async () => libraryChanged());
+  expect(screen.getByText(plan.lede)).toBeTruthy();
+  expect(disconnect).toBeTypeOf("function");
+  await act(async () => disconnect(new DaemonError("unreachable", "Connection lost", 0)));
+  expect(screen.getByText(plan.lede)).toBeTruthy();
+
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      store.dispatch({ type: "stream", message: {
+        type: "event", id: 1, ts: 1, kind: "visual.plan_changed", payload: { doc_id: doc },
+        root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+      } });
+      await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS);
+    });
+    expect(screen.queryByText(plan.title)).toBeNull();
+    expect(screen.queryByText(plan.lede)).toBeNull();
+    expect(screen.getByRole("status")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 function mount(request: ChatRequestDTO, repos = ["/w/search", "/w/search-2"]) {
   const chatAct = vi.fn(async (_id: string, body: { action: string }) =>

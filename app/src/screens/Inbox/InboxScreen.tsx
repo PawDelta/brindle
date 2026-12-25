@@ -52,6 +52,7 @@ export interface InboxScreenProps {
   /* Only what waits in this session (its root agent id), from its bar's count; null for everything. */
   session?: string | null;
   workRequest?: string;
+  visit?: number;
   /* Back to everything. */
   onShowAll?(): void;
   /* Settings › Permissions with a rule's editor open (none: the unmatched setting). */
@@ -62,7 +63,7 @@ export interface InboxScreenProps {
   openUrl?: OpenUrl;
 }
 
-export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, workRequest, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
+export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, workRequest, visit, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
   const updateStatus = useAppState((s) => s.appUpdate);
   // The app's own item belongs to no session: shown on the whole Inbox only.
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;
@@ -70,8 +71,13 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const chat = useAppState((s) => s.chat);
   const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
   const account = JSON.stringify(verifiedChatAccount(chat));
-  const requestPlan = openedPlan?.account === account && chat.convs[openedPlan.conv] ? openedPlan.route : undefined;
   const { folded } = useRailWidth(960, "window");
+  const [lastVisit, setLastVisit] = useState(visit);
+  if (lastVisit !== visit) {
+    setLastVisit(visit);
+    if (folded) setOpenedPlan(undefined);
+  }
+  const requestPlan = openedPlan?.account === account && chat.convs[openedPlan.conv] ? openedPlan.route : undefined;
   const workspaces = useAppState((s) => s.workspaces);
   const pastWorkers = useAppState((s) => s.pastWorkers);
   const synced = useAppState((s) => s.synced);

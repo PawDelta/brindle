@@ -31,8 +31,8 @@ const question: InboxItemDTO = {
   choices: [{ id: "1", label: "Keep the new index" }],
 };
 
-function mount({ otherPlanInFirst = false, withTeam = false, prepare }: {
-  otherPlanInFirst?: boolean; withTeam?: boolean; prepare?: (client: DaemonClient) => void;
+function mount({ otherPlanInFirst = false, sameSession = false, withTeam = false, prepare }: {
+  otherPlanInFirst?: boolean; sameSession?: boolean; withTeam?: boolean; prepare?: (client: DaemonClient) => void;
 } = {}) {
   const state = { on: true, org: "acme", me: { sub: "me" }, conversations: [first, second] };
   const daemon = new FakeDaemon({ inbox: [question], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [],
@@ -41,7 +41,9 @@ function mount({ otherPlanInFirst = false, withTeam = false, prepare }: {
     ] } }),
   } });
   const client = daemon.client();
-  const docs = [firstPlan, secondPlan, teamPlan, ...(withTeam ? [staleTeamPlan] : [])];
+  const other = sameSession ? { ...secondPlan, created_by: firstPlan.created_by,
+    source: { ...firstPlan.source, ref: "v_second" } } : secondPlan;
+  const docs = [firstPlan, other, teamPlan, ...(withTeam ? [staleTeamPlan] : [])];
   vi.spyOn(client, "docs").mockResolvedValue({ docs });
   vi.spyOn(client, "doc").mockImplementation(async (id): Promise<AnalysisDocDetail> => ({
     ...docs.find((doc) => doc.id === id)!, files: [], mentions: [], shared_with: [],
@@ -65,7 +67,7 @@ function mount({ otherPlanInFirst = false, withTeam = false, prepare }: {
     store.dispatch({ type: "chat_conv", conv: channel.conv, row: channel });
     view.rerender(to(channel));
   };
-  return { client, daemon, sharedDesign, store, showChannel };
+  return { client, daemon, sharedDesign, store, showChannel, view };
 }
 
 it("places the handover picker between Build and Release for an owned plan in the panel", async () => {
@@ -86,15 +88,15 @@ it("places the handover picker between Build and Release for an owned plan in th
     .toEqual(["Build", "Ask a teammate", "Release"]);
 });
 
-it("opens the channel's Plans on the Board and clears the channel through All plans", async () => {
+it("uses a channel plan link outside the loaded messages in both Plans and its Board", async () => {
   const repo = "/repo/search";
   const channel = { ...first, name: "Search", links: [{ kind: "repo", address: "example/search", repo_root: repo }] };
   const personal = { id: "personal", title: "Personal experiments", kind: "plan", scope: { kind: "user", id: "me" } };
   const plans = [firstPlan, secondPlan, teamPlan, personal];
-  const messages = [{ seq: 1, library: [{ doc: firstPlan.id, access: true }] }];
+  const messages = [{ seq: 1, text: "The recent conversation" }];
   const state = { on: true, org: "acme", me: { sub: "me" }, conversations: [channel, second] };
   const client = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [],
-    channelTeams: { first: [team] }, channelPlans: { first: [titleOnly] },
+    channelTeams: { first: [team] }, channelPlans: { first: [{ id: firstPlan.id, title: firstPlan.title, stage: "drafting", can_open: true }, titleOnly] },
   } }).client();
   vi.spyOn(client, "docs").mockResolvedValue({ docs: plans });
   vi.spyOn(client, "doc").mockImplementation(async (id) => {
@@ -165,6 +167,29 @@ it("opens the channel's Plans on the Board and clears the channel through All pl
   expect(within(all).getByText("# Search", { selector: "span" })).toBeTruthy();
   fireEvent.change(within(all).getByRole("combobox", { name: "Board channel" }), { target: { value: channel.conv } });
   await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
+});
+
+it("does not match a question by session when another readable plan is outside the current view", async () => {
+  const { client, store, view } = mount({ sameSession: true });
+  const panel = within(screen.getByTestId("plans-panel"));
+  await waitFor(() => {
+    expect(panel.queryByRole("button", { name: /drafting/ }) ?? panel.queryByRole("button", { name: firstPlan.title })).toBeTruthy();
+  });
+  const drafting = panel.queryByRole("button", { name: /drafting/ });
+  if (drafting) fireEvent.click(drafting);
+  fireEvent.click(await panel.findByRole("button", { name: firstPlan.title }));
+  await panel.findByText("Build a smaller index.");
+  expect.soft(panel.queryByText(question.detail!)).toBeNull();
+  view.unmount();
+
+  render(inTestStore(<DocsView client={client} conv={first.conv} />, store));
+  const board = within(await screen.findByTestId("library-board"));
+  await board.findByText(secondPlan.title);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: firstPlan.title } });
+  expect(board.queryByText(secondPlan.title)).toBeNull();
+  fireEvent.click(board.getByText(firstPlan.title).closest("button")!);
+  const task = within(screen.getByTestId("board-task-window"));
+  expect(task.queryByRole("button", { name: "Answer" })).toBeNull();
 });
 
 it("groups an unlinked team plan from the Library and puts the unavailable title last without an action", async () => {

@@ -106,7 +106,7 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
 
 /* The plan's documents collapsed to one, the one at its latest version (the newest when tied); a
    document that is not a plan stays as it is. Order is kept. */
-export function latestRows(docs: AnalysisDoc[], records: Map<string, DesignRecord> = new Map()): AnalysisDoc[] {
+export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
   const version = (d: AnalysisDoc) => versionLine(d, records.get(d.id)).latest ?? 0;
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();

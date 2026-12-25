@@ -27,6 +27,7 @@ import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLi
 import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
 import { atStage, boardChannel, boardChannels, folderOf, folderPlacement, groupDocs, inBoardScope, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
 import { useLibraryRecords } from "../../components/useLibraryRecords";
+import { useLibraryDocs } from "../../components/useLibraryDocs";
 import type { ChatConvDTO } from "../../store/chat";
 import { lastConv } from "../../store/storage";
 import { StoreContext } from "../../store/useStore";
@@ -542,7 +543,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const messages = useSyncExternalStore(store?.subscribe ?? (() => () => undefined),
     () => channelPlans ? store?.getState().chat.open[channelPlans]?.messages : undefined);
   const activeChannel = channelPlans && chat?.fresh(channelPlans) ? chatConvs[channelPlans] : undefined;
-  const { denied: channelFeedDenied, teamIds, titles: titleOnly } = useChannelPlanFeed(client, channelPlans, chat);
+  const { denied: channelFeedDenied, teamIds, openableIds, titles: titleOnly } = useChannelPlanFeed(client, channelPlans, chat);
   const [lastChannel] = useState(lastConv);
   const boardConv = boardChannel(channelPlans, channelPlans ?? conv, lastChannel, channels);
   const choices = inRepo || repo ? channels : allChannels;
@@ -614,6 +615,8 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
      they share each read (api/libraryReads). */
   const changes = useLibraryChanges();
   const planChanges = useLibraryPlanChanges(includeDrafts || !!archived);
+  const filteredListing = !!(listingScope || session);
+  const fullLibrary = useLibraryDocs(client, layout === "board" && filteredListing, changes);
   const readRecords = useLibraryRecords(client, includeDrafts || !!archived, repo);
   const generation = useRef("");
   generation.current = signIn.generation(changes, planChanges);
@@ -719,9 +722,9 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   if (listing.state !== "loaded") lastScoped.current = null;
   else if (boardScope && !reloadingBoardScope) lastScoped.current = { scope: boardScope, docs: scopedDocs };
   const channelRows = useMemo(() => activeChannel && !channelFeedDenied && chat ? channelBoardRows({
-    channel: activeChannel, teamIds, titleOnly, org: chat.account.org, ...channelPlanLinks(messages),
+    channel: activeChannel, teamIds, titleOnly, org: chat.account.org, ...channelPlanLinks(messages, openableIds),
     docs: scopedDocs, records, queue, now: Date.now() / 1000,
-  }) : undefined, [activeChannel, channelFeedDenied, teamIds, titleOnly, chat, messages, scopedDocs, records, queue]);
+  }) : undefined, [activeChannel, channelFeedDenied, teamIds, titleOnly, chat, messages, openableIds, scopedDocs, records, queue]);
   const viewDocs = channelPlans ? channelRows?.visible ?? EMPTY_DOCS : scopedDocs;
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set(viewDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
@@ -901,6 +904,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       )}
       {boardShown && (
         <LibraryBoard docs={shown} unavailable={unavailable} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
+          questionSource={filteredListing ? fullLibrary : { docs: recordedDocs === docs ? docs : EMPTY_DOCS, records }}
           taskClient={client} taskDraftState={taskDraftState} taskRepo={(id) => inRepo ?? placements.get(id)?.repo ?? undefined} onOpenTaskLink={onOpenTaskLink} refresh={refresh}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={chat && boardChannelOf && (onPickChannel || "chatOrder" in client) ? boardChannelOf : null}
