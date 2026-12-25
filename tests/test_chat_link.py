@@ -52,6 +52,7 @@ class FakeApi:
         self.refused: dict[str, str] = {}           # conversation -> the code its fetch is refused with
         self.current: dict[tuple[str, int], dict] = {}   # a message as it stands now, after an edit
         self.convs: dict[str, dict] = {}            # a conversation's own fields now (its Conv), beyond its type
+        self.joined: dict[str, int] = {}            # when the person joined, where the bootstrap says
 
     def device_id(self) -> str:
         return "d" * 32
@@ -61,7 +62,8 @@ class FakeApi:
 
     def bootstrap(self) -> dict:
         self.calls.append(("bootstrap",))
-        rows = [{"conv": conv, "type": self.types.get(conv, "channel"), "head": len(events), "floor": 0}
+        rows = [{"conv": conv, "type": self.types.get(conv, "channel"), "head": len(events), "floor": 0,
+                 **({"joined_at": self.joined[conv]} if conv in self.joined else {})}
                 for conv, events in self.log.items() if self.members.get(conv)]
         return {"settings": {"team_chat": True}, "me": {"sub": self.sub, "head": 0}, "conversations": rows,
                 "delivery": {"mode": "local", "url": "ws://fake/chat/live", "auth": "frame"}}
@@ -936,6 +938,81 @@ def _long_thread(monkeypatch, conv: str) -> tuple[FakeApi, DB, ChatLink, list[di
     monkeypatch.setattr(chat_link, "_active", link)
     monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
     return api, db, link, [{**message(conv, s, f"reply {s}"), "root": 1} for s in range(1, 501)]
+
+
+def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_pointer_says_so(monkeypatch):
+    from brindle import bus
+    from brindle.daemon import routes_chat
+
+    conv, here = "c_general", [{"here": True}]
+    by = message(conv, 0, "")["by"]
+    api = FakeApi(convs={conv: [message(conv, 1, "history", to=here)], "c_new": []})
+    api.joined["c_new"] = 1765238400
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    asyncio.run(link.refresh())
+    asyncio.run(link.catch_up(conv))
+    asyncio.run(link._since_joined("c_new"))                # a new channel: its log is still empty
+
+    def announced():
+        return [{k: v for k, v in e["payload"].items() if k not in ("org", "what", "conv", "at")}
+                for e in bus.tail(db, kinds=("chat.changed",)) if e["payload"]["what"] == "here"]
+
+    def pointer(seq, reply, **extra):
+        return {"t": "thread", "seq": seq, "at": 1765238400 + seq, "by": by, "root": 1, "thread_seq": reply, **extra}
+
+    assert announced() == []                                # what was there at the first read is history
+    api.log["c_new"] += [message("c_new", 1, "welcome", to=here)]
+    asyncio.run(link._since_joined("c_new"))
+    api.log[conv] += [message(conv, 2, "ship it", to=here),
+                      message(conv, 3, "my own", to=here, by={"kind": "person", "sub": "usr_me"}),
+                      message(conv, 4, "the word @here alone"),
+                      pointer(5, 1, here=True),
+                      pointer(6, 2)]                        # a server that doesn't say
+    asyncio.run(link._since_joined(conv))
+    asyncio.run(link._since_joined(conv))                   # read again: nothing new to say
+    assert announced() == [{"seq": 1}, {"seq": 2}, {"seq": 5, "root": 1, "reply": 1}]
+
+    api.thread = lambda conv_, root, after=0, limit=50: {
+        "replies": [{**message(conv, s, f"reply {s}", to=here), "root": 1} for s in (1, 2)], "more": False}
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
+    page = routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+    assert [m["to"] for m in page["messages"]] == [here, []]
+
+
+@pytest.mark.variant("The same lines on state a new link inherits: a restart, a channel made meanwhile, a wiped cache")
+def test_an_at_here_missed_while_the_link_was_down_is_announced_but_not_one_from_before_joining():
+    from brindle import bus
+
+    conv, here = "c_general", [{"here": True}]
+    api = FakeApi(convs={conv: [message(conv, 1, "history", to=here)]})
+    api.joined[conv] = 1765238402
+    db = DB()
+
+    def run_link(*convs, clock=None):
+        link = ChatLink(api, FakeTransport(), clock=clock or FakeClock())
+        asyncio.run(link.refresh())
+        for each in convs:
+            asyncio.run(link.catch_up(each))
+
+    run_link(conv)
+    # While it was down: a message here, and a channel made with one from before this person joined it.
+    api.log[conv] += [message(conv, 2, "while it was down", to=here)]
+    api.log["c_made"] = [message("c_made", 1, "before I joined", to=here), message("c_made", 2, "welcome", to=here)]
+    api.members["c_made"] = True
+    api.joined["c_made"] = 1765238402
+    run_link(conv, "c_made")
+
+    def announced():
+        return [(e["payload"]["conv"], e["payload"]["seq"]) for e in bus.tail(db, kinds=("chat.changed",))
+                if e["payload"]["what"] == "here"]
+
+    assert announced() == [(conv, 2), ("c_made", 2)]
+    # The cache is wiped (chat off and on, another sign-in) and everything is read again: all of it is history.
+    chat_cache.forget_org(db, api.org)
+    run_link(conv, "c_made", clock=FakeClock(1765238500.0))
+    assert announced() == [(conv, 2), ("c_made", 2)]
 
 
 @pytest.mark.parametrize("leave", [

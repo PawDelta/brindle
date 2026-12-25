@@ -13,7 +13,9 @@ from brindle.profiles import load_profile
 
 LONG_MESSAGES = [prefix + "x" * 300 for prefix in (
     "git commit -m ", "git commit -sm ", "git -c commit.gpgsign=false commit -m ",
-)]
+    "python3 -c ",                  # one argument longer than a file name can be
+)] + ["python3 -c " + "part/" * 900]      # and one longer than a whole path can be, in short parts
+PADDED_ALIAS = "cat " + "./" * 2100 + "alias.txt"      # too long as written, and still the storage file
 
 
 def launch(db, repo, provider, monkeypatch):
@@ -53,6 +55,7 @@ def test_opencode_storage_hook(db, repo, monkeypatch):
         ("bash", {"command": "bash -c 'cat ../alias.txt'", "workdir": "sub"}),
         ("bash", {"command": "git commit -m update -- alias.txt"}),
         ("bash", {"command": "git commit -tmessage.txt"}),
+        ("bash", {"command": PADDED_ALIAS}),
         *(("bash", {"command": command}) for command in LONG_MESSAGES),
         ("read", {"filePath": "ordinary.txt"}),
         ("bash", {"command": "git push --force origin main"}),
@@ -81,7 +84,7 @@ console.log(JSON.stringify(results.map(r => r.status === "rejected")))
     result = spawn.read([node, "--input-type=module", "-e", program],
                         input=json.dumps(dict(source=source, calls=calls, answers=answers)))
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [True] * 6 + [False] * (len(LONG_MESSAGES) + 2)
+    assert json.loads(result.stdout) == [True] * 7 + [False] * (len(LONG_MESSAGES) + 2)
     db.add_agent(Agent("worker", db.get_agent("a1").workspace_id, "developer", "opencode",
                        "a1", "assign", "processing", "@2", None, 2))
     ask = {"permission": "bash", "metadata": {"command": "cat alias.txt"}}
@@ -105,7 +108,7 @@ def test_prompting_agy_storage_hook(db, repo, monkeypatch):
     assert decision("write_to_file", TargetFile=str(config.db_path()) + "-wal") == "deny"
     assert decision("run_command", CommandLine="cat alias.txt") == "deny"
     commands = ["bash -c 'cat alias.txt'", "git commit -F alias.txt", "git -C sub commit -sF../alias.txt",
-                "git commit -stmessage.txt"]
+                "git commit -stmessage.txt", PADDED_ALIAS]
     assert [decision("run_command", CommandLine=c) for c in commands] == ["deny"] * len(commands)
     script = f"open('{config.db_path()}').read()"
     assert decision("run_command", CommandLine=f'python -c "{script}"') == "deny"

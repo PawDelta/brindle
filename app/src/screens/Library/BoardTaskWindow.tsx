@@ -18,7 +18,7 @@ import { useDoc } from "../Session/Visuals/PlanReader";
 import type { SharedDesignClient } from "../Session/Visuals/client";
 import type { PlanReaderClient } from "../Session/Visuals/readerClient";
 import { BOARD_STAGES, changedAgo, signOffs, stageOf, taskProgress, type DesignRecord, type Queue } from "./libraryStages";
-import { nameOf, type Ownership } from "./PlanOwnership";
+import { nameOf, refusalText, type Ownership } from "./PlanOwnership";
 import { TaskAttachments, type TaskAttachmentClient } from "./TaskAttachments";
 
 export type TaskClient = TaskAttachmentClient & Partial<Pick<DaemonClient,
@@ -145,14 +145,24 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
         <button type="button" className={primary ? button : main} onClick={onOpen}>Open the plan</button>
       </div>
       {answer?.prompt}
-      {request?.refused?.action === "take" && <p role="alert" className="mt-2 text-xs text-ink-2">Couldn’t take this plan.</p>}
+      {request?.refused?.action === "take" && <p role="alert" className="mt-2 text-xs text-ink-2">{refusalText(request.refused)}</p>}
     </>;
   };
   const openLink = onOpenLink ?? ((url: string) => { void openExternal(url); });
+  // A click reaches the dialog too when a selection is dragged out of a field: only a press there dismisses.
+  const pressedBackdrop = useRef(false);
   return <dialog ref={dialog} aria-modal="true" aria-labelledby={heading} data-testid="board-task-window"
-    onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    onMouseDown={(event) => { pressedBackdrop.current = event.target === event.currentTarget; }}
+    onClick={(event) => { if (pressedBackdrop.current && event.target === event.currentTarget) onClose(); }}
     onCancel={(event) => { event.preventDefault(); onClose(); }}
-    onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}
+    onKeyDown={(event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      // Typed text stays: Escape leaves the window open while the field it comes from has some.
+      const field = event.target as HTMLElement;
+      if (!((field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) && field.value)) onClose();
+    }}
     className="fixed inset-0 m-auto h-[min(694px,calc(100dvh_-_2rem))] w-[942px] max-w-[calc(100%_-_2rem)] overflow-hidden rounded-xl border border-line-strong bg-canvas-2 p-0 text-ink shadow-2xl backdrop:bg-(--task-backdrop)">
     <div className="relative grid h-full grid-rows-[minmax(0,1fr)_auto] px-5 py-6 sm:px-8 sm:py-7 md:grid-cols-[minmax(0,564fr)_minmax(0,264fr)] md:gap-x-12">
       <button type="button" aria-label="Close task window" className="absolute right-5 top-5 z-10 rounded p-1 text-ink-3 hover:bg-surface-2 hover:text-ink sm:right-6 sm:top-6" onClick={onClose}>

@@ -385,12 +385,14 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       : to);
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
+  const dropWaitingLink = useRef(() => {});
   const navigate = useCallback((to: Route) => {
+    dropWaitingLink.current();
     if (!hasUnsaved()) { go(to); return; }
     void confirmLeave().then((leave) => { if (leave) go(to); });
   }, [go]);
   // A brindle:// link opens here, once the app is signed in: one that came first waits in the shell.
-  useDeepLinks(deepLinks, navigate, () => routeNow.current);
+  dropWaitingLink.current = useDeepLinks(deepLinks, navigate, () => routeNow.current, () => store.getState().chat, (changed) => store.subscribe(changed));
   const backFromSettings = useCallback(() => {
     restoreScroll.current = settingsFrom?.scroll ?? 0;
     navigate(settingsFrom?.route ?? HOME);

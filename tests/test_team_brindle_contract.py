@@ -63,6 +63,8 @@ def test_what_the_server_says_about_brindle_reaches_the_app_as_it_came(db, monke
     assert state["features"] == BOOT["features"]
     assert {k: state["settings"][k] for k in ("brindle_in_channels", "git_locations")} == {
         k: BOOT["settings"][k] for k in ("brindle_in_channels", "git_locations")}
+    assert {c["conv"]: c["company"] for c in state["conversations"]} == {
+        c["conv"]: c.get("company", False) for c in BOOT["conversations"]}
 
     people = {p["sub"]: p for p in routes_chat.chat_people(db, {}, {})["people"]}
     assert people[fixture("person_ai")["sub"]]["ai"] is True

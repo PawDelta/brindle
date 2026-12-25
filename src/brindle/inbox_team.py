@@ -49,10 +49,10 @@ FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
 # message's organization, conversation, sequence and sender. The server's kind -> the Inbox's.
 CHAT_KINDS = {"mention": "chat_mention", "direct": "chat_direct", "thread_reply": "chat_thread_reply",
               "question": "chat_question", "answer": "chat_answer", "told": "chat_told",
-              "work_request": "chat_work_request", "permission": "permission"}
+              "work_request": "chat_work_request", "permission": "permission", "rule_suggestion": "chat_rule_suggestion"}
 CHAT_REASON = {"mention": "Mentioned you", "direct": "Sent you a message", "thread_reply": "Replied in a thread",
                "question": "Asked you", "answer": "Answered", "told": "Sent you a request",
-               "work_request": "Asked for work", "permission": "Asks permission"}
+               "work_request": "Asked for work", "permission": "Asks permission", "rule_suggestion": "Suggests a rule"}
 NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds that only exist with the team Inbox
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind
@@ -126,16 +126,20 @@ def _chat_row(r: dict) -> dict | None:
     if r["kind"] == "permission" and parts[0] == "chat-perm" and len(parts) == 3:
         session, perm = session or parts[1], perm or parts[2]
     sender = r.get("from") if isinstance(r.get("from"), dict) else {}
-    seq, root = r.get("seq"), r.get("root")
+    seq, root, reply = r.get("seq"), r.get("root"), r.get("thread_seq")
+    role = r.get("request_role")
     chat = ChatInboxDTO(
+        request_role=role if role in ("assignee", "sender") else None,
         key=key, org=org, conv=conv, conv_name=_text(r.get("conv_name")),
         seq=seq if _int(seq, -1) >= 0 else None, root=root if _int(root) > 0 else None,
+        thread_seq=reply if _int(reply) > 0 else None,
         sender=ChatSenderDTO(kind=_text(sender.get("kind")) or "person", sub=_text(sender.get("sub")),
                              handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
         waiting=r.get("waiting") is True, request=request,
         offer="plan" if request and r.get("offer") == "plan" and not r.get("via") else None,
-        via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm)
+        via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm,
+        suggestion=_text(r.get("suggestion")))
     return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
             "at": _int(r.get("at")) or _int(r.get("created_at")),
             "excerpt": _text(r.get("excerpt")) or "", "chat": chat.model_dump()}
@@ -489,7 +493,8 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                     chat = chat.model_copy(update={"offer": "plan", "waiting": False})
             # The Library feed can lag a locally delivered answer. The outbox receipt
             # belongs to this account and conversation and survives a daemon restart.
-            if r["kind"] == "work_request" and chat.request and db is not None and db.conn.execute(
+            # Once the feed says the request is settled, its row reads as news again.
+            if r["kind"] == "work_request" and chat.waiting and chat.request and db is not None and db.conn.execute(
                 "SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
                 "AND tail=? AND client_id IN (?, ?, ?) AND launch IS NULL "
                 "AND (json_extract(payload, '$.launch_recorded') IS NOT 1 OR json_extract(payload, '$.launch_finished') = 1)",
@@ -498,8 +503,11 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
             ).fetchone():
                 continue
             sender = chat.sender
+            # Their own request waits on the person when a question about it is open: asked, not asked for work.
+            said = "question" if chat.waiting and chat.request_role == "sender" else r["kind"]
+            offered = chat.offer == "plan" and chat.request_role != "sender"     # not their own offer
             out.append((r["created_at"], InboxItemDTO(
-                kind=CHAT_KINDS[r["kind"]], reason="Asked you to take this plan" if chat.offer == "plan" else CHAT_REASON[r["kind"]],
+                kind=CHAT_KINDS[r["kind"]], reason="Asked you to take this plan" if offered else CHAT_REASON[said],
                 inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
                 read=r["read"], excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))

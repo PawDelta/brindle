@@ -129,6 +129,20 @@ describe("search_navigation", () => {
     expect(read).toBe(130);
   });
 
+  it("marks the searched words as text, whatever regex or HTML characters the query and the message hold", async () => {
+    const hit = { conv: "c_a", seq: 1, snippet: "a.c is not abc: <img src=x> café" };
+    const { client } = fakeClient(hit, { c_a: conversation("c_a", 1, 0) });
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 1");
+    const bar = within(await screen.findByRole("button", { name: "Search" }).then((b) => { fireEvent.click(b); return screen.findByTestId("search-bar"); }));
+    fireEvent.change(bar.getByLabelText("Search messages"), { target: { value: "(a.c)+ [CAFE <b" } });
+    const snippet = await bar.findByTestId("search-snippet");
+    expect([...snippet.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["a", "c", "café"]);
+    expect(snippet.textContent).toBe(hit.snippet);
+    expect([...snippet.querySelectorAll("*")].map((e) => e.tagName)).toEqual(["MARK", "MARK", "MARK"]);
+    expect(bar.getByTestId("search-count").dataset.count).toBe("1");
+  });
+
   it("search_actor keeps a same-org daemon switch out of the rendered search and directory", async () => {
     const hit = { conv: "c_a", seq: 1, snippet: "B private result" };
     const { client } = fakeClient(hit, { c_a: conversation("c_a", 1, 0) });
@@ -220,6 +234,12 @@ describe("search_navigation", () => {
     release();
     await waitFor(() => expect(scrolled).toContain(rowIn(channelLog(), 5)));  // paged back through the hit
     expect(new Set(older).size).toBe(older.length);                           // and no page was asked for twice
+    // The hit is marked until its highlight has played.
+    const lit = () => channelLog().querySelectorAll("[data-lit]");
+    expect([...lit()]).toEqual([rowIn(channelLog(), 5)!.closest("[data-message-entry]")]);
+    act(() => { lit()[0].dispatchEvent(new Event("animationend", { bubbles: true })); });
+    act(() => { lit()[0]?.dispatchEvent(new Event("webkitAnimationEnd", { bubbles: true })); });
+    expect(lit()).toHaveLength(0);
 
     // Scrolled away, the same result picked again brings it back, without asking for the pages again.
     const reads = older.length;

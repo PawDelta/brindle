@@ -1,5 +1,5 @@
-/* Where @brindle's answer came from. Internal links use the reader's access.
-   HTTPS web sources open in the system browser. */
+/* Where @brindle's answer came from. Internal links use the reader's access; a rule opens Team rules, and a
+   learning has no page. HTTPS web sources open in the system browser. */
 
 import { Fragment, type ReactElement } from "react";
 import { openExternal } from "../../api/open";
@@ -74,5 +74,6 @@ function sourceRoute(source: ChatSourceDTO, conv?: string): Route | undefined {
     case "doc": return { screen: "shared-design", doc: source.id, title: source.title };
     case "plan": return planCardRoute(conv, source.id);
     case "message": return messageRoute(source.id);
+    case "rule": return { screen: "knowledge", view: "rules" };
   }
 }

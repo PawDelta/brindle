@@ -40,7 +40,7 @@ afterEach(() => {
 /* `props`: the screen's own (the tab to open on, the shell's hooks); the client is the fake daemon's. */
 function setup(data: Partial<DaemonData> = {}, props: Omit<SettingsScreenProps, "client"> = {}) {
   function Settings() {
-    const [tab, setTab] = useState<SettingsTab>(props.tab ?? props.section ?? (props.repo ? "project" : "general"));
+    const [tab, setTab] = useState<SettingsTab>(props.tab ?? (props.section === "integrations" ? "general" : props.section) ?? (props.repo ? "project" : "general"));
     return <><SettingsRail tab={tab} onTab={setTab} onBack={() => undefined} /><SettingsScreen client={client} {...props} tab={tab} onTab={setTab} /></>;
   }
   const daemon = new FakeDaemon({

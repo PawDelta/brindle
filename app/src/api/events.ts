@@ -78,7 +78,7 @@ export type StreamMessage = BusEvent | Resnapshot | Liveness | GitSweep | OrgSta
 
 /* Team chat's bus event (docs/design/team-chat/spec.md 5.7): thin, never any text. `what`: `state`,
    `conv`, `message` (rows up to `seq`; `root` for a thread), `pending` (an outbox row), `read`, `work`,
-   `request` or `order`. */
+   `request`, `order` or `here` (a new message sent with @here). */
 export const CHAT_CHANGED = "chat.changed";
 
 export interface ChatChanged {
@@ -90,6 +90,9 @@ export interface ChatChanged {
   root?: number;
   client_id?: string;
   session?: string;
+  /* `here`: the reply's thread sequence, and when the message was sent. */
+  reply?: number;
+  at?: number;
 }
 
 /* A bus event's chat payload, or null when it is not one (or not well formed). */
@@ -98,7 +101,7 @@ export function chatChanged(e: Pick<BusEvent, "kind" | "payload">): ChatChanged 
   if (e.kind !== CHAT_CHANGED || typeof p.org !== "string" || typeof p.what !== "string") return null;
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
   const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-  return { org: p.org, what: p.what, conv: str(p.conv), seq: num(p.seq), root: num(p.root),
+  return { org: p.org, what: p.what, conv: str(p.conv), seq: num(p.seq), root: num(p.root), reply: num(p.reply), at: num(p.at),
     client_id: str(p.client_id), session: str(p.session), removed: p.removed === true || undefined };
 }
 

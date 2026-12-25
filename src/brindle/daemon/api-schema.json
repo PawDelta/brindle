@@ -2056,26 +2056,30 @@
       "type": "object"
     },
     "ChatActDTO": {
-      "description": "``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)\nor reject (``reason``), the assignee's; or delete, its sender's; if the request is still in the\nstate ``expect`` the person saw.",
+      "description": "``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)\nor reject (``reason``), the assignee's; or delete, its sender's; or stop, the assignee's for the\nsession working on an outside request here. If the request is still in the state ``expect`` the\nperson saw.",
       "properties": {
         "action": {
           "enum": [
             "accept",
             "reject",
-            "delete"
+            "delete",
+            "stop"
           ],
           "title": "Action",
           "type": "string"
         },
         "expect": {
-          "const": "submitted",
           "default": "submitted",
+          "enum": [
+            "submitted",
+            "working"
+          ],
           "title": "Expect",
           "type": "string"
         },
         "reason": {
           "default": "",
-          "maxLength": 2000,
+          "maxLength": 280,
           "title": "Reason",
           "type": "string"
         },
@@ -2226,7 +2230,8 @@
                 "enum": [
                   "accept",
                   "reject",
-                  "delete"
+                  "delete",
+                  "stop"
                 ],
                 "type": "string"
               },
@@ -3077,11 +3082,16 @@
           "type": "object"
         }
       },
-      "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2).",
+      "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with\neveryone in it: nobody leaves it, or is added or removed by hand.",
       "properties": {
         "behind": {
           "default": false,
           "title": "Behind",
+          "type": "boolean"
+        },
+        "company": {
+          "default": false,
+          "title": "Company",
           "type": "boolean"
         },
         "conv": {
@@ -3438,12 +3448,13 @@
       "type": "object"
     },
     "ChatDecideDTO": {
-      "description": "``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now.",
+      "description": "``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or\nundo the channel's decision.",
       "properties": {
         "action": {
           "enum": [
             "add",
-            "not_now"
+            "not_now",
+            "undo"
           ],
           "title": "Action",
           "type": "string"
@@ -3451,6 +3462,30 @@
         "conv": {
           "title": "Conv",
           "type": "string"
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expect"
+        },
+        "expect_undecided": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expect Undecided"
         },
         "scope": {
           "anyOf": [
@@ -3793,6 +3828,51 @@
       "title": "ChatFollowDTO",
       "type": "object"
     },
+    "ChatFollowedThreadDTO": {
+      "properties": {
+        "conv": {
+          "title": "Conv",
+          "type": "string"
+        },
+        "conv_name": {
+          "default": "",
+          "title": "Conv Name",
+          "type": "string"
+        },
+        "excerpt": {
+          "default": "",
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "last_reply_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Reply At"
+        },
+        "replies": {
+          "default": 0,
+          "title": "Replies",
+          "type": "integer"
+        },
+        "root": {
+          "title": "Root",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "conv",
+        "root"
+      ],
+      "title": "ChatFollowedThreadDTO",
+      "type": "object"
+    },
     "ChatGrantsDTO": {
       "properties": {
         "channels": {
@@ -4098,6 +4178,22 @@
           "default": null,
           "title": "Request"
         },
+        "request_role": {
+          "anyOf": [
+            {
+              "enum": [
+                "assignee",
+                "sender"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Role"
+        },
         "root": {
           "anyOf": [
             {
@@ -4156,6 +4252,30 @@
           ],
           "default": null,
           "title": "Session"
+        },
+        "suggestion": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggestion"
+        },
+        "thread_seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread Seq"
         },
         "via": {
           "anyOf": [
@@ -4665,7 +4785,20 @@
       "type": "object"
     },
     "ChatMemberDTO": {
+      "description": "A member's row. ``added_by``: the sub of whoever added them (or ``brindle``), where the server\nsays.",
       "properties": {
+        "added_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Added By"
+        },
         "ai": {
           "default": false,
           "title": "Ai",
@@ -6941,11 +7074,19 @@
       "type": "object"
     },
     "ChatRepoDTO": {
-      "description": "A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the\nserver's own rule (UC-70's suggested channel is one per address, however many checkouts share it).",
+      "description": "A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the\nserver's own rule (UC-70's suggested channel is one per address, however many checkouts share it).\nNone: it has none.",
       "properties": {
         "address": {
-          "title": "Address",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Address"
         },
         "repo_root": {
           "title": "Repo Root",
@@ -6953,8 +7094,7 @@
         }
       },
       "required": [
-        "repo_root",
-        "address"
+        "repo_root"
       ],
       "title": "ChatRepoDTO",
       "type": "object"
@@ -7087,7 +7227,8 @@
             "enum": [
               "accept",
               "reject",
-              "delete"
+              "delete",
+              "stop"
             ],
             "type": "string"
           },
@@ -7434,7 +7575,8 @@
                 "enum": [
                   "accept",
                   "reject",
-                  "delete"
+                  "delete",
+                  "stop"
                 ],
                 "type": "string"
               },
@@ -8242,11 +8384,16 @@
     "ChatStateDTO": {
       "$defs": {
         "ChatConvDTO": {
-          "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2).",
+          "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with\neveryone in it: nobody leaves it, or is added or removed by hand.",
           "properties": {
             "behind": {
               "default": false,
               "title": "Behind",
+              "type": "boolean"
+            },
+            "company": {
+              "default": false,
+              "title": "Company",
               "type": "boolean"
             },
             "conv": {
@@ -8556,7 +8703,7 @@
           "type": "object"
         }
       },
-      "description": "``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's\n``chat_off`` or ``entitlement_required``. ``link`` ``unavailable``: the server has no Team chat.",
+      "description": "``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's\n``chat_off`` or ``entitlement_required``; none while the daemon has not yet read who is signed\nin. ``link`` ``unavailable``: the server has no Team chat. ``was_on`` (while off): this computer held\nTeam chat data for ``org`` before.",
       "properties": {
         "conversations": {
           "default": [],
@@ -8625,6 +8772,11 @@
           "default": null,
           "title": "Settings"
         },
+        "was_on": {
+          "default": false,
+          "title": "Was On",
+          "type": "boolean"
+        },
         "why_off": {
           "anyOf": [
             {
@@ -8642,6 +8794,83 @@
         "on"
       ],
       "title": "ChatStateDTO",
+      "type": "object"
+    },
+    "ChatSuggestionDTO": {
+      "$defs": {
+        "ChatTeamRuleDTO": {
+          "description": "A team rule in the org library: ``scope`` is ``{\"kind\": \"org\"}`` or ``{\"kind\": \"repos\",\n\"repos\": [address]}``. ``PUT /v1/chat/rules/{name}`` takes ``text`` and ``scope``.",
+          "properties": {
+            "name": {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}$",
+              "title": "Name",
+              "type": "string"
+            },
+            "scope": {
+              "additionalProperties": true,
+              "title": "Scope",
+              "type": "object"
+            },
+            "text": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "text",
+            "scope"
+          ],
+          "title": "ChatTeamRuleDTO",
+          "type": "object"
+        }
+      },
+      "description": "``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,\nas the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``\nis this machine's: the file a repository add was written to.",
+      "properties": {
+        "committed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Committed"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decision"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatTeamRuleDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "waiting": {
+          "default": false,
+          "title": "Waiting",
+          "type": "boolean"
+        }
+      },
+      "title": "ChatSuggestionDTO",
       "type": "object"
     },
     "ChatTeamRuleDTO": {
@@ -8749,6 +8978,68 @@
         }
       },
       "title": "ChatTeamRulesDTO",
+      "type": "object"
+    },
+    "ChatThreadsDTO": {
+      "$defs": {
+        "ChatFollowedThreadDTO": {
+          "properties": {
+            "conv": {
+              "title": "Conv",
+              "type": "string"
+            },
+            "conv_name": {
+              "default": "",
+              "title": "Conv Name",
+              "type": "string"
+            },
+            "excerpt": {
+              "default": "",
+              "title": "Excerpt",
+              "type": "string"
+            },
+            "last_reply_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Last Reply At"
+            },
+            "replies": {
+              "default": 0,
+              "title": "Replies",
+              "type": "integer"
+            },
+            "root": {
+              "title": "Root",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "conv",
+            "root"
+          ],
+          "title": "ChatFollowedThreadDTO",
+          "type": "object"
+        }
+      },
+      "description": "``GET /v1/chat/threads``: the threads the person follows, newest reply first.",
+      "properties": {
+        "threads": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatFollowedThreadDTO"
+          },
+          "title": "Threads",
+          "type": "array"
+        }
+      },
+      "title": "ChatThreadsDTO",
       "type": "object"
     },
     "ChatWhoDTO": {
@@ -10082,6 +10373,22 @@
               "default": null,
               "title": "Request"
             },
+            "request_role": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "assignee",
+                    "sender"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Request Role"
+            },
             "root": {
               "anyOf": [
                 {
@@ -10140,6 +10447,30 @@
               ],
               "default": null,
               "title": "Session"
+            },
+            "suggestion": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Suggestion"
+            },
+            "thread_seq": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Thread Seq"
             },
             "via": {
               "anyOf": [
@@ -30558,8 +30889,16 @@
       "path": "/v1/chat/slack/users/me"
     },
     {
+      "method": "GET",
+      "path": "/v1/chat/suggestions/{suggestion}"
+    },
+    {
       "method": "POST",
       "path": "/v1/chat/suggestions/{suggestion}/decide"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/threads"
     },
     {
       "method": "GET",

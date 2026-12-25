@@ -9,7 +9,9 @@ import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
+import type { ChatPostDTO } from "../../store/chat";
 import { PendingRow } from "../Chat/Pending";
+import { RuleSuggestion } from "../Chat/RuleSuggestion";
 import { AiBadge, useChatFeature } from "../Chat/people";
 import { seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
@@ -43,9 +45,12 @@ export function routeOf(item: InboxItemDTO): Route | null {
     case "chat_direct":
       return { screen: "chat", conv: c.conv };
     case "chat_thread_reply":
-      return c.root ? { screen: "chat", conv: c.conv, thread: c.root } : { screen: "chat", conv: c.conv };
-    default:
-      return { screen: "chat", conv: c.conv, ...(c.root ? { thread: c.root } : {}), ...(c.seq ? { at: c.seq } : {}) };
+      return c.root ? { screen: "chat", conv: c.conv, thread: c.root, ...(c.thread_seq ? { at: c.thread_seq } : {}) } : { screen: "chat", conv: c.conv };
+    default: {
+      // In a thread, `at` counts replies; the row's `seq` is the channel's.
+      const at = c.root ? c.thread_seq : c.seq;
+      return { screen: "chat", conv: c.conv, ...(c.root ? { thread: c.root } : {}), ...(at ? { at } : {}) };
+    }
   }
 }
 
@@ -133,6 +138,8 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
   const go = routeOf(item);
   const count = chat.count && chat.count > 1 ? chat.count : 0;
   const passed = useChatFeature("brindle") && chat.via === "brindle";
+  // A rule suggestion is decided on its row, or on the card it opens.
+  const rule = item.kind === "chat_rule_suggestion";
   const followed = item.kind === "chat_thread_reply" && !!chat.root;
   const openMessage = go && (
     <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
@@ -146,11 +153,16 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
         <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
-          <div className="iq-t whitespace-pre-wrap" data-field="title">{item.excerpt ? excerptWithMentions(item.excerpt) : item.reason}</div>
-          <div className="iq-m">
-            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
-            {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
-          </div>
+          {rule ? <>
+            <div className="iq-t" data-field="title">Rule suggestion: {item.excerpt}</div>
+            {where && <div className="iq-m truncate">{where}</div>}
+          </> : <>
+            <div className="iq-t whitespace-pre-wrap" data-field="title">{item.excerpt ? excerptWithMentions(item.excerpt) : item.reason}</div>
+            <div className="iq-m">
+              <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
+              {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
+            </div>
+          </>}
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
@@ -163,6 +175,12 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
       {followed && open && <div className="iq-body flex gap-2 px-[46px] pb-2" data-field="body">
         {openMessage}<Unfollow client={client} chat={chat} read={read} />
       </div>}
+      {rule && chat.suggestion && (
+        <div className="iq-body">
+          <RuleSuggestion message={{ seq: chat.seq, rule: { suggestion: chat.suggestion } } as ChatPostDTO} conv={chat.conv} client={client}
+            navigate={navigate} inbox={{ decided: read }} />
+        </div>
+      )}
     </div>
   );
 }
