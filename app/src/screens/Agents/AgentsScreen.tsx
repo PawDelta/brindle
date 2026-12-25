@@ -276,7 +276,9 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
     }
     // A reviewer's and supervisor's finding names the role; the pin is kept per size.
     const sizes = SIZES.filter((s) => f.sizes.includes(s) || (f.sizes.includes(agent) && pinned[s]?.model === f.model));
-    const before = savedPins(full!, agent, sizes);
+    // The issue's own model: a pin saved while the page loaded is newer, and the daemon then refuses the change.
+    const saved = savedPins(full!, agent, sizes);
+    const before: PinOrders = Object.fromEntries(sizes.map((s) => [s, { fallbacks: [], ...saved[s], model: f.model }]));
     const after = Object.fromEntries(sizes.map((s) => [s, choose.kind === "auto" ? null : { model: choose.model, fallbacks: [] }]));
     await client.putRouting({ repo: root, scope: "user", agents: { [agent]: { models: after } }, base: { [agent]: before } });
     return async () => void (await client.putRouting({ repo: root, scope: "user", agents: { [agent]: { models: before } }, base: { [agent]: after }, undo: true }));

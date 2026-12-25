@@ -402,6 +402,18 @@ describe("agents page: plan, token use, models and preference issues", () => {
     expect(writes[0].base.reviewer.medium.model).toBe("review.gpt-luna");
   });
 
+  it.each(["auto", "replace"])("%s on an issue names the pin it shows, not one saved while the page loaded", async (action) => {
+    const { writes } = await scenario("plan-pro", (routing) => {
+      routing.agents!.qa.models!.medium = { model: "dev.gpt-luna", fallbacks: [], locked: true, learned: null };
+      routing.orders!.medium.saved = [{ scope: "user", setting: "agent_models", agent: "qa", order: ["dev.claude-haiku"] }];
+    }, [{ ...oldPin("qa"), sizes: ["medium"], fallback: { medium: null } }]);
+    const issue = await screen.findByTestId("issue");
+    fireEvent.change(issue.querySelector("select")!, { target: { value: "dev.claude-opus" } });
+    fireEvent.click(issue.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect((writes[0].body as { base: unknown }).base).toEqual({ qa: { medium: { model: "dev.gpt-luna", fallbacks: [] } } });
+  });
+
   it("still offers Undo when the preference check fails right after a replacement", async () => {
     const daemon = new FakeDaemon(data());
     await daemon.loadScenario("unavailable-reviewer");

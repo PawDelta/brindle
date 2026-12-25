@@ -2226,8 +2226,8 @@ def _check_pins(body: Body) -> None:
                 names = list(dict.fromkeys(profiles.current_name(n, library) for n in (order["model"], *backups)))
             else:
                 raise ServiceError("invalid", f"{agent} {size}: base must be the order seen, or null")
-            if clearing and size == agent and size not in now:
-                continue    # clearing an older pin that is gone already: nothing newer to lose
+            if clearing and size == agent and size not in now and not any(v for k, v in seen.items() if k != agent):
+                continue    # clearing an older pin that is gone already, with no saved order to lose either
             if (list(dict.fromkeys(now.get(size, []))) or None) != names:
                 raise ServiceError("conflict", "This pin has changed since, so nothing was saved. Open it again to see the newer one.", 409)
 
