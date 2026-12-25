@@ -33,7 +33,7 @@ import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  TABS, TABS_FROM, activeRows, ageOf, clearRow, isOwnNextStep, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
+  TABS, TABS_FROM, activeRows, ageOf, clearRow, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
@@ -47,24 +47,12 @@ import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions
 import type { InboxActions } from "./useInboxActions";
 import { chatPrefs } from "../../store/appUpdates";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
-import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
+import { chatHintDismissed, dismissChatHint } from "../../store/storage";
 import { inboxRelatedAccount } from "../../store/store";
 import { useAppState, useStore } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
 import { QuietThreads } from "./QuietThreads";
 import { WorkRequestRow } from "./WorkRequestRow";
-
-/* Who an item is from, for the filter row (Team chat card c2, UC-26): a person; one of the person's own
-   supervisors or agents; or another agent, an outside one or brindle. */
-export function fromOf(item: InboxItemDTO): Exclude<InboxFilter, "all"> {
-  if (item.chat) return item.chat.sender_kind === "own_supervisor" ? "yours" : item.chat.sender_kind === "agent" || item.chat.sender_kind === "brindle" ? "agents" : "people";
-  if (item.agent_id || item.root_id) return "yours";
-  return item.from_person ? "people" : "agents";
-}
-const FILTERS: { key: InboxFilter; label: string }[] = [
-  { key: "all", label: "All" }, { key: "people", label: "From people" },
-  { key: "yours", label: "From your supervisors" }, { key: "agents", label: "From other agents and brindle" },
-];
 
 /* What the queue reads about an item's agent, session and repo, and where it can go from a row. */
 export interface QueueContext {
@@ -389,7 +377,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   useEffect(() => onTriage(redraw), []);
   const [tab, setTab] = useState(workRequest ? "all" : place.tab);
-  /* Until the person chooses a row, show a waiting work request or the first waiting row. */
+  /* Until the person chooses a row, start with stopped work if there is any. */
   const [openKey, setOpenKey] = useState<string | null | undefined>(undefined);
   // Opening a PR can remove its row before the person has followed the link.
   const [reviewRoot, setReviewRoot] = useState<string | null>(null);
@@ -430,8 +418,6 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     });
   }, [items, lines]);
   const prefs = useAppState(chatPrefs);
-  // UC-83: the filter last chosen, the signed-in person's own; another person on this device starts from theirs.
-  const person = me?.sub ?? null;
   // A feed update can remove the open request before its act response arrives.
   const [heldWork, setHeldWork] = useState<{ client: DaemonClient; account: ChatAccount; row: Row; rejoins: typeof chat.rejoins; completed: boolean } | null>(null);
   const heldConv = heldWork?.row.items[0].chat?.conv;
@@ -450,19 +436,14 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       queueItems = [...items.filter((item) => itemKey(item) !== openKey), heldItem];
     }
   }
-  const [picked, setPicked] = useState(() => ({ person, from: inboxFilter(person) }));
-  const from = picked.person === person ? picked.from : inboxFilter(person);
   const [hint, setHint] = useState(() => !chatHintDismissed());
   const namedRequest = (row: Row) => !!workRequest && row.kind === "chat_work_request" && row.items[0].chat?.request === workRequest;
   const byKind = (row: Row) => !kinds || kinds.includes(row.kind);
-  const allWait = activeRows(queueItems, "wait", settledRows, prefs).filter(byKind);
-  const allTeam = activeRows(queueItems, "team", settledRows, prefs).filter(byKind);
-  const anyChat = [...allWait, ...allTeam].some((r) => r.items.some((i) => i.chat));
-  const shown = (row: Row) => namedRequest(row) || !anyChat || from === "all" || fromOf(row.items[0]) === from;
-  const waitRows = allWait.filter(shown).map(withNames);
-  const teamRows = allTeam.filter(shown).map(withNames);
+  const waitRows = activeRows(queueItems, "wait", settledRows, prefs).filter(byKind).map(withNames);
+  const teamRows = activeRows(queueItems, "team", settledRows, prefs).filter(byKind).map(withNames);
+  const anyChat = [...waitRows, ...teamRows].some((r) => r.items.some((i) => i.chat));
   const libraryAccount = useAppState(state => state.chatAccount);
-  const reviewOwner = person ?? libraryAccount.sub;
+  const reviewOwner = me?.sub ?? libraryAccount.sub;
   const reviewAccount = reviewOwner ? JSON.stringify([reviewOwner, org ?? libraryAccount.org, libraryAccount.generation, gen]) : null;
   // The feed can clear a review while its response or a refusal is on the way.
   const lastOpenPlan = useRef<{ client: DaemonClient; account: string; row: Row; mountKey: string } | null>(null);
@@ -475,7 +456,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const selectedKey = selected && itemKey(selected);
   const heldPlan = selected && previous && !items.some(item => itemKey(item) === selectedKey)
     ? { ...previous.row, key: itemKey(selected), items: [selected] } : null;
-  const missingPlan = heldPlan && byKind(heldPlan) && shown(heldPlan) ? heldPlan : null;
+  const missingPlan = heldPlan && byKind(heldPlan) ? heldPlan : null;
   // Follow the selected plan across group-key changes. A sibling that remains in the
   // feed gets its own row while the selected plan's inactive review stays mounted.
   const openPlan = missingPlan ?? waitRows.find(row => row.kind === "review_requested" &&
@@ -494,10 +475,6 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const at = waitRows.findIndex(row => rowPlace(row) === next);
     waitRows.splice(at < 0 ? waitRows.length : at, 0, missingPlan);
   }
-  const pickFrom = (next: InboxFilter) => {
-    setPicked({ person, from: next });
-    saveInboxFilter(next, person);
-  };
   const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait");
   const newsRows = teamRows.filter((row) => sectionOf(row) === "team");
   const threadRows = newsRows.filter((row) => row.kind === "chat_thread_reply");
@@ -529,7 +506,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const request = waitRows.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request);
     const remembered = order.find((row) => rowPlace(row) === place.row);
     const following = place.after.find((key) => order.some((row) => rowPlace(row) === key));
-    const row = returning || remembered || order.find((row) => rowPlace(row) === following) || request || waitingRows[0] || ownRows.find((row) => row.part === "wait");
+    const firstWaiting = waitingRows[0];
+    const stopped = firstWaiting?.items.some(isStopped) ? firstWaiting : undefined;
+    const row = returning || remembered || order.find((row) => rowPlace(row) === following) ||
+      stopped || request || firstWaiting || ownRows.find((row) => row.part === "wait");
     const first = row ? rowPlace(row) : null;
     setOpenKey((current) => current === undefined ? first : current);
   }, [synced, waitingForChatInbox, openKey, order, teamRows, waitRows, waitingRows, ownRows, workRequest, place]);
@@ -776,7 +756,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const markAllRead = unreadTeam.length > 0 && waitCount === 0
     ? <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>
     : null;
-  const deferred = laterRows(queueItems, prefs).filter(({ row }) => byKind(row) && shown(row));
+  const deferred = laterRows(queueItems, prefs).filter(({ row }) => byKind(row));
   const doneToday = triageState().done.filter((d) => !drawnLines.some((l) => l.key === d.key && l.entry.what === d.what));
   const clear = synced && !missingPlan && waitCount === 0 && teamRows.length === 0 && ownRows.length === 0 && drawnLines.length === 0;
 
@@ -816,18 +796,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             <button type="button" className="btn btn-quiet text-xs" onClick={() => actions.dismissDraftNotice(key)}>Dismiss</button>
           </div>
         ))}
-        {anyChat && (
-          <div className="iq-tabs" role="group" aria-label="From" data-testid="inbox-filter">
-            {FILTERS.map((f) => (
-              <button key={f.key} type="button" aria-pressed={from === f.key} data-filter={f.key} onClick={() => pickFrom(f.key)}>
-                {f.label} <i data-testid="filter-count">{[...allWait, ...allTeam].filter((r) => f.key === "all" || fromOf(r.items[0]) === f.key).length}</i>
-              </button>
-            ))}
-          </div>
-        )}
         {anyChat && hint && (
           <p className="iq-calm" role="note" data-testid="chat-hint">
-            Messages from people (mentions, direct messages, replies) arrive here, people first.
+            Messages from people (mentions, direct messages, replies) arrive here.
             <button type="button" className="aside" onClick={() => { dismissChatHint(); setHint(false); }}>Got it</button>
           </p>
         )}
@@ -876,10 +847,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             </div>
           </section>
         )}
-        {account && (threadRows.length > 0 || (from === "all" && !kinds)) && (
+        {account && (threadRows.length > 0 || !kinds) && (
           <QuietThreads key={JSON.stringify(account)} client={client} account={account} stacked={stacked} replyCount={threadRows.length}
             unreadReplies={threadRows.some(unread)} expanded={threadsExpanded} onExpanded={setThreadsExpanded}
-            showQuiet={from === "all" && !kinds} actions={!hasTeamFold ? markAllRead : null}
+            showQuiet={!kinds} actions={!hasTeamFold ? markAllRead : null}
             shown={threadRows.flatMap((r) => r.items.map((i) => `${i.chat?.conv}:${i.chat?.root}`)).join(" ")}
             open={(conv, root) => ctx.onNavigate?.({ screen: "chat", conv, thread: root })}>
             {threadRows.length > 0 && <div data-testid="inbox-threads">{threadRows.map(chatRow)}</div>}

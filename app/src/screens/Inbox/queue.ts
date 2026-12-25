@@ -3,8 +3,8 @@
    are one decision and so one row, and the person's triage of the day (Done,
    Later, Put back), kept in this window and its storage.
 
-   Two parts: Waiting on you (an agent or a person is stopped until the person
-   acts) and From the team (nothing is stopped). The engine says which
+   Two parts: Waiting on you (stopped work and other items that need action)
+   and From the team (news from the team). The engine says which
    (InboxItemDTO.inbox_group, inbox_team.group); an item from an engine that
    doesn't yet, by the same kinds and share roles. */
 
@@ -24,15 +24,30 @@ export function partOf(item: InboxItemDTO): Part {
   return TEAM_KINDS.includes(item.kind) ? "team" : "wait";
 }
 
-/* What's stopped comes first: an agent stopped on the person, then a sign-in or setup that stops work,
-   then what a teammate or brindle is waiting on. Kinds not named keep the engine's order, last. */
+const STOPPED_KINDS = [
+  "question", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "proposed_checks",
+];
+
+/* A waiting chat row can also be a request for new work. Only permissions and
+   questions from an agent hold up a session. */
+export const isStopped = (item: InboxItemDTO) => {
+  const chat = item.chat;
+  if (!chat) return STOPPED_KINDS.includes(item.kind);
+  const senderKind = chat.sender_kind ?? chat.sender?.kind;
+  return !!chat.waiting && (item.kind === "permission" ||
+    (item.kind === "chat_question" && ["agent", "own_supervisor", "supervisor"].includes(senderKind ?? "")));
+};
+
+const isPersonMessage = (item: InboxItemDTO) =>
+  item.kind !== "chat_unsent" && item.chat && (item.chat.sender_kind ?? item.chat.sender?.kind ?? "person") === "person";
+const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(item) ? 1 : 2;
+
+/* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
 const WAIT_ORDER = [
   "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
   "proposed_checks", "plan_paused", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
 ];
 const rank = (item: InboxItemDTO) => {
-  // A message from a person comes first within Waiting on you (UC-29).
-  if (item.chat && (item.chat.sender_kind ?? "person") === "person") return -1;
   const at = WAIT_ORDER.indexOf(item.kind);
   return at < 0 ? WAIT_ORDER.length : at;
 };
@@ -54,9 +69,8 @@ export interface ChatPrefs {
   pauseUntil?: number | null;
 }
 
-/* Whether a chat row shows in the Inbox. The level never hides a row (spec 5.9: the level decides
-   notifications only); a row someone is stopped on always shows, and a muted conversation keeps only a
-   mention of the person. Every other row is not a chat row and shows. */
+/* Notification level leaves Inbox visibility alone (spec 5.9). Waiting chat rows
+   always show. Of the other chat rows in a muted conversation, only mentions show. */
 export function chatShown(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
   const chat = item.chat;
   if (!chat || !prefs || chat.waiting) return true;
@@ -98,7 +112,10 @@ const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_per
    two or more review requests from one person, or notices from the org, are one row as well. */
 export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
   const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
-  const ordered = part === "wait" ? mine.map((item, at) => ({ item, at })).sort((a, b) => rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item) : mine;
+  const ordered = part === "wait"
+    ? mine.map((item, at) => ({ item, at })).sort((a, b) =>
+      priority(a.item) - priority(b.item) || rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item)
+    : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();
   for (const item of ordered) {
