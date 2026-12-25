@@ -50,7 +50,7 @@ function AttachedPlan({ link, client, onOpen }: {
     } else if (id && (!org || org === chat?.account.org)) {
       void client.doc?.(id).then((doc) => {
         const shared = [doc.scope, ...(doc.scopes ?? []), ...(doc.shared_with ?? [])]
-          .some((scope) => scope?.kind === "team" || scope?.kind === "org");
+          .some((scope) => scope?.kind === "group" || scope?.kind === "org");
         if (shared && !doc.draft && !doc.local_only && (doc.kind === "plan" || isPlanDoc(doc, doc)) && doc.title) show({ title: doc.title });
       }, async (error: unknown) => {
         if (!live || !chat?.fresh() || !(error instanceof DaemonError) || ![403, 404].includes(error.status)) return;

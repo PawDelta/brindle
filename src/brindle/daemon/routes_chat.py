@@ -621,10 +621,13 @@ def chat_members(db: DB, params: Params, body: Body) -> dict:
 
 def chat_channel_plans(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
-    conv, live = _write_target(db, org, link, params)
+    # On startup the cache may know this channel before the link's first bootstrap.
+    # The server checks membership. The epoch catches a local leave during paging.
+    unchanged = link.unchanged_epoch()
+    conv = _conv(db, org, params)["conv"]
     rows = _server(link.api.plans, conv)
     with _cache_read(db, sub, link):
-        if not live():
+        if not unchanged(conv):
             raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
         _conv(db, org, params)
         plans = []

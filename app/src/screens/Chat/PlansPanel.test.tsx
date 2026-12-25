@@ -22,7 +22,7 @@ const firstPlan = { id: "first-plan", title: "Rebuild indexes", scope, kind: "pl
   source: { kind: "goal", ref: "v_first", session: "first-agent" } };
 const secondPlan = { id: "second-plan", title: "Clean up old records", scope, kind: "plan" };
 const team = { id: "search", name: "Search" };
-const teamPlan = { id: "team-plan", title: "Library plan title", scope: { kind: "team", id: team.id }, kind: "plan" };
+const teamPlan = { id: "team-plan", title: "Library plan title", scope: { kind: "group", id: team.id }, kind: "plan" };
 const titleOnly = { id: "locked-plan", title: "Title for channel members", can_open: false } as const;
 const staleTeamPlan = { ...teamPlan, id: titleOnly.id, title: "Old Library title" };
 const question: InboxItemDTO = {
@@ -61,7 +61,11 @@ function mount({ otherPlanInFirst = false, withTeam = false, prepare }: {
   };
   prepare?.(client);
   const view = render(to(first));
-  return { client, daemon, sharedDesign, store, showChannel: (channel: ChatConvDTO) => view.rerender(to(channel)) };
+  const showChannel = (channel: ChatConvDTO) => {
+    store.dispatch({ type: "chat_conv", conv: channel.conv, row: channel });
+    view.rerender(to(channel));
+  };
+  return { client, daemon, sharedDesign, store, showChannel };
 }
 
 it("opens the channel's Plans on the Board and clears the channel through All plans", async () => {
@@ -130,10 +134,13 @@ it("groups an unlinked team plan from the Library and puts the unavailable title
 });
 
 it("keeps the last listing during a failed refresh and drops its titles when access ends", async () => {
-  const { client, store } = mount({ withTeam: true });
+  const { client, store, showChannel } = mount({ withTeam: true });
   const title = await screen.findByText(titleOnly.title);
   vi.spyOn(client, "chatChannelPlans").mockRejectedValueOnce(new DaemonError("unreachable", "Offline", 0));
-  await act(async () => store.dispatch({ type: "chat_conv", conv: first.conv, row: { ...first, head: 2 } }));
+  await act(async () => showChannel({ ...first, head: 2 }));
+  expect(screen.getByText(titleOnly.title)).toBe(title);
+  vi.mocked(client.chatChannelPlans).mockRejectedValueOnce(new DaemonError("http", "Not found", 404));
+  await act(async () => showChannel({ ...first, head: 3 }));
   expect(screen.getByText(titleOnly.title)).toBe(title);
   await act(async () => store.dispatch({ type: "chat_conv", conv: first.conv, row: null }));
   expect(screen.queryByText(titleOnly.title)).toBeNull();

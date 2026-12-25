@@ -11,6 +11,7 @@ afterEach(cleanup);
 const first = { id: "index", title: "Move the segment reader", summary: "Read the new format.", kind: "plan" };
 const second = { id: "search", title: "Improve query scoring", kind: "plan" };
 const privatePlan = { id: "personal", title: "Private Library plan", kind: "plan", scope: { kind: "user", id: "me" } };
+const groupPlan = { id: "team-plan", title: "Team Library plan", kind: "plan", scope: { kind: "group", id: "search" } };
 
 const design = (doc: AnalysisDoc): SharedDesign => ({
   id: doc.id, title: doc.title!, created_at: 0, lede: "", markdown: "", me: "me", state: "open", rev: 1,
@@ -38,6 +39,7 @@ function mount(records = new Map<string, DesignRecord>()) {
       return Response.json(saved);
     }
     if (path === "/analysis-docs/personal") return Response.json({ ...privatePlan, mentions: [], files: [], shared_with: [] });
+    if (path === "/analysis-docs/team-plan") return Response.json({ ...groupPlan, mentions: [], files: [], shared_with: [] });
     if (path === "/chat/library/unshared/links") return Response.json({
       links: [{ doc: "unshared", kind: "plan", title: "Authorized title", access: false, stage: "approved" }],
     });
@@ -56,7 +58,7 @@ it("posts to the selected plan and attaches only links the viewer can identify",
   fireEvent.click(card(first));
   const window = within(screen.getByRole("dialog"));
   const comment = await window.findByRole("textbox", { name: "Plan comment" });
-  const text = "See https://github.com/example/search/pull/419, brindle://doc/unshared and brindle://doc/personal";
+  const text = "See https://github.com/example/search/pull/419, brindle://doc/unshared, brindle://doc/personal and brindle://doc/team-plan";
   fireEvent.change(comment, { target: { value: text } });
   fireEvent.click(window.getByRole("button", { name: "Send" }));
   expect(await within(await window.findByRole("list", { name: "Plan comments" })).findByText(text)).toBeTruthy();
@@ -68,6 +70,7 @@ it("posts to the selected plan and attaches only links the viewer can identify",
   expect(within(title).getByRole("button", { name: "Ask for access" })).toBeTruthy();
   expect(within(title).queryByText(/approved/i)).toBeNull();
   expect(attached.queryByText(privatePlan.title)).toBeNull();
+  expect(await attached.findByRole("button", { name: groupPlan.title })).toBeTruthy();
 });
 
 it("shows only the builder's reported states for a teammate's steps", async () => {

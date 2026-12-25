@@ -65,3 +65,14 @@ def test_channel_plans_discards_pages_after_membership_changes(db, monkeypatch):
         listing = client.get(f"{CHANNEL}/plans")
         assert listing.status_code == 403
         assert listing.json()["error"]["code"] == "not_a_member"
+
+
+def test_channel_plans_reads_a_cached_channel_before_bootstrap(db, monkeypatch):
+    api = PlanApi(legacy=False)
+    link = signed_in(monkeypatch, api)
+    link.members.clear()
+
+    with TestClient(Starlette(routes=CHAT_ROUTES)) as client:
+        listing = client.get(f"{CHANNEL}/plans")
+        assert listing.status_code == 200
+        assert listing.json() == {"plans": [OPEN, TITLE]}
