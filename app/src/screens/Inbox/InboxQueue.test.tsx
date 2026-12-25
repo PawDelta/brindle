@@ -358,7 +358,10 @@ describe("the Inbox queue", () => {
   });
 
   it("opens a thread row inline with the Library's thread and posts a reply to that thread", async () => {
-    const item = comment(11, "u_chen", "c:11");
+    const item: InboxItemDTO = { ...comment(11, "u_chen", "c:11"), related: [{
+      kind: "plan", title: "Webhook delivery limits", snippet: "Per-project caps",
+      target: { kind: "local_plan", id: "v_limits", repo: REPO },
+    }] };
     const { client, daemon, store, sync } = mount([item]);
     mountSidebar(client, store);
     const design = {
@@ -373,6 +376,7 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));
     const body = await within(row("shared_doc_comment")).findByTestId("thread-form");
     expect(within(body).getAllByTestId("thread-msg")).toHaveLength(2);
+    expect(within(body).getByText(item.related![0].snippet)).toBeTruthy();
     fireEvent.change(within(body).getByTestId("reply-box"), { target: { value: "A separate cap." } });
     fireEvent.click(within(body).getByTestId("reply-send"));
     await waitFor(() => expect(write).toHaveBeenCalledWith("ad_7", "comments", { rev: 3, parent: 11, text: "A separate cap.", repo: REPO }));

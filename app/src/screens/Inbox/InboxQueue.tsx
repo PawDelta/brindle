@@ -966,9 +966,7 @@ function RowBody(props: RowProps & { title: string }) {
   return (
     <div className="iq-body" data-testid="row-body">
       <ItemLinks item={row.items[0]} ctx={ctx} />
-      {(row.kind === "question" || row.kind === "shared_doc_comment") && <RelatedInfo
-        results={row.items.some((item) => item.related != null) ? row.items.flatMap((item) => item.related ?? []) : undefined}
-        onNavigate={ctx.onNavigate} />}
+      {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
     </div>
   );
@@ -1157,7 +1155,10 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
     return (
       <>
         <div className="iq-thread" data-testid="thread">
-          {row.items.map((i) => <Msg key={itemKey(i)} who={personName(i.from_person)} sub={i.from_person?.sub} at={null} text={i.excerpt ?? i.reason} />)}
+          {row.items.map((i) => <div key={itemKey(i)}>
+            <Msg who={personName(i.from_person)} sub={i.from_person?.sub} at={null} text={i.excerpt ?? i.reason} />
+            <RelatedInfo results={i.related ?? undefined} onNavigate={nav} />
+          </div>)}
           {failed && <p className="text-fail" role="alert">{failed}</p>}
         </div>
         <div className="iq-acts">{rest}</div>
@@ -1167,6 +1168,7 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
   return (
     <>
       {threads.map((t, i) => <Thread key={t.id} thread={t} doc={doc} rev={design!.rev} repo={repo} client={client} after={i === threads.length - 1 ? rest : null}
+        related={<RelatedInfo results={row.items.find((item) => item.thread_id === t.id)?.related ?? undefined} onNavigate={nav} />}
         onSent={(text) => {
           for (const item of row.items) actions.settle(item, "read");
           markRead();
@@ -1185,7 +1187,7 @@ function Msg({ who, sub, you, at, text, brindle = false }: { who: string; sub?: 
   );
 }
 
-function Thread({ thread, doc, rev, repo, client, after, onSent }: { thread: PlanThreadDTO; doc: string; rev: number; repo?: string; client: DaemonClient; after: ReactNode; onSent(text: string): void }) {
+function Thread({ thread, doc, rev, repo, client, after, related, onSent }: { thread: PlanThreadDTO; doc: string; rev: number; repo?: string; client: DaemonClient; after: ReactNode; related: ReactNode; onSent(text: string): void }) {
   const draft = useInboxDraft({ item: JSON.stringify(["comment", doc, thread.id]), revision: rev });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1206,6 +1208,7 @@ function Thread({ thread, doc, rev, repo, client, after, onSent }: { thread: Pla
         <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} sub={teammateSub(thread.author)} you={thread.author === "person"} at={thread.at} text={thread.text} brindle={isBrindleAuthor(thread)} />
         {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} sub={teammateSub(r.author)} you={r.author === "person"} at={r.at} text={r.text} brindle={isBrindleAuthor(r)} />)}
       </div>
+      {related}
       <div className="iq-box"><textarea rows={2} placeholder="Reply in this thread…" aria-label="Your reply" data-testid="reply-box" {...draft.textarea}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} /></div>
       {error && <p className="text-fail" role="alert">{error}</p>}

@@ -185,4 +185,5 @@ def test_slow_search_yields_to_inbox_and_caches_for_next_lookup(db, repo, tmp_pa
                 released.set()
     assert completed == [True]
     monkeypatch.setattr(kb, "search", lambda *args, **kwargs: pytest.fail("the next lookup should use the cache"))
+    assert inbox_related.related(db, query, repo_root=repo, person=None, deadline=0.0) == []
     assert [r.kind for r in inbox_related.related(db, query, repo_root=repo, person=None)] == ["document"]
