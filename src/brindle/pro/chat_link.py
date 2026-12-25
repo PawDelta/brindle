@@ -2373,7 +2373,7 @@ class ChatLink:
         are (``_person_here``). A beat that fails waits for the next one, on a new connection too."""
         while True:
             try:
-                if not self._beat_wait() and await self._person_here():
+                if not self._beat_wait() and await self._person_here() and self._presence_on():
                     self._beat_due = self._clock() + PRESENCE_EVERY
                     await self._server(self.api.presence, self._presence_on)
             except Exception:  # noqa: BLE001 - presence never drops the link

@@ -94,7 +94,7 @@ def test_the_presence_heartbeat_is_sent_as_the_contract_has_it():
     client = SimpleNamespace(base="https://pro.example", call=call)
     record = {"refresh_token": "r", "access_token": "t", "access_expires_at": 2e12}
     store = SimpleNamespace(load=lambda: record)
-    chat_link.ChatApi(ORG, session=lambda: (client, store), device=lambda: "d1").presence()
+    chat_link.ChatApi(ORG, session=lambda: (client, store), device=lambda: "d1").presence(lambda: True)
     assert sent == [(want["method"], want["path"].replace("{org}", ORG), want["body"])]
 
 
