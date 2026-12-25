@@ -33,7 +33,7 @@ const hostedPost = "Post from the hosted store";
 const localPost = "Winter Blend is back";
 const phase = (value: string) => document.querySelector(`[data-connect-state="${value}"]`);
 
-async function open(view: "accounts" | "setup" | "insights" | "today", outcome?: "signed-out" | "queue" | "expired" | "forbidden" | "same-store" | "connected-replacement" | "load-expired" | "already-enabled" | "hosted-on", exchangeGate?: Promise<void>) {
+async function open(view: "accounts" | "setup" | "insights" | "today" | "settings", outcome?: "signed-out" | "queue" | "expired" | "forbidden" | "same-store" | "connected-replacement" | "load-expired" | "already-enabled" | "hosted-on" | "refused-off" | "refused-on", exchangeGate?: Promise<void>) {
   localStorage.setItem(ONBOARDED_KEY, "1");
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = new FakeDaemon({ repos: [], sessions: [], workspaces: [] });
@@ -47,21 +47,24 @@ async function open(view: "accounts" | "setup" | "insights" | "today", outcome?:
   }
   let exchanges = 0;
   let saved = false;
+  let refuseHostedWrite = outcome === "refused-off" || outcome === "refused-on";
   let enabledDuringExchange: boolean | undefined;
   const networks: string[] = [];
   const fetch = daemon.fetch;
   daemon.fetch = async (url, init) => {
-    if (outcome === "already-enabled" && new URL(String(url)).pathname === "/v1/media/switch" && init?.method === "PUT") {
+    if ((outcome === "already-enabled" || (saved && refuseHostedWrite)) &&
+      new URL(String(url)).pathname === "/v1/media/switch" && init?.method === "PUT") {
       return Response.json({ error: { code: "unavailable" } }, { status: 503 });
     }
     if (outcome === "load-expired" && !saved &&
       ["/v1/media/accounts", "/v1/media/setup", "/v1/media/calendar", "/v1/media/insights", "/v1/media/today"].includes(new URL(String(url)).pathname)) return signedOut();
-    if (String(url).endsWith("/v1/media/server/session") && init?.method === "POST") {
+    if (String(url).endsWith("/v1/media/server/session")) {
+      if (init?.method !== "POST") return Response.json({ available: true, connected: saved });
       exchanges++;
       if (exchangeGate) await exchangeGate;
       if (outcome === "queue") return Response.json({ error: { code: "conflict", message: queueMessage } }, { status: 409 });
       saved = true;
-      daemon.mediaOn = outcome === "already-enabled" || outcome === "hosted-on";
+      daemon.mediaOn = outcome === "already-enabled" || outcome === "hosted-on" || outcome === "refused-off";
       const post = daemon.mediaCalendar.posts.find((item) => item.title === localPost)!;
       daemon.mediaCalendar.posts = [{ ...post, title: hostedPost, short: hostedPost, text: hostedPost }];
       if (outcome !== "same-store") daemon.mediaSetup = { ...daemon.mediaSetup, accounts: [], done: true, neverSay: [serverPhrase] };
@@ -89,12 +92,13 @@ async function open(view: "accounts" | "setup" | "insights" | "today", outcome?:
   vi.mocked(oauthLoopback.wait).mockReturnValue(callback);
   const { client, store, sync } = connectDaemon(daemon);
   await act(async () => {
-    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={view === "settings" ? { screen: "settings", tab: "general" } : {
       screen: "media", view, item: outcome === "same-store" ? "x-first" : undefined,
     }} />);
   });
   return {
     client, store, daemon, networks, exchanges: () => exchanges, enabledDuringExchange: () => enabledDuringExchange,
+    allowHostedWrite() { refuseHostedWrite = false; },
     async answer() {
       const url = vi.mocked(openExternal).mock.calls.map(([href]) => new URL(href))
         .find((page) => page.hostname === "encore.getbrindle.io")!;
@@ -272,10 +276,10 @@ it("prevents another Bluesky login while Set up is waiting on the detached login
   expect(flow.networks).toEqual(["bluesky", "bluesky"]);
 });
 
-it("keeps a completed Off when a submitted Encore sign-in changes stores", async () => {
+it.each(["hosted-on", "refused-off"] as const)("reconciles a completed Off with the hosted store (%s)", async (outcome) => {
   let release!: () => void;
   const exchangeGate = new Promise<void>((resolve) => { release = resolve; });
-  const flow = await open("setup", "hosted-on", exchangeGate);
+  const flow = await open("setup", outcome, exchangeGate);
   fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
   await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
   await flow.answer();
@@ -285,9 +289,54 @@ it("keeps a completed Off when a submitted Encore sign-in changes stores", async
   expect(mediaEnabled()).toBe(false);
 
   await act(async () => release());
-  expect(flow.daemon.mediaOn).toBe(false);
+  expect(flow.daemon.mediaOn).toBe(outcome === "refused-off");
+  expect(mediaEnabled()).toBe(flow.daemon.mediaOn);
+  expect(openExternal).toHaveBeenCalledOnce();
+  if (outcome === "refused-off") {
+    const notice = within(screen.getByRole("alert"));
+    fireEvent.click(notice.getByRole("button", { name: /settings/i }));
+    const toggle = screen.getByRole("switch", { name: "Encore" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    flow.allowHostedWrite();
+    await act(async () => fireEvent.click(toggle));
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(flow.daemon.mediaOn).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+});
+
+it("offers the Encore switch in Settings when sign-in saves a session but enabling fails", async () => {
+  const flow = await open("setup", "refused-on");
+  fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
+  await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
+  await flow.answer();
+
+  expect(flow.exchanges()).toBe(1);
+  expect((await flow.client.mediaServerSession()).connected).toBe(true);
   expect(mediaEnabled()).toBe(false);
   expect(openExternal).toHaveBeenCalledOnce();
+  const notice = within(screen.getByRole("alert"));
+  fireEvent.click(notice.getByRole("button", { name: /settings/i }));
+  const toggle = screen.getByRole("switch", { name: "Encore" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  flow.allowHostedWrite();
+  await act(async () => fireEvent.click(toggle));
+  expect(flow.daemon.mediaOn).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(flow.exchanges()).toBe(1);
+  expect(openExternal).toHaveBeenCalledOnce();
+});
+
+it("shows a refused switch press from Settings and keeps the engine's reported state", async () => {
+  const flow = await open("settings", "already-enabled");
+  const toggle = screen.getByRole("switch", { name: "Encore" });
+  await act(async () => fireEvent.click(toggle));
+
+  expect(flow.daemon.mediaOn).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(openExternal).not.toHaveBeenCalled();
 });
 
 it("completes a submitted session exchange after navigation without opening the network page", async () => {

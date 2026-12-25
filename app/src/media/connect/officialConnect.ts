@@ -169,6 +169,11 @@ async function networkFailed(attempt: Attempt, error: unknown) {
       end(attempt, "cancelled");
       return;
     }
+    if (switchState === "failed") {
+      // The app's switch notice remains visible even if Encore closes.
+      end(attempt, "idle");
+      return;
+    }
     if (!session.connected || switchState !== "on") {
       end(attempt, "sign-in-failed");
       return;

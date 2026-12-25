@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CalPost } from "../calendar/types";
 import { CalendarComposer } from "./CalendarComposer";
@@ -7,7 +7,10 @@ import { TimePicker } from "./TimePicker";
 describe("time picker", () => {
   afterEach(cleanup);
 
-  it.each(["columns", "typing", "columns then Schedule", "typing then minutes", "columns then Command-Enter"])("schedules a post at 2:37 PM using %s", async (method) => {
+  it.each([
+    "columns", "typing", "columns then Schedule", "typing then minutes", "columns then Command-Enter",
+    "invalid then Schedule", "invalid then Command-Enter",
+  ])("schedules a post at 2:37 PM using %s", async (method) => {
     const onSave = vi.fn<React.ComponentProps<typeof CalendarComposer>["onSave"]>(async (_existing, input, status) => ({
       id: "p1", revision: 1, date: input.date, status, text: input.text, slots: [],
       kind: "text", title: "", summary: "",
@@ -34,7 +37,27 @@ describe("time picker", () => {
       fireEvent.click(within(picker.getByRole("listbox", { name: "Hour" })).getByRole("option", { name: twelveHour ? "2" : "14" }));
       fireEvent.click(within(picker.getByRole("listbox", { name: "Minute" })).getByRole("option", { name: "37" }));
       if (twelveHour) fireEvent.click(within(picker.getByRole("listbox", { name: "Period" })).getAllByRole("option")[1]);
-      if (method === "columns") fireEvent.click(picker.getByRole("button", { name: "Done" }));
+      if (method === "columns" || method.startsWith("invalid")) fireEvent.click(picker.getByRole("button", { name: "Done" }));
+    }
+    if (method.startsWith("invalid")) {
+      fireEvent.click(screen.getByRole("button", { name: "X time" }));
+      const input = screen.getByRole("textbox", { name: "Type a time" });
+      fireEvent.change(input, { target: { value: "25:00" } });
+      await act(async () => {
+        if (method === "invalid then Command-Enter") {
+          fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+        } else {
+          const schedule = screen.getByRole("button", { name: /^Schedule/ });
+          fireEvent.mouseDown(schedule);
+          schedule.focus();
+          fireEvent.click(schedule);
+        }
+      });
+      expect(onSave.mock.calls.filter((call) => call[2] === "scheduled")).toEqual([]);
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(document.activeElement).toBe(input);
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "X time" })).toBeNull();
     }
     if (method === "columns then Command-Enter") {
       const done = picker.getByRole("button", { name: "Done" });
@@ -78,7 +101,7 @@ describe("time picker", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("keeps valid typed times on click-away and discards invalid or cancelled edits", () => {
+  it("keeps valid typed times on click-away and discards cancelled edits", () => {
     const keep = vi.fn();
     render(<TimePicker label="Time" value="09:00" onChange={keep} />);
     const trigger = screen.getByRole("button", { name: "Time" });
@@ -92,7 +115,7 @@ describe("time picker", () => {
     expect(document.activeElement).toBe(trigger);
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(trigger);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "25:00" } });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: " " } });
     fireEvent.mouseDown(document.body);
     fireEvent.click(document.body);
     expect(screen.queryByRole("dialog")).toBeNull();

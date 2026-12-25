@@ -49,12 +49,12 @@ function RenewSignIn({ client }: { client: DaemonClient }) {
     pending.current = attempt;
     setPhase("waiting");
     try {
-      const { session, switchState } = await signInToMediaServer(client, attempt.signal, {
+      const { session } = await signInToMediaServer(client, attempt.signal, {
         enable: true,
         onExchange: () => setPhase("saving"),
       });
       if (pending.current !== attempt || attempt.signal.aborted) return;
-      if (!session.connected || switchState === "failed") setPhase("failed");
+      if (!session.connected) setPhase("failed");
     } catch {
       if (pending.current === attempt && !attempt.signal.aborted) setPhase("failed");
     } finally {

@@ -116,11 +116,21 @@ export function TimePicker({ label, value, onChange, disabled, className, pill }
   const [hour, minute] = selected.split(":").map(Number);
   const shown = value ? formatTime(value) : "Pick a time";
   const close = () => setEditing(false);
+  const markInvalid = () => {
+    setInvalid(true);
+    input.current?.focus();
+  };
   useDismiss(open, {
     beforeOutsideClick: true,
     close: (how) => {
       // Schedule and other actions on the same click read the committed value.
-      if (how === "outside" && candidate && candidate !== value) flushSync(() => onChange(candidate));
+      if (how === "outside") {
+        if (candidate === null) {
+          markInvalid();
+          return false;
+        }
+        if (candidate && candidate !== value) flushSync(() => onChange(candidate));
+      }
       close();
     },
   }, trigger, panel);
@@ -170,8 +180,7 @@ export function TimePicker({ label, value, onChange, disabled, className, pill }
   };
   const accept = () => {
     if (candidate === null) {
-      setInvalid(true);
-      input.current?.focus();
+      markInvalid();
       return;
     }
     if (selected !== value) onChange(selected);

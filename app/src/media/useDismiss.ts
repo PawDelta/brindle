@@ -21,10 +21,13 @@ function handBack(to: HTMLElement | null | undefined) {
 
 type Dismiss = (how: Dismissal) => void;
 
-export function useDismiss(open: boolean, dismissal: Dismiss | { close: Dismiss; beforeOutsideClick: boolean }, ...inside: RefObject<HTMLElement | null>[]) {
+export function useDismiss(open: boolean, dismissal: Dismiss | {
+  close(how: Dismissal): false | void;
+  beforeOutsideClick: boolean;
+}, ...inside: RefObject<HTMLElement | null>[]) {
   const close = typeof dismissal === "function" ? dismissal : dismissal.close;
   const beforeOutsideClick = typeof dismissal !== "function" && dismissal.beforeOutsideClick;
-  const latest = useRef({ close, inside });
+  const latest = useRef<{ close(how: Dismissal): false | void; inside: typeof inside }>({ close, inside });
   latest.current = { close, inside };
   useEffect(() => {
     if (!open) return;
@@ -52,7 +55,11 @@ export function useDismiss(open: boolean, dismissal: Dismiss | { close: Dismiss;
       const button = opener();
       const at = document.activeElement;
       const nowhere = !at || at === document.body || within(at);
-      latest.current.close("outside");
+      if (latest.current.close("outside") === false && beforeOutsideClick) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
       if (nowhere) handBack(button);
     };
     document.addEventListener("keydown", onKey, true);

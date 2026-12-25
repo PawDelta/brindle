@@ -7,6 +7,7 @@ import type { DaemonClient } from "../api/client";
 export const MEDIA_KEY = "brindle.media.on";
 
 const listeners = new Set<() => void>();
+const switchFailures = new WeakMap<DaemonClient, boolean>();
 
 /* Whether the engine offers Media to this person at all (staff only, for now). Not until it says so. */
 let offered = false;
@@ -54,7 +55,7 @@ export async function withMediaSwitchWrite<T>(client: DaemonClient, change: () =
       on = intent !== before ? intent?.on : enable?.(result) ? true : undefined;
       applied = await applyMediaSwitch(on, client, true);
     } while (intent !== intents.get(client));
-    const switchState = on === false ? "off" : on === true ? (applied ? "on" : "failed") : undefined;
+    const switchState = on === undefined ? undefined : !applied ? "failed" : on ? "on" : "off";
     return { result, switchState } as const;
   } finally {
     writing--;
@@ -66,12 +67,10 @@ export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
   if (writing > 0) return;
   const seen = writes;
   const mine = ++reads;
-  try {
-    const { enabled, available } = await client.mediaSwitch();
-    // Only the newest read counts: an older one answering late may carry a value the engine has since left.
-    if (writing === 0 && writes === seen && mine === reads) remember(available === true && enabled, available === true);
-  } catch {
-    // Keep the last value.
+  const current = await readMediaSwitch(client);
+  // Only the newest read counts: an older one answering late may carry a value the engine has since left.
+  if (current && writing === 0 && writes === seen && mine === reads) {
+    remember(current.available === true && current.enabled, current.available === true);
   }
 }
 
@@ -101,38 +100,47 @@ async function applyMediaSwitch(on: boolean | undefined, client: DaemonClient, r
   }
 
   async function apply(): Promise<boolean> {
-    let current: Awaited<ReturnType<DaemonClient["mediaSwitch"]>> | undefined;
-    try {
-      if (readFirst) {
-        if (mine !== writes) return false;
-        // Sign-in has just changed stores. Read the new switch under the same guard as the write.
+    // A store change needs the new store's state even if applying the person's intent fails.
+    if (readFirst && mine !== writes) return false;
+    let current = readFirst ? await readMediaSwitch(client) : undefined;
+    if (readFirst && mine !== writes) return false;
+    let applied = false;
+    if (on !== undefined) {
+      if (current?.available === true && current.enabled === on) {
+        applied = true;
+      } else {
         try {
-          current = await client.mediaSwitch();
+          const { enabled } = await client.setMediaSwitch(on);
+          current = { enabled, available: true };
+          applied = enabled === on;
         } catch {
-          // Try the write if the engine couldn't report its switch.
-        }
-        if (mine !== writes) return false;
-        if (on === undefined) {
-          if (current) remember(current.available === true && current.enabled, current.available === true);
-          return !!current;
-        }
-        if (current?.available === true && current.enabled === on) {
-          remember(on);
-          return true;
+          if (mine !== writes) return false;
+          current ??= await readMediaSwitch(client);
         }
       }
-      if (on === undefined) return false;
-      const { enabled } = await client.setMediaSwitch(on);
-      if (mine !== writes) return false;
-      remember(enabled);
-      return enabled === on;
-    } catch {
-      if (current && mine === writes && on !== false) {
-        remember(current.available === true && current.enabled, current.available === true);
-      }
-      return false;
     }
+    if (mine !== writes) return false;
+    if (on !== undefined) {
+      if (applied) switchFailures.delete(client);
+      else switchFailures.set(client, on);
+    }
+    if (current) remember(current.available === true && current.enabled, current.available === true);
+    else for (const listener of listeners) listener();
+    return applied;
   }
+}
+
+async function readMediaSwitch(client: DaemonClient) {
+  try {
+    return await client.mediaSwitch();
+  } catch {
+    // Keep the last value when the engine can't report its switch.
+    return undefined;
+  }
+}
+
+export function useMediaSwitchFailure(client: DaemonClient | null | undefined) {
+  return useSyncExternalStore(subscribe, () => client ? switchFailures.get(client) : undefined);
 }
 
 function subscribe(listener: () => void): () => void {
