@@ -687,6 +687,11 @@ def merged(repo_root: str, branch: str, base: str, known: frozenset[str] | None 
         return True
     if known is None and git.ok(["merge-base", "--is-ancestor", b, h], repo_root):
         return True
+    return applied(repo_root, b, h)
+
+
+def applied(repo_root: str, b: str, h: str) -> bool:
+    """Whether commit ``h`` has every change of commit ``b``, which isn't its ancestor (a squash merge)."""
     proc = git.run(["merge-tree", "--write-tree", h, b], repo_root, check=False)
     if proc.returncode == 0:
         tree = proc.stdout.split("\n", 1)[0].strip()
@@ -700,20 +705,28 @@ def merged(repo_root: str, branch: str, base: str, known: frozenset[str] | None 
 def merged_pr(db, ws) -> bool:
     """Whether ``ws``'s branch landed through a session PR session_review saw
     merge, with nothing committed on it since the landing."""
+    return landed_by_pr(db, ws.branch, tip(ws.repo_root, ws.branch))
+
+
+def landed_by_pr(db, branch: str, sha: str | None) -> bool:
+    """:func:`merged_pr` for ``branch`` as it was at ``sha``."""
     row = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
                           " FROM session_prs"
                           " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                           " WHERE branch = ? AND merged_at IS NOT NULL"
-                          " AND landed IS NOT NULL", (ws.branch,)).fetchone()
-    if row is None:
-        return False
-    tip = git.run(["rev-parse", f"refs/heads/{ws.branch}"], ws.repo_root, check=False).stdout.strip()
-    return tip == row["landed"]
+                          " AND landed IS NOT NULL", (branch,)).fetchone()
+    return row is not None and sha == row["landed"]
 
 
 def tip(repo_root: str, branch: str) -> str | None:
     return git.run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo_root,
                    check=False).stdout.strip() or None
+
+
+def kept_tip(repo_root: str, branch: str) -> str | None:
+    """``branch``'s commit, or the one :func:`drop_branch` archived when it deleted it."""
+    return tip(repo_root, branch) or git.run(["rev-parse", "--verify", "--quiet", f"{ARCHIVE_REF}{branch}"], repo_root,
+                                             check=False).stdout.strip() or None
 
 
 def drop_branch(repo_root: str, branch: str, sha: str) -> None:

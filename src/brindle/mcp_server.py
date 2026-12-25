@@ -747,11 +747,13 @@ def report_plan_differences(plan_id: str, version: int, commit: str, differences
 
 
 @mcp.tool()
-def propose_as_built(plan_id: str, version: int, edits: list[PlanEdit]) -> str:
+def propose_as_built(plan_id: str, version: int, turn: int, edits: list[PlanEdit]) -> str:
     """Supervisors: when asked to update your plan to as-built, write it as the code has
-    it: `edits` as in propose_plan, always against that version's own text. Change only
-    the sections the accepted differences name: then it is the plan's next version at
-    once. Anything else changed and the person reads it and approves it first. The build
+    it: `edits` as in propose_plan, always against that version's own text. `turn`: the
+    one in the latest request, or the latest reply of this tool or report_plan_differences.
+    Change only the text of the sections the accepted differences name: then it is the
+    plan's next version at once. Anything else changed (another section, or one added,
+    renamed or removed) and the person reads it and approves it first. The build
     goes on meanwhile, and no task starts or stops. While it waits for the person, sending
     it again replaces the text. Refused if the code has moved past the commit you last
     reported on: check it again and call report_plan_differences first, with an empty
@@ -762,12 +764,13 @@ def propose_as_built(plan_id: str, version: int, edits: list[PlanEdit]) -> str:
     db = DB()
     caller, _ = _caller(db)
     try:
-        got = plan_as_built.propose(db, caller, plan_id, version, [e.model_dump() for e in edits])
+        got = plan_as_built.propose(db, caller, plan_id, version, turn, [e.model_dump() for e in edits])
     except ServiceError as e:
         raise ToolError(e.message) from e
     if got["version"]:
         return f"Plan {plan_id} is updated to match the code: version {got['version']} (r{got['rev']})."
-    return f"The as-built text of plan {plan_id} (r{got['rev']}) is with the person, who approves it in the app."
+    return (f"The as-built text of plan {plan_id} (r{got['rev']}) is with the person, who approves it in the app. "
+            f"To replace it, send it again with turn={got['turn']}.")
 
 
 @mcp.tool()

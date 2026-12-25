@@ -824,6 +824,26 @@ def _attachments(db: DB, p: dict, raw: Any) -> list[dict]:
     return [{"name": n, "ref": r} for n, r in zip(names, refs, strict=True)]
 
 
+def _file_paths(db: DB, p: dict, files: list[dict]) -> list[str]:
+    """Where :func:`_attachments` found or put ``files``: the folder of the plan's session."""
+    if not files:
+        return []
+    ws = db.get_workspace(db.get_agent(p["root_id"]).workspace_id)
+    return [str(Path(ws.path).resolve() / ".brindle" / "attachments" / f["name"]) for f in files]
+
+
+def _attachments_again(db: DB, p: dict, paths: list[str]) -> list[dict]:
+    """Files sent with an earlier verdict, for the session that has the plan now. One that is gone,
+    or that this session can't take, is left out: it must not hold up the feedback it came with."""
+    found = []
+    for path in paths:
+        try:
+            found += _attachments(db, p, [path])
+        except ServiceError:
+            logging.getLogger(__name__).info("brindle: a file sent before with plan %s can't be passed on", p["id"])
+    return found
+
+
 def _changed(db: DB, p: dict, rev: int) -> None:
     bus.publish(db, "visual.plan_changed", repo_root=p["visual"]["repo_root"], root_id=p["root_id"],
                 visual=p["id"], rev=rev)
@@ -1498,10 +1518,10 @@ def pending(db: DB, p: dict, *, for_build: bool = False, again: int | None = Non
 
 
 def mark_sent(c, ids: list[int], rev: int) -> None:
-    """In the verdict's transaction: these threads went to the supervisor with it."""
+    """In the verdict's transaction: these threads went to the supervisor with it, ones sent
+    before included, so a later verdict finds them all at the latest one's revision (pending's ``again``)."""
     if ids:
-        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))}) AND sent_rev IS NULL",
-                  (rev, *ids))
+        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))})", (rev, *ids))
 
 
 # -- what the app shows -----------------------------------------------------------------
