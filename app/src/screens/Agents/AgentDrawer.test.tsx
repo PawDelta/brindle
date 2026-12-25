@@ -172,6 +172,23 @@ describe("agent drawer", () => {
     expect(daemon.data.routingConfig.user.agent_models).toEqual(newer);
   });
 
+  it("Undo leaves the pins alone when the definition changed in another window", async () => {
+    const daemon = open("careful-dev", { routingConfig: { user: { agent_models: { "careful-dev": { light: ["developer-opus"] } } }, repo: {}, local: {} } });
+    fireEvent.click(within(await screen.findByTestId("pin")).getByRole("button"));
+    press("Save");
+    const toast = await screen.findByTestId("agent-saved");
+    const cleared = structuredClone(daemon.data.routingConfig.user.agent_models);
+
+    const other = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
+    const { definition, version } = await other.definition(REPO, "careful-dev");
+    await other.saveDefinition({ repo: REPO, definition: { ...definition, description: "Newer" }, rules: [], accept_warning: false, dispositions: [], expected_version: version, source: "edit" });
+
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(within(screen.getByTestId("agent-saved")).getByRole("alert")).toBeTruthy());
+    expect(daemon.data.routingConfig.user.agent_models).toEqual(cleared);
+    expect(daemon.data.routingProfiles.find((p) => p.name === "careful-dev")?.description).toBe("Newer");
+  });
+
   it("a pin write that fails after the definition saved can be saved again", async () => {
     let failures = 1;
     const daemon = open(
