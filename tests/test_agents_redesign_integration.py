@@ -283,6 +283,7 @@ def test_j4_models_the_account_cannot_run_are_skipped(record):
         assert runs_on(paid, "codex") and "dev.gemini" not in runs_on(paid, "antigravity")
 
 
+@pytest.mark.variant("records the J5 transcript the browser journey replays")
 def test_j5_pin_is_cleared_restored_and_kept(record):
     with record("J5") as j:
         j.load("unavailable-reviewer")
