@@ -36,6 +36,7 @@ def library(team, monkeypatch):
     return team
 
 
+@pytest.mark.variant("A save from an old settings page must not turn web search back on")
 def test_web_search_switch_saves_with_the_chat_version(library, monkeypatch):
     from brindle.daemon import org_settings
     from brindle.pro.chat_link import ChatError

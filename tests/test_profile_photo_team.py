@@ -79,7 +79,8 @@ def test_an_existing_photo_stays_local_until_saved_explicitly(db, team):
 
 
 @pytest.mark.parametrize("connection", [
-    "offline", "unknown_sign_in",
+    pytest.param("offline", marks=pytest.mark.variant("A photo whose upload failed must be sent again on connect")),
+    "unknown_sign_in",
     pytest.param("live", marks=pytest.mark.variant("The live upload pass sends a photo edit left waiting after HTTP 503")),
 ])
 def test_photo_saved_offline_is_sent_when_the_link_connects(db, team, monkeypatch, connection):
@@ -138,7 +139,8 @@ def test_photo_saved_offline_is_sent_when_the_link_connects(db, team, monkeypatc
     assert get_photo(db, {}, {}) == {"photo": IMAGE}
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("interrupted", [pytest.param(False, marks=pytest.mark.variant(
+    "Saving the same photo again on this computer alone must not revive the cancelled upload")), True])
 def test_a_local_removal_cancels_the_queued_team_photo(db, team, interrupted):
     api, link = team
     params = {"expected_org": api.org, "expected_sub": api.sub}

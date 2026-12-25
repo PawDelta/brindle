@@ -72,7 +72,8 @@ def test_list_join_and_open_channel(db, monkeypatch):
 @pytest.mark.parametrize("during", [
     pytest.param("open_channels", id="list",
                  marks=pytest.mark.variant("Discovery must discard the old organization's names and topics")),
-    pytest.param("add_member", id="join"),
+    pytest.param("add_member", id="join",
+                 marks=pytest.mark.variant("A switch during the join must stop before the channel's details are read")),
     pytest.param("conversation", id="join_details",
                  marks=pytest.mark.variant("A switch during the second join call must prevent cache insertion")),
 ])
