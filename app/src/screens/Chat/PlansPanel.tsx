@@ -19,9 +19,8 @@ import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { channelPlanRows, groupChannelPlans, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
+import { useChannelPlanFeed } from "./useChannelPlanFeed";
 
-// The daemon's roster only lists people. The channel's team IDs need to come from the server.
-const NO_TEAMS: ReadonlySet<string> = new Set();
 const NO_HISTORY = new Map<string, DocHistoryEntry[]>();
 const noRefresh = async () => {};
 const titleClass = "text-left hover:underline";
@@ -51,7 +50,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const org = chat?.account.org ?? null;
   const me = chat?.account.sub ?? "";
   const changes = useLibraryChanges();
-  const active = !!chat?.fresh(channel.conv);
+  const { teamIds, titles, denied } = useChannelPlanFeed(client, channel.conv, chat);
+  const active = !denied;
   const { docs, records: read } = useLibraryDocs(client, active && !!client.docs && !!client.doc, changes);
   const means = useOwnership(client, undefined, (id) => read.get(id)?.design?.ownership);
   const board = useBoardOrder(chat, active && typeof client.chatOrder === "function" && typeof client.chatPutOrder === "function"
@@ -84,7 +84,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
     }
     return { linkedDocIds, inaccessibleDocIds };
   }, [messages]);
-  const source = { channel, teamIds: NO_TEAMS, org, linkedDocIds, inaccessibleDocIds, docs: active ? docs : [], records };
+  const source = { channel, teamIds, org, linkedDocIds, inaccessibleDocIds,
+    docs: active ? docs.filter((doc) => !titles.has(doc.id)) : [], records };
   const rows = channelPlanRows(source);
   const visible = rows.filter((doc) => records.has(doc.id) && !inaccessibleDocIds.has(doc.id));
   const stage = (doc: AnalysisDoc) => stageOf(doc, queue, records.get(doc.id));
@@ -94,6 +95,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const now = Date.now() / 1000;
   const input: ChannelPlansInput = { ...source, queue, history, questionDocIds: new Set(questions.keys()), me, now };
   const groups = groupChannelPlans(input);
+  const unavailable = new Map(groups.unavailable.map((doc) => [doc.id, doc.title]));
+  for (const [id, title] of titles) unavailable.set(id, title);
   const approved = orderedColumn(groups.approved, board.order?.columns?.approved ?? []);
   const activePlans = visible.filter((doc) => stage(doc) !== "shipped");
   const open = activePlans.find((doc) => doc.id === opened);
@@ -105,6 +108,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const message = (conv: string, doc: AnalysisDoc) => {
     if (!chat?.fresh(channel.conv)) return;
     seedDraftText(chatDraftKey(store.getState().chat, conv), `About “${planTitle(doc)}”: `);
+    if (folded) onClose();
     navigate({ screen: "chat", conv });
   };
   const linkable = linking ? channelPlanRows({ ...source, linkedDocIds: new Set(docs.map((doc) => doc.id)) })
@@ -213,8 +217,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
           {drafts && groups.drafting.length > 0 && <PlanGroup title="Drafting">
             {groups.drafting.map((doc) => <button key={doc.id} type="button" onClick={() => openPlan(doc)} className={`block w-full px-3 py-1.5 ${titleClass}`}>{planTitle(doc)}</button>)}
           </PlanGroup>}
-          {groups.unavailable.length > 0 && <ul className="mt-5 px-3 text-ink-3">
-            {groups.unavailable.map((doc) => <li key={doc.id} className="py-1.5">{doc.title}</li>)}
+          {unavailable.size > 0 && <ul className="mt-5 pl-[38px] pr-3 text-ink-3">
+            {[...unavailable].map(([id, title]) => <li key={id} className="py-1.5">{title}</li>)}
           </ul>}
         </div>
         <footer className="mx-6 flex shrink-0 items-baseline gap-5 border-t border-line pb-5 pt-3.5 text-xs text-ink-3">

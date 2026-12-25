@@ -387,6 +387,29 @@ class ChatApi:
     def members(self, conv: str) -> dict:
         return self._call("GET", f"/conversations/{conv}/members")
 
+    def plans(self, conv: str) -> list[dict]:
+        plans: list[dict] = []
+        after = ""
+        while True:
+            query = f"?{urllib.parse.urlencode({'after': after})}" if after else ""
+            try:
+                page = self._call("GET", f"/conversations/{conv}/plans{query}")
+            except ChatError as e:
+                # The older server's router has no such endpoint. A membership refusal has its own code.
+                if not after and e.status == 404 and e.code == "http_404":
+                    return []
+                raise
+            rows, more = page.get("plans"), page.get("more")
+            if not isinstance(rows, list) or not isinstance(more, bool) or any(not isinstance(row, dict) for row in rows):
+                raise ChatError(502, "bad_reply", "the server did not return a page of channel plans")
+            plans.extend(rows)
+            if not more:
+                return plans
+            cursor = rows[-1].get("id") if rows else None
+            if not isinstance(cursor, str) or cursor <= after:
+                raise ChatError(502, "bad_reply", "the channel plans cursor did not advance")
+            after = cursor
+
     def add_member(self, conv: str, add: list[dict], notify_seq: int | None = None) -> dict:
         body: dict = {"add": add, **({"notify_seq": int(notify_seq)} if notify_seq else {})}
         return self._call("POST", f"/conversations/{conv}/members", body)
