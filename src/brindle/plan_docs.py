@@ -1325,7 +1325,8 @@ def supervise(db: DB, p: dict, replica, base: Any, was: dict, lede: str, section
                and any(old[s["id"]].get(k) != s.get(k) for k in ("title", "kind", "caption"))]
     missed += changed
     todo = [sid for sid in [LEDE, *old] if sid in mine and sid in texts and mine[sid] != texts[sid]]
-    missed += [old[sid]["title"] for sid in old if sid in mine and sid not in texts]
+    # The Library keeps no text for an empty section: leaving one empty misses nothing.
+    missed += [old[sid]["title"] for sid in old if mine.get(sid) and sid not in texts]
     edits, filed = [], []
     for sid in todo:
         if sid not in present:
