@@ -7,7 +7,7 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import cli, mcp_server, plan_docs, plans, repos, visual_offers, visuals
+from brindle import autopilot, cli, mcp_server, plan_docs, plans, repos, sessions, visual_offers, visuals
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds, peer, routes_read
@@ -435,17 +435,44 @@ def test_an_agent_may_only_link_as_a_supervisor_into_its_own_session(
     assert got.status_code == status, got.text
 
 
-@pytest.mark.variant("a goal finished before the plan came to the session says nothing about the plan")
-def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db, session):
+@pytest.mark.parametrize("again", [
+    pytest.param("recheck", marks=pytest.mark.variant("an old goal's checks run again after the link, through an audit")),
+    pytest.param("reword", marks=pytest.mark.variant("setting the same milestones again records their results afresh")),
+    pytest.param("handover", marks=pytest.mark.variant("a handover copies the finished goal into a new session")),
+])
+def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db, session, monkeypatch, again):
     boss, _ = session
     supervisor(db, boss, "other")
     pid = written_plan(db, boss, build=True)
+    clock = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    holder = "other"
+    db.add_autopilot("other", enabled=False)
+    autopilot.set_goal(db, "other", "Earlier work", [("Delivered", "true", None)])
     reach_goal(db, "other")
-    # Windows' clock can read the same for the check and the link: put the check clearly before.
-    db.conn.execute("UPDATE milestones SET checked_at=checked_at-1 WHERE root_id='other'")
+    clock[0] += 60
     po.link_session(db, pid, "other")
     assert ship_ready(db) == []
-    reach_goal(db, "other")                            # a check passed since: the work may be this plan's
+
+    clock[0] += 60
+    if again == "recheck":
+        db.update_autopilot("other", state="auditing")
+    elif again == "reword":
+        autopilot.set_goal(db, "other", "Earlier work, reworded", [("Delivered", "true", None)])
+    else:
+        holder = "next"
+        supervisor(db, boss, holder)
+        db.add_autopilot(holder, enabled=False)
+        with db.tx() as c:
+            sessions._hand_over_goal(db, "other", holder)
+            sessions._move_plan(c, pid, "other", holder)
+    reach_goal(db, holder)
+    assert ship_ready(db) == []
+
+    autopilot.set_goal(db, holder, "This plan", [("Built", "true", None)])
+    for m in db.milestones(holder):
+        db.record_check(m.id, True, "ok")
+    db.update_autopilot(holder, state="done")          # a goal with new work, reached since
     assert [i.plan_id for i in ship_ready(db)] == [pid]
 
 

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from brindle import (agents, bus, config, debuglog, disk, git, history, identity_lock, knowledge, paths, pool,
                      scratch, tmux, workspaces)
-from brindle.db import DB, Agent, GoalArchiveError, Workspace
+from brindle.db import DB, GOAL_REACHED_MARK, Agent, GoalArchiveError, Workspace
 
 log = logging.getLogger(__name__)
 
@@ -634,6 +634,7 @@ def _hand_over_goal(db: DB, old_id: str, new_id: str) -> None:
         return
     if ap.goal:
         done = ap.state == "done"
+        db.carry_goal_reached(new_id, db.mark(old_id, GOAL_REACHED_MARK), done)
         db.update_autopilot(new_id, goal=ap.goal, detail=ap.detail, summary=ap.summary,
                             state="done" if done else "running", note=None, goal_sha=ap.goal_sha,
                             auditor_id=None, audit_history=ap.audit_history,

@@ -2444,11 +2444,12 @@ def _cards_done(db, p: dict) -> bool:
 
 def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
     """The Inbox's "Ready to ship?" (InboxItemDTO, kind ``plan_ship_ready``), worked out on each
-    read: one per approved plan not yet shipped whose session reached its goal since it began
-    building the plan (a check passed since: a goal finished before says nothing about this plan),
-    or whose split is all merged. A shared plan's only on the machine that holds its build, signed in as its owner
+    read: one per approved plan not yet shipped whose session first reached its goal since it began
+    building the plan (one finished before says nothing about this plan, however often its checks
+    run again), or whose split is all merged. A shared plan's only on the machine that holds its build, signed in as its owner
     ``me``. Not yet dismisses the item under its merged count (service.inbox._dismiss_key)."""
     from brindle import plan_progress, plans, visuals
+    from brindle.db import GOAL_REACHED_MARK
     from brindle.service.dto import InboxActionDTO, InboxItemDTO
 
     if not visuals.enabled():
@@ -2470,8 +2471,8 @@ def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
             continue
         goal = db.get_autopilot(root.id)
         since = latest["built_at"] or latest["approved_at"] or 0
-        reached = (goal is not None and goal.state == "done"
-                   and any((m.checked_at or 0) >= since for m in db.milestones(root.id)))
+        first = db.mark(root.id, GOAL_REACHED_MARK)
+        reached = goal is not None and goal.state == "done" and first is not None and float(first) >= since
         built = plan_progress._built_plan(db, p)
         if not reached and not _cards_done(db, built):
             continue
