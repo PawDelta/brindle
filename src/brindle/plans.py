@@ -1827,7 +1827,8 @@ def _picks(raw: Any, decisions: list[dict], allowed: dict[str, set[str]] | None 
     if raw is None:
         return {}
     by_id = allowed if allowed is not None else {d["id"]: {o["id"] for o in d["options"]} for d in decisions}
-    if not isinstance(raw, dict) or any(k not in by_id or v not in by_id[k] for k, v in raw.items()):
+    if not isinstance(raw, dict) or any(
+            k not in by_id or not isinstance(v, str) or v not in by_id[k] for k, v in raw.items()):
         raise ServiceError("invalid", "a pick names one of this revision's decisions and one of its options", 400)
     return dict(raw)
 
@@ -1853,7 +1854,7 @@ def _comments(raw: Any, section_ids: set[str]) -> list[dict]:
         raise ServiceError("invalid", f"comments must be a list of at most {MAX_COMMENTS}", 400)
     out = []
     for c in raw:
-        if not isinstance(c, dict) or c.get("section") not in section_ids:
+        if not isinstance(c, dict) or not isinstance(c.get("section"), str) or c["section"] not in section_ids:
             raise ServiceError("invalid", "a comment names one of this revision's sections", 400)
         text = visuals._text(c.get("text"), "a comment", visuals.MAX_NOTE)
         if text:
@@ -1874,6 +1875,15 @@ def _feedback(db: DB, p: dict, picks: Any, comments: Any, note: Any) -> tuple[di
     visuals._refuse_secrets([("your note", note), *((f"your comment on {titles[c['section']]}", c["text"])
                                                     for c in comments)])
     return titles, picks, own, comments, note
+
+
+def _unanswered(c, plan_id: str) -> dict | None:
+    """The verdict that sent the plan back before and that nobody acted on. A revision clears the verdict it answers (propose), so one still
+    there on an open plan went to a session that stopped (plan_reattach reopened the plan), whether
+    or not the send back that reopened it was recorded."""
+    row = c.execute("SELECT decision FROM plans WHERE id=? AND state='open'", (plan_id,)).fetchone()
+    earlier = json.loads(row["decision"]) if row and row["decision"] else {}
+    return earlier if earlier.get("approved") is False else None
 
 
 def _own_answer(a: dict, teammates: dict[str, str]) -> str:
@@ -1902,11 +1912,14 @@ def _pick_lines(p: dict, picks: dict, answers: dict, teammates: dict[str, str]) 
     return lines
 
 
+def _verdict_header(plan_id: str, approved: bool) -> str:
+    return f"The person {'approved' if approved else 'redirected'} plan {plan_id} "
+
+
 def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: str | None, titles: dict,
              doc: list[str] = (), files: list[str] = (), drafting: bool = False, answers: dict | None = None,
              teammates: dict[str, str] | None = None) -> str:
-    verb = "approved" if approved else "redirected"
-    header = f"The person {verb} plan {p['id']} (r{p['rev']})."
+    header = f"{_verdict_header(p['id'], approved)}(r{p['rev']})."
     lines = [header, *_pick_lines(p, picks, answers or {}, teammates or {})]
     for c in comments:
         lines.append(f"On \"{titles[c['section']]}\": {c['text']}")
@@ -2172,7 +2185,7 @@ def _finish_approval_reply(db_path: str, plan_id: str, root_id: str, lease: IO[b
 def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, comments: Any = None,
            note: Any = None, *, approval: Any, attachments: Any = None, confirmed: bool = False,
            version: Any = None, on_screen_version: Any = NOT_SAID, expected_hold: str | None = None,
-           reply: ApprovalReply | None = None, then_build: bool = False, again: bool = False) -> dict:
+           reply: ApprovalReply | None = None, then_build: bool = False) -> dict:
     """The person's verdict on the revision on their screen (``rev``, with the plan version
     it showed in ``on_screen_version``):
     approve, or redirect with their picks and per-section comments. Only a
@@ -2207,9 +2220,9 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     heard from the Library, and the gate is still read in the verdict's own
     transaction. Once the Library has answered, the verdict is on the plan as
     that answer left it (:func:`caught_up`): on a live doc, ``version`` (the
-    frozen version on screen) approves the revision it came in as. ``again``: it was sent
-    back before and its session stopped without revising it (plan_reattach), so that feedback still stands."""
-    from brindle import agents, approval_sources, inbox_team, plan_docs
+    frozen version on screen) approves the revision it came in as. A plan sent back before
+    that nobody revised since (:func:`_unanswered`) keeps that feedback beside this verdict's."""
+    from brindle import agents, approval_sources, inbox_team, plan_answers, plan_docs, plan_followup
 
     visuals.require_enabled()
     if not isinstance(approval, approval_sources.Approval):
@@ -2282,12 +2295,15 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     files = plan_docs._attachments(db, p, attachments)
     at = time.time()
     verdict = {"approved": bool(approved), "picks": picks, "comments": comments, "note": note, "at": at, "rev": rev,
-               "attachments": [f["name"] for f in files], "answers": {d: a["text"] for d, a in own.items()}}
+               "attachments": [f["name"] for f in files], "refs": [f["ref"] for f in files],
+               "answers": {d: a["text"] for d, a in own.items()}}
+    refs = verdict["refs"]
     record = json.dumps(verdict)
     answer = json.dumps({"option": "approve" if approved else "redirect", "note": note, "at": at, "rev": rev})
     state = "approved" if approved else "redirected"
     drafting = not approved and plan_docs.draft(db, p) is not None
     held_for_signoffs = False
+    earlier = None          # what it was sent back with before, still to be acted on
     approves = None         # the version this approval approves
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         if approved:
@@ -2328,6 +2344,18 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         else:
             # Again, under this write: a request withdrawn since the check above leaves a shared plan's rev as it was.
             _check_version_on_screen(c, p, on_screen_version)
+            earlier = _unanswered(c, p["id"])
+            if earlier:
+                allowed = plan_answers.choices(c, p)
+                picks = {**{d: o for d, o in earlier["picks"].items() if o in allowed.get(d, ())}, **picks}
+                own = plan_answers.chosen(c, p, picks)
+                verdict |= {"picks": picks, "answers": {d: a["text"] for d, a in own.items()},
+                            "comments": [*earlier["comments"], *comments],
+                            "note": "\n\n".join(n for n in (earlier["note"], note) if n) or None,
+                            "attachments": [*earlier["attachments"], *verdict["attachments"]],
+                            "refs": [*earlier.get("refs", []), *verdict["refs"]]}
+                record = json.dumps(verdict)
+                comments, note, refs = verdict["comments"], verdict["note"], verdict["refs"]
             claimed = c.execute(
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
                 " AND NOT EXISTS (SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND state<>?)",
@@ -2335,10 +2363,12 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         if claimed:
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
-            doc, doc_record, threads = plan_docs.pending(db, p, again=p["decision"]["rev"] if again else None)
-            if again:
-                doc.insert(0, "They sent it back before, and its session stopped before revising it. All they asked "
-                              "for, then and now, is here.")
+            doc, doc_record, threads = plan_docs.pending(db, p, again=earlier["rev"] if earlier else None)
+            if earlier:
+                doc.insert(0, "They sent it back before, and it wasn't revised. All they asked for, then and now, "
+                              "is here.")
+                if "refs" in earlier:       # else recorded before files were kept: only its message names them
+                    plan_followup.drop_unread(c, p["id"])
             if not approved and not doc and not comments and not note:
                 # Questions take a separate delivery path. A redirect can follow the
                 # question immediately, before its background delivery has finished.
@@ -2351,7 +2381,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                 if questions:
                     refs = ", ".join(f"#{row['thread']}" for row in questions)
                     doc.append(f"Questions on {refs} are handled separately. Ask what to change if unclear.")
-            text = _message(p, approved, picks, comments, note, titles, doc, [f["ref"] for f in files],
+            text = _message(p, approved, picks, comments, note, titles, doc, refs,
                             drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]))
             plan_docs.record_event(c, p["id"], f"verdict:{rev}", "sign_off" if approved else "changes",
                                    plan_docs.PERSON, at, rev=rev)

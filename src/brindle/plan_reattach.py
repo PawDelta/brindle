@@ -3,16 +3,32 @@ from __future__ import annotations
 
 import os
 
-from brindle import plan_find, plan_ownership, plans, sessions, visuals
+from brindle import agents, plan_find, plan_ownership, plans, sessions, visuals
 from brindle.db import Agent, DB
 from brindle.service.errors import ServiceError
 
 
 def _stopped(db: DB, root: Agent | None) -> bool:
-    """Whether ``root``'s chat can be continued: paused, or failed with nothing of it running
-    (``failed`` also marks a live chat, after an error on one turn)."""
-    return root is not None and (root.status == "paused"
-                                 or root.status == "failed" and not plan_find._live(db, root))
+    """Whether ``root``'s chat can be continued: paused, or not closed and nothing of it running.
+    Its status alone doesn't say: ``failed`` also marks a live chat, after an error on one turn,
+    and a window that just closed is recorded only later (view._stopped_root)."""
+    return root is not None and (root.status == "paused" or root.dismissed_at is None and root.status != "done"
+                                 and not plan_find._live(db, root))
+
+
+def _continue(db: DB, root: Agent) -> None:
+    """Continue the stopped session ``root``, recorded as stopped first if nothing has yet: read
+    again under the lock every resume takes, so one that is starting up now is left alone."""
+    from brindle import view
+    from brindle.service import sessions as svc
+
+    with agents.resume_lock(root.id):
+        now = db.get_agent(root.id)
+        if now.status not in ("paused", "failed"):
+            if plan_find._live(db, now):
+                return
+            view.record_stopped(db, [m for m in agents.tree(db, root.id) if m.id == root.id or not plan_find._live(db, m)])
+        svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
 
 
 def _rival(db: DB, root_id: str, plan_id: str) -> bool:
@@ -61,16 +77,15 @@ def _new_session(db: DB, plan_id: str, repo_root: str) -> None:
                              "had it has ended. Read it with read_plan. What the person wants changed follows.", plan_id=plan_id)
 
 
-def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
+def for_send_back(db: DB, plan_id: str, body: dict) -> dict:
     """Before a Send back is recorded: continue the plan's stopped session, or start one when it
-    can't be continued. Returns the verdict to record and whether it was sent back before, to a
-    session that stopped without revising it (plans.decide's ``again``). The plan takes a whole
-    verdict again, never a follow-up, on a new draft if its version was approved. Whatever would
+    can't be continued. Returns the verdict to record. The plan takes a whole verdict again, never a
+    follow-up, on a new draft if its version was approved; what it was sent back with before and
+    nobody acted on stays on it, and plans.decide carries it. Whatever would
     refuse the verdict is checked first, so a refused one starts and moves nothing. A live
     session's plan, or a stale screen, is left as it is, for the verdict's own checks."""
     from brindle import plan_docs
     from brindle.pro import shared_docs
-    from brindle.service import sessions as svc
 
     visuals.require_enabled()
     with plan_ownership._building(db, plan_id):     # a second press finds the first one's session
@@ -81,36 +96,31 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> tuple[dict, bool]:
         if p["state"] != plans.CLOSED:
             # A window showing another state than the plan's is out of date: its verdict is refused.
             if p["state"] != ("redirected" if follow_up else "open"):
-                return body, False
+                return body
             if not _stopped(db, root):
                 if follow_up and root is not None and root.status == "failed" and not plan_docs.pending(db, p)[2]:
                     # The app offers Send back on any failed chat: say so, rather than seem to have sent it.
                     raise ServiceError("nothing_new", "Its session is still running and has this feedback already. "
                                        "Add a comment to send more.", 409)
-                return body, False
-        if not p["rev"] or (body.get("rev") != p["rev"]
-                            and not plans.came_in_as(db, p, plans._version(body.get("version")))):
-            return body, False
+                return body
+        if not p["rev"] or type(body.get("rev")) is not int or (
+                body["rev"] != p["rev"] and not plans.came_in_as(db, p, plans._version(body.get("version")))):
+            return body
         if follow_up and p["owner"] != (shared_docs.account() or ""):
-            return body, False      # plan_followup refuses it
+            return body      # plan_followup refuses it
         plans._check_version_on_screen(db.conn, p, body.get("on_screen_version", plans.NOT_SAID))
-        before = p["decision"] or {}
-        again = before.get("approved") is False
-        if again:       # the comments on the doc come from plan_docs.pending
-            body = {**body, "note": "\n\n".join(n for n in (before.get("note"), body.get("note")) if n) or None,
-                    "comments": [*(before.get("comments") or []), *(body.get("comments") or [])]}
         plans._feedback(db, p, body.get("picks"), body.get("comments"), body.get("note"))
         plan_docs._attachments(db, p, body.get("attachments"))
         owner = _owner(db, root, plan_id)
         if owner == "continued":
-            svc.continue_(db, db.get_workspace(root.workspace_id), root.id)
+            _continue(db, root)
         elif owner == "new":
             _new_session(db, plan_id, p["visual"]["repo_root"])
         rev = p["rev"]
-        # This plan, whichever one continuing the session reopened; a verdict sent before is replaced by this one.
+        # This plan, whichever one continuing the session reopened.
         with db.tx() as c:
             c.execute("UPDATE plans SET state='open' WHERE id=? AND rev=? AND state IN ('redirected',?)",
                       (plan_id, rev, plans.CLOSED))
         if plans.phase(db, plan_id) == plans.P_APPROVED:
             rev = plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev)["draft_rev"]
-        return {**{k: v for k, v in body.items() if k not in ("follow_up", "version")}, "rev": rev}, again
+        return {**{k: v for k, v in body.items() if k not in ("follow_up", "version")}, "rev": rev}
