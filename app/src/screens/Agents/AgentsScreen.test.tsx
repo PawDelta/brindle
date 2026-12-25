@@ -371,6 +371,37 @@ describe("agents page: plan, token use, models and preference issues", () => {
     expect(writes.at(-1)?.body).toEqual({ repo: REPO, scope: "user", agents: { reviewer: { models: pinned } }, base: { reviewer: unpinned }, undo: true });
   });
 
+  it("an issue left up by a reload that half fails still says which pin it is about", async () => {
+    const daemon = new FakeDaemon(data());
+    await daemon.loadScenario("unavailable-reviewer");
+    let changed = false;
+    let failed = false;
+    const writes: Array<{ base: { reviewer: Record<string, { model: string }> } }> = [];
+    setup({}, (d) => async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "PUT") {
+        // Another window pinned another model; this page hears of it when its own save is refused.
+        if (url.pathname.includes("/routing/rules/")) changed = true;
+        else writes.push(JSON.parse(String(init.body)));
+        return reply({ error: { code: "conflict", message: "changed" } }, 409);
+      }
+      if (!url.pathname.endsWith("/routing") || !changed) return d.fetch(input, init);
+      if (url.searchParams.get("learned") !== "0") return (failed = true), reply({ error: { code: "failed", message: "no" } }, 500);
+      const routing = (await (await d.fetch(input, init)).json()) as RoutingDTO;
+      for (const size of Object.values(routing.orders!)) for (const saved of size.saved) saved.order = ["review.claude-opus"];
+      return reply(routing);
+    }, daemon);
+    await screen.findByTestId("issue");
+    const dialog = openRule("medium");
+    fireEvent.change(within(dialog).getByLabelText("Primary model"), { target: { value: "dev.claude-opus" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(failed).toBe(true));
+
+    fireEvent.click(screen.getByTestId("issue").querySelector<HTMLButtonElement>('[data-action="auto"]')!);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].base.reviewer.medium.model).toBe("review.gpt-luna");
+  });
+
   it("still offers Undo when the preference check fails right after a replacement", async () => {
     const daemon = new FakeDaemon(data());
     await daemon.loadScenario("unavailable-reviewer");

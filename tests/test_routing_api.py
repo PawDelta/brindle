@@ -110,7 +110,8 @@ OPUS = {"model": "dev.claude-opus", "fallbacks": []}
 
 @pytest.mark.parametrize("settings,change,base", [
     pytest.param({"agent_models": {"qa": {"medium": ["dev.claude-haiku"]}}},
-                 {"agents": {"qa": {"models": {"medium": None}}}}, {"qa": {"medium": OPUS}}, id="clear"),
+                 {"agents": {"qa": {"models": {"medium": None}}}}, {"qa": {"medium": OPUS}}, id="clear",
+                 marks=pytest.mark.variant("a stale clear must not remove a newer pin")),
     pytest.param({"agent_models": {"qa": {"medium": ["dev.claude-haiku"]}}},
                  {"agents": {"qa": {"models": {"medium": OPUS}}}}, {"qa": {"medium": None}}, id="undo",
                  marks=pytest.mark.variant("nothing was pinned when the pin was cleared, so any pin now is newer")),
@@ -132,6 +133,25 @@ def test_pin_write_against_an_older_pin_is_refused(routing_client, tmp_path, set
     assert config.user_settings() == before
 
 
+@pytest.mark.parametrize("settings,seen", [
+    pytest.param({"agent_models": {"reviewer": {"medium": ["review.claude-opus", "review.claude-opus"]}}},
+                 {"medium": {"model": "review.claude-opus", "fallbacks": ["review.claude-opus"]}}, id="named-twice",
+                 marks=pytest.mark.variant("a renamed model can leave one order naming the same model twice")),
+    pytest.param({"review_profile": "review.claude-opus", "agent_models": {"reviewer": {"medium": []}}},
+                 {"medium": None, "reviewer": {"model": "review.claude-opus"}}, id="empty-order",
+                 marks=pytest.mark.variant("an empty saved order pins nothing, as the page shows it")),
+])
+def test_a_hand_edited_pin_can_be_cleared(routing_client, tmp_path, settings, seen):
+    for key, value in settings.items():
+        config.set_user(key, value)
+    cleared = routing_client.put("/v1/routing", json={
+        "repo": str(tmp_path), "scope": "user", "agents": {"reviewer": {"models": {"reviewer": None}}},
+        "base": {"reviewer": seen}})
+    assert cleared.status_code == 200, cleared.text
+    assert not {"review_profile", "agent_models"} & {k for k, v in config.user_settings().items() if v}
+
+
+@pytest.mark.variant("a pin is written by another route than a rule, with its own check that the model exists")
 def test_undo_restores_a_pin_whose_model_is_gone(routing_client, tmp_path):
     pins = {"qa": {"medium": ["removed-model"]}}
     config.set_user("agent_models", pins)

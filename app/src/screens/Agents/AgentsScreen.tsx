@@ -244,7 +244,8 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
 
   const who = (agent: string) => agents.find((a) => a.name === agent)?.label ?? agent;
 
-  /* Writes what replaces a preference that can't be followed, and returns how to put it back. */
+  /* Writes what replaces a preference that can't be followed, and returns how to put it back.
+     Works from `full`, read with the issues: `routing` can be newer, and name a pin the issue isn't about. */
   const replacePreference = async (f: AgentDoctorFindingDTO, choose: Choose): Promise<() => Promise<void>> => {
     const root = repo!;
     if (!f.agent) {
@@ -255,18 +256,18 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
       return async () => void (await client.putRoutingRule(root, size, previous ?? null, "user", next, was));
     }
     const agent = f.agent;
-    const pinned = routing?.agents?.[agent]?.models ?? {};
-    if (isConfigPin(routing!, f)) {
+    const pinned = full?.agents?.[agent]?.models ?? {};
+    if (isConfigPin(full!, f)) {
       if (choose.kind === "replace") {
         const [was, now] = [f.model, choose.model].map((model) => ({ [agent]: { [agent]: { model } } }));
         await client.putRouting({ repo: root, scope: "user", kinds: { [agent]: { model: choose.model } }, base: was });
         return async () => void (await client.putRouting({ repo: root, scope: "user", kinds: { [agent]: { model: f.model } }, base: now, undo: true }));
       }
-      const fallbacks = routing!.kinds?.[agent]?.fallbacks ?? [];
-      const locked = !!routing!.kinds?.[agent]?.locked;
+      const fallbacks = full!.kinds?.[agent]?.fallbacks ?? [];
+      const locked = !!full!.kinds?.[agent]?.locked;
       // A null under the role's own name clears the whole pin, the older setting with it.
       const none: PinOrders = Object.fromEntries([...SIZES, agent].map((s) => [s, null]));
-      await client.putRouting({ repo: root, scope: "user", agents: { [agent]: { models: { [agent]: null } } }, base: { [agent]: { ...savedPins(routing!, agent, SIZES), [agent]: { model: f.model } } } });
+      await client.putRouting({ repo: root, scope: "user", agents: { [agent]: { models: { [agent]: null } } }, base: { [agent]: { ...savedPins(full!, agent, SIZES), [agent]: { model: f.model } } } });
       // The engine can't write review_profile anew, so Undo pins the reviewer on every size instead.
       const back = agent === "supervisor"
         ? { kinds: { supervisor: { model: f.model, fallbacks, locked } } }
@@ -275,7 +276,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
     }
     // A reviewer's and supervisor's finding names the role; the pin is kept per size.
     const sizes = SIZES.filter((s) => f.sizes.includes(s) || (f.sizes.includes(agent) && pinned[s]?.model === f.model));
-    const before = savedPins(routing!, agent, sizes);
+    const before = savedPins(full!, agent, sizes);
     const after = Object.fromEntries(sizes.map((s) => [s, choose.kind === "auto" ? null : { model: choose.model, fallbacks: [] }]));
     await client.putRouting({ repo: root, scope: "user", agents: { [agent]: { models: after } }, base: { [agent]: before } });
     return async () => void (await client.putRouting({ repo: root, scope: "user", agents: { [agent]: { models: before } }, base: { [agent]: after }, undo: true }));

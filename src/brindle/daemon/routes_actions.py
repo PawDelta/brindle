@@ -2228,7 +2228,7 @@ def _check_pins(body: Body) -> None:
                 raise ServiceError("invalid", f"{agent} {size}: base must be the order seen, or null")
             if clearing and size == agent and size not in now:
                 continue    # clearing an older pin that is gone already: nothing newer to lose
-            if now.get(size) != names:
+            if (list(dict.fromkeys(now.get(size, []))) or None) != names:
                 raise ServiceError("conflict", "This pin has changed since, so nothing was saved. Open it again to see the newer one.", 409)
 
 
