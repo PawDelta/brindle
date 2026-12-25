@@ -149,7 +149,7 @@ CARDS: dict[str, dict] = {
                   "src/brindle/daemon/routes_chat.py", "src/brindle/service/dto.py", "src/brindle/chat_verbs.py",
                   "src/brindle/pro/chat_link.py", "tests/test_redact.py", "tests/test_knowledge.py",
                   "tests/test_chat_library.py", E2E],
-        "test": "tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only",
+        "test": "tests/test_chat_library.py::test_l2_linked_plan_review_details_follow_library_access",
         "also": ["tests/test_knowledge.py::test_l2_a_recorded_decision_is_queued_for_the_library",
                  "tests/test_redact.py::test_l2_a_text_attachment_is_masked_before_upload",
                  f"{E2E} --card l2"],

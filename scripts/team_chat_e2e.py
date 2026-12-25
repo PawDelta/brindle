@@ -358,43 +358,6 @@ async def _slice_send(request):
     return JSONResponse({"rows": rows})
 
 
-async def _slice_session_cache(request):
-    """Read a real session log by its server-issued ID. It has no sidebar entry in bootstrap."""
-    from starlette.responses import JSONResponse
-
-    from brindle import chat_cache
-    from brindle.db import DB
-
-    api = _link(request).api
-    org, session = SLICE["org"], (await request.json())["session"]
-
-    def cache() -> dict:
-        db = DB()
-        try:
-            schema = db.conn.execute("PRAGMA schema_version").fetchone()[0]
-            status = api.session_status(session, {"repo": "github.com/acme/search", "branch": "main",
-                                                  "tag": "cache", "state": "working", "event": "start",
-                                                  "conv": SLICE["conv"]})
-            conv = status["session_conv"]
-            events = [{"v": 1, "masked": 1, "seq": n, "ts": time.time(), "type": "assistant",
-                       "content": f"step {n}"} for n in range(1, 4)]
-            # The daemon uploads no log: the driver posts one itself, for the server's session conversation.
-            api._call("POST", f"/sessions/{session}/log",
-                      {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
-            got = api.conversation(conv)
-            page = api.events(conv, 0)
-            chat_cache.keep_created(db, org, got["conversation"])
-            chat_cache.apply_events(db, org, conv, page["events"], head=page["head"])
-            row = chat_cache.conv_row(db, org, conv) or {}
-            return {"type": row.get("type"), "members": got["members"],
-                    "seqs": [m["seq"] for m in chat_cache.messages(db, org, conv)],
-                    "unchanged": schema == db.conn.execute("PRAGMA schema_version").fetchone()[0]}
-        finally:
-            db.conn.close()
-
-    return JSONResponse(await asyncio.to_thread(cache))
-
-
 async def _slice_state(request):
     from starlette.responses import JSONResponse
 
@@ -494,7 +457,6 @@ def daemon_main(argv: list[str]) -> None:
     daemon_app.ROUTES.extend([
         Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
         Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
-        Route("/v1/team-chat-slice/session-cache", _slice_session_cache, methods=["POST"]),
         Route("/v1/team-chat-slice/session", _slice_session, methods=["POST"]),
         Route("/v1/team-chat-slice/verb", _slice_verb, methods=["POST"]),
     ])
@@ -684,14 +646,6 @@ def section_f3(run: Run) -> None:
 
     if not run.check("f3", "a restarted member resumes in order after three offline sends (UC-02)", resume):
         return
-
-    def session_cache() -> str:
-        got = owner.api("POST", "/team-chat-slice/session-cache", {"session": f"f3-{uuid.uuid4().hex[:10]}"})
-        if got != {"type": "session", "members": 1, "seqs": [1, 2, 3], "unchanged": True}:
-            raise Failed(f"unexpected session cache: {got}")
-        return "the owner's cache holds all three session rows without a schema change"
-
-    run.check("f3", "the owner's session log uses the existing conversation cache (UC-06)", session_cache)
 
     def removed() -> str:
         seed = run.server.seed
@@ -1422,9 +1376,11 @@ def c1_create_channel(c: C1) -> str:
         raise Failed(f"the owner's daemon answered another conversation: {made}")
     c.found["private"] = made["conv"]
     c.joined(c.member, made)
-    members = sorted(m["sub"] for m in c.owner.api("GET", f"/chat/conversations/{made['conv']}/members")["members"])
-    if members != sorted([sub_of(c.seed, "member"), sub_of(c.seed, "owner")]):
-        raise Failed(f"the channel's members are {members}, not the creator and the member named")
+    roster = c.owner.api("GET", f"/chat/conversations/{made['conv']}/members")["members"]
+    members = sorted((m["sub"], m["ai"]) for m in roster)
+    expected = sorted([(sub_of(c.seed, "member"), False), (sub_of(c.seed, "owner"), False), ("brindle", True)])
+    if members != expected:
+        raise Failed(f"expected the creator, invited member and brindle assistant, got {members}")
     status, _ = c.reads("outsider", made["conv"])
     if status != 404:
         raise Failed(f"someone not in the private channel got HTTP {status} reading it")
@@ -1680,39 +1636,24 @@ def rq_question(r: Rq) -> str:
 
 def rq_take(r: Rq) -> str:
     """UC-49: the owner asks the member to take a plan (Ask a teammate); the member accepts one through their
-    daemon, which sends the answer and starts no session, and rejects another with a reason the owner reads."""
-    def asked(title: str) -> str:
-        """The request's id, once the member's daemon lists it (the ask is queued: 202)."""
-        status, got = http("POST", f"http://{LOCAL}:{r.owner.port}/v1/chat/conversations/{r.conv}/ask-teammate", r.owner.token,
-                           {"to": r.me["sub"], "doc": "doc_rq_tokenizer", "title": title, "client_id": uuid.uuid4().hex})
-        if status != 202:
-            raise Failed(f"the owner's ask: HTTP {status} {got}")
+    daemon, which completes the handoff without starting a session, and rejects another with a reason."""
+    p = Po(r.run)
+    scope = f"org:{r.org}"
+    doc, title = p.plan("Take the tokenizer plan", scope=scope, edit_member=True)
+    p.accept(p.offered_request(doc, title), "completed")
 
-        def listed():
-            rows = r.member.api("GET", "/chat/requests?role=assignee")["requests"]
-            return next((x for x in rows if x.get("title") == title and (x.get("about") or {}).get("plan")), None)
-
-        return look("the owner's request to reach the member's daemon", listed, step=SERVER_STEP)["request"]
-
-    def act(request: str, body: dict) -> dict:
-        status, got = http("POST", f"http://{LOCAL}:{r.member.port}/v1/chat/requests/{request}/act", r.member.token, body)
-        if status not in (200, 202):
-            raise Failed(f"the member's {body['action']}: HTTP {status} {got}")
-        return got
-
-    take = asked(f"Take the tokenizer plan {uuid.uuid4().hex[:6]}")
-    accepted = act(take, {"action": "accept", "expect": "submitted"})
-    if accepted.get("session"):
-        raise Failed(f"accepting a take request started a session: {accepted}")
-    state = look("the accept to reach the server", lambda: (lambda s: s if s == "working" else None)(
-        r.server("owner", "GET", f"/requests/{take}")["request"].get("state")), step=SERVER_STEP)
-    other = asked(f"Take the cache plan {uuid.uuid4().hex[:6]}")
-    act(other, {"action": "reject", "expect": "submitted", "reason": "I'm on the parser this sprint"})
+    doc, title = p.plan("Take the cache plan", scope=scope, edit_member=True)
+    other = p.offered_request(doc, title)
+    reason = "I'm on the parser this sprint"
+    status, got = http("POST", f"http://{LOCAL}:{r.member.port}/v1/chat/requests/{other}/act", r.member.token,
+                       {"action": "reject", "expect": "submitted", "reason": reason})
+    if status not in (200, 202):
+        raise Failed(f"the member's rejection: HTTP {status} {got}")
     seen = look("the owner's daemon to show the reason", lambda: (lambda q: q if q.get("state") == "rejected" else None)(
         r.request(r.owner, other)), step=SERVER_STEP)
-    if "I'm on the parser this sprint" not in [e.get("text") for e in seen.get("exchange") or []]:
+    if reason not in [e.get("text") for e in seen.get("exchange") or []]:
         raise Failed(f"the owner does not read the reason: {seen.get('exchange')}")
-    return f"one accepted ({state}, no session started), one rejected with the reason the owner reads"
+    return "one handoff completed without starting a session, one rejected with the reason the owner reads"
 
 
 def rq_library_proposal(r: Rq) -> str:
@@ -1808,7 +1749,7 @@ class Po:
             raise Failed(f"the server's {method} {path}: HTTP {status} {got}")
         return got
 
-    def plan(self, title: str, *, edit_member: bool) -> tuple[str, str]:
+    def plan(self, title: str, *, scope: str, edit_member: bool) -> tuple[str, str]:
         title = f"{title} {self.tag}"
         made = self.server("POST", "/analysis-docs", {
             "scope": {"kind": "user", "id": self.owner_sub}, "title": title,
@@ -1819,7 +1760,7 @@ class Po:
                 "split": [{"id": "parser", "title": "Verify the parser", "files": ["parser.py"]}]},
         })
         doc = made["id"]
-        self.owner.api("POST", f"/analysis-docs/{doc}/share", {"scope": f"team:{self.team}"})
+        self.owner.api("POST", f"/analysis-docs/{doc}/share", {"scope": scope})
         if edit_member:
             self.owner.api("POST", f"/library/designs/{doc}/people", {"sub": self.member_sub, "access": "edit"})
         self.owner.api("POST", f"/shared-designs/{doc}/sign-offs", {"rev": made["version"]})
@@ -1832,6 +1773,21 @@ class Po:
     def offer(self, doc: str, title: str, client_id: str) -> tuple[int, dict]:
         return http("POST", f"http://{LOCAL}:{self.owner.port}/v1{self.channel}/ask-teammate", self.owner.token,
                     {"to": self.member_sub, "doc": doc, "title": title, "client_id": client_id})
+
+    def offered_request(self, doc: str, title: str) -> str:
+        status, got = self.offer(doc, title, uuid.uuid4().hex)
+        if status not in (200, 202):
+            raise Failed(f"the owner's offer: HTTP {status} {got}")
+
+        def listed():
+            rows = self.member.api("GET", "/chat/requests?role=assignee")["requests"]
+            return next((row for row in rows if row.get("title") == title
+                         and (row.get("about") or {}).get("plan") == doc), None)
+
+        row = look("the offer to reach the member's daemon", listed, step=SERVER_STEP)
+        if row.get("offer") != "plan" or "accept" not in row.get("actions", []):
+            raise Failed(f"the member did not receive an actionable plan offer: {row}")
+        return row["request"]
 
     def accept(self, request: str, state: str) -> dict:
         path = f"/chat/requests/{request}"
@@ -1856,8 +1812,9 @@ def po_setup(p: Po) -> str:
     # a direct edit grant on the plan offered to them.
     p.team = p.server("POST", f"/orgs/{p.org}/teams", {"name": f"po-{p.tag}"})["id"]
     p.server("PUT", f"/orgs/{p.org}/members/{p.owner_sub}/team", {"team": p.team})
-    p.shared = p.plan("Parser release plan", edit_member=True)
-    p.restricted = p.plan("Restricted parser plan", edit_member=False)
+    scope = f"team:{p.team}"
+    p.shared = p.plan("Parser release plan", scope=scope, edit_member=True)
+    p.restricted = p.plan("Restricted parser plan", scope=scope, edit_member=False)
     return f"two approved Library plans shared with team {p.team}"
 
 
@@ -1865,19 +1822,7 @@ def po_offer(p: Po) -> str:
     doc, title = p.shared
     if (p.ownership(doc).get("owner") or {}).get("id") != p.owner_sub:
         raise Failed("the plan does not belong to the owner before the offer")
-    status, got = p.offer(doc, title, uuid.uuid4().hex)
-    if status not in (200, 202):
-        raise Failed(f"the owner's offer: HTTP {status} {got}")
-
-    def listed():
-        rows = p.member.api("GET", "/chat/requests?role=assignee")["requests"]
-        return next((row for row in rows if row.get("title") == title
-                     and (row.get("about") or {}).get("plan") == doc), None)
-
-    row = look("the offer to reach the member's daemon", listed, step=SERVER_STEP)
-    if row.get("offer") != "plan" or "accept" not in row.get("actions", []):
-        raise Failed(f"the member did not receive an actionable plan offer: {row}")
-    request = row["request"]
+    request = p.offered_request(doc, title)
     accepted = p.accept(request, "completed")
     ownership = p.ownership(doc)
     if (ownership.get("owner") or {}).get("id") != p.member_sub:
@@ -1910,7 +1855,7 @@ def po_refused(p: Po) -> str:
 
 
 def po_ordinary_request(p: Po) -> str:
-    doc, title = p.plan("Plan mentioned in a work request", edit_member=True)
+    doc, title = p.plan("Plan mentioned in a work request", scope=f"team:{p.team}", edit_member=True)
     before = p.ownership(doc)
     if (before.get("owner") or {}).get("id") != p.owner_sub:
         raise Failed("the plan does not belong to the owner before the work request")
@@ -2005,8 +1950,8 @@ def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, s
 DESIGN = Path(os.environ.get("BRINDLE_TEAM_CHAT_DESIGN_DIR", ROOT.parent / "brindle-design" / "team-chat"))
 SPEC = DESIGN / "spec.md"
 REPORT = DESIGN / "e2e-report.md"
-# Features since removed, which no step can cover: a session's permission requests are no longer published.
-REMOVED = {"UC-90"}
+# Session transcripts and permission requests are no longer uploaded.
+REMOVED = {"UC-06", "UC-90"}
 USE_CASE_IDS = tuple(
     f"UC-{number:02d}"
     for first, last in ((1, 6), (10, 55), (60, 71), (80, 92))
@@ -2024,8 +1969,7 @@ CHAT = "app/src/screens/Chat"
 MARKS = (f"{CHAT}/ChatMarks.test.tsx::c2 a mention raises the Inbox number, marks the channel and notifies; an "
          "ordinary message, a muted channel, a non-member mention and pause each behave as specified")
 INBOX_KINDS = "app/src/screens/Inbox/InboxQueue.test.tsx::c2 each chat Inbox kind renders from its shape"
-INBOX_A3 = ("app/src/screens/Inbox/InboxQueue.test.tsx::a3 a work request's row opens it with Accept and Reject, and "
-            "Reject sends the reason")
+INBOX_A3 = "app/src/screens/Inbox/InboxQueue.test.tsx::a3 handles a work request in both surfaces (%s)"
 TOLD = "app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds"
 BOARD = ("app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after "
          "reload and a drop on another column is refused")
@@ -2040,7 +1984,7 @@ NOTICE = ("tests/test_native_supervisor.py::test_s2_a_teammates_message_is_a_dat
           "private_session_uploads_nothing")
 WORK = "tests/test_work_requests.py::test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason"
 PERMISSION = "tests/test_team_chat_l1_daemon.py::test_l1_no_log_or_permission_text_leaves_the_machine"
-CHAT_LIBRARY = "tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only"
+CHAT_LIBRARY = "tests/test_chat_library.py::test_l2_linked_plan_review_details_follow_library_access"
 
 # Tests outside the journey that cover a use case (section 7's tests and the cards' own), run with it and
 # reported beside its steps. A use case in neither this table nor a journey step's name is a gap.
@@ -2048,7 +1992,6 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-02": ["tests/test_chat_link.py::test_f3_offline_device_resumes_from_its_last_sequence_once_in_order"],
     "UC-03": ["tests/test_plan_outbox.py::test_f3_a_chat_send_goes_through_the_plan_outbox"],
     "UC-04": ["tests/test_chat_link.py::test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted"],
-    "UC-06": ["tests/test_chat_link.py::test_f3_a_session_type_conversation_is_cached_with_no_schema_change"],
     "UC-13": [f"{CHAT}/Chat.test.tsx::c1 a reply opens in the thread panel", POSTED],
     "UC-14": [INBOX_KINDS],
     "UC-15": [POSTED],
@@ -2065,8 +2008,7 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-32": [TOLD],
     "UC-33": [MARKS],
     "UC-34": ["app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save"],
-    "UC-36": [f"{CHAT}/LibraryCard.test.tsx::l2 a member without access sees the title and kind, no Open, and asks "
-              "for access", CHAT_LIBRARY],
+    "UC-36": [f"{CHAT}/LibraryCard.test.tsx::l2 a member without access sees only the linked document's title", CHAT_LIBRARY],
     "UC-37": ["tests/test_redact.py::test_l2_a_text_attachment_is_masked_before_upload"],
     "UC-39": ["tests/test_mcp_server.py::test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list"],
     "UC-40": [NOTICE],
@@ -2123,9 +2065,9 @@ NOTES = [
 SCREENS = f"{CHAT}/Chat.test.tsx::"
 SUGGESTED = [SCREENS + "c1 late_dm the suggested channel is created only when accepted, and links the project",
              SCREENS + "c1 Not now on the suggested channel creates nothing and is remembered on this machine"]
-CREATE = SCREENS + "c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it"
+CREATE = SCREENS + "c1 the create control makes a private channel and Members adds a person and a team to it"
 ELSEWHERE.update({
-    "UC-10": [SCREENS + "c1 a channel opened from the sidebar shows the root address and its linked repositories in its header"],
+    "UC-10": [SCREENS + "shows linked repositories and roster in the channel header and lets the signed-in person leave"],
     "UC-11": [CREATE],
     "UC-12": [CREATE],
     "UC-35": [SCREENS + "c1 a direct conversation becomes a group conversation when a third person is added from Members"],
@@ -2157,8 +2099,7 @@ PROPOSED = WORK_REQUESTS + "test_r2_an_outside_agents_proposal_changes_nothing_u
 ELSEWHERE.update({
     "UC-44": [REQUEST_CARD + "UC-44 the supervisor's question and the sender's answer show in the exchange list, the "
               "agent's words as data"],
-    "UC-49": [REQUEST_CARD + "UC-49 a teammate's request to take a plan is accepted with no checkout, or rejected with a "
-              "reason in the shared form",
+    "UC-49": [REQUEST_CARD + "UC-49 a plan offer can be accepted without a checkout or declined in one click",
               WORK_REQUESTS + "test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing"],
     "UC-84": ["app/src/screens/Library/LibraryVersions.test.tsx::UC-84 an outside agent's proposal is a Drafting card "
               "with its name, and changes nothing until a person approves it", PROPOSED],
@@ -2185,8 +2126,7 @@ NOTES.insert(-1,
 # tests.
 ELSEWHERE.update({
     "UC-87": [SCREENS + "c1 the Library opens from the Library button at the foot of the sidebar"],
-    "UC-89": [SCREENS + "c1 channel messages keep the house style: Prose's type scale, ages in minutes, a growing "
-              "text area, confirms in place, an inline status line and the settings rail"],
+    "UC-89": [SCREENS + "c1 shows message times, grows the composer, confirms deletion in place and opens the settings rail"],
 })
 
 PERSONAS = {"david": "owner", "maya": "member", "jon": "teammate"}     # the mock-up's names, as the run's roles
@@ -2258,8 +2198,10 @@ def run_elsewhere(entries: list[str]) -> dict[str, tuple[str, str]]:
                     got[entry] = ("FAIL", f"vitest failed (exit {proc.returncode})")
                     continue
                 file, title = entry.split("::", 1)
+                pattern = re.escape(title).replace("%s", ".+")
                 hits = [a.get("status") for t in results if str(t.get("name", "")).endswith(file.removeprefix("app/"))
-                        for a in t.get("assertionResults", []) if a.get("title") == title]
+                        for a in t.get("assertionResults", [])
+                        if re.fullmatch(pattern, a.get("title") or "")]
                 if hits:
                     got[entry] = ("PASS", "vitest") if set(hits) == {"passed"} else ("FAIL", ", ".join(hits))
         journeys = [e for e in wanted if _kind(e) == "playwright"]

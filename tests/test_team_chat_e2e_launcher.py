@@ -97,9 +97,12 @@ def test_supplementary_runner_rejects_passing_rows_after_failure(monkeypatch):
 
     node = "tests/test_chat.py::test_send"
     unit = "app/chat.test.ts::send"
+    cases = "app/chat.test.ts::answer (%s)"
     journey = f"{team_chat_e2e.BROWSER}::send"
     suite = {"name": "chat.test.ts", "status": "passed",
-             "assertionResults": [{"title": "send", "status": "passed"}]}
+             "assertionResults": [{"title": "send", "status": "passed"},
+                                  {"title": "answer (accept)", "status": "passed"},
+                                  {"title": "answer (reject)", "status": "passed"}]}
     vitest = {"success": True, "testResults": [suite]}
     spec = {"title": "send", "tests": [{"projectName": "chromium", "status": "expected"}]}
     browser = {"stats": {"expected": 1}, "suites": [{"specs": [spec]}]}
@@ -114,14 +117,15 @@ def test_supplementary_runner_rejects_passing_rows_after_failure(monkeypatch):
     monkeypatch.setattr(team_chat_e2e.subprocess, "run", run)
 
     def statuses():
-        results = team_chat_e2e.run_elsewhere([node, unit, journey])
-        return [results[entry][0] for entry in (node, unit, journey)]
+        entries = [node, unit, cases, journey]
+        results = team_chat_e2e.run_elsewhere(entries)
+        return [results[entry][0] for entry in entries]
 
     code = 0
-    assert statuses() == ["PASS", "PASS", "PASS"]
+    assert statuses() == ["PASS", "PASS", "PASS", "PASS"]
     code = 1
-    assert statuses() == ["FAIL", "FAIL", "FAIL"]
+    assert statuses() == ["FAIL", "FAIL", "FAIL", "FAIL"]
     code = 0
     suite["status"] = "failed"
     browser["errors"] = [{"message": "teardown failed"}]
-    assert statuses() == ["PASS", "FAIL", "FAIL"]
+    assert statuses() == ["PASS", "FAIL", "FAIL", "FAIL"]
