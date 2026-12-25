@@ -38,11 +38,11 @@ import { useAskTeammate } from "../Library/AskTeammate";   // l2
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { channelBoardRows, channelPlanLinks } from "../Chat/channelPlans";
 import { useChatWindow } from "../Chat/useChat";
-import { useChannelPlanFeed, type ChannelPlanFeedClient } from "../Chat/useChannelPlanFeed";
+import { useChannelPlanFeed, type ChannelPlanClient } from "../Chat/useChannelPlanFeed";
 
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient & TaskClient
   & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>
-  & Partial<ChannelPlanFeedClient & Pick<DaemonClient, "chatAskTeammate" | "chatMessages">>;   // l2: Ask a teammate
+  & ChannelPlanClient & Partial<Pick<DaemonClient, "chatAskTeammate" | "chatMessages">>;   // l2: Ask a teammate
 
 const ReaderMarkdown = memo(Markdown);
 
@@ -541,7 +541,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const messages = useSyncExternalStore(store?.subscribe ?? (() => () => undefined),
     () => channelPlans ? store?.getState().chat.open[channelPlans]?.messages : undefined);
   const activeChannel = channelPlans && chat?.fresh(channelPlans) ? chatConvs[channelPlans] : undefined;
-  const { denied: channelFeedDenied, teamIds, titles: titleOnly } = useChannelPlanFeed(client, channelPlans, chat);
+  const { active: channelFeedActive, teamIds, titleOnly } = useChannelPlanFeed(client, chat, activeChannel);
   const [lastChannel] = useState(lastConv);
   const boardConv = boardChannel(channelPlans, channelPlans ?? conv, lastChannel, channels);
   const choices = inRepo || repo ? channels : allChannels;
@@ -717,10 +717,10 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   // Only a re-list of the same listing keeps it: a new scope, session or repo (or a failed read) goes through "loading" and drops it.
   if (listing.state !== "loaded") lastScoped.current = null;
   else if (boardScope && !reloadingBoardScope) lastScoped.current = { scope: boardScope, docs: scopedDocs };
-  const channelRows = useMemo(() => activeChannel && !channelFeedDenied && chat ? channelBoardRows({
+  const channelRows = useMemo(() => activeChannel && channelFeedActive && chat ? channelBoardRows({
     channel: activeChannel, teamIds, titleOnly, org: chat.account.org, ...channelPlanLinks(messages),
     docs: scopedDocs, records, queue, now: Date.now() / 1000,
-  }) : undefined, [activeChannel, channelFeedDenied, teamIds, titleOnly, chat, messages, scopedDocs, records, queue]);
+  }) : undefined, [activeChannel, channelFeedActive, teamIds, titleOnly, chat, messages, scopedDocs, records, queue]);
   const viewDocs = channelPlans ? channelRows?.visible ?? EMPTY_DOCS : scopedDocs;
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set(viewDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];

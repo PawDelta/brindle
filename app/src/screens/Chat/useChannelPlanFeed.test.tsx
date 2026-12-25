@@ -1,7 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { expect, it, vi } from "vitest";
-import type { ChatChannelPlansResponse } from "../../api/client";
 import { createAppStore } from "../../store/store";
 import { inTestStore } from "../../test/harness";
 import { FakeDaemon } from "../../test/fakeDaemon";
@@ -19,21 +18,21 @@ it("drops a former channel's feed on selection and discards its late replacement
   const client = daemon.client();
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state });
-  const { result, rerender } = renderHook(({ conv }) => useChannelPlanFeed(client, conv, useLibraryChat()), {
-    initialProps: { conv: "first" },
+  const { result, rerender } = renderHook((channel) => useChannelPlanFeed(client, useLibraryChat(), channel), {
+    initialProps: { conv: "first", head: 1 },
     wrapper: ({ children }: PropsWithChildren) => inTestStore(children, store),
   });
-  await waitFor(() => expect(result.current.titles.get(title.id)).toBe(title.title));
+  await waitFor(() => expect(result.current.titleOnly?.get(title.id)).toBe(title.title));
   expect(result.current.teamIds.has("search")).toBe(true);
 
-  let answer!: (response: ChatChannelPlansResponse) => void;
+  let answer!: (response: Awaited<ReturnType<typeof client.chatChannelPlans>>) => void;
   vi.spyOn(client, "chatChannelPlans").mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
-  act(() => store.dispatch({ type: "chat_conv", conv: "first", row: { conv: "first", head: 2 } }));
-  rerender({ conv: "second" });
-  expect(result.current.titles.size).toBe(0);
+  rerender({ conv: "first", head: 2 });
+  rerender({ conv: "second", head: 1 });
+  expect(result.current.titleOnly).toBeUndefined();
   expect(result.current.teamIds.size).toBe(0);
-  await waitFor(() => expect(result.current.titles.get(next.id)).toBe(next.title));
+  await waitFor(() => expect(result.current.titleOnly?.get(next.id)).toBe(next.title));
   await act(async () => { answer({ plans: [title] }); });
-  expect(result.current.titles).toEqual(new Map([[next.id, next.title]]));
+  expect(result.current.titleOnly).toEqual(new Map([[next.id, next.title]]));
   expect(result.current.teamIds).toEqual(new Set(["billing"]));
 });

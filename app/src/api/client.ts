@@ -46,10 +46,6 @@ import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";           
 import type { ChatAttachmentDTO, ChatLibraryReviewDTO } from "./schema";           // l2
 import type { ChatChannelOpenPlanDTO, ChatChannelPlanTitleDTO, ChatChannelTeamDTO } from "./schema";
 import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
-
-export interface ChatChannelPlansResponse {
-  plans: (ChatChannelOpenPlanDTO | ChatChannelPlanTitleDTO)[];
-}
 /* r2: a team rule in the org library, and where it applies. */
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
 export type TeamRuleScopeKind = "repo" | "channel" | "org";
@@ -2524,7 +2520,7 @@ export class DaemonClient {
   }
 
   chatChannelPlans(conv: string, account: ChatAccount) {
-    return this.get<ChatChannelPlansResponse>(`${chatConvPath(conv)}/plans`, expectedAccount(account));
+    return this.get<{ plans: (ChatChannelOpenPlanDTO | ChatChannelPlanTitleDTO)[] }>(`${chatConvPath(conv)}/plans`, expectedAccount(account));
   }
 
   chatAddMembers(conv: string, add: Who[], notifySeq?: number, account?: ChatAccount) {
