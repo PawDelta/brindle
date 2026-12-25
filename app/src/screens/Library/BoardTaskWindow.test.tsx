@@ -154,6 +154,12 @@ it("keeps a failed comment through dismissal and returns focus to the card", asy
   fireEvent.click(window.getByRole("button", { name: "Send" }));
   await window.findByRole("alert");
   expect(comment.value).toBe(text);
+  // Neither Escape in a field with text nor a selection dragged out onto the backdrop closes the window.
+  fireEvent.keyDown(comment, { key: "Escape" });
+  fireEvent.mouseDown(comment);
+  fireEvent.click(dialog);
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  fireEvent.mouseDown(dialog);
   fireEvent.click(dialog);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(trigger);

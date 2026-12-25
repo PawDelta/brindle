@@ -643,18 +643,26 @@ def test_read_actor_must_match_the_account_supplying_the_token(db, library, daem
 def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     library.items = [
         _chat_item("chat:c_general:4", "mention"),
-        _chat_item("chat-req:r_9", "work_request", waiting=True, request="r_9"),
+        _chat_item("chat-req:r_9", "work_request", waiting=True, request="r_9", offer="plan"),
         _chat_item("chat-perm:s_1:p_2", "permission", waiting=True, session="s_1", id="p_2"),
         _chat_item("chat:c_general:5", "question", waiting=False, seq=5),   # answered: news, not waiting
         # A row naming no organization is never taken to be the current one's.
         _chat_item("chat:c_other:1", "mention", org=None),
-        _chat_item("chat:c_general:6", "told", seq=6, via="brindle"),     # what @brindle passed on
+        _chat_item("chat:c_general:6", "told", seq=6, via="brindle", root=2, thread_seq=3),   # what @brindle passed on, in a thread
+        _chat_item("chat-rule:sg_1:c_general", "rule_suggestion", waiting=True, seq=7, suggestion="sg_1"),
+        # The person's own request, waiting on their answer to a question.
+        _chat_item("chat-req:r_8", "work_request", waiting=True, request="r_8", request_role="sender", offer="plan"),
     ]
     lifecycle._poll_review_queue()
 
     rows = {i["item_key"]: i for i in _inbox(daemon) if i.get("chat")}
+    own = rows.pop("chat-req:r_8")
+    assert own["chat"]["request_role"] == "sender" and own["reason"] != rows["chat-req:r_9"]["reason"]
+    rule = rows.pop("chat-rule:sg_1:c_general")
+    assert (rule["kind"], rule["inbox_group"], rule["chat"]["suggestion"]) == ("chat_rule_suggestion", "needs_you", "sg_1")
     assert sorted(rows) == ["chat-perm:s_1:p_2", "chat-req:r_9", "chat:c_general:4", "chat:c_general:5", "chat:c_general:6"]
     assert rows["chat:c_general:6"]["chat"]["via"] == "brindle"
+    assert rows["chat:c_general:6"]["chat"]["thread_seq"] == 3
     mention = rows["chat:c_general:4"]
     assert (mention["kind"], mention["inbox_group"], mention["read"], mention["excerpt"]) == (
         "chat_mention", "from_team", False, "@david can you look?")

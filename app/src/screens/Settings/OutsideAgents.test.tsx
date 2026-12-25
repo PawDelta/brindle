@@ -22,7 +22,7 @@ function setup(grants: ChatGrantsDTO = { library: "read" }) {
       return { agent: "a2", name: body.name, token: "tok" };
     }),
     chatRotateAgent: vi.fn(),
-    chatRevokeAgent: vi.fn(),
+    chatRevokeAgent: vi.fn(async () => ({})),
   };
   const store = createAppStore();
   const channels = [{ conv: "general", type: "channel" as const }];
@@ -68,12 +68,30 @@ describe("OutsideAgents grant_forms", () => {
     fireEvent.click(screen.getByRole("button", { name: "Register an agent" }));
     const form = screen.getByRole("button", { name: "Register" }).closest("form")!;
     fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "Beta" } });
+    fireEvent.click(within(form).getByRole("checkbox", { name: "#general" }));
     fireEvent.submit(form);
     await rowOf("a2");
     expect((within(row).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
     fireEvent.click(within(row).getByRole("button", { name: "Change" }));
     expect(select(row, "Library").value).toBe("none");
+  });
+
+  it("revokes only after a confirm, and registers nothing without a channel", async () => {
+    const { client } = setup();
+    const row = await rowOf("a1");
+    fireEvent.click(within(row).getByRole("button", { name: "Revoke" }));
+    expect(client.chatRevokeAgent).not.toHaveBeenCalled();
+    fireEvent.click(row.querySelector<HTMLButtonElement>("[data-action=revoke-confirm]")!);
+    expect(client.chatRevokeAgent).toHaveBeenCalledWith("a1", expect.anything());
+
+    await waitFor(() => expect(row.querySelector("[data-state=confirm-revoke]")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Register an agent" }));
+    const form = screen.getByRole("button", { name: "Register" }).closest("form")!;
+    fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "Beta" } });
+    fireEvent.submit(form);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(client.chatCreateAgent).not.toHaveBeenCalled();
   });
 
   it("discards a deferred token and open form when the actor changes", async () => {
@@ -110,6 +128,7 @@ describe("OutsideAgents grant_forms", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(within(row).queryByRole("button", { name: "Save" })).toBeNull());
     fireEvent.change(within(register).getByRole("textbox", { name: "Name" }), { target: { value: "Beta" } });
+    fireEvent.click(within(register).getByRole("checkbox", { name: "#general" }));
     fireEvent.submit(register);
     const beta = await rowOf("a2");
 

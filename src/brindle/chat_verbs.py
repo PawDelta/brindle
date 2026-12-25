@@ -749,6 +749,9 @@ def _send_request(ctx: _Ctx, args: Args) -> str:
     return f"Work request to @{to['handle']} queued in #{row['name']} (key {key}); its id comes once it is sent."
 
 
+REASON_MAX = 280        # the server's own limit for why a request failed or was rejected
+
+
 def _request_status(ctx: _Ctx, args: Args) -> str:
     from brindle import plan_outbox
 
@@ -795,6 +798,8 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         raise VerbError("this session doesn't work on that request")
     field = {"question": "text", "answer": "text", "complete": "summary", "fail": "reason", "reject": "reason"}[action]
     body = {"action": action, "expect": req.get("state"), field: str(args.get(field) or args.get("text") or "")}
+    if field == "reason" and len(body[field]) > REASON_MAX:
+        raise VerbError(f"a reason is at most {REASON_MAX} characters; this one is {len(body[field])}")
     if not conv:
         raise VerbError("that request's channel isn't known here")
     _queue(ctx,{"conv": conv, "live": lambda: memberships(conv)},

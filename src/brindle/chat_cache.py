@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator, Literal
 
 from brindle import paths
+from brindle.chat_storage import WAS_ON
 from brindle.db import DB
 
 DAY = 86400.0
@@ -50,15 +51,26 @@ def device_id(home: Path | None = None, *, create: bool = True) -> str:
 def repo_address(repo_root: str) -> str | None:
     """The origin remote as ``host/owner/name`` in lower case, or None: a repository with no remote,
     or one whose address the server would not accept, has no address and sends nothing to chat."""
+    return read_address(repo_root) or None
+
+
+def read_address(repo_root: str) -> str | None:
+    """``repo_address``, telling "it has none" (``""``) from "git couldn't say" (None)."""
     from brindle import git
     from brindle.pro.orgkey import normalize_remote
 
     try:
         proc = git.run(["remote", "get-url", "origin"], repo_root, check=False)
-    except OSError:
+    except git.GitBusy:         # no room to ask: the request is refused, not answered without it
+        raise
+    except (OSError, git.GitError):      # one checkout gone from disk must not fail a list of them
         return None
-    address = (normalize_remote(proc.stdout.strip()) or "").lower() if proc.returncode == 0 else ""
-    return address if address and len(address) <= ADDRESS_MAX and ADDRESS.match(address) else None
+    if proc.returncode == 2:    # git's "No such remote"
+        return ""
+    if proc.returncode != 0:
+        return None
+    address = (normalize_remote(proc.stdout.strip()) or "").lower()
+    return address if address and len(address) <= ADDRESS_MAX and ADDRESS.match(address) else ""
 
 
 # -- the folder of a conversation's files ------------------------------------------------------------
@@ -241,9 +253,9 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
 
 
 def orgs(db: DB) -> list[str]:
-    """Every organization the cache holds anything for."""
-    rows = db.conn.execute("SELECT org FROM chat_convs UNION SELECT org FROM chat_person "
-                           "UNION SELECT org FROM chat_messages UNION SELECT org FROM chat_files")
+    """Every organization the cache holds anything for, ``WAS_ON`` aside."""
+    rows = db.conn.execute("SELECT org FROM chat_convs UNION SELECT org FROM chat_person WHERE name != ? "
+                           "UNION SELECT org FROM chat_messages UNION SELECT org FROM chat_files", (WAS_ON,))
     return sorted(r[0] for r in rows)
 
 
@@ -439,6 +451,13 @@ def window(db: DB, org: str, conv: str, *, before: int | None = None, after: int
     more = low is not None and db.conn.execute(f"SELECT 1 FROM chat_messages WHERE {where} AND seq<? LIMIT 1",
                                                (*args, int(low))).fetchone() is not None
     return _opened(rows), more
+
+
+def here_replies(db: DB, org: str, conv: str, root: int) -> set[int]:
+    """The thread sequences of thread ``root``'s replies whose cached pointer says ``here``."""
+    rows = db.conn.execute("SELECT thread_seq, message FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
+                           "AND kind='thread' AND root=?", (org, conv, int(root)))
+    return {int(r[0]) for r in rows if r[1] and json.loads(r[1]).get("here") is True}
 
 
 def thread_head(db: DB, org: str, conv: str, root: int) -> int:
@@ -701,7 +720,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                 changed = versions is not None and versions.get(conv) != version
                 if (incoming is None and changed) or (incoming is not None and incoming < version):
                     r = {k: v for k, v in r.items() if k not in CONV_FIELDS}
-                    r.update({k: current[k] for k in CONV_FIELDS if k in current})
+                    r.update({k: current[k] for k in _KEPT_FIELDS if k in current})
                 elif incoming is None:
                     r = {**r, "version": version}
             c.execute("INSERT INTO chat_convs (org, conv, type, row, head, read_seq, mentions, muted) "
@@ -794,6 +813,8 @@ def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:
 
 # What a ``Conv`` the server answered says of the conversation itself (never the person's side of it).
 CONV_FIELDS = ("name", "topic", "state", "visibility", "links", "slack", "slack_channel", "version")
+# Kept like those, but apart from them: an older bootstrap row that names it is not stripped of it.
+_KEPT_FIELDS = (*CONV_FIELDS, "company")
 
 
 def keep_conv(db: DB, org: str, conv: str, got: dict, *, settles: list[int] | None = None) -> bool:
@@ -801,7 +822,7 @@ def keep_conv(db: DB, org: str, conv: str, got: dict, *, settles: list[int] | No
     the cached row. A field it names replaces the cached one, and a null one is removed. Returns
     whether the answer was applied to a cached conversation. If it names links, settle the supplied
     conversation reads in the same write."""
-    fields = {k: got[k] for k in CONV_FIELDS if k in got}
+    fields = {k: got[k] for k in _KEPT_FIELDS if k in got}
     if not fields:
         return False
     version = got.get("version")
@@ -860,15 +881,18 @@ def active_channel(conv: dict[str, Any] | None) -> bool:
     return isinstance(got, dict) and got.get("state", "active") == "active"
 
 
-def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
+def linked_channels(db: DB, org: str, address: str | None, *, company: bool = False) -> list[str]:
     """The active channels of ``org`` the person is in (:func:`active_channel`), as cached here, whose links
     name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address.
     A channel owed a read since a ``conv`` event (``CONV_REREAD``) is left out: its links may have changed
-    and the cached ones are unknown until the read succeeds, a restart included."""
-    return sorted(conv for conv, owed in _matching_channels(db, org, address) if not owed)
+    and the cached ones are unknown until the read succeeds, a restart included.
+
+    The organization's company channel (``company`` on its row, everyone is in it) is left out, so no
+    session's progress goes there; only :func:`repo_link_state` asks for it."""
+    return sorted(conv for conv, owed in _matching_channels(db, org, address, company=company) if not owed)
 
 
-def _matching_channels(db: DB, org: str, address: str | None) -> Iterator[tuple[str, bool]]:
+def _matching_channels(db: DB, org: str, address: str | None, *, company: bool) -> Iterator[tuple[str, bool]]:
     if not address or not ADDRESS.match(address):
         return
     rows = db.conn.execute("SELECT c.*, EXISTS (SELECT 1 FROM chat_rereads r "
@@ -879,8 +903,11 @@ def _matching_channels(db: DB, org: str, address: str | None) -> Iterator[tuple[
         if not active_channel(conv):
             continue
         try:
-            links = json.loads(conv.get("row") or "{}").get("links") or []
+            got = json.loads(conv.get("row") or "{}")
+            links = got.get("links") or []
         except (ValueError, AttributeError):
+            continue
+        if got.get("company") and not company:
             continue
         if isinstance(links, list) and address in links:
             yield conv["conv"], bool(conv["owed"])
@@ -906,7 +933,7 @@ def repo_link_state(db: DB, org: str | None, address: str | None, *,
         if not sub or (owner is not None and owner != sub) or person(db, org, "on_since") is None:
             return "unlinked"
         state = "unlinked"
-        for _, owed in _matching_channels(db, org, address):
+        for _, owed in _matching_channels(db, org, address, company=True):
             if not owed:
                 return "linked"
             state = "pending"
@@ -1145,14 +1172,19 @@ def _keep_legacy_heads(db: DB, org: str) -> None:
 
 
 def forget_org(db: DB, org: str) -> None:
-    """Team chat is off, the plan lost it, or the person left the organization: its whole cache."""
+    """Team chat is off, the plan lost it, or the person left the organization: its whole cache, but for
+    the ``WAS_ON`` flag."""
     from brindle import plan_outbox
 
     with db.tx() as c:
         _keep_legacy_heads(db, org)
         _queue_folder(c, org)
+        was_on = c.execute("SELECT 1 FROM chat_person WHERE org=? AND name IN ('on_since', ?)",
+                           (org, WAS_ON)).fetchone()
         for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_owed_mail", "chat_person"):
             c.execute(f"DELETE FROM {table} WHERE org=?", (org,))
+        if was_on:
+            _set(c, org, WAS_ON, True)
         plan_outbox.refuse_chat(c, f"{org}/", prefix=True)
         # The owner rows above are how the next sign-in discovers unfinished
         # cleanup. Clear session data in the same commit, keeping local privacy

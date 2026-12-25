@@ -242,7 +242,8 @@ function AccountSlack({ client, open = openExternal, admin, account }: SlackProp
 const hasSlack = (client: IntegrationsClient): client is IntegrationsClient & SlackClient =>
   typeof client.chatState === "function" && typeof client.chatSlack === "function";
 
-type IntegrationsProps = { client: IntegrationsClient; open?: OpenUrl };
+/* `reveal`: opened to be looked at (a channel's Slack pop-up), so scrolled to once it is there. */
+type IntegrationsProps = { client: IntegrationsClient; open?: OpenUrl; reveal?: boolean };
 
 export function Integrations(props: IntegrationsProps) {
   const chat = useAppState((s) => s.chat);
@@ -253,9 +254,13 @@ export function Integrations(props: IntegrationsProps) {
   return <AccountIntegrations key={JSON.stringify(scope)} {...props} account={account} />;
 }
 
-function AccountIntegrations({ client, open = openExternal, account }: IntegrationsProps & { account: ChatAccount | null }) {
+function AccountIntegrations({ client, open = openExternal, account, reveal }: IntegrationsProps & { account: ChatAccount | null }) {
   const store = useStore();
   const [admin, setAdmin] = useState<boolean | null>(null);
+  const top = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (reveal) top.current?.scrollIntoView?.({ block: "start" });
+  }, [reveal, admin]);
   const [state, setState] = useState<TrackerIntegrations | null>(null);
   const [draft, setDraft] = useState<TrackerSettings | null>(null);
   /* The done states as typed: split only when saved, so a comma or a space can be typed. */
@@ -295,7 +300,7 @@ function AccountIntegrations({ client, open = openExternal, account }: Integrati
 
   if (admin === null) return null;
   // A member sees only the Slack card: their own Slack user (b2).
-  if (!admin) return hasSlack(client) ? <SlackCard client={client} open={open} admin={false} /> : null;
+  if (!admin) return hasSlack(client) ? <div ref={(el) => { top.current = el; }}><SlackCard client={client} open={open} admin={false} /></div> : null;
 
   const run = async (what: () => Promise<string>, reload = false) => {
     setBusy(true);
@@ -323,7 +328,7 @@ function AccountIntegrations({ client, open = openExternal, account }: Integrati
     });
 
   return (
-    <section id="integrations" aria-labelledby="integrations-title" className="flex scroll-mt-s2 flex-col gap-s1" data-testid="integrations">
+    <section ref={(el) => { top.current = el; }} id="integrations" aria-labelledby="integrations-title" className="flex scroll-mt-s2 flex-col gap-s1" data-testid="integrations">
       <header className="flex flex-wrap items-baseline gap-x-s2">
         <h2 id="integrations-title" className={h2}>Integrations</h2>
         <span className="text-xs text-ink-3">Work trackers for your organization's plans. Members see linked items; only admins change what is here.</span>

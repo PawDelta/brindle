@@ -78,6 +78,7 @@ import { confirmLeave, hasUnsaved } from "./media/composer/guard";
 import { SessionScreen } from "./screens/Session";
 import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
+import { IndexedDocument } from "./screens/Knowledge/IndexedDocument";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
 import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
@@ -206,6 +207,10 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
   const openAccount = () => navigate({ screen: "account" });
   switch (route.screen) {
     case "knowledge":
+      if (typeof route.doc === "number" && route.repo) {
+        return <IndexedDocument key={JSON.stringify([route.repo, route.doc, route.section])} client={client}
+          repo={route.repo} id={route.doc} section={route.section} onBack={() => navigate({ screen: "inbox" })} />;
+      }
       return (
         <KnowledgeScreen
           key={`${route.doc ?? ""}|${route.session ?? ""}`}
@@ -232,6 +237,8 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         />
       );
     case "shared-design":
+      if (route.localPlan) return <LibraryDesign key={route.doc} client={client} docId={route.doc} title={route.title}
+        repo={route.repo} localPlan onBack={() => navigate(route.from ?? { screen: "inbox" })} backLabel="Inbox" hideSidebar />;
       return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} fromWorkRequest={!!route.workRequest} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "doc-link":
       return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;
@@ -385,12 +392,14 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       : to);
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
+  const dropWaitingLink = useRef(() => {});
   const navigate = useCallback((to: Route) => {
+    dropWaitingLink.current();
     if (!hasUnsaved()) { go(to); return; }
     void confirmLeave().then((leave) => { if (leave) go(to); });
   }, [go]);
   // A brindle:// link opens here, once the app is signed in: one that came first waits in the shell.
-  useDeepLinks(deepLinks, navigate, () => routeNow.current);
+  dropWaitingLink.current = useDeepLinks(deepLinks, navigate, () => routeNow.current, () => store.getState().chat, (changed) => store.subscribe(changed));
   const backFromSettings = useCallback(() => {
     restoreScroll.current = settingsFrom?.scroll ?? 0;
     navigate(settingsFrom?.route ?? HOME);
