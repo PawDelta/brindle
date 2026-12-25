@@ -20,6 +20,8 @@ type Media = {
   reads: number;
   writes: number;
   revision: number;
+  /* The revision of the first store named, which the presses made before it are for. */
+  first?: number;
   failedChecks: number;
   /* Sign-ins and disconnects sent. */
   changes: number;
@@ -53,7 +55,8 @@ function isWaiting(media: Media, click: Click): boolean {
    unless a sign-in or disconnect came between. */
 function isCurrent(media: Media, click: Click): boolean {
   if (!isWaiting(media, click)) return false;
-  return click.revision === undefined ? click.changes === media.changes : click.revision === media.revision;
+  if (click.revision === undefined && click.changes !== media.changes) return false;
+  return (click.revision ?? media.first ?? media.revision) === media.revision;
 }
 
 function saved(key: string): string | undefined {
@@ -102,14 +105,13 @@ function settle(client: DaemonClient, answer: MediaServerSession, { moved = fals
   save(STORE_KEY, answer.store);
   offered = true;
   media.session = another || !overtaken ? answer : { ...answer, enabled: media.session?.enabled };
+  if (renamed) media.revision++;
+  if (!media.known) media.first = media.revision;
   media.known = true;
   media.held = undefined;
   if (another || !overtaken) remember(answer.enabled ?? (!another && mediaEnabled()));
   if (media.click?.failed && media.click.on === media.session.enabled) media.click = undefined;
-  if (renamed) {
-    media.revision++;
-    for (const listener of sessionListeners) listener(client, origin);
-  }
+  if (renamed) for (const listener of sessionListeners) listener(client, origin);
   publish();
 }
 

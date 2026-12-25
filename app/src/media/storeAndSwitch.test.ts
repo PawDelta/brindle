@@ -260,6 +260,30 @@ it.each(["before", "during"] as const)("doesn't send an Off pressed %s an exchan
   expect([daemon.switches["team-b"], mediaEnabled()]).toEqual([true, true]);
 });
 
+it("doesn't send the second of two presses made before the first check to a team connected after it", async () => {
+  const check = gate();
+  const sent = gate();
+  const first = gate();
+  let checks = 0;
+  const daemon = engine("team-a", { "team-a": true, "team-b": true }, ({ method, path }) => {
+    if (method === "PUT") { sent.open(); return first.opened; }
+    if (path === "/v1/media/server/session" && ++checks === 1) return check.opened;
+  });
+  const client = tauriClient();
+  const pending = syncMediaStore(client);
+  const on = setMediaEnabled(true, client);
+  const off = setMediaEnabled(false, client);
+  check.open();
+  await pending;
+  await sent.opened;
+  daemon.store = "team-b";      // another caller's sign-in
+  await syncMediaStore(client);
+  first.open();
+  await Promise.all([on, off]);
+  expect(daemon.writes).toEqual([]);
+  expect([daemon.switches["team-b"], mediaEnabled()]).toEqual([true, true]);
+});
+
 it("publishes a replacement store and its own switch together when a change's reply is lost", async () => {
   const daemon = engine("team", { team: false, replacement: true }, ({ method }) => {
     if (method !== "DELETE") return;
