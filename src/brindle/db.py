@@ -2153,11 +2153,13 @@ CREATE TABLE IF NOT EXISTS background_command_runs (
     max_progress_gap_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
--- The refs a retained build used before its supervisor was removed.
+-- Where a plan's code was when its supervisor was removed. tip: the commit its branch was at, as
+-- the branch may be deleted and its name taken by another session.
 CREATE TABLE IF NOT EXISTS retained_plan_refs (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
-    base_branch TEXT
+    base_branch TEXT,
+    tip TEXT
 );
 -- What a plan worker left that outlives its workspace (plan_ownership: a build given up records
 -- it): its branch, once its worker launched, and the commit its merge landed on the session branch
@@ -3368,6 +3370,8 @@ class DB:
             self.conn.execute(f"ALTER TABLE plan_versions ADD COLUMN {name} TEXT")
         if "note" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_comparisons)")}:
             self.conn.execute("ALTER TABLE plan_comparisons ADD COLUMN note TEXT")
+        if "tip" not in {r[1] for r in self.conn.execute("PRAGMA table_info(retained_plan_refs)")}:
+            self.conn.execute("ALTER TABLE retained_plan_refs ADD COLUMN tip TEXT")
         self.migrate_reviewed_drafts()     # after the versions it gives frozen plans
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
@@ -3846,17 +3850,31 @@ class DB:
         return _load(Workspace, row) if row else None
 
     @staticmethod
-    def _close_root_plans(c: sqlite3.Connection, root_id: str) -> None:
+    def _close_root_plans(c: sqlite3.Connection, root_id: str, tip: str | None) -> None:
         """Close locally before removing the root so sync never sees an orphaned open plan."""
-        c.execute("INSERT OR REPLACE INTO retained_plan_refs (plan_id, branch, base_branch) "
-                  "SELECT p.id, w.branch, w.base_branch FROM plans p JOIN agents a ON a.id=p.root_id "
-                  "JOIN workspaces w ON w.id=a.workspace_id JOIN plan_shares s ON s.plan_id=p.id "
-                  "WHERE p.root_id=?", (root_id,))
+        c.execute("INSERT OR REPLACE INTO retained_plan_refs (plan_id, branch, base_branch, tip) "
+                  "SELECT p.id, w.branch, w.base_branch, ? FROM plans p JOIN agents a ON a.id=p.root_id "
+                  "JOIN workspaces w ON w.id=a.workspace_id WHERE p.root_id=?", (tip, root_id))
         c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
                   " AND state IN ('open','redirected','writing')", (time.time(), root_id))
 
+    def _plan_tip(self, column: str, value: str) -> str | None:
+        """The commit the branch of a workspace whose session has plans is at, asked before the
+        transaction that removes the session: ``column`` names the agent or its workspace."""
+        row = self.conn.execute("SELECT w.repo_root, w.branch FROM plans p JOIN agents a ON a.id=p.root_id"
+                                f" JOIN workspaces w ON w.id=a.workspace_id WHERE a.{column}=? LIMIT 1", (value,)).fetchone()
+        if row is None:
+            return None
+        from brindle import disk, git
+
+        try:
+            return disk.kept_tip(row["repo_root"], row["branch"])
+        except (git.GitError, OSError):     # the repository is gone
+            return None
+
     def delete_workspace(self, ws_id: str, *, expected_agents: set[str] | None = None) -> bool:
         """Delete a workspace unless an agent joined after the caller chose it."""
+        tip = self._plan_tip("workspace_id", ws_id)
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
         with self._goal_archive_tx(kept) as c:
             ws = self.get_workspace(ws_id)
@@ -3867,7 +3885,7 @@ class DB:
             # written plans survive, but no longer have a session to act on them.
             roots = [a["id"] for a in members if a["parent_id"] is None]
             for root_id in roots:
-                self._close_root_plans(c, root_id)
+                self._close_root_plans(c, root_id, tip)
             for a in members:
                 self.cancel_unstarted_tasks(a["id"])
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
@@ -4829,6 +4847,7 @@ class DB:
     def delete_agent(self, agent_id: str, *, opened: bool = True) -> None:
         """``opened`` False: its launch never opened a pane, so the task it was
         registered for has no worker and may start again."""
+        tip = self._plan_tip("id", agent_id)
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
         with self._goal_archive_tx(kept) as c:
             if not opened:
@@ -4837,7 +4856,7 @@ class DB:
                           (agent_id,))
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
-            self._close_root_plans(c, agent_id)
+            self._close_root_plans(c, agent_id, tip)
             parent = c.execute("SELECT parent_id FROM agents WHERE id=?", (agent_id,)).fetchone()
             if parent and parent[0] and self.task_owner_open(parent[0]):
                 # A nested supervisor's session goes on, and so does the work queued for it.

@@ -749,12 +749,19 @@ def _builder(db, doc_id: str) -> str | None:
     return row["id"] if row else None
 
 
-def _start_session(db, repo_root: str) -> str:
+def _start_session(db, repo_root: str, *, start: str | None = None) -> str:
     """A new supervisor session in its own worktree of ``repo_root``, its CLI launched behind
-    the answer, with no first message: the session's root agent id."""
+    the answer, with no first message: the session's root agent id. ``start``: the commit its
+    branch starts at, else the default branch as just fetched."""
+    from concurrent.futures import Future
+
     from brindle.service import sessions as svc
 
-    got = svc.start(db, repo_root, choice="n", defer=True)
+    at: Future[str] | None = None
+    if start is not None:
+        at = Future()
+        at.set_result(start)
+    got = svc.start(db, repo_root, choice="n", defer=True, fetched=at)
     if not isinstance(got, svc.Started):
         raise ServiceError("conflict", "a session to build this plan in couldn't be started", 409)
     return got.agent.id

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import NamedTuple
 
-from brindle import agents, plan_find, plan_ownership, plans, sessions, visuals
+from brindle import agents, disk, git, plan_find, plan_ownership, plans, session_sync, sessions, visuals
 from brindle.db import Agent, DB
 from brindle.service.errors import ServiceError
 
@@ -28,14 +28,22 @@ def working_session(db: DB, plan_id: str, *, task: str, reopens: bool) -> Workin
     replaced by a new one that takes the plan over, as :func:`_owner` decides. Call it holding
     ``plan_ownership._building(db, plan_id)``, once the action it is for has been checked. It
     starts no draft and leaves an approved plan's state and versions alone. ``task``: what a new
-    session is named for ("Revise", "Compare"). ``reopens``: see :func:`_owner`."""
+    session is named for ("Revise", "Compare"). ``reopens``: see :func:`_owner`. A new session starts
+    from the plan's code (:func:`_code_start`); with no record of it, Send back starts from the
+    default branch, while Compare, which records the commit it reads as built, is refused (``no_code``)."""
     p = plans.get(db, plan_id)
     root = db.get_agent(builder_of(db, p))
     how = _owner(db, root, plan_id, reopens=reopens)
     if how == CONTINUED:
         _continue(db, root)
     elif how == NEW:
-        return Working(_new_session(db, plan_id, p["visual"]["repo_root"], task=task), how)
+        repo_root = p["visual"]["repo_root"]
+        start = _code_start(db, root, plan_id, repo_root) if os.path.isdir(repo_root) else None
+        if start is None and not reopens and os.path.isdir(repo_root):
+            raise ServiceError("no_code", "The session that built this plan is gone, and brindle has no record of the "
+                               "branch its code is on, so it can't tell which code to compare. In a session on that "
+                               "branch, ask the supervisor to find this plan; then compare again.", 409)
+        return Working(_new_session(db, plan_id, repo_root, task=task, start=start), how)
     return Working(root.id, how)
 
 
@@ -101,15 +109,34 @@ def _owner(db: DB, root: Agent | None, plan_id: str, *, reopens: bool) -> str:
                        "open plan, or is closing. Finish that plan or close the session, then try again.", 409)
 
 
-def _new_session(db: DB, plan_id: str, repo_root: str, *, task: str) -> str:
-    """Move the plan to a new supervisor, which is stopped again if the plan can't move. Its id."""
+def _code_start(db: DB, root: Agent | None, plan_id: str, repo_root: str) -> str | None:
+    """The commit that has the code of a plan whose session ``root`` can't go on: the default branch
+    once the session's work is all there, else the last commit of the session's own branch, read
+    from its worktree's record or the one kept when it was removed. None when neither says."""
+    ws = db.get_workspace(root.workspace_id) if root else None
+    if ws is not None:
+        branch, tip = ws.branch, disk.kept_tip(repo_root, ws.branch)
+    else:
+        kept = db.conn.execute("SELECT branch, tip FROM retained_plan_refs WHERE plan_id=?", (plan_id,)).fetchone()
+        branch, tip = (kept["branch"], kept["tip"]) if kept else (None, None)
+    if tip is None or not git.ok(["cat-file", "-e", f"{tip}^{{commit}}"], repo_root):
+        return None
+    default = session_sync.fresh_start(repo_root)
+    merged = (git.ok(["merge-base", "--is-ancestor", tip, default], repo_root) or disk.applied(repo_root, tip, default)
+              or disk.landed_by_pr(db, branch, tip))
+    return default if merged else tip
+
+
+def _new_session(db: DB, plan_id: str, repo_root: str, *, task: str, start: str | None) -> str:
+    """Move the plan to a new supervisor on commit ``start`` (None: the default branch), which is
+    stopped again if the plan can't move. Its id."""
     if not os.path.isdir(repo_root):
         raise ServiceError("conflict", "This plan's repository is no longer on this machine, so no session can "
                            "take it.", 409)
     row = next(iter(plan_find._local_rows(db, plan_id=plan_id, ask_library=False)), None)
     if row is None:
         raise ServiceError("not_found", "no such plan", 404)
-    root_id = plan_ownership._start_session(db, repo_root)
+    root_id = plan_ownership._start_session(db, repo_root, **({"start": start} if start else {}))
     try:
         db.update_agent(root_id, task=f"{task} plan {plan_id}: {row['title']}")
         plan_find._adopt(db, row, root_id, repo_root)

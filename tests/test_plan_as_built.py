@@ -8,7 +8,7 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import (agents, git, mcp_server, plan_as_built, plan_docs, plan_find, plan_ownership, plan_reattach, plans,
+from brindle import (agents, disk, git, mcp_server, plan_as_built, plan_docs, plan_find, plan_ownership, plan_reattach, plans,
                      tasks, view, visual_offers)
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
@@ -86,6 +86,7 @@ BUILDING_1 = ("approved", 1, "building", [(1, "building")])
 @pytest.mark.parametrize("ended", [
     pytest.param(None, marks=pytest.mark.variant("the common case: the session is at work and only gets the message")),
     pytest.param("paused", marks=pytest.mark.variant("a message queued for a paused chat reaches nobody")),
+    pytest.param("window closed", marks=pytest.mark.variant("review: a window that had just closed took the request")),
     pytest.param("removed", marks=pytest.mark.variant("an approved plan whose session is gone needs a new one")),
 ])
 def test_compare_reaches_a_running_session_once_and_the_build_goes_on(db, worktree_session, monkeypatch, ended):  # noqa: F811
@@ -93,7 +94,7 @@ def test_compare_reaches_a_running_session_once_and_the_build_goes_on(db, worktr
     build_version_1(db, plan_id)
     started = []
 
-    def start_session(db_, repo_root):
+    def start_session(db_, repo_root, **kwargs):
         db_.add_agent(Agent("fresh", root.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%2",
                             None, time.time()))
         started.append(repo_root)
@@ -102,11 +103,13 @@ def test_compare_reaches_a_running_session_once_and_the_build_goes_on(db, worktr
     monkeypatch.setattr(plan_ownership, "_start_session", start_session)
     monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
     monkeypatch.setattr(agents, "flush", lambda *args: False)
-    if ended:
+    resumed = []
+    monkeypatch.setattr(agents, "_launch", lambda db_, a, ws, **kw: (resumed.append(a.id), db_.set_status(a.id, "idle")))
+    monkeypatch.setattr(plan_find, "_live", lambda db_, a: a.id == "fresh" or not ended or a.id in resumed)
+    if ended and ended != "window closed":
         assert view._stopped_root(db, db.get_agent(root.id), set(), time.time() + 3600)
     if ended == "removed":
-        db.conn.execute("DELETE FROM agents WHERE id=?", (root.id,))
-        db.conn.commit()
+        db.delete_agent(root.id)
     owner = "fresh" if ended == "removed" else root.id
     before = len(messages(db, owner))
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
@@ -119,6 +122,7 @@ def test_compare_reaches_a_running_session_once_and_the_build_goes_on(db, worktr
     assert (first.json()["changed"], again.json()["changed"]) == (True, False)
     assert first.json()["plan"]["comparison"]["state"] == "comparing"
     assert len(started) == (ended == "removed")
+    assert resumed == ([root.id] if ended in ("paused", "window closed") else [])
     assert plans.get(db, plan_id)["root_id"] == owner and db.get_agent(owner).status == "idle"
     asked = messages(db, owner)[before:]
     assert sum(plan_id in m and "report_plan_differences" in m for m in asked) == 1
@@ -662,3 +666,54 @@ def test_end_to_end_from_compare_to_the_as_built_version(app, db, pid, session, 
     goals = {n: next(s for s in app.get(f"/v1/plans/{pid}/versions/{n}").json()["sections"] if s["id"] == "goals")
              for n in (1, 2)}
     assert goals[2]["markdown"] == GOALS["markdown"] != goals[1]["markdown"]
+
+
+@pytest.mark.parametrize("work", [
+    pytest.param("unmerged", marks=pytest.mark.variant("review: the default branch was compared and recorded as built")),
+    pytest.param("deleted", marks=pytest.mark.variant("the branch went with the session: its commit is archived")),
+    pytest.param("reused", marks=pytest.mark.variant("session branch names are taken again: the name leads to other work")),
+    pytest.param("merged", marks=pytest.mark.variant("a merged plan is compared with the default branch as it is now")),
+    pytest.param("unknown", marks=pytest.mark.variant("with no record of the code, comparing would name a wrong commit")),
+])
+def test_compare_without_a_session_starts_from_the_code_the_plan_was_built_as(db, repo, worktree_session,  # noqa: F811
+                                                                              monkeypatch, work):
+    root, plan_id = worktree_session
+    build_version_1(db, plan_id)
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    monkeypatch.setattr(sessions, "launch", lambda db_, ws, **kw: launched(db_, ws))
+
+    def launched(db_, ws):
+        db_.add_agent(Agent("fresh", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, time.time()))
+        return sessions.Started(db_.get_agent("fresh"), ws, False)
+
+    def commit(message, parent, branch):
+        blob = git.run(["hash-object", "-w", "--stdin"], str(repo), input=message).stdout.strip()
+        files = git.out(["ls-tree", parent], str(repo)) + f"\n100644 blob {blob}\t{message}\n"
+        tree = git.run(["mktree"], str(repo), input=files).stdout.strip()
+        sha = git.out(["commit-tree", tree, "-p", parent, "-m", message], str(repo))
+        git.run(["update-ref", f"refs/heads/{branch}", sha], str(repo))
+        return sha
+
+    built = commit("built", "main", "brindle/session")
+    if work == "merged":
+        built = commit("later", built, "main")
+        git.run(["push", "-q", "origin", "main"], str(repo))
+    if work == "deleted":
+        disk.drop_branch(str(repo), "brindle/session", built)
+    db.delete_agent(root.id)
+    if work == "reused":
+        commit("other", "main", "brindle/session")
+        git.run(["update-ref", "refs/heads/kept", built], str(repo))
+    if work == "unknown":
+        db.conn.execute("DELETE FROM retained_plan_refs")
+        db.conn.commit()
+
+    if work == "unknown":
+        with pytest.raises(ServiceError) as refused:
+            plan_as_built.compare(db, plan_id, 1, 0, approval=PERSON_IN_APP)
+        assert refused.value.code == "no_code" and db.get_agent("fresh") is None
+        assert comparison(db, plan_id) is None
+        return
+    plan_as_built.compare(db, plan_id, 1, 0, approval=PERSON_IN_APP)
+    assert plans.get(db, plan_id)["root_id"] == "fresh"
+    assert git.head(db.get_workspace(db.get_agent("fresh").workspace_id).path) == built
