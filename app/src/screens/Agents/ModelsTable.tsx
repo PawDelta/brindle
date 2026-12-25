@@ -3,7 +3,7 @@
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import type { RoutingPickDTO, RoutingRule } from "../../api/schema";
-import { alert, button, card, field, h2, main, panel, quiet } from "../../components/ui";
+import { button, card, field, h2, main, notice as alert, panel, quiet } from "../../components/ui";
 import { KIND_INFO, SIZES, type Choice } from "./agents";
 import { ChoiceName, CostTag, modelLabel, withLinks } from "./shared";
 
@@ -55,8 +55,8 @@ function RuleText({ rule, info }: { rule: RoutingRule; info(id: string): Choice 
 }
 
 const SOURCE: Record<string, { text: string; tone: string }> = {
-  rule: { text: "Your rule", tone: "text-branch" },
-  saving: { text: "Saving quota", tone: "text-sap" },
+  rule: { text: "Your rule", tone: "text-ink-2" },
+  saving: { text: "Saving quota", tone: "text-ink" },
   learned: { text: "Automatic", tone: "text-ink-3" },
   table: { text: "Automatic", tone: "text-ink-3" },
 };
@@ -239,7 +239,7 @@ function RulePopover({ name, row, info, onSave, onClose }: {
           );
         })}
       </div>
-      <div role="status" className="text-xs text-sap">
+      <div role="status" className="text-xs text-fail">
         {invalid ? "Keep an available model and leave pinned models allowed." : ""}
       </div>
       {error && (

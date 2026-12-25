@@ -7,7 +7,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, claude_scratch, git, mcp_server, providers, visual_offers, visuals
+from brindle import agents, bus, claude_scratch, git, identity_lock, mcp_server, providers, visual_offers, visuals
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
@@ -42,6 +42,32 @@ def session(db, tmp_path, monkeypatch):
 def client():
     with TestClient(build_app(TOKEN), headers=AUTH) as c:
         yield c
+
+
+def test_docs_list_leaves_out_page_html(db, session, client, monkeypatch):
+    _, boss, worker = session
+    html = ('<fieldset data-choice="release" data-question="When?">'
+            '<button data-option="A">Today</button><button data-option="B">Tomorrow</button>'
+            '</fieldset>')
+    visual = visuals.publish(db, worker, "Release", html)
+
+    listed = client.get(f"/v1/sessions/{boss.id}/visuals")
+    assert listed.status_code == 200
+    row, = listed.json()
+    assert row["id"] == visual["id"]
+    assert row["choices"][0]["id"] == "release"
+    assert row.get("inline_html") is None
+    assert "<fieldset" not in listed.text
+
+    path = f"/v1/visuals/{row['id']}/r/{row['rev']}"
+    page = client.get(path)
+    assert page.status_code == 200
+    assert page.text == html
+
+    monkeypatch.setattr(identity_lock, "locked_by", lambda root: "other@example.com" if root == boss.id else None)
+    locked = client.get(path)
+    assert locked.status_code == 403
+    assert locked.json()["error"]["code"] == "locked"
 
 
 @pytest.mark.parametrize("declared", [True, pytest.param(False, marks=pytest.mark.variant(

@@ -112,7 +112,7 @@ function Connect({ client, data, onDone }: { client: DaemonClient; data: EmailDa
   return (
     <section aria-label="Connect an email tool" className={`${CARD} px-6 py-5`}>
       <h2 className="text-lg font-semibold leading-6">Connect an email tool</h2>
-      <p className="mt-1 text-[13px] text-ink-2">Media writes the email. Your own tool sends it to your list, so your list stays with you.</p>
+      <p className="mt-1 text-[13px] text-ink-2">Encore writes the email. Your own tool sends it to your list, so your list stays with you.</p>
       <label className="relative mt-s3 block">
         <span className="sr-only">Search email tools</span>
         <SearchGlyph size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
@@ -173,6 +173,12 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; account: EmailAccount; onChanged(a: EmailAccount): void; onGone(): void }) {
   const [audiences, setAudiences] = useState<EmailAudiences | null>(null);
   const [sender, setSender] = useState({ name: account.senderName, email: account.senderEmail, replyTo: account.replyTo });
+  const [senderSource, setSenderSource] = useState(account);
+  if (account.id !== senderSource.id || account.senderName !== senderSource.senderName ||
+      account.senderEmail !== senderSource.senderEmail || account.replyTo !== senderSource.replyTo) {
+    setSenderSource(account);
+    setSender({ name: account.senderName, email: account.senderEmail, replyTo: account.replyTo });
+  }
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -181,7 +187,6 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
     client.mediaEmailAudiences(account.id).then((a) => { if (current) setAudiences(a); }, (e) => { if (current) setError(failure(e)); });
     return () => { current = false; };
   }, [client, account.id]);
-  useEffect(() => setSender({ name: account.senderName, email: account.senderEmail, replyTo: account.replyTo }), [account.id, account.senderName, account.senderEmail, account.replyTo]);
 
   const change = async (changes: EmailAccountChanges) => {
     setBusy(true);
@@ -239,12 +244,12 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
           </label>
           <label className="mt-3 flex items-center gap-3 text-sm">
             <input type="checkbox" role="switch" aria-label="Pause emails" checked={paused} disabled={busy} onChange={(e) => void change({ paused: e.target.checked })} className="size-4 accent-[var(--pass)]" />
-            <span>{paused ? "Paused: Media writes no emails" : "Not paused"}</span>
+            <span>{paused ? "Paused: Encore writes no emails" : "Not paused"}</span>
           </label>
         </Row>
         <Row label="Connection">
           <button type="button" onClick={() => void disconnect()} disabled={busy} className={danger}>Disconnect</button>
-          <p className="mt-2 text-xs text-ink-3">This removes the key from this computer. Emails already written stay in Media.</p>
+          <p className="mt-2 text-xs text-ink-3">This removes the key from this computer. Emails already written stay in Encore.</p>
         </Row>
       </dl>
     </section>

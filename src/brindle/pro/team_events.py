@@ -47,7 +47,8 @@ from brindle.pro._files import private_dir, read_private, write_private
 log = logging.getLogger(__name__)
 
 FEATURE = "team"
-KINDS = ("assign", "handoff", "review", "escalated", "merge", "remove", "cost")
+# "chat" (Team chat, s2): the spend of a turn a teammate's message caused, the server's own spend line.
+KINDS = ("assign", "handoff", "review", "escalated", "merge", "remove", "cost", "chat")
 PAYLOAD_KEYS = ("kind", "agent_ref", "branch_ref", "profile", "provider", "model", "actor_ref",
                 "at", "approved", "merged", "cost_usd", "by_model")
 MAX_EVENT_COST_USD = 100_000     # the backend refuses more

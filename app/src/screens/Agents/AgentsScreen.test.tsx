@@ -200,7 +200,7 @@ describe("agents page: plan, token use, models and preference issues", () => {
       ["claude", "shortfall", String(warned)],
       ["codex", "on_track", "false"],
     ]);
-    expect(!!rows[0].querySelector(".text-sap")).toBe(warned);
+    expect(!!rows[0].querySelector(".font-semibold")).toBe(warned);
     expect(within(tokens).queryByTestId("quota")?.dataset.state).toBe(warned ? "saving" : undefined);
     expect(!!document.querySelector('[data-pin-state="running-low"]')).toBe(warned);
   });

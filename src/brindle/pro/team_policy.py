@@ -1416,7 +1416,10 @@ def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: st
     aliases only: the published model list moving an alias never widens what a
     grant of it covers. A floating alias (opus, sonnet) requires an alias grant,
     which also covers its previous version. A concrete Claude version can
-    authorize a company's pin to that version. Grants naming route IDs match pins exactly."""
+    authorize a company's pin to that version. Grants naming route IDs match pins exactly.
+
+    ``check_assign``, alias resolution and policy construction must all decide with
+    this same test. Test what GET offers and what PUT accepts."""
     if allowed is None:
         return True
     from brindle.model_catalog import builtin_normalize as normalize, split_effort

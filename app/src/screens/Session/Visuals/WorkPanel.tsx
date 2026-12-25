@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DaemonClient, DesignWorkItems, TrackerLink } from "../../../api/client";
 import type { PlanWorkerDTO } from "../../../api/schema";
 import { ago } from "../../../components/ProviderConnect";
+import { StateMark, stateAppearance } from "../../../components/StateMark";
 import { button, field, label, quiet } from "../../../components/ui";
 import { message } from "./chrome";
 
@@ -69,10 +70,10 @@ export function useWork(client: WorkClient | undefined, docId: string | undefine
 }
 
 export function WorkItemChip({ item }: { item: Pick<TrackerLink, "display" | "state" | "done" | "stale"> }) {
-  const dot = item.done ? "bg-pass" : item.state ? "bg-[var(--group-1)]" : "bg-ink-3";
+  const appearance = stateAppearance(item.done ? "done" : item.state?.toLowerCase().replaceAll(" ", "_") ?? "idle");
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm border border-line px-1.5 font-mono text-[11px] leading-[17px] text-ink-2" data-work-item={item.display} data-stale={item.stale || undefined} title={item.stale ? "Last read earlier: the tracker could not be reached" : undefined}>
-      <i aria-hidden className={`size-1.5 rounded-full ${dot}`} />
+    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm border border-line px-1.5 font-mono text-[11px] leading-[17px] ${appearance.wordClass}`} data-work-item={item.display} data-stale={item.stale || undefined} title={item.stale ? "Last read earlier: the tracker could not be reached" : undefined}>
+      <StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? item.state || "Done" : undefined} />
       {item.state ? `${item.display} · ${item.state}` : item.display}
     </span>
   );
@@ -99,7 +100,7 @@ export function WorkPanel({ work, split, can }: { work: Work; split: PlanWorkerD
   };
   return (
     <div className="grid gap-3.5 border-t border-line px-3.5 py-3" data-testid="doc-work-items" data-state={state ? "ready" : work.error ? "failed" : "pending"} data-unreachable={state?.unreachable || undefined}>
-      {work.error && <p className="m-0 text-sap" role="alert">{work.error}</p>}
+      {work.error && <p className="m-0 text-fail" role="alert">{work.error}</p>}
       {state?.unreachable && <p className="m-0 text-ink-3" data-testid="work-unreachable">{`Couldn't reach ${epic ? trackerName(epic.tracker) : "the tracker"}. These are the states as last read${state.read_at ? ` ${ago(state.read_at)}` : ""}.`}</p>}
       {!state ? (work.error ? null : <p className="m-0 text-ink-3">Reading work items…</p>) : (
         <>

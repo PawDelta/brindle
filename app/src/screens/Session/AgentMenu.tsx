@@ -305,7 +305,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
           <button type="button" role="menuitem" className={item} disabled={pending} onClick={start("close")}>
             Close
           </button>
-          <button type="button" role="menuitem" className={`${item} text-sap`} disabled={pending} onClick={start("kill")}>
+          <button type="button" role="menuitem" className={`${item}`} disabled={pending} onClick={start("kill")}>
             Kill
           </button>
           {closeSession && (
@@ -386,7 +386,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
           )}
           {note && !open && (
             <div className="flex items-center gap-s1">
-              <span className={`flex-1 text-sm ${note.failed ? "text-sap" : "text-pass"}`}>{note.text}</span>
+              <span className={`flex-1 text-sm ${note.failed ? "text-fail" : "text-pass"}`}>{note.text}</span>
               <button type="button" className={quiet} onClick={() => setNote(null)}>
                 Dismiss
               </button>
@@ -461,7 +461,7 @@ function RewindForm({ client, agent, repo, job, onCancel, onDone }: {
         {agent.id} is stopped and its worktree goes back to how it was after turn {to || "N"}: what it did since, committed or not, is gone. A fresh worker
         starts there with a brief of turns 1–{to || "N"}.
       </span>
-      {job.job?.status === "failed" && <span className="text-xs text-sap">{job.job.error}</span>}
+      {job.job?.status === "failed" && <span className="text-xs text-fail">{job.job.error}</span>}
       <div className="flex items-center gap-1">
         <LoadingButton className={danger} busy={job.busy} disabled={to < 1 || job.busy} onClick={rewind}>
           {job.busy ? "Rewinding…" : `Rewind to turn ${to || "…"}`}
@@ -510,7 +510,7 @@ function HandoverForm({ client, root, busy, setBusy, onCancel, onDone }: {
       <span className="text-xs text-ink-2" data-testid="handover-consequence">
         <span className="mr-1 inline-flex align-middle"><BrindleAvatar small /></span>brindle takes over on {to.trim() || "that checkout"} with this session's goal, milestones, workers and queued tasks. The handoff includes your note. {root} is paused.
       </span>
-      {error && <span className="text-xs text-sap">{error.text}</span>}
+      {error && <span className="text-xs text-fail">{error.text}</span>}
       <div className="flex items-center gap-1">
         <button type="button" className={button} disabled={!to.trim() || busy} onClick={() => void handover()}>
           {busy ? "Handing over…" : "Confirm handover"}
@@ -593,10 +593,10 @@ function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
             const detail = target.current ? "current" : !target.installed ? "not installed" : !target.signed_in ? "signed out"
               : target.percent_left !== null ? `${Math.round(target.percent_left)}% left` : disabled ? "unavailable" : null;
             return (
-              <label key={target.provider} className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${checked ? "border-pass" : "border-line"} ${disabled ? "opacity-45" : ""}`}>
-                <input type="radio" name={group} checked={checked} disabled={disabled || busy} onChange={() => setSelected(target.provider)} className="size-2.5 shrink-0 appearance-none rounded-full border border-ink-3 checked:border-pass checked:bg-pass checked:shadow-[inset_0_0_0_2px_var(--surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pass" />
+              <label key={target.provider} className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${checked ? "border-line-strong bg-here" : "border-line"} ${disabled ? "opacity-45" : ""}`}>
+                <input type="radio" name={group} checked={checked} disabled={disabled || busy} onChange={() => setSelected(target.provider)} className="size-2.5 shrink-0 appearance-none rounded-full border border-ink-3 checked:border-ink-2 checked:bg-ink-2 checked:shadow-[inset_0_0_0_2px_var(--surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-2" />
                 <span className="flex-1">{name}</span>
-                {target.per_token && <span title="The supervisor or a worker uses per-token billing" className={`${chip} bg-sap-soft text-[10px] text-sap`}>per token</span>}
+                {target.per_token && <span title="The supervisor or a worker uses per-token billing" className={`${chip} bg-surface-2 text-[10px] text-ink-2`}>per token</span>}
                 {detail && <span className="text-ink-3">{detail}</span>}
               </label>
             );
@@ -609,9 +609,9 @@ function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
         </p>
       )}
       {!choices && !error && <p role="status" className="text-xs text-ink-3">Loading providers…</p>}
-      {error && <p role="alert" className="text-xs text-sap">{error.text}</p>}
+      {error && <p role="alert" className="text-xs text-fail">{error.text}</p>}
       <div className="mt-1 flex gap-1.5">
-        <LoadingButton className={`${main} rounded-md border-pass bg-pass py-1 text-xs font-semibold text-canvas hover:bg-pass/90`} busy={busy} disabled={!selected || busy} onClick={() => void submit()}>Switch</LoadingButton>
+        <LoadingButton className={`${main} rounded-md py-1 text-xs font-semibold`} busy={busy} disabled={!selected || busy} onClick={() => void submit()}>Switch</LoadingButton>
         <button type="button" className={`${button} rounded-md py-1 text-xs text-ink-2`} disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </div>
@@ -665,7 +665,7 @@ function TransferForm({ client, root, scratch, repos, job, onCancel, onDone }: {
         This scratch session's commits, and any uncommitted work (committed first), are replayed onto a new branch {branch.trim() || named} of{" "}
         {into || "that repository"}, as a workspace there. The scratch session stays, marked as moved, and its chats are paused.
       </span>
-      {job.job?.status === "failed" && <span className="text-xs text-sap">{job.job.error}</span>}
+      {job.job?.status === "failed" && <span className="text-xs text-fail">{job.job.error}</span>}
       <div className="flex items-center gap-1">
         <button type="button" className={button} disabled={!target || job.busy} onClick={transfer}>
           {job.busy ? "Moving…" : "Move the work"}

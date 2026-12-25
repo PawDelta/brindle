@@ -6,6 +6,7 @@
 import type { DaemonClient } from "../api/client";
 import { debugRecording } from "../api/debug";
 import { EventStream, type EventStreamOptions } from "../api/events";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "./chatAccount";
 import { BusyReads, snapshotTicket, type AppStore } from "./store";
 
 export interface SyncOptions {
@@ -28,17 +29,27 @@ export interface Sync {
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
+  let lastOwner: ChatAccount | null | undefined;
+  let lastInboxGen = store.getState().chat.gen;
+  let lastOrg: string | null = null;
+  let lastRejoins = store.getState().chat.rejoins;
   const busy = new BusyReads(() => store.getState());
 
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
-    const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since } = store.getState();
+    const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = store.getState();
+    const chatOwner = verifiedChatAccount(chat);
+    lastOwner = chatOwner;
+    lastInboxGen = chat.gen;
+    lastOrg = chat.org;
+    lastRejoins = chat.rejoins;
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
     const lanes = busy.mark();
     try {
-      const [workspaces, inbox] = await Promise.all([client.snapshot(repo), client.inbox(repo)]);
+      // The daemon may have switched accounts before its event reaches this store.
+      const [workspaces, inbox] = await Promise.all([client.snapshot(repo), client.inbox(repo, chatOwner ?? undefined)]);
       // Only action completions invalidate reads: ordinary queued refreshes
       // must still apply, even when stream traffic never becomes quiet.
       if (acknowledged !== client.inboxGeneration) {
@@ -56,7 +67,13 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
         return false;
       }
       busy.clear();
-      store.dispatch({ type: "snapshot", workspaces, inbox, began, since });
+      // Rejoining makes the conversation visible again, but a mention from the
+      // previous membership must never reach the notification watcher.
+      const { rejoins } = store.getState().chat;
+      const currentInbox = rejoins === chat.rejoins ? inbox : inbox.filter((item) =>
+        !item.chat || item.kind === "chat_work_request" || item.kind === "permission" || item.kind === "chat_unsent"
+        || rejoins.get(item.chat.conv) === chat.rejoins.get(item.chat.conv));
+      store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner, inboxGen: chat.gen });
       return false;
     } catch (e) {
       // Busy: the rows shown stay, with no error, and the store stays stale: read again once the
@@ -99,6 +116,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
         debugRecording(client, message.debug_enabled);
       }
       store.dispatch({ type: "stream", message });
+      if (message.type === "event") client.emitBus({ kind: message.kind, payload: message.payload });
+      else if (message.type === "resnapshot") client.emitBus({ kind: "resnapshot", payload: { reason: message.reason } });
       // A lane freeing reads again only what it refused. And while a read waits on a busy lane, asking
       // again before it frees would only be refused again.
       if (message.type === "resnapshot" && message.reason === "reads_free") {
@@ -106,10 +125,29 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       } else if (!busy.holding && store.getState().stale) void refresh();
     },
   });
+  // Queue a fresh read for the new owner or membership even during an older read.
+  const unsubscribe = store.subscribe(() => {
+    if (lastOwner === undefined) return;
+    const { chat, account } = store.getState();
+    // The org switch may refresh before the account read finishes. Replace
+    // the discarded feed on account switches and when chat turns off. Chat already off at the start
+    // names its org only now: a feed read before that left out what was never sent.
+    const reloadLibrary = !chat.on && chat.whyOff !== "signed_out"
+      && ((lastInboxGen !== chat.gen && account?.signed_in) || (chat.org !== null && chat.org !== lastOrg));
+    lastInboxGen = chat.gen;
+    lastOrg = chat.org;
+    if (lastOwner && chatAccountFresh(chat, lastOwner) && lastRejoins === chat.rejoins) return;
+    lastOwner = verifiedChatAccount(chat);
+    lastRejoins = chat.rejoins;
+    if ((lastOwner || reloadLibrary) && !busy.holding) void refresh();
+  });
   stream.start();
 
   return {
-    stop: () => stream.stop(),
+    stop: () => {
+      unsubscribe();
+      stream.stop();
+    },
     refresh,
     idle: async () => {
       while (running) await running;

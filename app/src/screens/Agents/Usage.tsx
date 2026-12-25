@@ -2,6 +2,7 @@
    the model learning banner and the Token use card. */
 
 import type { Forecast, RoutingPlanDTO, WindowForecast } from "../../api/schema";
+import { StateMark } from "../../components/StateMark";
 import { card, h2 } from "../../components/ui";
 import { productName } from "./agents";
 import { Mark } from "./Mark";
@@ -95,7 +96,8 @@ export function TokenUse({ forecast, excluded, saving }: {
         {accounts.map((a, i) => {
           const used = a.window?.used ?? null;
           const pace = a.window?.projected_percent;
-          const out = short(a) || a.forecast.state === "limited";
+          const limited = a.forecast.state === "limited";
+          const out = short(a) || limited;
           const note = accountNote(a, short(a), now);
           return (
             <li key={`${a.name}:${i}`} className="grid grid-cols-[10rem_minmax(4rem,1fr)_minmax(0,1.4fr)] items-center gap-s2 text-sm max-sm:grid-cols-1" data-provider={a.forecast.provider} data-state={a.excluded ? "excluded" : a.forecast.state} data-warning={out && !a.excluded} data-resets={a.window?.resets_at ?? ""}>
@@ -105,10 +107,10 @@ export function TokenUse({ forecast, excluded, saving }: {
                 {a.excluded && " · excluded"}
               </span>
               <span className="relative h-1.5 rounded-full bg-surface-2" aria-hidden>
-                <i className={`absolute inset-y-0 left-0 rounded-full ${out ? "bg-sap" : "bg-pass"}`} style={{ width: `${Math.min(used ?? 0, 100)}%` }} />
-                {pace != null && <em className={`absolute -top-0.5 h-2.5 w-0.5 ${out ? "bg-sap" : "bg-ink-3"}`} style={{ left: `${Math.min(pace, 100)}%` }} title="At this pace by the reset" />}
+                <i className={`absolute inset-y-0 left-0 rounded-full ${limited ? "bg-fail" : out ? "bg-ink" : "bg-ink-3"}`} style={{ width: `${Math.min(used ?? 0, 100)}%` }} />
+                {pace != null && <em className={`absolute -top-0.5 h-2.5 w-0.5 ${limited ? "bg-fail" : out ? "bg-ink" : "bg-ink-2"}`} style={{ left: `${Math.min(pace, 100)}%` }} title="At this pace by the reset" />}
               </span>
-              <span className={`text-xs ${out ? "text-sap" : "text-ink-3"}`}>
+              <span className={`text-xs ${limited ? "text-fail" : out ? "font-semibold text-ink" : "text-ink-3"}`}>
                 {[used != null && `${Math.round(used)}% used`, note].filter(Boolean).join(" · ")}
               </span>
             </li>
@@ -136,8 +138,8 @@ export function TokenUse({ forecast, excluded, saving }: {
         </p>
       ) : (
         low.length > 0 && (
-          <div className="mt-s1 flex gap-s1 rounded-md bg-sap-soft px-s2 py-s1 text-sm" data-testid="quota" data-state="saving">
-            <span className="mt-1.5 size-2 shrink-0 rounded-full bg-sap" aria-hidden />
+          <div className="mt-s1 flex gap-s1 rounded-md bg-here-block px-s2 py-s1 text-sm" data-testid="quota" data-state="saving">
+            <StateMark mark="waiting" className="mt-1.5" />
             <div>
               <b className="font-semibold">Saving {low.map((a) => a.name).join(" and ")} quota</b>
               <div className="text-xs text-ink-2">

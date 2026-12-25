@@ -19,9 +19,10 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient, PinOrders } from "../../api/client";
 import type { AgentDoctorFindingDTO, RoutingDTO, RoutingPickDTO, RoutingRule } from "../../api/schema";
+import { StateMark } from "../../components/StateMark";
 import { PageHeader } from "../../components/PageHeader";
 import { NO_REPO } from "../../components/RepoSelect";
-import { alert, button, card, h2, mono, notice, panel, quiet } from "../../components/ui";
+import { button, card, h2, mono, notice, panel, quiet } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
 import { AgentDrawer } from "./AgentDrawer";
 import { SIZES, agentRows, choiceOf, connectedProviders, missingChoice, offeredFor, productName, providersOf, savedPins, taskName, type AgentRow, type Choice } from "./agents";
@@ -400,11 +401,12 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
     const running = [...by.keys()].some((id) => saving.has(info(id).provider));
     return (
       <>
-        <span className="block text-xs text-branch" data-pin={[...by.keys()].join(" ")}>
+        <span className="block text-xs text-ink-2" data-pin={[...by.keys()].join(" ")}>
           Pinned model · {names.join(", ")}
         </span>
         {stuck ? (
-          <span className="block text-xs text-sap" data-pin-state="blocked">
+          <span className="block text-xs text-ink" data-pin-state="blocked">
+            <StateMark mark="stopped" label="Unavailable" className="mr-1.5" />
             {stuck.reason} · {stuck.sizes.map((s) => `${taskName(s)} → ${stuck.fallback[s] ? label(stuck.fallback[s]!) : "wait"}`).join(", ")}
           </span>
         ) : (
@@ -434,7 +436,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
 
       {repos && repos.length === 0 && <p className="text-ink-3">{NO_REPO}</p>}
       {loadError && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not load agents: {loadError}</span>
           <button type="button" className={button} onClick={() => void load()}>
             Try again
@@ -443,7 +445,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
       )}
       {repo && !routing && !loadError && <p className="text-ink-3">Loading…</p>}
       {saveError && (
-        <p role="alert" className={`${alert} mb-s1`}>
+        <p role="alert" className={`${notice} mb-s1`}>
           Could not save: {withLinks(saveError)}
         </p>
       )}
@@ -462,7 +464,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
       )}
       {full && <TokenUse forecast={forecast} excluded={excluded} saving={saving} />}
       {choicesError ? (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not load model choices: {withLinks(choicesError)}</span>
           <button type="button" className={button} onClick={() => void load()}>
             Try again
@@ -472,7 +474,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
         routing && !full && <p className="text-ink-3">Loading model choices…</p>
       )}
       {doctorError && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`} data-testid="preferences-unchecked">
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`} data-testid="preferences-unchecked">
           <span>Could not check your preferences: {withLinks(doctorError)}</span>
           <button type="button" className={button} onClick={() => void load()}>
             Try again

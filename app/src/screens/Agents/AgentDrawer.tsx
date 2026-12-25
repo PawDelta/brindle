@@ -17,7 +17,7 @@ import type { AgentDefinition, DaemonClient, DefinitionAudit, DefinitionDisposit
 import type { RoutingDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { Sheet } from "../../components/Sheet";
-import { alert, button, danger, main, mono, quiet, softCheck, softField } from "../../components/ui";
+import { button, danger, main, mono, notice as alert, quiet, softCheck, softField } from "../../components/ui";
 import { KIND_INFO, SIZES, agentLabel, choiceOf, cleanName, connectedProviders, missingChoice, savedPins, type Choice, type Size } from "./agents";
 
 export interface AgentDrawerProps {
@@ -458,7 +458,7 @@ export function AgentDrawer({ client, repo, agent, onClose, onSaved }: AgentDraw
               Remove
             </button>
           )}
-          {problem && draft.name.trim() && <span className="text-xs text-sap">{problem}</span>}
+          {problem && draft.name.trim() && <span className="text-xs text-fail">{problem}</span>}
           <span className="flex-1" />
           <button type="button" className={quiet} onClick={close}>
             Cancel
@@ -620,7 +620,7 @@ export function AgentDrawer({ client, repo, agent, onClose, onSaved }: AgentDraw
                   {(filePin ? [{ label: "Pinned model", id: filePin, c: fileChoice! }] : sizePins.map((s) => ({ label: KIND_INFO[s].name, id: loaded.pins[s]!.model, c: modelChoice(loaded.pins[s]!.model) }))).map((p) => (
                     <span key={p.label} className="text-sm" data-pinned={p.id} data-runnable={p.c.ok}>
                       {p.label} · {p.c.display}
-                      {!p.c.ok && <span className="text-sap"> · {p.c.why}</span>}
+                      {!p.c.ok && <span className="text-fail"> · {p.c.why}</span>}
                     </span>
                   ))}
                   {canClear && (
@@ -688,7 +688,7 @@ function Saved({ done, client, repo, busy, error, onUndo, onClose }: { done: Don
         {done.undone ? `${done.name} is as it was before.` : `${done.name} ${done.removed ? "removed" : "saved"}.`}
         {!done.undone && verdict === "pass" && " Brindle found no policy concerns in this version."}
       </span>
-      {!done.undone && done.result?.guidance && <span className="text-sap">{done.result.guidance}</span>}
+      {!done.undone && done.result?.guidance && <span className="text-ink">{done.result.guidance}</span>}
       {!done.undone && done.result?.record != null && <AuditRecord client={client} repo={repo} seq={done.result.record} />}
       {error && (
         <p role="alert" className={alert}>

@@ -61,7 +61,7 @@ export function TokenSavingSwitch({ client, root, onChanged, onFailed }: {
       aria-checked={on}
       aria-label="Token saving for this session"
       title="Use token saving for new assignments in this session. Running workers keep their model."
-      className={`${button} gap-[7px] font-medium ${on ? "border-transparent bg-sap-soft text-sap hover:border-current" : "bg-surface-2 text-ink-2"}`}
+      className={`${button} gap-[7px] font-medium ${on ? "border-line-strong bg-here text-ink" : "bg-surface-2 text-ink-2"}`}
       data-testid="token-saving"
       data-state={on ? "on" : "off"}
       disabled={saving}

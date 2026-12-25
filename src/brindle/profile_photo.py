@@ -228,6 +228,16 @@ def _data_url(kind: str, raw: bytes) -> str:
     return f"data:{kind};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
+def from_bytes(raw: bytes) -> str | None:
+    """A teammate's photo, after the same checks we use for a local upload."""
+    if len(raw) > MAX_BYTES:
+        return None
+    try:
+        return _data_url(_validated(raw), raw)
+    except ServiceError:
+        return None
+
+
 def load() -> str | None:
     """The kept photo as a data URL, or None."""
     try:

@@ -23,7 +23,7 @@
    and Kept visuals; the search box and the empty state serve Imported and
    Decisions. */
 
-import { useCallback, useContext, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DaemonError, type DaemonClient, type DecisionPut, type KbHit, type KbSource } from "../../api/client";
 import type { BusEvent } from "../../api/events";
 import type { PickFolder } from "../../api/open";
@@ -32,7 +32,7 @@ import { plain } from "../../api/wording";
 import type { LibraryCounts } from "../../components/LibraryRail";
 import { PageHeader } from "../../components/PageHeader";
 import { NO_REPO, RepoSelect, useRepo } from "../../components/RepoSelect";
-import { alert, button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
+import { button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
 import type { KnowledgeView, LibraryStage } from "../../routes";
 import { formatAge } from "../../store/overview";
 import { StoreContext, useAppState } from "../../store/useStore";
@@ -40,6 +40,7 @@ import { DocsView } from "./DocsView";
 import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 import { docQueue } from "../Library/libraryStages";
 import { ImportedLibrary } from "./ImportedLibrary";
+import { TeamRules, useTeamRulesScope } from "./TeamRules";
 import { KeptVisuals } from "./KeptVisuals";
 import { MapView } from "./MapView";
 
@@ -75,6 +76,13 @@ export interface KnowledgeScreenProps {
   onBackToSession?(): void;
   /* The repo the session belongs to: Docs opens on it (else the first repo). */
   fromRepo?: string;
+  /* Team chat r2: the channel whose board order the board shows (opened from a channel) and a card to bring
+     into view. */
+  conv?: string;
+  channelPlans?: string;
+  onPickChannel?(conv: string | undefined): void;
+  onOpenTaskLink?(url: string): void;
+  card?: string;
 }
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
@@ -110,7 +118,9 @@ const ago = (ts: number) => {
   return age === "just now" ? age : `${age} ago`;
 };
 
-export function DecisionCard({ d }: { d: DecisionDTO }) {
+/* A decision, or (Team chat r2) a team rule drawn the same way: `actions` (Edit, Remove) beside its age, `author`
+   (who last changed it) and `appliesTo` (its scope, in words) in place of the decision's paths. */
+export function DecisionCard({ d, actions, author, appliesTo }: { d: DecisionDTO; actions?: ReactNode; author?: string | null; appliesTo?: string[] }) {
   return (
     <li className={`${card} flex flex-col gap-s1 px-s2 py-s2`} data-decision={d.id} data-topic={d.topic}>
       <div className="flex flex-wrap items-baseline gap-x-s1 gap-y-0.5">
@@ -118,8 +128,9 @@ export function DecisionCard({ d }: { d: DecisionDTO }) {
         <span className={`${pill} ${d.status === "accepted" ? "text-ink-2" : "text-ink-3"}`}>{d.status === "accepted" ? "In force" : d.status}</span>
         <span className="flex-1" />
         <span className="text-xs text-ink-3" title={d.id}>
-          {ago(d.created_at)}
+          {author ? `${author}, ` : ""}{d.created_at ? ago(d.created_at) : ""}
         </span>
+        {actions}
       </div>
       <p className="text-sm">{d.body}</p>
       {d.rationale && (
@@ -128,9 +139,16 @@ export function DecisionCard({ d }: { d: DecisionDTO }) {
           {d.rationale}
         </p>
       )}
+      {d.not_shared && <p className="text-xs text-ink-2" data-state="not-shared">Not shared with your team: {d.not_shared}.</p>}
       <div className="flex flex-wrap items-center gap-1 text-xs text-ink-3">
         <span>Applies to</span>
-        {d.scope.length === 0 ? (
+        {appliesTo ? (
+          appliesTo.map((p) => (
+            <span key={p} className={`${pill} text-ink-2`}>
+              {p}
+            </span>
+          ))
+        ) : d.scope.length === 0 ? (
           <span className={`${pill} text-ink-2`}>the whole repo</span>
         ) : (
           d.scope.map((p) => (
@@ -145,7 +163,7 @@ export function DecisionCard({ d }: { d: DecisionDTO }) {
 }
 
 /* Record a decision: topic, the decision, why, and the paths it covers. */
-function RecordForm({ client, repo, onRecorded, onCancel }: { client: DaemonClient; repo: string; onRecorded(told: string[]): void; onCancel(): void }) {
+function RecordForm({ client, repo, onRecorded, onCancel }: { client: DaemonClient; repo: string; onRecorded(told: string[], notShared?: string | null): void; onCancel(): void }) {
   const [topic, setTopic] = useState("");
   const [decision, setDecision] = useState("");
   const [rationale, setRationale] = useState("");
@@ -172,7 +190,7 @@ function RecordForm({ client, repo, onRecorded, onCancel }: { client: DaemonClie
     setError(null);
     try {
       const got = await client.recordDecision(body(supersedes));
-      onRecorded(got.told);
+      onRecorded(got.told, got.decision.not_shared);
     } catch (e) {
       const text = message(e);
       setError(text);
@@ -230,7 +248,7 @@ function RecordForm({ client, repo, onRecorded, onCancel }: { client: DaemonClie
         </div>
       </div>
       {error && (
-        <div role="alert" className={`${alert} flex flex-wrap items-center justify-between gap-s1`}>
+        <div role="alert" className={`${notice} flex flex-wrap items-center justify-between gap-s1`}>
           <span>{error}</span>
           {inTheWay && (
             <button type="button" className={button} disabled={busy} onClick={() => void record(inTheWay)}>
@@ -313,7 +331,7 @@ function Hit({ h }: { h: KbHit }) {
         <span className="font-medium">{h.title || h.external_id}</span>
         {h.heading_path && <span className="text-ink-3">› {h.heading_path}</span>}
         {h.updated && <span className="text-xs text-ink-3">· updated {h.updated}</span>}
-        {stale && <span className={`${pill} text-sap`}>not updated in {STALE_DAYS} days</span>}
+        {stale && <span className={`${pill} text-ink-2`}>not updated in {STALE_DAYS} days</span>}
       </div>
       <p className="line-clamp-4 whitespace-pre-wrap text-sm text-ink-2">{h.text}</p>
       {h.url && (
@@ -344,7 +362,7 @@ function Source({ s, busy, indexing, library, onSync, onRemove }: { s: KbSource;
           <span className="text-xs text-ink-3">{s.kind === "folder" ? "Folder" : s.kind}</span>
           {s.visibility && <span className={`${pill} text-ink-2`}>{s.visibility === "private" ? "just for me" : s.visibility}</span>}
           {s.quarantined && (
-            <span className={`${pill} text-sap`} title="Some of its text looked like instructions to an agent, or a secret. Agents never see those parts.">
+            <span className={`${pill} text-ink-2`} title="Some of its text looked like instructions to an agent, or a secret. Agents never see those parts.">
               some text held back
             </span>
           )}
@@ -365,7 +383,7 @@ function Source({ s, busy, indexing, library, onSync, onRemove }: { s: KbSource;
         <button type="button" className={quiet} aria-label={`Re-index ${sourceName(s)}`} disabled={busy || indexing} onClick={onSync}>
           Re-index
         </button>
-        <button type="button" className={`${quiet} text-sap`} aria-label={`Remove ${sourceName(s)}`} disabled={busy || indexing} onClick={onRemove}>
+        <button type="button" className={`${quiet} text-ink`} aria-label={`Remove ${sourceName(s)}`} disabled={busy || indexing} onClick={onRemove}>
           Remove
         </button>
       </div>
@@ -423,7 +441,13 @@ function Reading({ onReading }: { onReading?(reading: boolean): void }) {
   return null;
 }
 
-export function KnowledgeScreen({ client, pickFolder, view, stage, archived, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo }: KnowledgeScreenProps) {
+/* Team chat r2: the Team rules view, its scope choices and edit rights from Team chat. */
+function TeamRulesView({ client }: { client: DaemonClient }) {
+  const { repos, canEdit } = useTeamRulesScope();
+  return <section className="ink-controls flex flex-col gap-s2 px-s3 py-s3" aria-label="Library"><TeamRules client={client} repos={repos} canEdit={canEdit} /></section>;
+}
+
+export function KnowledgeScreen({ client, pickFolder, view, stage, archived, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, channelPlans, onPickChannel, onOpenTaskLink, card: focusCard }: KnowledgeScreenProps) {
   const pick = useRepo(fromRepo);
   const { repo, repos } = pick;
   const [tab, setTab] = useState<KnowledgeView>(view ?? (typeof doc === "number" ? "imported" : "docs"));
@@ -592,11 +616,14 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
     setAdding(true);
   };
   const local = tab === "imported" || tab === "decisions";
+  if (tab === "rules") return <TeamRulesView client={client} />;
   // The designs fill the page under their own title: every repo's at once, so no repo picker.
   if (tab === "docs") {
     return (
-      <section className="flex min-h-0 flex-1 flex-col" aria-label="Library">
+      <section className="ink-controls flex min-h-0 flex-1 flex-col" aria-label="Library">
         <DocsView key={stage ?? ""} stage={stage} archived={archived} folder={folder} inRepo={inRepo} queue={docQueue(inbox)} repos={repos} client={client} repo={repo ?? undefined} session={session} onBack={onBackToSession} doc={typeof doc === "string" ? doc : undefined} pickFolder={pickFolder}
+          conv={conv} card={focusCard} channelPlans={channelPlans} onPickChannel={onPickChannel}
+          onOpenTaskLink={onOpenTaskLink} refresh={refresh}
           design={design} designReader={(id, title, back, place, options) => (
             // The reader fills the Library's page, its bottom bar in view. Its project (where a
             // question to the supervisor goes): the one the person came with (a review card's, a
@@ -610,7 +637,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
     );
   }
   return (
-    <section className={tab === "kept" && keptOpen ? "flex min-h-0 flex-1 flex-col" : "flex flex-col gap-s3"} aria-label="Library">
+    <section className={`ink-controls flex flex-col ${tab === "kept" && keptOpen ? "min-h-0 flex-1" : "gap-s3"}`} aria-label="Library">
       {!(tab === "kept" && keptOpen) && (
         <PageHeader title="Library" lede="What your agents know and remember about this repo: docs they wrote, decisions they follow, and documents they can look up.">
           <RepoSelect {...pick} />
@@ -620,7 +647,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
       {tab === "kept" && <KeptVisuals client={client} onOpenChange={keptOpenChange} />}
       {local && repos && repos.length === 0 && <p className="text-ink-3">{NO_REPO}</p>}
       {local && loadError && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not load the Library: {loadError}</span>
           <button type="button" className={button} onClick={() => void load()}>
             Retry
@@ -647,7 +674,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
             </span>
           </header>
           {hits.state === "failed" && (
-            <p role="alert" className={alert}>
+            <p role="alert" className={notice}>
               Could not search the documents: {hits.error}
             </p>
           )}
@@ -683,9 +710,10 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
               client={client}
               repo={repo}
               onCancel={() => setRecording(false)}
-              onRecorded={(told) => {
+              onRecorded={(told, notShared) => {
                 setRecording(false);
-                setRecorded(told.length === 0 ? "Recorded." : `Recorded and told ${told.join(", ")}.`);
+                setRecorded((told.length === 0 ? "Recorded." : `Recorded and told ${told.join(", ")}.`)
+                  + (notShared ? ` Not shared with your team: ${notShared}.` : ""));
                 void load();
               }}
             />
@@ -722,12 +750,12 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, archived, fol
           {adding && <AddFolderForm pickFolder={pickFolder} busy={busy} onAdd={(path, isPrivate) => void addFolder(path, isPrivate)} onCancel={() => setAdding(false)} />}
           {pending.map((p) => (
             <p key={p.job} role="status" className={`${notice} flex items-center gap-s1`} data-testid="source-pending">
-              <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-pass/55 border-t-transparent" aria-hidden />
+              <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-work border-t-transparent" aria-hidden />
               {p.label}…
             </p>
           ))}
           {sourceError && (
-            <p role="alert" className={alert} data-testid="source-error">
+            <p role="alert" className={notice} data-testid="source-error">
               {sourceError}
             </p>
           )}

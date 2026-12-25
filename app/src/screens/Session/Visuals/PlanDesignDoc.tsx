@@ -17,7 +17,8 @@ import type { PlanAnswerDTO, PlanDecisionDTO, PlanSectionDTO, PlanThreadDTO } fr
 import { DeliveryStatus, NoteStatus, NoteText, PendingReplies, RefusalDetails, useQueuedPick } from "./PlanDelivery";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { ago } from "../../../components/ProviderConnect";
-import { button, field, pill, quiet } from "../../../components/ui";
+import { StateMark } from "../../../components/StateMark";
+import { button, field, quiet } from "../../../components/ui";
 import { SupervisorReplying, ThreadReplyText, type ThreadActions } from "./DocReview";
 import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
 import { DocText, sameMarks, type DocLayout, type Mark } from "./DocText";
@@ -171,7 +172,7 @@ export function ModeMenu({ modes, current, allowed, onPick, markdown, openInApp,
           <button key={m.id} type="button" role="radio" aria-checked={current === m.id} disabled={!allowed(m.id)}
             onClick={() => { onPick(m.id); setOpen(false); }}
             className="grid cursor-pointer gap-px rounded-md border-0 bg-transparent px-2 py-1.5 text-left hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-45">
-            <b className={`text-[12.5px] font-medium ${current === m.id ? "text-branch" : "text-ink"}`}>{m.name}</b>
+            <b className={`text-[12.5px] ${current === m.id ? "font-semibold" : "font-medium"} text-ink`}>{m.name}</b>
             <span className="text-[11.5px] text-ink-3">{m.hint}</span>
           </button>
         ))}
@@ -241,8 +242,8 @@ const optionRow = "relative grid grid-cols-[16px_minmax(0,1fr)] gap-x-3 border-t
 
 function Mark({ chosen }: { chosen: boolean }) {
   return (
-    <span aria-hidden className={`relative mt-[3px] size-[15px] rounded-full ${chosen ? "bg-pass-soft" : "shadow-[inset_0_0_0_1.5px_var(--line-strong)]"}`}>
-      {chosen && <span className="absolute left-[5px] top-[2.5px] h-2 w-1 rotate-45 border-b-[1.75px] border-r-[1.75px] border-solid border-pass" />}
+    <span aria-hidden className={`relative mt-[3px] size-[15px] rounded-full ${chosen ? "bg-here" : "shadow-[inset_0_0_0_1.5px_var(--line-strong)]"}`}>
+      {chosen && <span className="absolute left-[5px] top-[2.5px] h-2 w-1 rotate-45 border-b-[1.75px] border-r-[1.75px] border-solid border-ink-2" />}
     </span>
   );
 }
@@ -257,7 +258,7 @@ function OwnAnswerField({ text, initial, busy, onText, onSave, onCancel, onRemov
   };
   return (
     <form onSubmit={save} data-testid="plan-answer-field"
-      className={`${optionRow} border-t-[color-mix(in_srgb,var(--branch)_45%,transparent)] bg-[color-mix(in_srgb,var(--branch)_5%,transparent)]`}>
+      className={`${optionRow} bg-here-block`}>
       <Mark chosen />
       <span className="grid min-w-0 gap-1.5">
         <span className="text-sm font-semibold leading-[1.45] text-ink">Your own answer</span>
@@ -268,7 +269,7 @@ function OwnAnswerField({ text, initial, busy, onText, onSave, onCancel, onRemov
               onCancel();
             }
           }}
-          className="w-full min-w-0 rounded-none border-0 border-b border-line-strong bg-transparent px-0 py-1 font-sans text-[13.5px] leading-[1.45] text-ink placeholder:text-ink-3 focus:border-branch focus:outline-none" />
+          className="w-full min-w-0 rounded-none border-0 border-b border-line-strong bg-transparent px-0 py-1 font-sans text-[13.5px] leading-[1.45] text-ink placeholder:text-ink-3 focus:border-ink-2 focus:outline-none" />
         <span className={`${ownHint} gap-3`}>
           <span className="flex-1">Teammates can pick it too.</span>
           {onRemove && <button type="button" className={link} disabled={busy} onClick={onRemove}>Remove</button>}
@@ -317,7 +318,7 @@ function OwnAnswerRows({ decision: d, open, disabled, picked, onPick, nameOf, an
         const yours = a.author === "person";
         return (
           <label key={a.id} data-testid="plan-answer" data-answer={a.id} data-author={a.author} data-chosen={chosen || undefined}
-            className={`${optionRow} transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-branch ${open ? "cursor-pointer hover:bg-[color-mix(in_srgb,var(--ink)_4%,transparent)]" : ""}`}>
+            className={`${optionRow} transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ink-2 ${open ? "cursor-pointer hover:bg-[color-mix(in_srgb,var(--ink)_4%,transparent)]" : ""}`}>
             <input type="radio" name={`decision-${d.id}`} value={a.id} checked={chosen} disabled={!open || disabled} onChange={() => onPick(a.id)} className="absolute m-0 size-px opacity-0" />
             <Mark chosen={chosen} />
             <span className="grid min-w-0 gap-[3px]">
@@ -326,12 +327,12 @@ function OwnAnswerRows({ decision: d, open, disabled, picked, onPick, nameOf, an
                 {yours && <span className={ownTag}>Your answer</span>}
                 {voters.length > 0 && (
                   <span className="ml-auto inline-flex flex-wrap items-center gap-1" data-votes={voters.length} title={`Picked by ${voters.map(named).join(", ")}`}>
-                    {voters.map((v) => <Avatar key={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />)}
+                    {voters.map((v) => <Avatar key={v} author={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />)}
                   </span>
                 )}
               </span>
               <span className={ownHint}>
-                <Avatar who={yours ? "person" : nameOf?.(a.author) ?? "A teammate"} small />
+                <Avatar author={a.author} who={yours ? "person" : nameOf?.(a.author) ?? "A teammate"} small />
                 <span>{`Written by ${yours ? "you" : named(a.author)}`}</span>
                 {edit && (
                   <>
@@ -367,7 +368,7 @@ function OwnAnswerRows({ decision: d, open, disabled, picked, onPick, nameOf, an
   );
 }
 
-/* A decision, where its question comes up: picking an option is the person's answer. Sap marks
+/* A decision, where its question comes up: picking an option is the person's answer. A tint marks
    one that still needs them; once picked, the card goes quiet and a tick stays. */
 export function DecisionCard({ decision: d, n, of, open, canPick, disabled = false, picked, authorPicked, onPick, onComment, nameOf, answers, approver }: {
   decision: PlanDecisionDTO;
@@ -398,11 +399,11 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
   const whoPicked = picksLine(d, nameOf);
   return (
     <section id={`plan-decision-${d.id}`} role="radiogroup" aria-labelledby={`plan-q-${d.id}`} data-testid="plan-decision" data-decision={d.id} data-state={waiting ? "open" : "decided"}
-      className={`relative min-w-0 [overflow-wrap:anywhere] mb-1.5 mt-[26px] scroll-mt-16 rounded-md border border-l-2 font-sans transition-colors duration-200 ${needsPick ? "border-[color-mix(in_srgb,var(--sap)_42%,transparent)] border-l-sap bg-[color-mix(in_srgb,var(--sap)_5%,transparent)]" : "border-line border-l-line-strong"}`}>
+      className={`relative min-w-0 [overflow-wrap:anywhere] mb-1.5 mt-[26px] scroll-mt-16 rounded-md border border-line font-sans transition-colors duration-200 ${needsPick ? "bg-here-block" : ""}`}>
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 pt-3">
         <p className="m-0 text-[11px] font-medium uppercase leading-[1.3] tracking-[0.08em] text-ink-3">{`Decision ${n} of ${of}`}</p>
         {delivery?.state === "refused" ? <span data-state="refused" className="text-xs font-semibold text-ink-2">Not sent</span>
-          : delivery ? <DeliveryStatus item={delivery} /> : needsPick ? <span className={`${pill} text-sap`}>Needs your pick</span>
+          : delivery ? <DeliveryStatus item={delivery} /> : needsPick ? <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink"><StateMark mark="waiting" label="Waiting" />Needs your pick</span>
           : waiting ? <span className="text-xs text-ink-3" data-testid="plan-decision-status" data-state="waiting-on-author">Not decided yet · {approver ?? "the author"} picks</span>
           : done || authorPicked ? <Tick>Decided{authorPicked && approver
             ? <span className="font-normal text-ink-3" data-testid="plan-decision-status" data-state="author-chose">· {approver} chose</span>
@@ -421,10 +422,10 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
           const cons = o.cons ?? [];
           return (
             <label key={o.id} data-testid="plan-option" data-option={o.id} data-chosen={chosen || undefined}
-              className={`relative grid grid-cols-[16px_minmax(0,1fr)] gap-x-3 border-t border-line px-4 pb-3 pt-[11px] transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-branch ${canPick ? "cursor-pointer hover:bg-[color-mix(in_srgb,var(--ink)_4%,transparent)]" : ""}`}>
+              className={`relative grid grid-cols-[16px_minmax(0,1fr)] gap-x-3 border-t border-line px-4 pb-3 pt-[11px] transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ink-2 ${canPick ? "cursor-pointer hover:bg-[color-mix(in_srgb,var(--ink)_4%,transparent)]" : ""}`}>
               <input type="radio" name={`decision-${d.id}`} value={o.id} checked={chosen} disabled={!canPick || disabled} onChange={() => onPick(o.id)} className="absolute m-0 size-px opacity-0" />
-              <span aria-hidden className={`relative mt-[3px] size-[15px] rounded-full ${delivery?.state === "refused" && delivery.body.option === o.id ? "border border-dashed border-line-strong" : chosen ? "bg-pass-soft" : "shadow-[inset_0_0_0_1.5px_var(--line-strong)]"}`}>
-                {chosen && <span className="absolute left-[5px] top-[2.5px] h-2 w-1 rotate-45 border-b-[1.75px] border-r-[1.75px] border-solid border-pass" />}
+              <span aria-hidden className={`relative mt-[3px] size-[15px] rounded-full ${delivery?.state === "refused" && delivery.body.option === o.id ? "border border-dashed border-line-strong" : chosen ? "bg-here" : "shadow-[inset_0_0_0_1.5px_var(--line-strong)]"}`}>
+                {chosen && <span className="absolute left-[5px] top-[2.5px] h-2 w-1 rotate-45 border-b-[1.75px] border-r-[1.75px] border-solid border-ink-2" />}
               </span>
               <span className="min-w-0">
                 <span className={`flex flex-wrap items-center gap-[9px] text-sm leading-[1.45] ${done && !chosen ? "font-medium text-ink-3" : done ? "font-semibold text-ink" : "font-medium text-ink"}`}>
@@ -433,7 +434,7 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
                   {/* A shared doc's votes: who picked this option. */}
                   {(d.votes?.[o.id]?.length ?? 0) > 0 && (
                     <span className="ml-auto inline-flex flex-wrap items-center gap-1" data-votes={d.votes![o.id].length} title={`Voted for by ${d.votes![o.id].map((who) => who === "person" ? "You" : nameOf?.(who) ?? "A teammate").join(", ")}`}>
-                      {d.votes![o.id].map((v) => <Avatar key={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />)}
+                      {d.votes![o.id].map((v) => <Avatar key={v} author={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />)}
                     </span>
                   )}
                 </span>
@@ -463,11 +464,11 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
 }
 
 /* The author of a note or reply. */
-function Who({ who, supervisor = false, children }: { who: string; supervisor?: boolean; children?: ReactNode }) {
+function Who({ who, author, supervisor = false, children }: { who: string; author: string; supervisor?: boolean; children?: ReactNode }) {
   const name = supervisor ? "brindle" : personName(who);
   return (
     <div className="flex min-w-0 items-center gap-[7px] text-xs text-ink-3" data-author={supervisor ? "brindle" : undefined}>
-      {supervisor ? <BrindleAvatar /> : <Avatar who={who} />}
+      {supervisor ? <BrindleAvatar /> : <Avatar who={who} author={author} />}
       <b title={name} className="min-w-0 truncate font-medium text-ink">{name}</b>
       {children}
     </div>
@@ -492,11 +493,11 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
     setReplying(false);
   };
   return (
-    <div className={`grid min-w-0 [overflow-wrap:anywhere] gap-[5px] border-l pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2 ${lit ? "border-branch" : "border-line-strong hover:border-branch"}`}
+    <div className={`grid min-w-0 [overflow-wrap:anywhere] gap-[5px] border-l pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2 border-line-strong ${lit ? "bg-here-block" : ""}`}
       data-testid={`thread-${t.id}`} data-status={t.status} data-kind={t.kind} data-question={t.question || undefined} data-request={request || undefined} aria-label={suggestion ? "Suggestion" : "Comment thread"} role="note"
       onMouseEnter={() => setHovered?.(t.id)} onMouseLeave={() => setHovered?.(null)}>
-      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} supervisor={isBrindleAuthor(t)}><span>{suggestion ? `suggests · ${ago(t.at)}` : ago(t.at)}</span></Who>
-      {request && <p className="mx-0 my-px pl-[25px] text-xs text-sap">Requested changes</p>}
+      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} author={t.author} supervisor={isBrindleAuthor(t)}><span>{suggestion ? `suggests · ${ago(t.at)}` : ago(t.at)}</span></Who>
+      {request && <p className="mx-0 my-px pl-[25px] text-xs text-ink">Requested changes</p>}
       {suggestion && (
         <div className="ml-[25px] whitespace-pre-wrap break-words rounded-sm bg-surface-2 px-2 py-[5px] font-serif text-[13.5px] leading-normal" data-testid="suggestion-change">
           <NoteText id={t.id}>{t.before && <del className="text-fail decoration-1">{t.before}</del>}
@@ -509,7 +510,7 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
       {t.anchor.state === "detached" && <p className="m-0 pl-[25px] text-ink-3">That text has since changed.</p>}
       {t.replies?.map((r) => (
         <div key={r.id} className="contents" data-from-supervisor={r.from_supervisor || undefined}>
-          <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
+          <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} author={r.author} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
           <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={r.id} parent={t.id}><ThreadReplyText text={r.text} /></NoteText></p>
           <NoteStatus id={r.id} parent={t.id} />
         </div>
@@ -554,7 +555,7 @@ function ResolvedNote({ thread: t, resolver, reopen, busy }: {
           {t.anchor.quote && <blockquote className="m-0 border-l-2 border-line-strong pl-2 font-serif italic">“{t.anchor.quote}”</blockquote>}
           {[t, ...(t.replies ?? [])].map((r) => (
             <div key={r.id} className="contents">
-              <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
+              <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} author={r.author} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
               <p className="m-0 whitespace-pre-wrap pl-[25px]"><ThreadReplyText text={r.text} /></p>
             </div>
           ))}
@@ -721,7 +722,7 @@ export function MarginNotes({ page, items, reveal, onRevealed, className = "" }:
   return (
     <div ref={box} className={`relative ${className}`} style={{ minHeight: end }} data-testid="plan-margin" aria-label="Comments" role="complementary">
       <svg aria-hidden width="1" height="1" className="pointer-events-none absolute left-0 top-0 overflow-visible" data-testid="comment-connectors">
-        {lines.map((l) => <path key={l.key} d={l.d} data-for={l.key} fill="none" strokeWidth="1" strokeDasharray="1 3" strokeLinecap="round" className="stroke-branch opacity-70" />)}
+        {lines.map((l) => <path key={l.key} d={l.d} data-for={l.key} fill="none" strokeWidth="1" strokeDasharray="1 3" strokeLinecap="round" className="stroke-line-strong opacity-70" />)}
       </svg>
       {items.map((item) => (
         <aside key={item.key} data-note={item.key} data-anchor={item.anchor} data-placed={item.key in tops || undefined} className="absolute inset-x-0"

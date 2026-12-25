@@ -33,9 +33,6 @@ watchFileDrops();
 
 const store = createAppStore();
 
-// Notifications and the tray badge belong to the shell; a plain browser tab has neither.
-if (isTauri()) watchInbox(store, tauriSink());
-
 // In the app the shell finds (or starts) the daemon and carries every request
 // to it, token included (src-tauri/src/daemon.rs). `npm run dev` in a browser
 // can be pointed at one by env instead: VITE_BRINDLE_DAEMON_URL and _TOKEN,
@@ -63,6 +60,9 @@ const updates = isTauri() ? appUpdates : undefined;
 if (updates) watchAppUpdates(store, updates);
 // brindle:// links (a shared plan's Open in brindle): the shell's, whichever daemon.
 const links = isTauri() ? new DeepLinkInbox(deepLinks) : undefined;
+// Notifications and the tray badge belong to the shell; a plain browser tab has neither. A click on a
+// chat notification opens its message as a link does.
+if (links) watchInbox(store, tauriSink(undefined, undefined, undefined, (link) => links.push(link)), client);
 
 // The store syncs from the moment the app shows, once; and the app asks
 // then whether staff debug logging is on (api/debug.ts).

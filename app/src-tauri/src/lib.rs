@@ -77,9 +77,17 @@ fn tray_action(id: &str) -> Option<TrayAction> {
 }
 
 /// The tray icon's badge: the count beside the icon (macOS menu bar) and in
-/// its tooltip. Windows has no tray icon, and so no count.
+/// its tooltip, and the same count on the app's own icon (the macOS dock,
+/// a Linux launcher that shows one: Team chat card c2, UC-80). Windows has
+/// no tray icon, and its taskbar takes an overlay picture rather than a
+/// count, so it shows none.
 #[tauri::command]
 fn set_inbox_count(app: AppHandle, count: u32) -> Result<(), String> {
+    #[cfg(not(target_os = "windows"))]
+    if let Some(window) = app.get_webview_window("main") {
+        // A launcher that keeps no badge refuses it; the tray's count still shows.
+        let _ = window.set_badge_count((count > 0).then_some(i64::from(count)));
+    }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
@@ -102,13 +110,13 @@ fn set_inbox_count(app: AppHandle, count: u32) -> Result<(), String> {
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(format!("refusing to open {url}: not an http(s) address"));
+        return Err("refusing to open a non-HTTP address".into());
     }
     if !url
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
     {
-        return Err(format!("refusing to open {url}: not a plain URL"));
+        return Err("refusing to open an invalid URL".into());
     }
     let mut command = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
@@ -130,7 +138,7 @@ fn open_url(url: String) -> Result<(), String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("couldn't open {url}: {e}"))
+        .map_err(|e| format!("couldn't open the URL: {e}"))
 }
 
 /// Open a local Knowledge file or folder with its platform application.
@@ -204,6 +212,12 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// A click on a notification the plugin showed (macOS, Linux), which only the page hears.
+#[tauri::command]
+fn show_window(app: AppHandle) {
+    show_main_window(&app);
+}
+
 /// The app's build-time context (tauri.conf.json, the embedded front end, the
 /// capabilities). Generated once here: the visual probe suite builds its own
 /// app from it, and a second `generate_context!` would embed the Info.plist twice.
@@ -242,6 +256,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         set_inbox_count,
         open_url,
         notifications::notification_show,
+        show_window,
         oauth::oauth_listen,
         oauth::oauth_wait,
         oauth::oauth_cancel,

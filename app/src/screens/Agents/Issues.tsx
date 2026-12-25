@@ -83,7 +83,7 @@ export function IssueCard({ finding, who, label, kept, reopened, busy, onAuto, o
     finding.alternatives.length === 0 ? " No replacement is available. Connect a provider or review your rules." : "",
   ].join("");
   return (
-    <details className={`rounded-md px-s2 py-s1 text-sm text-ink ${kept ? "bg-surface-2" : "bg-sap-soft"}`} data-testid="issue" data-issue={agent ?? sizes[0]} data-kept={kept} open={reopened || undefined}>
+    <details className={`rounded-md px-s2 py-s1 text-sm text-ink ${kept ? "bg-surface-2" : "bg-here-block"}`} data-testid="issue" data-issue={agent ?? sizes[0]} data-kept={kept} open={reopened || undefined}>
       <summary className="cursor-pointer font-medium">
         {kept ? "Preference kept" : "Review preference"} · {title}
       </summary>

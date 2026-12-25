@@ -7,7 +7,7 @@ import Logo from "../../components/Logo";
 
 export function Frame({ step, narrow = false, kicker, title, lede, children }: { step: string; narrow?: boolean; kicker?: string; title: string; lede?: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex h-full flex-col overflow-auto bg-canvas text-ink" role="main" aria-label="Set up brindle" data-testid="onboarding" data-step={step}>
+    <div className="ink-controls flex h-full flex-col overflow-auto bg-canvas text-ink" role="main" aria-label="Set up brindle" data-testid="onboarding" data-step={step}>
       <div className="px-s3 py-s2">
         <Logo />
       </div>
@@ -22,5 +22,5 @@ export function Frame({ step, narrow = false, kicker, title, lede, children }: {
 }
 
 export function Spinner() {
-  return <span className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-branch border-t-transparent" aria-hidden />;
+  return <span className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-work border-t-transparent" aria-hidden />;
 }

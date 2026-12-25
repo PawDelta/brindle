@@ -10,7 +10,7 @@ import { Mark } from "./Mark";
 export const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
 
 /* A link-like action in running text. */
-export const link = "text-branch underline underline-offset-2";
+export const link = "text-ink underline underline-offset-2";
 
 /* A link that opens in the system browser (api/open.ts), not in the app. */
 export function External({ href, className = "underline", children }: { href: string; className?: string; children: ReactNode }) {
