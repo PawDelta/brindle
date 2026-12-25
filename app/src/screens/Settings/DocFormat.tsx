@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient, DocFormat as Format, DocFormatBlock, DocFormatView, DocSectionKind, DocTemplate, DocTemplateSection } from "../../api/client";
 import { plain } from "../../api/wording";
-import { alert, card, field, h2, label, main, notice, quiet } from "../../components/ui";
+import { card, field, h2, label, main, notice, quiet } from "../../components/ui";
 
 export type DocFormatClient = Pick<DaemonClient, "docFormat" | "setDocFormat">;
 
@@ -296,7 +296,7 @@ export function DocFormat({ client }: { client: DocFormatClient }) {
             </p>
           )}
           {error && (
-            <p role="alert" className={alert}>
+            <p role="alert" className={notice}>
               {error}
             </p>
           )}

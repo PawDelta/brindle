@@ -1,7 +1,6 @@
 """Adapt Media store handlers to the daemon's authenticated action routes."""
 
 import asyncio
-import json
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import closing
@@ -62,16 +61,6 @@ async def _remote_response(client: MediaServerClient, request: Request, route_pa
             error = client.response_error(status, output)
             output.close()
             return _error(error)
-        if route_path == _SWITCH_PATH and request.method == "GET":
-            with output:
-                try:
-                    state = json.load(output)
-                except ValueError:
-                    state = None
-            if not isinstance(state, dict) or not isinstance(state.get("enabled"), bool):
-                raise ServiceError("media_server", "The server returned an invalid Media switch.", 502)
-            return JSONResponse({"enabled": state["enabled"], "available": True},
-                                headers={"Cache-Control": "private, no-store"})
         return StreamingResponse(
             iter(lambda: output.read(_CHUNK_SIZE), b""), status, media_type=content_type,
             headers={"Cache-Control": "private, no-store"}, background=BackgroundTask(output.close),
@@ -137,6 +126,9 @@ def with_media_server(route: Route) -> Route:
             require_store(expected, client.revision if client is not None else LOCAL_STORE)
             if client is None:
                 return await route.endpoint(request)
+            if read_switch:
+                return JSONResponse({"enabled": await asyncio.to_thread(client.switch), "available": True},
+                                    headers={"Cache-Control": "private, no-store"})
             return await _remote_response(client, request, route.path)
         except ServiceError as error:
             return _error(error)

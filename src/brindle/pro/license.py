@@ -90,6 +90,11 @@ class Expired(LicenseError):
     """An entitlement past its expiry and its offline grace."""
 
 
+class LoginExpired(Expired):
+    """A stored login's entitlement past its grace that this read didn't try to renew: the login is still
+    there, and a renewal (or its refusal, which forgets the login) settles whether it still counts."""
+
+
 class NotEntitled(LicenseError):
     """A valid entitlement that doesn't include the requested feature."""
 
@@ -659,8 +664,10 @@ def current(*, refresh: bool = True, now: float | None = None, store=None, clien
     ent = None
     try:
         ent = verify(creds.get("entitlement") or "", issuer=issuer, now=now)
-    except LicenseError:
+    except LicenseError as e:
         if not refresh:
+            if isinstance(e, Expired):
+                raise LoginExpired(str(e)) from e
             raise
     if default and ent is not None and not offline and not needs_refresh(ent, now, max_age):
         _disk_cache_write(now, gen, token=creds["entitlement"], issuer=issuer)

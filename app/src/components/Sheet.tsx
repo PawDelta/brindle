@@ -24,6 +24,7 @@ export interface SheetProps {
   wide?: boolean;
   /* Over the whole window, for a screen that scrolls (Settings); the default covers the screen it is in. */
   fixed?: boolean;
+  centered?: boolean;
   testId?: string;
 }
 
@@ -33,7 +34,7 @@ export const inControl = (e: KeyboardEvent): boolean => {
   return target !== e.currentTarget && !!target.closest("button, a, input, textarea, select, [contenteditable]");
 };
 
-export function Sheet({ label, title, subtitle, children, footer, onClose, onKey, wide = false, fixed = false, testId }: SheetProps) {
+export function Sheet({ label, title, subtitle, children, footer, onClose, onKey, wide = false, fixed = false, centered = false, testId }: SheetProps) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     host.current?.focus();
@@ -47,7 +48,7 @@ export function Sheet({ label, title, subtitle, children, footer, onClose, onKey
     onKey?.(e);
   };
   return (
-    <div className={`sheet-layer ${fixed ? "fixed" : "absolute"} inset-0 z-20 flex justify-end`} data-testid={testId ?? "sheet"}>
+    <div className={`sheet-layer ${fixed ? "fixed" : "absolute"} inset-0 z-20 flex ${centered ? "items-center justify-center" : "justify-end"}`} data-testid={testId ?? "sheet"}>
       <div className="absolute inset-0 bg-canvas/60 backdrop-blur-[1px]" aria-hidden onClick={onClose} />
       <div
         ref={host}
@@ -55,7 +56,9 @@ export function Sheet({ label, title, subtitle, children, footer, onClose, onKey
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
-        className={`sheet relative flex h-full flex-col border-l border-line bg-surface shadow-2xl outline-none ${wide ? "w-[min(1100px,94%)]" : "w-[min(680px,94%)]"}`}
+        className={`sheet relative flex flex-col border-line bg-surface shadow-2xl outline-none ${centered
+          ? "max-h-[94%] w-[min(420px,94%)] rounded-lg border"
+          : `h-full border-l ${wide ? "w-[min(1100px,94%)]" : "w-[min(680px,94%)]"}`}`}
         onKeyDown={keys}
       >
         <header className="flex items-start gap-s2 border-b border-line px-s3 py-s2">

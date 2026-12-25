@@ -71,7 +71,12 @@ export type Did =
   | { kind: "merge"; branch: string; add: number | null; del: number | null }
   | { kind: "assign"; who: string; branch: string | null }
   | { kind: "edit"; files: number; add: number; del: number }
-  | { kind: "failed"; n: number };
+  | { kind: "failed"; n: number }
+  /* Team chat (s3, UC-65): the turn's work came after a teammate's note; what follows it is what it did. */
+  | { kind: "told"; by: string };
+
+/* A folded turn's line when a teammate's note started it, or arrived in it: "after @maya's note", then the rest. */
+export const afterNote = (by: string | null, did: Did[]): Did[] => (by ? [{ kind: "told", by }, ...did] : did);
 
 export function didOf(steps: Step[]): Did[] {
   const did: Did[] = [];

@@ -36,6 +36,9 @@ import type {
   AskDTO,
   AskGroupDTO,
   AskResultDTO,
+  ChatChannelOpenPlanDTO,
+  ChatChannelPlanTitleDTO,
+  ChatChannelTeamDTO,
   DecisionDTO,
   OrgControlViewDTO,
   PermissionPolicyDTO,
@@ -58,8 +61,11 @@ import type {
   CloudOptionsDTO,
 } from "../api/schema";
 import { LOGIN_PROVIDERS } from "../api/client";
+import type { ChatAgentDTO, ChatConvDTO, ChatGrantsDTO, ChatMeDTO, ChatMemberDTO, ChatOrderDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatSendDTO, ChatSessionDTO, ChatStateDTO } from "../store/chat";
+import { isPlanDoc, stageOf, type DesignRecord } from "../screens/Library/libraryStages";
+import { threadKey } from "../store/chat";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
-import type { DocFormat, DocFormatView } from "../api/client";
+import type { AnalysisDoc, ChatSlackState, DocFormat, DocFormatView, TeamRulesDTO } from "../api/client";
 import type { AccountInfo, ConnectionReady, Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, NativeLead, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
 
 export const BASE_URL = "http://127.0.0.1:47321";
@@ -77,7 +83,8 @@ export interface DaemonData {
   /* Optional hosted library fixtures, independent of the local KB. */
   docScopes?: import("../api/client").DocScope[];
   /* The Library's designs as the server lists them (doc_id) with each one's `design` review state; none: not entitled. */
-  libraryDocs?: { doc_id: string; title: string; kind?: string; updated_at?: number; design?: object }[];
+  libraryDocs?: (Pick<AnalysisDoc, "source" | "plan_repo" | "draft" | "latest_version">
+    & { doc_id: string; title: string; kind?: string; updated_at?: number; design?: object })[];
   knowledgeMap?: import("../api/client").KnowledgeMap;
   kbDocuments?: import("../api/client").MapNode[];
   profiles: ProfileDTO[];
@@ -227,8 +234,91 @@ export interface DaemonData {
      (permission_grants.groups). A decision takes its requests out of these
      and out of `inbox` (the hold's answer). */
   asks: AskGroupDTO[];
+  /* Team chat (GET /v1/chat and the routes under it, routes_chat.py): the daemon's cache as the app
+     reads it. None: signed out of brindle Pro, so Team chat is off. */
+  chat?: FakeChat;
 }
 
+/* The daemon's Team chat cache and outbox, as routes_chat.py answers from them. */
+export interface FakeChat {
+  state: ChatStateDTO;                          // its conversations are the ones the person is in
+  messages: Record<string, ChatPostDTO[]>;      // by conv, ascending by seq
+  threads: Record<string, ChatPostDTO[]>;       // by `${conv}:${root}`, ascending by thread_seq
+  pending: ChatPendingDTO[];                    // the outbox's rows not yet in the cache
+  members: Record<string, ChatMemberDTO[]>;     // by conv
+  channelTeams?: Record<string, ChatChannelTeamDTO[]>;
+  channelPlans?: Record<string, (ChatChannelOpenPlanDTO | ChatChannelPlanTitleDTO)[]>;
+  people: ChatPrincipalDTO[];                   // the picker's rows
+  /* s3: the person's own session logs, by `${owner}/${device}/${session}`. */
+  logs?: Record<string, Record<string, unknown>[]>;
+  /* c1: a checkout's chat address by its root (null: no remote); by default github.com/acme/<folder>. */
+  addresses?: Record<string, string | null>;
+  /* c1: each team's people by the team's id (a team row is in `people` with kind "team"). */
+  teams?: Record<string, string[]>;
+  /* a3: the work requests the server holds as it answers them (`mine`, `actions` are worked out from the
+     person's sub), and the organization's outside agents. */
+  requests?: ChatRequestDTO[];
+  agents?: ChatAgentDTO[];
+  /* l2: a file's text by its id, for a file a message carries (a staged upload keeps its own bytes). */
+  files?: Record<string, string>;
+  /* r2: each channel's board order by conv, and the org's team rules. */
+  orders?: Record<string, ChatOrderDTO>;
+  rules?: TeamRulesDTO;
+  /* s2: the person's own sessions on this machine as Team chat sees them, by root agent id. */
+  sessions?: Record<string, ChatSessionDTO>;
+  /* The next PUT /chat/sessions/{root}/private is answered with this refusal, once. `applied`: the switch
+     was kept before the refusal, as routes_chat does when the uploaded log's delete can't reach the server
+     (503 chat_offline, 502 refused); without it the switch is not kept (503 transcript_unreadable). */
+  privateRefusal?: { code: string; status: number; message: string; applied: boolean };
+  /* b2: the organization's Slack connection, and each Slack channel's name by id. */
+  slack?: ChatSlackState;
+  slackChannels?: Record<string, string>;
+}
+
+/* A checkout's chat address, as GET /chat/repos and the links route answer it. */
+function chatAddress(chat: FakeChat, root: string): string | null {
+  return chat.addresses && root in chat.addresses ? chat.addresses[root] : root.replace(/^.*\//, "github.com/acme/");
+}
+
+/* The real daemon answers every field of a chat DTO (service/dto.py's to_json), null, false, 0 or empty
+   where it has nothing. A test seeds only the fields it cares about: these fill the rest on the way out, so
+   the fake's answers have the real daemon's shape (tests/test_fake_daemon_contract.py). A field the seed
+   gives is answered as given. */
+function filled(defaults: Record<string, unknown>, row: object): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...defaults };
+  for (const [k, v] of Object.entries(row)) if (v !== undefined) out[k] = v;
+  return out;
+}
+const chatByOut = (by: object) => filled({ kind: "person", sub: null, device: null, session: null, handle: null, name: null }, by);
+const chatPartyOut = (party: object | undefined) =>
+  filled({ kind: "person", sub: null, agent: null, session: null, handle: null, name: null }, party ?? {});
+const chatPrincipalOut = (p: ChatPrincipalDTO) =>
+  filled({ kind: "person", sub: null, handle: null, name: null, member: null, size: null, ai: false }, p);
+const chatPendingOut = (p: ChatPendingDTO) => filled({ root: null, text: "", state: "waiting", code: null, at: null }, p);
+const chatGrantsOut = (g: ChatGrantsDTO | undefined) =>
+  filled({ channels: [], chat: false, work_requests: false, library: "none", rules: "none", learnings: "none" }, g ?? {});
+const chatOrderOut = (o: ChatOrderDTO | undefined) =>
+  filled({ columns: { drafting: [], in_review: [], approved: [] }, version: 0, changed_by: null, changed_at: null }, o ?? {});
+/* A team rule's scope as the org library keeps it: an org rule has no repositories. */
+const chatRulesOut = (r: TeamRulesDTO | undefined) => filled({ rules: [], version: 0, updated_by: null, updated_at: null, stale: false }, {
+  ...r, rules: (r?.rules ?? []).map((rule) => ({ ...rule, scope: { ...rule.scope, repos: rule.scope.repos ?? [] } })) });
+/* Settings the org has not changed, as the server's chat settings start. */
+const CHAT_SETTINGS = { team_chat: true, transcripts: false, slack: false, outside_agents: false, agent_work_requests: false,
+  private_channels: true, create_channels: "everyone", retention_days: null };
+/* A message as routes_chat._post answers it: `mine` when this person (or their supervisor) wrote it. */
+function chatPostOut(m: ChatPostDTO, me: string | undefined): Record<string, unknown> {
+  const by = m.by;
+  return filled({ id: null, root: null, at: null, by: null, to: [], text: "", kind: null, mentions: [], session: null, files: [],
+    library: [], sources: [], replies: 0, last_reply_at: null, edited_at: null, deleted: false, via: null, request: null, client_id: null,
+    mine: !!by && !!me && by.sub === me && (by.kind === "person" || by.kind === "supervisor"), notices: [], passed: [], rule: null }, {
+    ...m,
+    by: by && chatByOut(by),
+    mentions: m.mentions?.map((x) => filled({ session: null, tag: null }, x)),
+    files: m.files?.map((f) => filled({ name: null, type: null, size: null, state: null, masked: false }, f)),
+    library: m.library?.map((l) => filled({ title: null, kind: null, stage: null, access: null }, l)),
+    sources: m.sources?.map((s) => filled({ title: null, detail: null, linked: false }, s)),
+  });
+}
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
    routine allows, a credential deny, the destructive deny and the push
    into the default branch, which asks within each preset's limits. */
@@ -901,6 +991,7 @@ export class FakeDaemon {
     }
   }
   private nextId = 1;
+  private mutationId = 1;
   private nextSession = 1;
   private nextJob = 1;
 
@@ -3142,6 +3233,9 @@ export class FakeDaemon {
       }
       return json(method === "PUT" ? { enabled: this.mediaOn } : { enabled: this.mediaOn, available: true });
     }
+    if (method === "GET" && path === "/media/server/session") {
+      return json({ available: false, connected: false, enabled: this.mediaOn });      // names no store
+    }
     if (method === "GET" && path === "/media/release-link") {
       return json({ available: true, connected: false, baseUrl: "https://encore.getbrindle.io",
         repos: [], failure: null, failureKind: null, keychainFailed: false });
@@ -3695,6 +3789,7 @@ export class FakeDaemon {
     if (method === "POST" && /^\/sessions(\/|$)/.test(path)) return this.write(path, (body ?? {}) as Record<string, unknown>);
     const chat = this.chat(method, path, body);
     if (chat) return chat;
+    if (path === "/chat" || path.startsWith("/chat/")) return this.chatRoute(method, path, query, (body ?? {}) as Record<string, unknown>);
     if (path === "/github/connection") {
       const fields = (body ?? {}) as Record<string, unknown>;
       if (method === "POST" && this.holdGithub) return new Promise<Response>((resolve) => (this.releaseGithub = () => resolve(this.githubConnection(method, fields))));
@@ -3814,6 +3909,9 @@ export class FakeDaemon {
       }
       if (path === "/inbox/read") {
         // inbox_team.mark_read: team rows read for this person; the bus says the Inbox changed.
+        if (fields.expected_sub !== undefined && fields.expected_sub !== d.chat?.state.me?.sub) {
+          return error("account_changed", "The Inbox account changed", 409);
+        }
         const keys = new Set(Array.isArray(fields.item_keys) ? fields.item_keys as string[] : []);
         d.inbox = d.inbox.map((i) => (i.item_key && keys.has(i.item_key) ? { ...i, read: true } : i));
         this.publish("inbox.changed", {});
@@ -3891,11 +3989,16 @@ export class FakeDaemon {
         const forRoot = !query.root || (d.goal !== null && query.root === d.goal.root_id);
         return needRepo() ?? json(forRoot ? d.goal : null);
       }
-      case "/inbox":
-        return json([...d.inbox, ...(this.mediaOn ? this.mediaAutomation.offers.map((offer): InboxItemDTO => ({
+      case "/inbox": {
+        const state = d.chat?.state;
+        const stale = state && (query.expected_org !== undefined || query.expected_sub !== undefined)
+          && (!state.on || query.expected_org !== state.org || query.expected_sub !== state.me?.sub);
+        const items = stale ? d.inbox.filter((item) => !item.chat) : d.inbox;
+        return json([...items, ...(this.mediaOn ? this.mediaAutomation.offers.map((offer): InboxItemDTO => ({
           kind: "media_offer", product: "media", reason: offer.title, request_id: offer.id,
           inbox_group: "needs_you", media_offer: offer,
         })) : [])]);
+      }
       case "/decisions":
         return needRepo() ?? json(d.decisions);
       case "/analysis-docs/scopes":
@@ -4005,7 +4108,14 @@ export class FakeDaemon {
     if ((m = path.match(/^\/sessions\/([^/]+)\/(pr\/readiness|pr\/draft|diff|tree|file|view)$/))) return this.sessionReviewRead(m[1], m[2], query);
     // The doc library, as an engine not signed in to a plan answers it (routes_actions._docs_entitlement).
     if (this.data.libraryDocs) {
-      if (path === "/analysis-docs") return json({ docs: this.data.libraryDocs.map(({ design: _, ...doc }) => doc) });
+      if (path === "/analysis-docs") {
+        const state = this.data.chat?.state;
+        if ((query.expected_org !== undefined || query.expected_sub !== undefined)
+          && (!state?.on || query.expected_org !== state.org || query.expected_sub !== state.me?.sub)) {
+          return error("account_changed", "The Team chat account changed", 409);
+        }
+        return json({ docs: this.data.libraryDocs.map(({ design: _, ...doc }) => doc) });
+      }
       const one = this.data.libraryDocs.find((doc) => path === `/analysis-docs/${doc.doc_id}`);
       if (one) return json({ ...one, id: one.doc_id, files: [] });
     }
@@ -4028,6 +4138,628 @@ export class FakeDaemon {
   private then(next: () => void): void {
     if (this.holdJobs) this.heldJobs.push(next);
     else setTimeout(next, 0);
+  }
+
+  /* A message the daemon's chat link has just cached (from the server, or this device's own send coming
+     back carrying its key): in the conversation (or with `root`, its thread), the outbox row it carries
+     dropped, and the thin chat.changed the daemon publishes. */
+  chatArrive(conv: string, message: ChatPostDTO): BusEvent {
+    const chat = this.data.chat;
+    if (!chat) throw new Error("chatArrive needs data.chat");
+    const key = message.root ? threadKey(conv, message.root) : conv;
+    const table = message.root ? chat.threads : chat.messages;
+    table[key] = [...(table[key] ?? []).filter((m) => m.seq !== message.seq), message].sort((a, b) => a.seq - b.seq);
+    if (message.client_id) chat.pending = chat.pending.filter((p) => p.client_id !== message.client_id);
+    const row = chat.state.conversations?.find((c) => c.conv === conv);
+    if (row && !message.root) row.head = Math.max(row.head ?? 0, message.seq);
+    return this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "message", conv, seq: message.seq,
+      ...(message.root ? { root: message.root } : {}) } });
+  }
+
+  /* c2: each read marker the app sent (PUT .../read), and each thread followed or unfollowed. */
+  chatReads: { conv: string; seq: number }[] = [];
+  chatFollows: { conv: string; root: number; on: boolean }[] = [];
+  /* s3: the messages the app posted, with their mentions. */
+  chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
+  /* l2: what the app asked a teammate to take (UC-48), and the files it staged, by their key. */
+  chatAsks: { conv: string; to: string; doc: string; title: string; client_id: string }[] = [];
+  chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
+  /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
+  chatDecisions: { suggestion: string; action: string; scope?: string; conv: string; expect_undecided?: boolean }[] = [];
+  /* What each rule suggestion's card reads as, by "suggestion conv". */
+  chatRuled = new Map<string, { decision: string; rule: string | null; committed: string | null }>();
+  /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
+  private chatJoining = new Set<string>();
+  chatOpen: ChatConvDTO[] = [];   // open channels the person is not in
+
+  /* The server's member events for the conversations this device made: until they arrive a made
+     conversation has no joined_at, as the real daemon's cache has none (chat_cache.keep_created). */
+  chatJoin(): void {
+    const chat = this.data.chat;
+    for (const conv of this.chatJoining) {
+      const row = chat?.state.conversations?.find((c) => c.conv === conv);
+      if (row) row.joined_at = Date.now() / 1000;
+      if (chat) this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "conv", conv } });
+    }
+    this.chatJoining.clear();
+  }
+
+  /* A conversation as routes_chat._conv_dto answers it: every field, `unread` from its head and read marker,
+     and each link with this machine's checkout of it (repo_root) when the machine has one. */
+  private chatConvOut(chat: FakeChat, c: ChatConvDTO): Record<string, unknown> {
+    const known = (address: string) => (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null;
+    return filled({ type: null, visibility: null, name: null, topic: null, state: null, head: 0, floor: 0, read_seq: 0,
+      mentions: 0, muted: false, joined_at: null, ended_at: null, slack: false, slack_channel: null, version: null,
+      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false, company: false }, {
+      ...c, links: (c.links ?? []).map((l) => ({ address: l.address, repo_root: l.repo_root ?? known(l.address) })) });
+  }
+
+  /* A work request as routes_chat._request_dto answers it: the person's part in it (`mine`) and what they may
+     do with it now (`actions`), worked out from their sub as the daemon does. */
+  private chatRequestOut(r: ChatRequestDTO, me: string | undefined): Record<string, unknown> {
+    const assignee = !!me && r.to?.sub === me;
+    const mine = assignee ? "assignee" : !!me && r.from?.sub === me ? "sender" : null;
+    return filled({ kind: "work", state: "submitted", conv: "", seq: 0, title: "", text: "", about: {}, created_at: null,
+      waited: 0, open_question: false, version: null, via: null, preset: null, pending_decision: null, refused_action: null, refused_code: null,
+      session: null }, {
+      ...r, from: chatPartyOut(r.from), to: chatPartyOut(r.to), allow: { write_files: false, ...r.allow },
+      exchange: (r.exchange ?? []).map((e) => filled({ at: null, type: "", text: "" }, { ...e, by: chatPartyOut(e.by) })),
+      mine, actions: (r.state ?? "submitted") !== "submitted" ? [] : assignee ? (r.session ? [] : ["accept", "reject"]) : mine === "sender" ? ["delete"] : [] });
+  }
+
+  /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
+  private chatRoute(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
+    const chat = this.data.chat;
+    if (path === "/chat" && method === "GET") {
+      if (!chat) return json({ on: false, why_off: "signed_out", link: "offline", org: null, me: null, settings: null, features: [], conversations: [] });
+      const s = chat.state;
+      const on = s.on;
+      return json(filled({ why_off: null, link: "offline", org: null, me: null, settings: null, features: [], conversations: [] }, {
+        ...s, me: s.me && filled({ sub: null, handle: null, name: null, notify: "all", pause_until: null, told_notify: "always" }, s.me),
+        settings: on ? { ...CHAT_SETTINGS, ...s.settings } : s.settings,
+        features: on ? s.features ?? [] : [],
+        conversations: on ? (s.conversations ?? []).filter((c) => !c.ended_at).map((c) => this.chatConvOut(chat, c)) : [] }));
+    }
+    if (!chat || !chat.state.on) return error("chat_off", "Team chat needs a brindle Pro account signed in", 403);
+    const convs = chat.state.conversations ?? (chat.state.conversations = []);
+    const me = chat.state.me?.sub;
+    const org = chat.state.org ?? "";
+    if (query.expected_org !== undefined || query.expected_sub !== undefined) {
+      if (!query.expected_org || !query.expected_sub) return error("invalid", "Incomplete Team chat account", 400);
+      if (query.expected_org !== org || query.expected_sub !== me) {
+        return error("account_changed", "The Team chat account changed", 409);
+      }
+    }
+    const now = () => Date.now() / 1000;
+    const page = (rows: ChatPostDTO[], conv: string, root: number | null, head: number) => {
+      const before = Number(query.before) || Infinity;
+      const after = Number(query.after) || 0;
+      const limit = Number(query.limit) || 50;
+      const window = rows.filter((m) => m.seq < before && m.seq > after);
+      const shown = query.after !== undefined ? window.slice(0, limit) : window.slice(-limit);
+      const floor = convs.find((c) => c.conv === conv)?.floor ?? 0;
+      return { messages: shown.map((m) => chatPostOut(m, me)), more: (shown[0]?.seq ?? Infinity) > (rows[0]?.seq ?? Infinity),
+        pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root).map(chatPendingOut),
+        have: head, head, floor, stale: false };
+    };
+    const acknowledgement = ({ operation, seq, ...row }: ChatPendingDTO) => json(chatPendingOut(row), 202);
+    const queued = (pending: ChatPendingDTO) => {
+      if (!chat.pending.some((p) => p.client_id === pending.client_id)) chat.pending.push(pending);
+      this.publish("chat.changed", { payload: { org, what: "pending", conv: pending.conv,
+        client_id: pending.client_id } });
+      return acknowledgement(chat.pending.find((p) => p.client_id === pending.client_id) ?? pending);
+    };
+    const asConv = (c: ChatConvDTO) => json(this.chatConvOut(chat, c));
+    const conflict = (message: string, extra: Record<string, unknown>) => json({ error: { code: "conflict", message, ...extra } }, 409);
+
+    if (path === "/chat/conversations" && method === "POST") {
+      const conv = `c_${(body.name as string | undefined) ?? `dm${convs.length + 1}`}`;
+      const dm = body.type === "dm";
+      // A direct conversation has no visibility; neither has a topic yet, nor joined_at until the server's
+      // member event (chatJoin).
+      const row: ChatConvDTO = { conv, type: dm ? "dm" : "channel", name: (body.name as string) ?? "",
+        visibility: dm ? undefined : (body.visibility as "open" | "private") ?? "open", topic: "", state: "active", head: 0,
+        read_seq: 0, version: 1, links: [] };
+      convs.push(row);
+      this.chatJoining.add(conv);
+      chat.messages[conv] = [];
+      // Its members: the person and the people or teams named (the server's own members list).
+      const named = ((body.members as { kind: string; id: string }[]) ?? []).filter((w) => w.id !== chat.state.me?.sub);
+      chat.members[conv] = [...(chat.state.me?.sub ? [{ kind: "person" as const, sub: chat.state.me.sub, handle: chat.state.me.handle, member: true }] : []),
+        ...named.map((w) => ({ kind: "person" as const, sub: w.id, member: true, ...chat.people.find((p) => p.sub === w.id) }))];
+      return asConv(row);
+    }
+    if (path === "/chat/conversations/open" && method === "GET") return json({ conversations: this.chatOpen });
+    const joined = method === "POST" && this.chatOpen.find((c) => path === `/chat/conversations/${c.conv}/join`);
+    if (joined) {
+      this.chatOpen = this.chatOpen.filter((c) => c !== joined);
+      convs.push(joined);
+      chat.messages[joined.conv] = [];
+      return asConv(joined);
+    }
+    // c2: the person's profile (waits on the server, so a taken handle is refused before it shows).
+    if (path === "/chat/me" && method === "PUT") {
+      if (typeof body.handle === "string" && chat.people.some((p) => p.handle === body.handle && p.sub !== chat.state.me?.sub)) {
+        return json({ error: { code: "handle_taken", message: `@${body.handle} is taken`, suggest: `${body.handle}-2` } }, 409);
+      }
+      chat.state.me = { ...(chat.state.me ?? {}), ...(body as ChatMeDTO) };
+      return json(filled({ sub: null, handle: null, name: null, notify: "all", pause_until: null, told_notify: "always" }, chat.state.me));
+    }
+    if (path === "/chat/people" && method === "GET") {
+      // With `conv`, each person's row says whether that one is in it (the server's `member`); a team's is null.
+      const q = (query.q ?? "").toLowerCase();
+      const inConv = query.conv ? new Set((chat.members[query.conv] ?? []).map((p) => p.sub)) : null;
+      return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q))
+        .map((p) => chatPrincipalOut(p.kind === "team" ? p : { ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
+    }
+    if (path === "/chat/repos" && method === "GET") {
+      return json({ repos: (this.data.repos ?? []).map((r) => ({ repo_root: r.repo_root, address: chatAddress(chat, r.repo_root) })) });
+    }
+    if (path === "/chat/search" && method === "GET") {
+      // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15).
+      const words = (query.q ?? "").toLowerCase().match(/\w+/g) ?? [];
+      const kept = (conv: string, m: ChatPostDTO) => (!query.conv || query.conv === conv)
+        && (!query.sender || m.by?.sub === query.sender)
+        && (!query.after || (m.at ?? 0) >= Number(query.after)) && (!query.before || (m.at ?? 0) < Number(query.before))
+        && (query.thread !== "only" || !!m.root) && (query.thread !== "none" || !m.root);
+      const hits = Object.entries(chat.messages).flatMap(([conv, rows]) => rows
+        .filter((m) => kept(conv, m) && words.some((w) => (m.text ?? "").toLowerCase().includes(w)))
+        .map((m) => ({ conv, seq: m.seq, root: m.root ?? null, snippet: m.text ?? "", at: m.at ?? null, by: m.by ? chatByOut(m.by) : null })));
+      return json({ hits, source: "device" });
+    }
+    const outbox = path.match(/^\/chat\/outbox\/([^/]+)(\/send)?$/);
+    if (outbox) {
+      const matches = chat.pending.filter((p) => p.client_id === outbox[1] && (query.conv === undefined || p.conv === query.conv));
+      if (matches.length > 1) return error("conflict", "name the conversation for this key", 409);
+      const [row] = matches;
+      if (!row) return error("not_found", "no such message waiting to be sent", 404);
+      if (row.state !== "refused") return error("conflict", "only a refused message can be changed", 409);
+      if (method === "DELETE" && !outbox[2]) {
+        chat.pending = chat.pending.filter((p) => p !== row);
+        return json({ removed: true });
+      }
+      if (method === "POST" && outbox[2]) {
+        if (!convs.some((c) => c.conv === row.conv && !c.ended_at)) return error("not_a_member", "membership changed", 403);
+        Object.assign(row, { state: "waiting", code: null });
+        return acknowledgement(row);
+      }
+    }
+
+    const inConv = (c: string) => convs.find((x) => x.conv === c && !x.ended_at);
+    const notMember = () => error("not_a_member", "you are not in this conversation", 403);
+    // Every cached message of the person's conversations, threads' replies too, with its conversation.
+    const cached = () => convs.filter((c) => !c.ended_at).flatMap((c) => [...(chat.messages[c.conv] ?? []),
+      ...Object.entries(chat.threads).filter(([k]) => k.startsWith(`${c.conv}:`)).flatMap(([, rows]) => rows)]
+      .map((message) => ({ conv: c.conv, message })));
+    // This machine's checkout of a repository address, as routes_chat._repo_roots finds it.
+    const checkout = (address: unknown) =>
+      typeof address === "string" ? (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null : null;
+
+    // s2: the person's own session log (one an earlier version uploaded), read through a channel (`via`);
+    // read-only. A teammate's is never read.
+    const log = path.match(/^\/chat\/sessions\/([^/]+)\/([^/]+)\/([^/]+)\/log$/);
+    if (log && method === "GET") {
+      if (decodeURIComponent(log[1]) !== me) return error("forbidden", "only the session's owner can read its log", 403);
+      if (!query.via) return error("invalid", "via names the channel the session shows in", 422);
+      const events = inConv(query.via) ? chat.logs?.[log.slice(1, 4).map(decodeURIComponent).join("/")] : undefined;
+      if (!events) return error("not_found", "no such session log", 404);
+      const rows = events.filter((e) => Number(e.seq) > (Number(query.after) || 0)).map((e) => filled({ v: 1, masked: 1 }, e));
+      return json({ events: rows, head: Number(events[events.length - 1]?.seq ?? 0), more: false, read_only: true });
+    }
+
+    // s2: the person's own session on this machine (a root agent): its private switch.
+    const own = path.match(/^\/chat\/sessions\/([^/]+)(?:\/(private))?$/);
+    if (own) {
+      const id = decodeURIComponent(own[1]);
+      const found = this.data.sessions.find((s) => s.id === id)
+        ?? this.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === id && !a.parent_id);
+      if (!found) return error("not_found", "no session of yours on this machine has that id", 404);
+      const sessions = chat.sessions ?? (chat.sessions = {});
+      const kept = sessions[id] ?? (sessions[id] = { root_id: id });
+      const answer = () => json(filled({ private: false, offered: !!kept.conv && !kept.private, log_delete: null, conv: null,
+        state: found.status === "processing" ? "working" : "idle", request: null, preset: null }, kept));
+      if (!own[2] && method === "GET") return answer();
+      if (own[2] === "private" && method === "PUT") {
+        if (typeof body.private !== "boolean") return error("invalid", "private is true or false", 422);
+        const refusal = chat.privateRefusal;
+        chat.privateRefusal = undefined;
+        if (!refusal || refusal.applied) {
+          kept.private = body.private;
+          delete kept.conv;      // either way the switch leaves it out of its channel until the uploader offers it again
+          // As the daemon: a private session that owes a log delete owes it queued (chat_offline) or unconfirmed.
+          kept.log_delete = body.private && refusal ? (refusal.code === "chat_offline" ? "waiting" : "unconfirmed") : null;
+        }
+        if (refusal) return error(refusal.code, refusal.message, refusal.status);
+        return answer();
+      }
+    }
+
+    // l2: a file a message carries (or one this device staged), as bytes.
+    const file = path.match(/^\/chat\/files\/([^/]+)$/);
+    if (file && method === "GET") {
+      const id = decodeURIComponent(file[1]);
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) return error("invalid", "that is not a file id", 422);
+      const staged = this.chatStaged.get(id);
+      const carried = staged ? null : cached().flatMap(({ message }) => message.files ?? []).find((f) => f.file === id);
+      if (!staged && !carried) return error("not_found", "no message in your conversations carries that file", 404);
+      const name = staged?.name ?? carried?.name ?? "file";
+      return new Response(staged?.bytes ?? new TextEncoder().encode(chat.files?.[id] ?? ""), { status: 200, headers: {
+        "content-type": "application/octet-stream", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}` } });
+    }
+    // l2: a Library item as linked into the person's conversations: the linking message's snapshot, with the
+    // Library's own title, kind, stage and review details when the person may read it there.
+    const library = path.match(/^\/chat\/library\/([^/]+)\/links$/);
+    if (library && method === "GET") {
+      const doc = decodeURIComponent(library[1]);
+      const snapshot = cached().flatMap(({ message }) => message.library ?? []).find((l) => l.doc === doc);
+      if (!snapshot) return json({ links: [] });
+      const readable = this.data.libraryDocs?.find((d) => d.doc_id === doc);
+      if (!readable) {
+        return json({ links: [{ doc, title: snapshot.title ?? null, kind: snapshot.kind ?? null, access: false }] });
+      }
+      const design = readable.design as DesignRecord["design"];
+      const record = { design } as DesignRecord;
+      const stage = stageOf(doc, new Map(), record);
+      const rev = design?.rev;
+      const review = rev === undefined ? undefined : {
+        rev,
+        reviewers: (design?.reviewers ?? []).map((r) => ({ sub: r.sub, required: r.required !== false })),
+        sign_offs: (design?.sign_offs ?? []).map((s) => ({ sub: s.sub, rev: s.rev ?? rev })),
+      };
+      const kind = readable.kind || snapshot.kind || null;
+      const plan = kind === "plan" || (kind !== "decision" && kind !== "backlog_item"
+        && (!!review || stage !== "drafting" || isPlanDoc({ ...readable, id: doc }, record)));
+      return json({ links: [{ doc, title: readable.title || snapshot.title || null, kind: plan ? "plan" : kind,
+        stage: plan || stage !== "drafting" ? stage : null, access: true }], review });
+    }
+    // r2: the outside agents' Library proposals still waiting on a person, newest first (UC-84).
+    const settled = (id: string) => this.chatDecisions.some((d) => d.suggestion === id)
+      || (chat.requests ?? []).some((r) => r.request === id && (r.state ?? "submitted") !== "submitted");
+    if (path === "/chat/proposals" && method === "GET") {
+      if (query.conv && !inConv(query.conv)) return notMember();
+      const cards = cached().filter(({ conv: c, message }) => (!query.conv || c === query.conv) && !message.root
+        && message.rule?.proposal && message.rule.area === "library" && !settled(message.rule.proposal))
+        .sort((a, b) => (b.message.at ?? 0) - (a.message.at ?? 0) || b.message.seq - a.message.seq);
+      return json({ proposals: cards.map(({ conv: c, message }) => ({ proposal: message.rule!.proposal, conv: c, seq: message.seq,
+        at: message.at ?? null, area: "library", what: message.rule!.what ?? null, title: message.rule!.title ?? "",
+        text: message.rule!.text ?? "", proposed_by: message.rule!.proposed_by ?? null, publication: null, code: null })),
+        next_cursor: null });
+    }
+    const putRule = (name: string, text: string, scope: TeamRulesDTO["rules"][number]["scope"]) => {
+      const rules = chat.rules ?? (chat.rules = { rules: [], version: 0 });
+      rules.rules = [...rules.rules.filter((r) => r.name !== name), { name, text, scope }].sort((a, b) => a.name.localeCompare(b.name));
+      Object.assign(rules, { version: rules.version + 1, updated_by: me ?? null, updated_at: now() });
+      return { name, version: rules.version };
+    };
+    // r2: what a channel decided on a rule suggestion's card, as the server keeps it.
+    const card = path.match(/^\/chat\/suggestions\/([^/]+)$/);
+    if (card && method === "GET") {
+      if (!inConv(query.conv ?? "")) return notMember();
+      const made = this.chatRuled.get(`${decodeURIComponent(card[1])} ${query.conv}`);
+      const rule = chat.rules?.rules.find((r) => r.name === made?.rule);
+      return json({ decision: made?.decision ?? null, rule: rule ?? null, waiting: !made, committed: made?.committed ?? null });
+    }
+    // r2: a rule suggestion's decision (Add, with a scope, Not now, or undo), or an outside agent's proposal's (Add
+    // accepts it, Not now rejects it). What lands in a checkout (scope repo, a learning) needs one here.
+    const decide = path.match(/^\/chat\/suggestions\/([^/]+)\/decide$/);
+    if (decide && method === "POST") {
+      const id = decodeURIComponent(decide[1]);
+      const where = String(body.conv ?? "");
+      if (!inConv(where)) return notMember();
+      const key = `${id} ${where}`;
+      const made = this.chatRuled.get(key);
+      if (body.action === "undo") {
+        if (made && made.decision !== body.expect) return error("already_decided", "already decided", 409);
+        if (made?.rule && chat.rules?.rules.some((r) => r.name === made.rule)) return error("rule_stands", "the team rule still stands", 409);
+        this.chatRuled.delete(key);
+        this.chatDecisions.push({ suggestion: id, action: "undo", conv: where });
+        return json({ decided: null });
+      }
+      const action = body.action === "not_now" ? "not_now" : body.action === "add" ? "add" : null;
+      if (!action) return error("invalid", "action is add, not_now or undo", 422);
+      if (made && body.expect_undecided) return error("already_decided", "already decided", 409);
+      const rows = chat.messages[where] ?? [];
+      const proposal = rows.find((x) => x.rule?.proposal === id)?.rule;
+      const suggestion = proposal ? undefined : rows.find((x) => x.rule?.suggestion === id)?.rule;
+      if (!proposal && !suggestion) return error("not_found", "no such suggestion in this conversation", 404);
+      const scope = proposal ? proposal.scope : (body.scope as string | undefined);
+      if (suggestion && action === "add" && !scope) return error("invalid", "adding a rule names its scope", 422);
+      const inRepo = action === "add" && (proposal ? proposal.area === "learnings" || (proposal.area === "rules" && scope === "repo") : scope === "repo");
+      const root = inRepo ? checkout((proposal ?? suggestion)!.repo) : null;
+      if (inRepo && !root) return error("no_checkout", "this machine has no checkout of that repository: open it here to decide this", 409);
+      this.chatDecisions.push({ suggestion: id, action, ...(scope ? { scope } : {}), conv: where, ...(body.expect_undecided ? { expect_undecided: true } : {}) });
+      const request = chat.requests?.find((r) => r.request === id);
+      if (request) request.state = action === "add" ? "accepted" : "rejected";
+      const text = String(body.text ?? "") || (proposal ?? suggestion)!.text || "";
+      const rule = action === "add" && !inRepo && (proposal ? proposal.area === "rules" : true)
+        ? putRule(`team/${id}-${where}`.toLowerCase(), text, { kind: "org" }) : null;     // one per channel's Add
+      const library = proposal?.area === "library" && action === "add" ? (proposal.title || "Proposal").slice(0, 120) : null;
+      if (suggestion) {
+        this.chatRuled.set(key, { decision: action === "add" ? `add:${scope}` : "not_now", rule: rule?.name ?? null,
+          committed: root ? `${root}/.brindle/rules/learned.md` : null });
+      }
+      return json({ decided: proposal ? (action === "add" ? "accepted" : "rejected") : action === "add" ? "added" : "not_now",
+        rule, committed: root ? `${root}/.brindle/rules/learned.md` : null, library, publication: library ? "queued" : null });
+    }
+    // r1: the org's team rules (the org library's), written whole and read back.
+    const rules = path.match(/^\/chat\/rules(?:\/(.+))?$/);
+    if (rules) {
+      if (!rules[1] && method === "GET") return json(chatRulesOut(chat.rules));
+      const name = rules[1] ? rules[1].split("/").map(decodeURIComponent).join("/") : "";
+      if (name && method === "PUT") {
+        const scope = body.scope as TeamRulesDTO["rules"][number]["scope"] | undefined;
+        const text = typeof body.text === "string" ? body.text : "";
+        if (!/^[a-z0-9][a-z0-9._-]{0,63}(\/[a-z0-9][a-z0-9._-]{0,63}){0,3}$/.test(name) || !text || text.length > 2000
+          || !scope || (scope.kind !== "org" && scope.kind !== "repos")) return error("invalid", "a team rule needs a name, its text and a scope", 422);
+        putRule(name, text, scope);
+        return json(chatRulesOut(chat.rules));
+      }
+      if (name && method === "DELETE") {
+        const kept = chat.rules ?? (chat.rules = { rules: [], version: 0 });
+        kept.rules = kept.rules.filter((r) => r.name !== name);
+        Object.assign(kept, { version: kept.version + 1, updated_by: me ?? null, updated_at: now() });
+        return json(chatRulesOut(chat.rules));
+      }
+    }
+    // a3: work requests. Each is the server's; the daemon works out the person's part in it.
+    const requests = path.match(/^\/chat\/requests(?:\/([^/]+)(\/act)?)?$/);
+    if (requests) {
+      const all = chat.requests ?? (chat.requests = []);
+      if (!requests[1] && method === "GET") {
+        const role = query.role || "assignee";
+        if (role !== "assignee" && role !== "sender") return error("invalid", "role is assignee or sender", 422);
+        const open = query.open === "true" || query.open === "1";
+        return json({ requests: all.map((r) => this.chatRequestOut(r, me))
+          .filter((r) => r.mine === role && (!open || r.state === "submitted" || r.state === "working")), more: false, cursor: null });
+      }
+      const request = requests[1] ? all.find((r) => r.request === decodeURIComponent(requests[1])) : undefined;
+      if (!request) return error("not_found", "no such request", 404);
+      if (!requests[2] && method === "GET") return json(this.chatRequestOut(request, me));
+      if (requests[2] && method === "POST") {
+        const action = body.action;
+        if (action !== "accept" && action !== "reject" && action !== "delete") return error("invalid", "action is accept, reject or delete", 422);
+        if ((action === "delete" ? request.from?.sub : request.to?.sub) !== me) return error("forbidden", `${action} is not yours to take on this request`, 403);
+        const state = request.state ?? "submitted";
+        if (state !== (body.expect ?? "submitted")) return json({ error: { code: "request_settled", message: `the request is ${state}`, state } }, 409);
+        const settleInbox = () => {
+          const items = this.data.inbox ?? [];
+          const remaining = items.filter((item) => item.kind !== "chat_work_request" || item.chat?.org !== org
+            || item.chat.request !== request.request || (request.conv && item.chat.conv !== request.conv));
+          if (remaining.length === items.length) return;
+          this.data.inbox = remaining;
+          this.publish("inbox.changed");
+        };
+        if (action === "delete") {
+          // Its sender withdraws it (routes_chat.chat_act): the server cancels it.
+          Object.assign(request, { state: "canceled", version: (request.version ?? 0) + 1, exchange: [...(request.exchange ?? []),
+            { at: now(), by: { kind: "person", sub: me ?? "" }, type: "deleted", text: String(body.reason ?? "") }] });
+          this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
+          settleInbox();
+          return json({ request: this.chatRequestOut(request, me), session: null, provider: null, pending: false });
+        }
+        // What @brindle passes on is work, whichever plan it is about.
+        const plan = request.via !== "brindle" && !!request.about?.plan;
+        if (action === "accept" && !plan && !body.repo && !checkout(request.about?.repo)) {
+          return error("repo_needed", "pick the checkout on this machine to work on this request in", 422);
+        }
+        // Accepting a work request starts a session for it here; a teammate's plan request is the answer only.
+        const session = action === "accept" && !plan ? `req-${request.request}` : null;
+        Object.assign(request, { state: action === "reject" ? "rejected" : plan ? "accepted" : "working", version: (request.version ?? 0) + 1,
+          session, exchange: [...(request.exchange ?? []), { at: now(), by: { kind: "person", sub: me ?? "" },
+            type: action === "reject" ? "rejected" : "accepted", text: action === "reject" ? String(body.reason ?? "") : "" }] });
+        this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
+        settleInbox();
+        return json({ request: this.chatRequestOut(request, me), session, provider: session ? "claude" : null, pending: false });
+      }
+    }
+    // a3: the organization's outside agents. A token is answered once, by create and rotate.
+    const agents = path.match(/^\/chat\/agents(?:\/([^/]+)(\/rotate)?)?$/);
+    if (agents) {
+      const all = chat.agents ?? (chat.agents = []);
+      const agentOut = (a: ChatAgentDTO, token: string | null = null) => filled({ name: "", callback_url: null, created_by: null,
+        created_at: null, last_used_at: null, version: null }, { ...a, grants: chatGrantsOut(a.grants), token });
+      const changed = () => this.publish("chat.changed", { payload: { org, what: "agents" } });
+      if (!agents[1] && method === "GET") return json({ agents: all.map((a) => agentOut(a)) });
+      if (!agents[1] && method === "POST") {
+        const name = typeof body.name === "string" ? body.name : "";
+        if (!name || name.length > 100) return error("invalid", "an agent needs a name of up to 100 characters", 422);
+        const made: ChatAgentDTO = { agent: `ag_${this.nextId++}`, name, grants: chatGrantsOut(body.grants as ChatGrantsDTO) as ChatGrantsDTO,
+          callback_url: (body.callback_url as string | undefined) ?? null, created_by: me ?? null, created_at: now(), last_used_at: null, version: 1 };
+        all.push(made);
+        changed();
+        return json(agentOut(made, `bat_${made.agent}_${this.nextId++}`));
+      }
+      const agent = agents[1] ? all.find((a) => a.agent === decodeURIComponent(agents[1])) : undefined;
+      if (!agent) return error("not_found", "no such agent", 404);
+      if (!agents[2] && method === "PATCH") {
+        if (typeof body.if_version !== "number" || body.if_version < 1) return error("invalid", "if_version is the version you read", 422);
+        if (body.if_version !== agent.version) return conflict("the agent changed; read it again", {});
+        if ("grants" in body) agent.grants = chatGrantsOut(body.grants as ChatGrantsDTO) as ChatGrantsDTO;
+        if ("callback_url" in body) agent.callback_url = (body.callback_url as string | null) ?? null;
+        agent.version = (agent.version ?? 1) + 1;
+        changed();
+        return json(agentOut(agent));
+      }
+      if (!agents[2] && method === "DELETE") {
+        // Revoking it removes the requests it sent that nobody has taken.
+        chat.agents = all.filter((a) => a !== agent);
+        const theirs = (chat.requests ?? []).filter((r) => (r.from as { agent?: string } | undefined)?.agent === agent.agent
+          && (r.state ?? "submitted") === "submitted");
+        chat.requests = (chat.requests ?? []).filter((r) => !theirs.includes(r));
+        changed();
+        return json({ revoked: true, requests_removed: theirs.length });
+      }
+      if (agents[2] && method === "POST") {
+        changed();
+        return json(agentOut(agent, `bat_${agent.agent}_${this.nextId++}`));
+      }
+    }
+    // b2: the organization's Slack connection, and the person's own Slack user. Slack's sign-ins open in the
+    // browser at the address answered; a test that has signed in seeds `slack`.
+    if (path.startsWith("/chat/slack")) {
+      const slack = () => filled({ connected: false, team: null, connected_by: null, connected_at: null, user_linked: false }, chat.slack ?? {});
+      if (path === "/chat/slack" && method === "GET") return json(slack());
+      if (path === "/chat/slack/connect" && method === "POST") return json({ url: "https://slack.com/oauth/v2/authorize?state=fake-install" });
+      if (path === "/chat/slack/users/link" && method === "POST") return json({ url: "https://slack.com/openid/connect/authorize?state=fake-user" });
+      if (path === "/chat/slack/users/me" && method === "DELETE") {
+        chat.slack = { ...(chat.slack ?? { connected: false }), user_linked: false };
+        return json({ unlinked: true });
+      }
+      if (path === "/chat/slack" && method === "DELETE") {
+        // Disconnecting removes every channel link (server.md, "Settle 8").
+        chat.slack = { connected: false, team: null, connected_by: null, connected_at: null, user_linked: chat.slack?.user_linked ?? false };
+        for (const c of convs.filter((x) => x.slack || x.slack_channel)) {
+          Object.assign(c, { slack: false, slack_channel: null });
+          this.publish("chat.changed", { payload: { org, what: "conv", conv: c.conv } });
+        }
+        return json({ disconnected: true });
+      }
+    }
+    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|plans|links|read|prefs|files|ask-teammate|order|slack)(?:\/([^/]+))?)?$/);
+    if (!m) return error("not_found", `no route ${path}`, 404);
+    const [, conv, part, item] = m;
+    const row = inConv(conv);
+    if (!row) return notMember();
+    if (part === "plans" && !item && method === "GET") return json({ plans: chat.channelPlans?.[conv] ?? [] });
+    // l2: a file staged for a message, which names it by the answered key; uploaded before that message.
+    if (part === "files" && !item && method === "POST") {
+      const name = typeof body.name === "string" ? body.name.replace(/^.*[\\/]/, "") : typeof body.path === "string" ? body.path.replace(/^.*[\\/]/, "") : "";
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (typeof body.data_base64 === "string" && name) bytes = Uint8Array.from(atob(body.data_base64), (ch) => ch.charCodeAt(0));
+      else if (typeof body.path === "string" && chat.files?.[body.path] !== undefined) bytes = new TextEncoder().encode(chat.files[body.path]);
+      else return error("invalid", "give path, or name and data_base64", 422);
+      if (!bytes.length) return error("invalid", `${name} is empty`, 422);
+      if (bytes.length > 8 * 1024 * 1024) return error("too_large", `${name} is too large for Team chat`, 413);
+      const key = `f${this.nextId++}`;
+      this.chatStaged.set(key, { conv, name, bytes });
+      this.publish("chat.changed", { payload: { org, what: "pending", conv, client_id: key } });
+      const types: Record<string, string> = { txt: "text/plain", md: "text/markdown", json: "application/json", png: "image/png",
+        jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", pdf: "application/pdf", csv: "text/csv", log: "text/plain" };
+      return json({ file: key, name, type: types[name.replace(/^.*\./, "").toLowerCase()] ?? "application/octet-stream",
+        size: bytes.length, state: "queued", masked: false });
+    }
+    // l2: ask a teammate to take a Library plan (UC-48): a work request through the outbox, answered at once.
+    if (part === "ask-teammate" && !item && method === "POST") {
+      const to = String(body.to ?? ""), doc = String(body.doc ?? ""), title = String(body.title ?? "").trim().slice(0, 200);
+      const clientId = String(body.client_id ?? "");
+      if (!to || !doc || doc.length > 128 || !title) return error("invalid", "to, doc and title are required", 422);
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientId)) return error("invalid", "client_id is 8 to 64 letters, digits, _ or -", 422);
+      this.chatAsks.push({ conv, to, doc, title, client_id: clientId });
+      if (!chat.pending.some((p) => p.client_id === clientId)) {
+        chat.pending.push({ client_id: clientId, conv, operation: "request", text: title, state: "waiting" });
+      }
+      this.publish("chat.changed", { payload: { org, what: "pending", conv, client_id: clientId } });
+      return json({ client_id: clientId, conv, state: "waiting" }, 202);
+    }
+    // r2: the channel's board order, saved whole from the version read (409 carries the order as it is now).
+    if (part === "order" && !item) {
+      const orders = chat.orders ?? (chat.orders = {});
+      if (method === "GET") return json(chatOrderOut(orders[conv]));
+      if (method === "PUT") {
+        if ((Number(body.version) || 0) !== (orders[conv]?.version ?? 0)) {
+          return conflict("another member moved a card first", { order: chatOrderOut(orders[conv]) });
+        }
+        orders[conv] = { columns: { drafting: [], in_review: [], approved: [], ...(body.columns as ChatOrderDTO["columns"]) },
+          version: (orders[conv]?.version ?? 0) + 1, changed_by: me, changed_at: now() };
+        this.publish("chat.changed", { payload: { org, what: "order", conv } });
+        return json(chatOrderOut(orders[conv]));
+      }
+    }
+    // b2: the channel's Slack link; the server answers the channel with its new version.
+    if (part === "slack" && !item && (method === "PUT" || method === "DELETE")) {
+      if (method === "PUT") {
+        const id = typeof body.slack_channel === "string" ? body.slack_channel.trim() : "";
+        if (!id || id.length > 40) return error("invalid", "slack_channel is the Slack channel's id", 422);
+        Object.assign(row, { slack: true, slack_channel: { id, name: chat.slackChannels?.[id] ?? id.toLowerCase() } });
+      } else Object.assign(row, { slack: false, slack_channel: null });
+      row.version = (row.version ?? 1) + 1;
+      this.publish("chat.changed", { payload: { org, what: "conv", conv } });
+      return asConv(row);
+    }
+    if (!part && method === "PATCH") {
+      // A versioned change: the version the app was showing, else the current one.
+      if (body.if_version !== undefined && body.if_version !== row.version) {
+        return conflict("the conversation changed; read it again", { conversation: this.chatConvOut(chat, row) });
+      }
+      for (const k of ["name", "topic", "state"] as const) if (body[k] !== undefined) Object.assign(row, { [k]: body[k] });
+      row.version = (row.version ?? 1) + 1;
+      return asConv(row);
+    }
+    // c2: the read marker (never back, never past the head) clears the conversation's mentions; preferences
+    // (a mute, a followed thread) show at once. Each is a `read` or `conv` change on the bus.
+    if (part === "read" && method === "PUT") {
+      if (!body.root) {
+        const seq = Math.min(Number(body.seq) || 0, row.head ?? 0);
+        if (seq > (row.read_seq ?? 0)) Object.assign(row, { read_seq: seq, mentions: 0, unread: (row.head ?? 0) > seq });
+        this.chatReads.push({ conv, seq: Number(body.seq) || 0 });
+        this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "read", conv } });
+      }
+      return asConv(row);
+    }
+    if (part === "prefs" && method === "PUT") {
+      if (typeof body.muted === "boolean") row.muted = body.muted;
+      if (body.follow) this.chatFollows.push({ conv, ...(body.follow as { root: number; on: boolean }) });
+      this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "conv", conv } });
+      return asConv(row);
+    }
+    if (part === "messages" && !item && method === "GET") return json(page(chat.messages[conv] ?? [], conv, null, row.head ?? 0));
+    if (part === "threads" && item && method === "GET") {
+      const replies = chat.threads[threadKey(conv, Number(item))] ?? [];
+      return json(page(replies, conv, Number(item), replies[replies.length - 1]?.seq ?? 0));
+    }
+    if (part === "messages" && !item && method === "POST") {
+      this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [],
+        ...(body.library ? { library: body.library as string } : {}) });
+      return queued({ client_id: body.client_id as string, conv, root: (body.root as number) || null,
+        text: body.text as string, state: "waiting", code: null });
+    }
+    if (part === "messages" && item && (method === "PATCH" || method === "DELETE")) {
+      return queued({ client_id: `mutation-${conv}-${item}-${this.mutationId++}`, conv,
+        root: Number(method === "PATCH" ? body.root : query.root) || null,
+        operation: method === "PATCH" ? "edit" : "delete", seq: Number(item),
+        text: method === "PATCH" ? (body.text as string) : "", state: "waiting", code: null });
+    }
+    if (part === "members") {
+      const list = chat.members[conv] ?? (chat.members[conv] = []);
+      // The server's members rows: each person with their handle and name.
+      const out = (rows: ChatMemberDTO[]) => ({ members: rows.map((p) => {
+        const known = chat.people.find((x) => x.sub === p.sub);
+        return chatPrincipalOut({ ...p,handle: p.handle ?? known?.handle, name: p.name ?? known?.name, member: p.member ?? true });
+      }) });
+      if (method === "GET" && !item) return json({ ...out(list), teams: chat.channelTeams?.[conv] });
+      if (method === "POST" && !item) {
+        if (row.type !== "channel") return error("invalid_request", "a direct conversation has a fixed set of people", 422);
+        // A team is added as its people (the server's require_named_teams), each a member of their own.
+        const subs = ((body.add as { kind: string; id: string }[]) ?? [])
+          .flatMap((w) => (w.kind === "team" ? chat.teams?.[w.id] ?? [] : [w.id]));
+        for (const sub of subs) {
+          if (!list.some((p) => p.sub === sub)) list.push({ kind: "person", sub, member: true,
+            ...chat.people.find((p) => p.sub === sub), });
+        }
+        return json(out(list));
+      }
+      if (method === "DELETE" && item) {
+        chat.members[conv] = list.filter((p) => p.sub !== item);
+        if (item === chat.state.me?.sub) {
+          row.ended_at = Date.now() / 1000;
+          return json({ members: [] });
+        }
+        return json(out(chat.members[conv]));
+      }
+    }
+    // The server keeps each link's address; the answer names this machine's checkout of it, if it has one.
+    if (part === "links" && method === "PUT") {
+      if (body.if_version !== undefined && body.if_version !== row.version) {
+        return conflict("the conversation changed; read it again", { conversation: this.chatConvOut(chat, row) });
+      }
+      const roots = (body.repos as string[]) ?? [];
+      const missing = roots.find((r) => !chatAddress(chat, r));
+      if (missing) return error("invalid", `${missing} has no remote Team chat can link`, 422);
+      row.links = roots.map((r) => ({ address: chatAddress(chat, r)! }));
+      row.version = (row.version ?? 1) + 1;
+      return asConv(row);
+    }
+    return error("not_found", `no route ${method} ${path}`, 404);
   }
 
   /* What the session's message box delivered, per agent, in order. */

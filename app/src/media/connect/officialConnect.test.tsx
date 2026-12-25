@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { DeepLinkInbox, useDeepLinks } from "../../lib/deeplink";
+import { createAppStore } from "../../store/store";
 import { AccountsView } from "../AccountsView";
 import { disconnectMediaServer } from "../serverSignIn";
 import type { MediaAccount } from "../types";
@@ -20,7 +21,7 @@ const accounts: MediaAccount[] = [
 ];
 
 function Connect({ client, inbox, focus }: { client: DaemonClient; inbox?: DeepLinkInbox; focus?: string }) {
-  useDeepLinks(inbox, () => {}, () => null);
+  useDeepLinks(inbox, () => {}, () => null, () => createAppStore().getState().chat);
   const login = useOfficialConnect();
   const listed = login.account ? [...accounts, { ...accounts[0], id: login.account.account_id,
     name: login.account.handle, handle: login.account.handle, state: "connected" as const }] : accounts;
@@ -119,6 +120,9 @@ it("finishes a network callback after a pending disconnect fails", async () => {
     if (init?.method === "DELETE") {
       await disconnectGate;
       return Response.json({ error: { code: "unavailable" } }, { status: 503 });
+    }
+    if (new URL(String(url)).pathname.endsWith("/server/session")) {
+      return Response.json({ available: true, connected: true, enabled: true });
     }
     if (new URL(String(url)).pathname.endsWith("/finish")) {
       finishes++;

@@ -385,6 +385,11 @@ class NotEntitled(RuntimeError):
     """The local sign-in or configuration doesn't allow Library access."""
 
 
+class SignInUnconfirmed(NotEntitled):
+    """A sign-in whose entitlement can't be confirmed now: in its offline grace, or past it and not yet
+    renewed. Access is refused as for ``NotEntitled``, but the person hasn't signed out."""
+
+
 def require_entitlement(store=None):
     """The verified entitlement, or ``RuntimeError`` (before anything is sent)
     in air-gap mode or without the ``analysis_docs`` feature."""
@@ -408,30 +413,41 @@ def require_entitlement(store=None):
     except Exception as e:  # noqa: BLE001
         if isinstance(e, auth.AuthError) and e.code == "record_changed":
             raise
-        if isinstance(e, license.LicenseError) and isinstance(e.__cause__, keystore.KeychainReadBlocked):
-            raise SignInBusy(str(e.__cause__)) from e
+        cause = e if isinstance(e, keystore.CredentialError) else e.__cause__
+        if isinstance(cause, keystore.KeychainReadBlocked):
+            raise SignInBusy(str(cause)) from e
+        if isinstance(cause, keystore.CredentialError):
+            # A store that couldn't be read (a declined keychain dialog, a corrupt or loose file) says
+            # nothing about whether anyone is signed in.
+            raise SignInUnconfirmed("brindle couldn't read your sign-in. The Library is unavailable until it can.") from e
+        if isinstance(e, license.LoginExpired):
+            raise SignInUnconfirmed("Your brindle sign-in needs renewing. The Library is unavailable until it is.") from e
         raise NotEntitled("You're not logged in to brindle. Sign in to use the Library.") from e
-    if FEATURE not in ent.features or ent.in_grace:
+    if FEATURE not in ent.features:
         raise NotEntitled("The Library is unavailable on your current plan.")
+    if ent.in_grace:
+        raise SignInUnconfirmed("The Library is unavailable on your current plan.")
     return ent
 
 
 ACCESS_REFUSALS = (401, 403, 404)
+# Each GET's answer, as hook(sub, sign-in generation, path, status, org, response): a 200 or a refusal of
+# access. ``response`` is None for a 401 met before there is an answer.
 _read_status_hooks: list[Callable[[str, str | None, str, int, str | None, dict | None], None]] = []
 
 
 def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
-          keys: dict | None = None) -> tuple[int, dict]:
+          keys: dict | None = None, expect=None) -> tuple[int, dict]:
     """Call a Bearer endpoint once entitled: ``(status, response)``. ``keys`` are fields added to
     ``body`` as they are, never masked: identifiers such as a repository key, which masking would
-    mistake for a secret, as ``Uploader.upload`` sends them."""
+    mistake for a secret, as ``Uploader.upload`` sends them. ``expect``: see ``auth.authed``."""
     from brindle.pro import auth, credentials
 
     client, store = _session(client, store)
     ent = require_entitlement(store)
     masked = mask_data(body) if body is not None else ({} if keys else None)   # briefs, drafts: agent text
     sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
-    subject = getattr(ent, "sub", None)
+    subject, org = getattr(ent, "sub", None), getattr(ent, "org_id", None)
     observe = method == "GET" and subject is not None and bool(_read_status_hooks)
     signin = None
     if observe:
@@ -441,10 +457,11 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
 
     def report_status(status: int, response: dict | None = None) -> None:
         for hook in _read_status_hooks:
-            hook(subject, signin, path, status, getattr(ent, "org_id", None), response)
+            hook(subject, signin, path, status, org, response)
 
     with auth.observe_unauthorized((lambda: report_status(401)) if observe else None):
-        status, resp = auth.authed(client, store, method, path, sent)
+        status, resp = auth.authed(client, store, method, path, sent,
+                                   **({} if expect is None else {"expect": expect}))
     resp = resp if isinstance(resp, dict) else {}
     if observe and (status == 200 or (status in ACCESS_REFUSALS
                                      and temporary_refusal_status(status, resp.get("error")) is None)):
@@ -523,13 +540,14 @@ class Refused(RuntimeError):
         return error
 
 
-def api(method: str, path: str, body: dict | None = None, *, client=None, store=None) -> dict:
+def api(method: str, path: str, body: dict | None = None, *, client=None, store=None, expect=None) -> dict:
     """Call a Bearer endpoint; raises ``RuntimeError`` (a :class:`Refused`)
     with a readable reason on a non-200 answer, ``auth.AuthError`` when not
     logged in or offline."""
     from brindle.pro import auth
 
-    status, resp = _call(method, path, body, client=client, store=store)
+    status, resp = _call(method, path, body, client=client, store=store,
+                         **({} if expect is None else {"expect": expect}))
     if status != 200:
         raise Refused.from_response(status, resp, body)
     if isinstance(resp, dict) and auth.BINARY_KEY in resp:
@@ -744,14 +762,20 @@ def _version(value) -> int | None:
         return None
 
 
-def read_doc(db, agent_id: str, doc_id: str, *, client=None, store=None) -> dict:
+def read_doc(db, agent_id: str, doc_id: str, *, client=None, store=None, expect=None, accept=None) -> dict:
     """``doc_id`` at its newest version, pinned: the version is recorded as
-    what ``agent_id`` read (as a brief's citations are)."""
+    what ``agent_id`` read (as a brief's citations are). ``expect``: see
+    ``auth.authed``. ``accept``: makes the context the version is recorded in,
+    which raises on entry when the answer may not be given to the agent: the
+    version it read before then stays pinned."""
+    from contextlib import nullcontext
+
     from brindle import knowledge
     from brindle.pro.analysis_brief import DOC_ITEM
 
-    doc = api("GET", _doc_path(doc_id), client=client, store=store)
-    knowledge.record_receipt(db, agent_id, [(DOC_ITEM, doc_id, str(doc.get("version", "")))])
+    doc = api("GET", _doc_path(doc_id), client=client, store=store, **({} if expect is None else {"expect": expect}))
+    with nullcontext() if accept is None else accept():
+        knowledge.record_receipt(db, agent_id, [(DOC_ITEM, doc_id, str(doc.get("version", "")))])
     return doc
 
 

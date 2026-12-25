@@ -17,6 +17,7 @@ import { NoteStatus, NoteText, PendingNote, PendingReplies, usePendingNotes } fr
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { ago } from "../../../components/ProviderConnect";
 import { ChevronRightIcon, CommentIcon } from "../../../components/icons";
+import { StateMark } from "../../../components/StateMark";
 import { button, field, label, main, quiet } from "../../../components/ui";
 import { WorkItems, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
@@ -60,10 +61,9 @@ const card = "grid min-w-0 [overflow-wrap:anywhere] gap-1.5 border-b border-line
 const onLine = "flex items-center gap-1.5 text-[11.5px] text-ink-3";
 /* A thread's number, as it sits beside its text in the doc. */
 export function ThreadNumber({ n, draft = false }: { n: number; draft?: boolean }) {
-  return <span className={`inline-grid size-[15px] flex-none place-items-center rounded-full font-mono text-[9px] font-semibold ${draft ? "bg-branch-soft text-branch" : "bg-sap-soft text-sap"}`}>{n}</span>;
+  return <span className={`inline-grid size-[15px] flex-none place-items-center rounded-full font-mono text-[9px] font-semibold ${draft ? "bg-here text-ink" : "bg-surface-2 text-ink-2"}`}>{n}</span>;
 }
 const act = "cursor-pointer text-xs text-ink-3 hover:text-ink disabled:cursor-not-allowed disabled:opacity-45";
-const box = "size-[11px] flex-none rounded-sm border-[1.5px]";
 const clip = (text: string, most = 120) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
 
 /* A suggestion's change: what goes, then what comes. */
@@ -77,11 +77,11 @@ function Change({ before, after }: { before: string; after: string }) {
   );
 }
 
-function Who({ who, supervisor = false, children }: { who: string; supervisor?: boolean; children?: ReactNode }) {
+function Who({ who, author, supervisor = false, children }: { who: string; author: string; supervisor?: boolean; children?: ReactNode }) {
   const name = supervisor ? "brindle" : personName(who);
   return (
     <div className="flex min-w-0 items-center gap-1.5" data-author={supervisor ? "brindle" : undefined}>
-      {supervisor ? <BrindleAvatar /> : <Avatar who={who} />}
+      {supervisor ? <BrindleAvatar /> : <Avatar who={who} author={author} />}
       <b title={name} className="min-w-0 truncate font-medium text-ink">{name}{children}</b>
     </div>
   );
@@ -162,7 +162,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
     setReplying(false);
   };
   return (
-    <article className={`${card} ${open ? "" : "opacity-[var(--dim)]"} ${active ? "bg-surface-2 shadow-[inset_2px_0_0_var(--sap)]" : ""}`} data-testid={`thread-${t.id}`} data-status={t.status} data-kind={t.kind} data-question={t.question || undefined}>
+    <article className={`${card} ${open ? "" : "opacity-[var(--dim)]"} ${active ? "bg-here-block" : ""}`} data-testid={`thread-${t.id}`} data-status={t.status} data-kind={t.kind} data-question={t.question || undefined}>
       <button type="button" className={`${onLine} cursor-pointer text-left hover:text-ink-2`} title="Show it in the plan" onClick={onShow}>
         <ThreadNumber n={t.id} />
         <span title={where} className="min-w-0 truncate">
@@ -175,7 +175,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
         <span className="flex-1" />
         <time className="whitespace-nowrap" dateTime={new Date(t.at * 1000).toISOString()} title={new Date(t.at * 1000).toLocaleString()}>{ago(t.at)}</time>
       </button>
-      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} supervisor={isBrindleAuthor(t)} />
+      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} author={t.author} supervisor={isBrindleAuthor(t)} />
       {suggestion && <NoteText id={t.id}><Change before={t.before ?? ""} after={t.after ?? ""} /></NoteText>}
       {t.text && <span className="whitespace-pre-wrap break-words"><NoteText id={t.id}><MentionText text={t.text} /></NoteText></span>}
       <NoteStatus id={t.id} />
@@ -188,7 +188,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
           {t.replies?.map((r) => (
             <div key={r.id} className="grid gap-1.5" data-from-supervisor={r.from_supervisor || undefined}>
               <div className="flex items-center gap-1.5">
-                <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)} />
+                <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} author={r.author} supervisor={isBrindleAuthor(r)} />
                 <span className="ml-auto text-[11.5px] text-ink-3">{ago(r.at)}</span>
               </div>
               <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}><ThreadReplyText text={r.text} /></NoteText></span>
@@ -205,7 +205,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
         </form>
       )}
       <div className="mt-0.5 flex items-center gap-3.5">
-        {open && suggestion && canJudge && accepts && <button type="button" className={`${act} font-medium !text-pass`} disabled={busy || !can || t.anchor.state === "detached"} onClick={() => void actions.accept(t.id)}>Accept</button>}
+        {open && suggestion && canJudge && accepts && <button type="button" className={`${act} font-medium !text-ink`} disabled={busy || !can || t.anchor.state === "detached"} onClick={() => void actions.accept(t.id)}>Accept</button>}
         {open && suggestion && canJudge && <button type="button" className={act} disabled={busy} onClick={() => void actions.reject(t.id)}>Reject</button>}
         {canReply && <button type="button" className={act} onClick={() => setReplying((r) => !r)}>Reply</button>}
         {open && suggestion && !canJudge && <span className="text-xs text-ink-3">{`${judge ?? "The author"} accepts or rejects`}</span>}
@@ -259,7 +259,7 @@ export function DraftCard({ draft, number, stale, busy, text, pickedMentions, on
       {mentions
         ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={canAskBrindle ? `${words.placeholder} @brindle to ask.` : words.placeholder} autoFocus value={text} picked={pickedMentions} onText={onText} />
         : <textarea className={`${field} ${draft.kind === "suggest" ? "min-h-8" : "min-h-16"} w-full text-[12.5px]`} aria-label={words.name} placeholder={words.placeholder} autoFocus={draft.kind !== "suggest"} value={text} onChange={(e) => onText(e.target.value)} />}
-      {stale && <p role="alert" className="text-xs text-sap">This part of the plan changed in a newer revision. Cancel, and start again on the new text.</p>}
+      {stale && <p role="alert" className="text-xs text-fail">This part of the plan changed in a newer revision. Cancel, and start again on the new text.</p>}
       <div className="flex items-center gap-1.5">
         <button type="submit" className={`${draft.kind === "suggest" ? main : button} text-xs`} disabled={!ready || busy}>{asComment ? "Send as comment" : words.send}</button>
         <button type="button" className={`${quiet} text-xs`} onClick={onCancel}>{draft.kind === "suggest" ? "Discard" : "Cancel"}</button>
@@ -339,14 +339,12 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
           <div className="grid gap-1.5 border-b border-line px-3.5 py-3" data-testid="plan-todo">
             <div className="mb-0.5 flex items-center justify-between">
               <span className={`${label} text-[11px]`}>{decided === todo.length ? `Decided · ${decided} of ${todo.length}` : `To decide · ${decided} of ${todo.length}`}</span>
-              <span className="inline-flex items-center gap-[3px]" aria-hidden>
-                {todo.map((d) => <i key={d.id} className={`h-[3px] w-[18px] rounded-sm ${d.state === "done" ? "bg-pass" : d.state === "current" ? "bg-ink-2" : "bg-line-strong"}`} />)}
-              </span>
+              <StateMark mark={decided === todo.length ? "done" : "waiting"} label={decided === todo.length ? "Decided" : "Pending decisions"} />
             </div>
             {todo.map((d) => (
               <button key={d.id} type="button" data-state={d.state} aria-current={d.state === "current" ? "step" : undefined} onClick={() => onJump(d.id)}
                 className={`flex cursor-pointer items-center gap-2 text-left hover:text-ink ${d.state === "current" ? "font-semibold text-ink" : d.state === "done" ? "text-ink-3 line-through" : "text-ink-2"}`}>
-                <i className={`${box} ${d.state === "done" ? "border-pass bg-pass" : d.state === "current" ? "border-branch" : "border-line-strong"}`} />
+                <StateMark mark={d.state === "done" ? "done" : "waiting"} label={d.state === "done" ? "Decided" : "Pending"} />
                 {d.pick ? `${d.title} · ${d.pick}` : d.title}
               </button>
             ))}
@@ -375,9 +373,9 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
       <div className="flex items-center gap-4 border-b border-line pl-3.5 pr-1.5 text-ink-3">
         <div role="tablist" aria-label="Review column" className="flex min-w-0 flex-1 gap-4">
           {TABS.map(([id, name]) => (
-            <button key={id} type="button" role="tab" aria-selected={tab === id} className={`-mb-px cursor-pointer whitespace-nowrap border-b-2 pb-2 pt-2.5 ${tab === id ? "border-branch font-semibold text-ink" : "border-transparent hover:text-ink-2"}`} onClick={() => onTab(id)}>
+            <button key={id} type="button" role="tab" aria-selected={tab === id} className={`-mb-px cursor-pointer whitespace-nowrap border-b-2 pb-2 pt-2.5 ${tab === id ? "border-line-strong bg-here font-semibold text-ink" : "border-transparent hover:text-ink-2"}`} onClick={() => onTab(id)}>
               {name}
-              {counts[id] !== null && <small className="ml-1 font-mono text-[11px] font-normal text-ink-3">{counts[id]}</small>}
+              {counts[id] !== null && <small className="ml-1 font-mono text-[11px] font-normal text-ink-2">{counts[id]}</small>}
             </button>
           ))}
         </div>
@@ -432,7 +430,7 @@ export function SignOffSheet({ version, rows, count }: {
             <Avatar who={r.who} />
             <span className="min-w-0 truncate font-medium text-ink">{r.name}</span>
             <span className="flex-1" />
-            <span className={`flex-none whitespace-nowrap ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-sap" : "text-ink-3"}`}>
+            <span className={`flex-none whitespace-nowrap ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-ink" : "text-ink-3"}`}>
               {signOffText(r)}
             </span>
           </span>
@@ -454,7 +452,7 @@ export function ReviewStrip({ comments, decisions, onOpen }: { comments: number;
         <span className={`font-mono text-[11px] ${comments ? "text-ink" : ""}`}>{comments}</span>
       </span>
       <span className="grid justify-items-center gap-1" data-count="decisions">
-        <i className={`${box} ${decisions ? "border-branch" : "border-pass bg-pass"}`} />
+        <StateMark mark={decisions ? "waiting" : "done"} label={decisions ? "Pending decisions" : "Decided"} />
         <span className={`font-mono text-[11px] ${decisions ? "text-ink" : ""}`}>{decisions}</span>
       </span>
     </button>

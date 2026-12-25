@@ -334,7 +334,6 @@ def to_dto(db: DB, v: dict) -> dict:
         answer_agent_id=v["root_id"], accepts_files=provider.accepts_files,
         question=v["question"], options=v["options"],
         choices=v.get("choices"),
-        inline_html=page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8") if v.get("choices") else None,
         answered_in_chat=v["answered_in_chat_rev"] == v["rev"],
         answer={k: answer[k] for k in ("option", "note", "at", "attachments", "picks") if k in answer} if answer else None,
         kept=v["kept_at"] is not None, unread=v["read_rev"] < v["rev"], created_at=v["created_at"],

@@ -74,7 +74,7 @@ def test_legacy_media_server_session_keeps_local_media_off(api):
 
 
 def test_failed_media_server_connection_preserves_preference(monkeypatch, media_staff):
-    def switch_response(self, method, path, query, body, content_type, output):
+    def switch_response(self, method, path, query, body, content_type, output, **kwargs):
         output.write(b'{"enabled": true}')
         output.seek(0)
         media_staff(None)

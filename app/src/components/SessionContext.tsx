@@ -11,7 +11,11 @@
 import { useContext, type CSSProperties } from "react";
 import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
+import { DaemonError } from "../api/errors";
+import { chatChanged } from "../api/events";
 import type { OpenUrl } from "../api/open";
+import type { ChatSessionDTO } from "../store/chat";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../store/chatAccount";
 import type { Route, SessionRef } from "../routes";
 import type { AppStore } from "../store/store";
 import { useGoal } from "../screens/Session/GoalPanel";
@@ -20,7 +24,7 @@ import { GoalPanel, SessionGoal } from "../screens/Session/GoalPanel";
 import { pausedNow } from "../store/overview";
 import { useCloseSession, useSessions } from "../store/sessions";
 import { useAppState, useStore } from "../store/useStore";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface SessionContextProps {
   /* The session whose context shows; null when none is selected. */
@@ -57,6 +61,8 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
   const rootAgent = useAppState((s) => s.workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === root) ?? null);
   const paused = row ? pausedNow(row, rootAgent) : false;
   const closeSession = useCloseSession(navigate);
+  // The session route needs the bootstrapped account, even for a session that is never offered.
+  const chatAccount = verifiedChatAccount(useAppState((s) => s.chat));
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const saving = useRef(false);
@@ -116,7 +122,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
               />
             ) : (
               <>
-                <SessionGoal key={`${repo}:${root}:${row?.request}`} text={row?.request || goal?.goal || row?.goal} title={row?.name || goal?.goal || row?.goal || undefined} className={`w-full ${row?.name ? "block truncate" : "line-clamp-2 break-words"} text-left text-[13px] font-medium ${here ? "text-ink" : "text-ink/90 hover:text-ink"}`} onOpen={onOpen}>
+                <SessionGoal key={`${repo}:${root}:${row?.request}`} text={row?.request || goal?.goal || row?.goal} title={row?.name || goal?.goal || row?.goal || undefined} className={`block w-full truncate text-left text-[13px] font-medium ${here ? "text-ink" : "text-ink/90 hover:text-ink"}`} onOpen={onOpen}>
                   {heading || <span className="italic text-ink-3">No goal set</span>}
                 </SessionGoal>
                 <button type="button" className="shrink-0 text-[11px] text-ink-3 hover:text-ink" aria-label="Rename session" title="Rename session" onClick={() => setRenaming(true)}>
@@ -132,10 +138,11 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
         onOpenDocs={() => navigate({ screen: "knowledge", view: "docs", session: root, from: { root, repo } })}
       />
       {renameError && (
-        <p role="alert" className="shrink-0 text-[11px] text-sap">
+        <p role="alert" className="shrink-0 text-[11px] text-fail">
           {renameError}
         </p>
       )}
+      {chatAccount && <ChatPrivacy key={JSON.stringify([root, chatAccount])} client={client} root={root} account={chatAccount} />}
       {sidebarChanges.shown && (
         <ChangesRow
           client={client}
@@ -165,28 +172,114 @@ function ChangesRow({ client, root, store, open, onOpen }: { client: DaemonClien
       <button
         type="button"
         aria-pressed={open}
-        className="flex min-w-0 flex-1 items-baseline gap-s1 rounded-md px-s1 py-1 text-left text-[13px] hover:bg-surface-2 aria-pressed:bg-surface-2"
+        className="flex min-w-0 flex-1 items-baseline gap-s1 rounded-md px-s1 py-1 text-left text-[13px] hover:bg-surface-2 aria-pressed:bg-here aria-pressed:hover:bg-here"
         onClick={() => onOpen(!open)}
         data-testid="changes-row"
       >
         <span className="font-medium text-ink">Changes</span>
         {!diff ? (
-          <span className="text-xs text-ink-3">…</span>
+          <span className="text-xs text-ink-2">…</span>
         ) : files.length === 0 ? (
-          <span className="text-xs text-ink-3">none yet</span>
+          <span className="text-xs text-ink-2">none yet</span>
         ) : (
           <span className="truncate font-mono text-xs" data-testid="changes-count">
-            <span className="text-ink-3">
+            <span className="text-ink-2">
               {files.length} {files.length === 1 ? "file" : "files"}
             </span>{" "}
-            <span className="text-pass">+{added}</span> <span className="text-sap">−{removed}</span>
+            <span className="text-pass">+{added}</span> <span className="text-fail">−{removed}</span>
           </span>
         )}
         <span className="flex-1" />
-        <span className="text-ink-3" aria-hidden>
+        <span className="text-ink-2" aria-hidden>
           {open ? "‹" : "›"}
         </span>
       </button>
+    </div>
+  );
+}
+
+/* What the daemon holds of the person's privacy for a session: the stored switch, apart from whether the
+   session is offered to the team now, and the delete of its uploaded log that a private session owes. */
+function heldShare(got: ChatSessionDTO) {
+  return typeof got.private === "boolean" ? { private: got.private, offered: !!got.offered, logDelete: got.log_delete ?? null } : null;
+}
+
+/* Team chat (s3, UC-30): the person's private switch for this session. */
+function ChatPrivacy({ client, root, account }: { client: DaemonClient; root: string; account: ChatAccount }) {
+  const store = useStore();
+  const fresh = () => chatAccountFresh(store.getState().chat, account);
+  // The person's stored private switch, whether the session is offered to the team now, and the log delete
+  // it owes, as the daemon holds them; null until read.
+  const [share, setShare] = useState<{ private: boolean; offered: boolean; logDelete: "waiting" | "unconfirmed" | null } | null>(null);
+  const [privState, setPrivState] = useState<{ kind: "idle" | "busy" | "error"; text?: string }>({ kind: "idle" });
+  // Read again when the daemon says the session changed. A switch makes any read still out stale.
+  const reads = useRef(0);
+  useEffect(() => {
+    let current = true;
+    const read = () => {
+      if (!current || !fresh()) return;
+      const mine = ++reads.current;
+      client.chatSession(root, account).then((got) => {
+        if (!current || mine !== reads.current || !fresh()) return;
+        const held = heldShare(got);
+        if (held) setShare(held);
+      }, () => {});
+    };
+    read();
+    const stop = client.onBus((e) => {
+      const changed = chatChanged(e);
+      if (e.kind === "resnapshot" || (changed?.what === "session" && changed.session === root)) read();
+    });
+    return () => { current = false; stop(); };
+  }, [client, root]);
+  // Private stops the session's status and log at once and has the daemon delete what was uploaded. The
+  // daemon keeps the switch before it asks the server to delete, so a refusal is read again: what it holds
+  // is what shows, and a delete that waits on the server (offline) is told apart from a switch that failed.
+  const switchPrivate = (want: boolean) => {
+    if (privState.kind === "busy" || !fresh()) return;
+    setPrivState({ kind: "busy" });
+    reads.current++;
+    client.chatSessionPrivate(root, want, account).then((got) => {
+      if (!fresh()) return;
+      reads.current++;
+      const held = heldShare(got);
+      if (held) setShare(held);
+      setPrivState({ kind: "idle" });
+    }, async (e: unknown) => {
+      if (!fresh()) return;
+      // A partial delete can leave the switch applied. Never read another account's switch after a mismatch.
+      const held = e instanceof DaemonError && e.code === "account_changed" ? null
+        : await client.chatSession(root, account).then(heldShare, () => null);
+      if (!fresh()) return;
+      reads.current++;
+      if (held) setShare(held);
+      // Not an error when the daemon did keep the switch asked for: the delete's state says the rest.
+      setPrivState(held && held.private === want ? { kind: "idle" }
+        : { kind: "error", text: `Couldn't switch ${want ? "private" : "back"}: ${e instanceof Error ? e.message : String(e)}` });
+    });
+  };
+  const logDelete = share?.logDelete;
+  return share && (
+    <div className="mx-s1 flex shrink-0 flex-wrap items-center gap-1 px-s1 text-[11.5px] text-ink-3" data-testid="chat-private"
+      data-state={privState.kind === "idle" && logDelete ? `delete-${logDelete}` : privState.kind} data-offered={share.offered}
+      title="A private session shares no status or log with teammates, and what it uploaded is deleted.">
+      <button type="button" role="switch" aria-checked={share.private} aria-label="Keep this session private" disabled={privState.kind === "busy"}
+        className="rounded border border-line px-1 text-ink-2 hover:text-ink aria-checked:bg-here" onClick={() => switchPrivate(!share.private)}>
+        {share.private ? "Private ✓" : "Private"}
+      </button>
+      <span data-testid="chat-offer">{share.offered ? "Shared with the team" : "Not shared with the team"}</span>
+      {logDelete === "waiting" && (
+        <span role="status">The uploaded log is deleted as soon as the server answers.</span>
+      )}
+      {logDelete === "unconfirmed" && (
+        <span role="alert" className="text-fail">
+          The uploaded log may not be deleted yet.
+          <button type="button" className="ml-1 underline" disabled={privState.kind === "busy"} onClick={() => switchPrivate(true)}>Delete again</button>
+        </span>
+      )}
+      {privState.kind === "error" && (
+        <span role="alert" className="text-fail">{privState.text}</span>
+      )}
     </div>
   );
 }
