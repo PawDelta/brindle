@@ -193,7 +193,7 @@ def name_on_draft(db: DB, plan_id: str, sub: Any, must: Any) -> dict | None:
     if not plans.is_quiet(db, plan_id):
         return None
     p = plan_docs._plan(db, plan_id)
-    sd._review_open(p)
+    sd._review_open(db, p)
     return sd.want_reviewer(db, p, sub, True if required else None)
 
 
@@ -262,7 +262,7 @@ def plan_write(db: DB, plan_id: str, work: Callable[[Call], dict | None], *, fir
     Queued invites publish once their queue entry is settled."""
     p = plan_docs._plan(db, plan_id)
     if not revoking:
-        sd._review_open(p)
+        sd._review_open(db, p)
     client, store = ad._session(client, store)
     doc_id = (sd.ensure_doc(db, p, None, None, client=client, store=store) if first
               else sd._shared(db, p["id"], store)["doc_id"])

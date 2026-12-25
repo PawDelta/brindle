@@ -93,14 +93,18 @@ export interface HistoryClient {
 
 /* `choiceOf` names a pick (its option, on its decision) as the plan on screen has them. */
 export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: string, option: string) => string | undefined): HistoryEvent[] {
-  return [...entries].sort((a, b) => b.at - a.at || b.id.localeCompare(a.id, undefined, { numeric: true })).map((e) => ({
+  // An update to match the code that finished by itself is recorded twice, as `as_built:<rev>` and
+  // as that revision's verdict: the first is its one line.
+  const updated = new Set(entries.flatMap((e) => (e.id.startsWith("as_built:") ? [e.id.replace("as_built", "verdict")] : [])));
+  return entries.filter((e) => !updated.has(e.id)).sort((a, b) => b.at - a.at || b.id.localeCompare(a.id, undefined, { numeric: true })).map((e) => ({
     id: e.id, kind: e.kind,
     // A build from the board is recorded under the account that built it, which is this machine's.
-    who: e.actor === "person" || e.kind === "built" || e.kind === "returned" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
-    brindle: e.actor === "supervisor",
+    who: e.id.startsWith("as_built:") ? "brindle" : e.actor === "person" || e.kind === "built" || e.kind === "returned" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
+    brindle: e.actor === "supervisor" || e.id.startsWith("as_built:"),
     lead: e.kind === "passed" ? "Passed to " : e.kind === "released" ? "Released by " : undefined,
     releasedAt: e.kind === "released" ? Number(e.id.split(":")[1]) || undefined : undefined,
-    what: e.kind === "built" ? "built this plan from the Library board"
+    what: e.id.startsWith("as_built:") ? "updated the plan to match the code"
+      : e.kind === "built" ? "built this plan from the Library board"
       : e.kind === "returned" ? "have this plan back: it is yours again"
       : e.kind === "passed" || e.kind === "released" ? ""
       : e.kind === "revision" ? `made revision ${e.rev} · ${e.source ?? "edit"}`

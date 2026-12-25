@@ -2416,6 +2416,8 @@ def _unshipped(db, plan_id: str, v: dict) -> str:
     """The state a shipped version ``v`` goes back to."""
     from brindle import plans
 
+    if v["as_built_commit"] is not None and v["built_at"] is None:      # as built, never built: work started is no build
+        return plans.V_APPROVED
     return plans.V_BUILDING if v["built_at"] is not None or _started(db, plan_id) else plans.V_APPROVED
 
 

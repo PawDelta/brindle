@@ -48,13 +48,16 @@ class Library:
         self.sign_offs, self.author, self.refuse_accept = [], "u_e", False
         self.answer_status, self.refuse_suggest = 200, False     # once committed, answer this; refuse before committing
         self.refuse_vote, self.draft, self.reject_section = False, None, None
-        self.frozen = None                          # the version frozen out of the live draft right now
+        self.frozen, self.seq = None, 1             # the version frozen out of the live draft right now; its last write
+        self.as_built, self.before_mark = [], False     # revisions marked as built; a server without the mark
         self.title = "Cloud workers"               # the doc's entry; the design view carries no title
         remote.routes.update({
             f"GET {DESIGN}/people": lambda f, h: (200, {"people": []}),
             f"GET {BASE}": lambda f, h: (200, {"id": DOC, "version": self.rev, "title": self.title}),
-            f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "frozen": self.frozen, "snapshot": base64.b64encode(
-                self.draft.export_snapshot()).decode()}),
+            f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "seq": self.seq, "frozen": self.frozen, "snapshot": base64.b64encode(
+                self.draft.export_snapshot()).decode(), "texts": {    # an empty text has no container, so no entry
+                    sid: text for sid in ["lede", *(s["id"] for s in self.content["sections"])]
+                    if (text := self.draft.text(sid))}}),
             **{f"POST {DESIGN}/threads/{n}": functools.partial(self.act, n) for n in range(1, 12)},
             f"POST {DESIGN}/comments": self.comment, f"POST {DESIGN}/suggestions": self.suggest,
             f"POST {DESIGN}/votes": self.vote,
@@ -175,18 +178,29 @@ class Library:
             return 409, {"error": "live_draft"}
         if refused := self._section_refusal(form):
             return refused
+        if refused := self.mark(form):
+            return refused
         if form["rev"] != self.rev:
             return 409, {"error": "stale", "rev": self.rev}
-        self.rev, self.content = self.rev + 1, {k: copy.deepcopy(v) for k, v in form.items() if k != "rev"}
+        self.rev, self.content = self.rev + 1, {k: copy.deepcopy(v) for k, v in form.items()
+                                                if k not in ("rev", "as_built")}
+        self.as_built += [self.rev] if form.get("as_built") else []
         self.votes = {}                                    # votes belong to the revision they were cast on
         if self.lose_answer:
             raise auth.AuthError("offline", code="network")
         return 200, self.view()
 
+    def mark(self, form):
+        """The refusal of a version marked as built by a server from before the mark, else None."""
+        if "as_built" in form and self.before_mark:
+            return 422, {"detail": [{"type": "extra_forbidden", "loc": ["body", "as_built"]}]}
+        return None
+
     def open_draft(self):
-        """As the relay: the head's text, seeded once, becomes the live draft."""
-        self.draft = SharedDoc.new({"lede": self.content["lede"],
-                                    **{s["id"]: s["markdown"] for s in self.content["sections"]}})
+        """As the relay: the head's text, seeded once, becomes the live draft. An empty text gets no
+        container in it."""
+        texts = {"lede": self.content["lede"], **{s["id"]: s["markdown"] for s in self.content["sections"]}}
+        self.draft = SharedDoc.new({sid: text for sid, text in texts.items() if text})
 
     def freeze(self):
         """The author freezes the draft: its text is the next version."""

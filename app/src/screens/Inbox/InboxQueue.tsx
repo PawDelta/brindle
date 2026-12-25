@@ -155,6 +155,7 @@ function titleOf(row: Row): string {
     case "plan_assigned":
     case "plan_moved":
     case "plan_admin_released":
+    case "plan_as_built":
       return item.detail || "Plan";
     case "pr_ready":
       return item.detail?.trim() || describeItem(item);
@@ -215,6 +216,7 @@ const OWNERSHIP_DID: Record<string, string> = {
   plan_assigned: "assigned it to you",
   plan_moved: "moved it to",
   plan_admin_released: "released it as an admin",
+  plan_as_built: "updated it to match the code",
 };
 
 function ownershipMeta(item: InboxItemDTO): ReactNode[] {
@@ -249,6 +251,9 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
       return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
     case "plan_ship_ready":
       return [<b>Ready to ship?</b>, mergedOf(item), session];
+    case "plan_compare":
+    case "plan_compared":
+      return [<span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>, describeItem(item)];
     case "access_requested":
       return [<><b>{personName(item.from_person)}</b> asked to {item.access_role}</>];
     case "signoff_progress": {
@@ -913,6 +918,7 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "plan_assigned":
     case "plan_moved":
     case "plan_admin_released":
+    case "plan_as_built":
       return btn("Open plan", item.doc == null || !nav ? undefined : () => {
         markRead();
         nav(sharedDesignRoute(item, ctx));
@@ -944,6 +950,8 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "plan":
     case "plan_paused":
     case "plan_approved":
+    case "plan_compare":
+    case "plan_compared":
     case "visual":
       // Every plan card opens its reader, where Build is: no card builds on its own.
       return opensVisual(item) ? btn(isPlan(item) || PLAN_CARD_KINDS.includes(item.kind) ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));

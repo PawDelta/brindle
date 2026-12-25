@@ -35,6 +35,33 @@ export function stateWords(state: VersionState, gate?: PlanGateDTO | null): stri
   }
 }
 
+/* A version updated to what the code does says so, with the commit it was checked against, in
+   place of "Ready to build" or "Building": nothing is left to build. */
+export function asBuiltWords(words: string | null, v?: PlanVersionSummary | null): string | null {
+  if (!v?.as_built) return words;
+  const built = v.as_built_commit ? `As built at ${v.as_built_commit.slice(0, 7)}` : "As built";
+  return !words || v.state === "approved" || v.state === "building" ? built : `${words} · ${built}`;
+}
+
+/* An as-built version's record: the commit, who approved it and when, the session that wrote it. */
+export function AsBuiltRecord({ version: v, nameOf }: { version?: PlanVersionSummary | null; nameOf(who: string): string }) {
+  if (!v?.as_built) return null;
+  const who = v.approved_by === "person" ? "you" : v.approved_by ? nameOf(v.approved_by) : null;
+  return (
+    <p className="m-0 font-sans text-[12.5px] text-ink-2 [overflow-wrap:anywhere]" data-testid="plan-as-built-record" data-version={v.version ?? undefined}>
+      As built.
+      {v.as_built_commit && <> Checked against commit <code title={v.as_built_commit}>{v.as_built_commit.slice(0, 7)}</code>.</>}
+      {who && ` Approved by ${who}${v.approved_at ? ` on ${new Date(v.approved_at * 1000).toLocaleString()}` : ""}.`}
+      {v.as_built_by && ` Written by session ${v.as_built_by}.`}
+    </p>
+  );
+}
+
+/* As the code has it and never built, also once marked shipped by hand: its state is approved, but no
+   build started or is to come. */
+export const neverBuilt = (plan: Plan): boolean => !!plan.version?.as_built
+  && (plan.phase === "approved" || (plan.phase === "shipped" && plan.version.built_at === null));
+
 /* A version out for approval, approved, building or shipped: its text is frozen, and the engine refuses
    an edit, an accepted suggestion or a restore on it (`frozen`). Changing it starts a new draft. */
 export const isFrozen = (plan: Plan): boolean => plan.phase === "asking" || plan.phase === "approved" || plan.phase === "building" || plan.phase === "shipped";
@@ -85,7 +112,8 @@ export function VersionPicker({ plan, shown, onPick }: {
   onPick(version: number | null): void;
 }) {
   const [open, setOpen] = useState(false);
-  const words = stateWords(shown.state, shown.readOnly ? null : plan.gate);
+  const words = asBuiltWords(stateWords(shown.state, shown.readOnly ? null : plan.gate),
+    plan.versions?.find((v) => !v.draft && v.version === shown.version));
   const header = (
     <span className="whitespace-nowrap" data-testid="plan-version" data-version={shown.version ?? undefined} data-state={shown.state}
       data-readonly={shown.readOnly || undefined}>
@@ -101,7 +129,7 @@ export function VersionPicker({ plan, shown, onPick }: {
       testid="plan-version-menu" panelClass="w-[280px] max-w-[86vw]">
       <ul className="m-0 grid list-none gap-0.5 p-0" aria-label="Versions">
         {versions.map((v) => {
-          const state = stateWords(v.state, v === current ? plan.gate : null);
+          const state = asBuiltWords(stateWords(v.state, v === current ? plan.gate : null), v);
           return (
             <li key={v.draft ? "draft" : v.version}>
               <button type="button" className={`${quiet} w-full justify-between text-left text-xs`} data-testid="plan-version-option"

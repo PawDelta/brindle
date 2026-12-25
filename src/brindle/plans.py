@@ -54,7 +54,7 @@ from sqlite3 import Row
 from tempfile import NamedTemporaryFile
 from typing import IO, Any
 
-from brindle import bus, doc_templates, filelock, redact, visual_offers, visuals
+from brindle import bus, doc_templates, filelock, paths, redact, visual_offers, visuals
 from brindle.db import DB, Agent, Task
 from brindle.service.errors import ServiceError
 
@@ -620,7 +620,7 @@ NOT_SAID = object()
 def _latest_version(c, plan_id: str) -> dict | None:
     """Plan ``plan_id``'s newest version, read on connection ``c`` (DB.latest_plan_version's row)."""
     row = c.execute("SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
-                    " library_rev FROM plan_versions WHERE plan_id=? ORDER BY version DESC LIMIT 1",
+                    " library_rev, as_built_commit FROM plan_versions WHERE plan_id=? ORDER BY version DESC LIMIT 1",
                     (plan_id,)).fetchone()
     return dict(row) if row else None
 
@@ -682,8 +682,12 @@ def _retire_asks(c, plan_id: str, version: int, at: float) -> None:
 
 def _version_row(c, plan_id: str, version: int) -> dict | None:
     row = c.execute("SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
-                    " library_rev FROM plan_versions WHERE plan_id=? AND version=?", (plan_id, version)).fetchone()
+                    " library_rev, as_built_commit FROM plan_versions WHERE plan_id=? AND version=?",
+                    (plan_id, version)).fetchone()
     return dict(row) if row else None
+
+
+AS_BUILT_REASON = "Updated to match the code: it needs no approval."
 
 
 def _gate(c, p: dict, version: dict | None = None) -> dict | None:
@@ -694,7 +698,8 @@ def _gate(c, p: dict, version: dict | None = None) -> dict | None:
     version, or for ``version`` (a plan_versions row, or a draft's _candidate):
     sign-offs and rules count only while the Library's head is that version's
     revision, and only the ones given on it, so nothing given on an earlier
-    version counts for a later one."""
+    version counts for a later one. An as-built version (plan_as_built) is
+    ``closed`` with nothing required: its approvers are told, not asked."""
     from brindle.plan_docs import PERSON, TEAMMATE, live_restore
 
     row = c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
@@ -715,6 +720,9 @@ def _gate(c, p: dict, version: dict | None = None) -> dict | None:
     review = json.loads(row["review"])
     read = _review_rows(review)
     people, rules = read or ({}, [])
+    as_built = version.get("as_built_commit") is not None
+    if as_built:
+        people, rules = dict.fromkeys(people, False), []
     refusal = review.get(review_policies.REFUSED)
     # The version's revision is the Library's head, and, once the version knows its Library rev
     # (frozen there), that rev: a sign-off on another version's rev never counts for this one.
@@ -750,6 +758,8 @@ def _gate(c, p: dict, version: dict | None = None) -> dict | None:
             r["picked_after"] = head
     if version["state"] == V_ARCHIVED:
         state, reason = "closed", f"Version {version['version']} is archived: a later version replaced it."
+    elif as_built:
+        state, reason = "closed", AS_BUILT_REASON
     elif p["state"] == "approved" or version["state"] in (V_BUILDING, V_PAUSED):
         state, reason = "closed", "The review is closed: this plan is building."
     elif p["state"] == CLOSED:
@@ -1245,8 +1255,18 @@ def library_progress(db: DB, p: dict) -> dict:
 
     board = _board(db, p)
     return {"plan_phase": phase_of(p, db.plan_versions(p["id"])),
+            "as_built": unbuildable(db, p),     # the Library says As built, not Ready to build
             "tasks": [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json()
                       for w in board]}
+
+
+def unbuildable(db: DB, p: dict) -> bool:
+    """Whether plan ``p`` is as the code has it and was never built: its state is ``approved``,
+    but no build started or is to come (plan_as_built._finish), so its review isn't closed."""
+    if p["state"] != "approved":
+        return False
+    latest = db.latest_plan_version(p["id"])
+    return latest is not None and latest["as_built_commit"] is not None and latest["built_at"] is None
 
 
 def _page(title: str, markdown: str) -> str:
@@ -1315,8 +1335,8 @@ def _revised_from(db: DB, p: dict, base: Any) -> int:
         if n > p["rev"]:
             raise ServiceError("invalid", f"base {base} isn't a revision of this plan; read it with read_plan", 400)
         return n
-    last = db.conn.execute("SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND author=? AND rev<=?",
-                           (p["id"], plan_docs.SUPERVISOR, p["rev"])).fetchone()[0]
+    last = db.conn.execute("SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND author=? AND rev<=?"
+                           f" AND {plan_docs.REVISION}", (p["id"], plan_docs.SUPERVISOR, p["rev"])).fetchone()[0]
     return p["rev"] if last is None else last
 
 
@@ -1330,7 +1350,8 @@ def _refuse_overwrite(c, p: dict, cur: dict, revised_from: int, *, any_author: b
 
     # A discarded draft's revisions are history: the text went back to the version's.
     rows = c.execute("SELECT rev, author, changed FROM plan_revisions WHERE plan_id=? AND rev>?"
-                     " AND discarded_at IS NULL ORDER BY rev", (p["id"], revised_from)).fetchall()
+                     f" AND discarded_at IS NULL AND {plan_docs.REVISION} ORDER BY rev",
+                     (p["id"], revised_from)).fetchall()
     rows = [r for r in rows if any_author or r["author"] != plan_docs.SUPERVISOR]
     if not rows:
         return
@@ -2427,7 +2448,7 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
     (plan_cancel_holds): they neither start nor get dropped until the
     supervisor decides each one, with start_now or cancel_task. One message
     to the supervisor names them."""
-    from brindle import agents, plan_docs
+    from brindle import plan_docs
     from brindle.pro import shared_docs
 
     visuals.require_enabled()
@@ -2468,13 +2489,7 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
                           (withdrawn_plan_changes_key(row["owner"], row["doc_id"]),))
             shared_docs.drop_share(c, row)
         queued = _queue_message(c, root, _cancelled_message(p, held, person), plan_id=p["id"])
-    bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)
-    try:
-        agents.flush(db, root)
-    except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
-        log.warning("brindle: couldn't push plan %s's cancellation to %s now; it stays queued", p["id"], root,
-                    exc_info=True)
-    bus.publish_agent(db, "autopilot.goal", root)
+    push_queued(db, root, queued)
     p = get(db, p["id"])
     plan_docs._changed(db, p, p["rev"])
     return p
@@ -2483,6 +2498,7 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
 def _hold_for_supervisor(c, root: str, plan_id: str, at: float) -> list[Row]:
     """Mark session ``root``'s queued tasks that are plan ``plan_id``'s own
     work (tasks.plan_work) as held behind the plan's end (plan_cancel_holds),
+    or behind its being as built with nothing to build (hold_unbuildable),
     for the supervisor to decide each one (start_now or cancel_task); returns
     them. Call it in the write transaction that ends the plan, before its
     state changes: a task queued by an assign whose reply is still going out
@@ -2509,14 +2525,41 @@ def _cancelled_message(p: dict, held: list[Row], person: bool | None) -> str:
     lead = {True: "The person cancelled", False: "You withdrew", None: "Your session was closed with"}[person]
     lines = [f"{lead} plan {p['id']} (r{p['rev']}): it is closed, "
              "nothing was approved, and it won't go to the Library."]
-    if not held:
-        return "\n".join([*lines, "It held no queued tasks."])
-    lines.append(f"{len(held)} task(s) it held stay queued: none starts or is dropped on its own. Decide each one: "
-                 "start_now(task_id) starts it, cancel_task(task_id) gives it up.")
+    return "\n".join([*lines, *(_held_lines(held) if held else ["It held no queued tasks."])])
+
+
+def _held_lines(held: list[Row]) -> list[str]:
+    """The tasks _hold_for_supervisor marked, for the supervisor to decide."""
+    lines = [f"{len(held)} task(s) it held stay queued: none starts or is dropped on its own. Decide each one: "
+             "start_now(task_id) starts it, cancel_task(task_id) gives it up."]
     for t in held:
         brief = next((ln.strip() for ln in t["task_text"].splitlines() if ln.strip()), "")[:120]
         lines.append(f"- {t['id']} (branch {t['branch'] or 'none'}): {brief}")
-    return "\n".join(lines)
+    return lines
+
+
+def hold_unbuildable(c, p: dict, at: float) -> int | None:
+    """In the write transaction that leaves plan ``p`` as built with no build ever started, before
+    its state changes: there is nothing to build, so none of its queued work waits for one or is
+    released. It is held as a cancelled plan's is (_hold_for_supervisor). Returns the id of the
+    message naming it for push_queued, or None when there was none."""
+    held = _hold_for_supervisor(c, p["root_id"], p["id"], at)
+    if not held:
+        return None
+    lead = f"Plan {p['id']} is as the code has it, so nothing will be built from it."
+    return _queue_message(c, p["root_id"], "\n".join([lead, *_held_lines(held)]), plan_id=p["id"])
+
+
+def push_queued(db: DB, root_id: str, queued: int) -> None:
+    """After the transaction that queued message ``queued`` for a session about its held work."""
+    from brindle import agents
+
+    bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=None)
+    try:
+        agents.flush(db, root_id)
+    except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
+        log.warning("brindle: couldn't push message %s to %s now; it stays queued", queued, root_id, exc_info=True)
+    bus.publish_agent(db, "autopilot.goal", root_id)
 
 
 def _record(p: dict, picks: dict, comments: list[dict], note: str | None, titles: dict,
@@ -2983,7 +3026,8 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     handlers supply ``reply`` so the work is released only once the response is written
     (ApprovalReply). A held approval that builds (settle_held_approval) names itself in
     ``expected_hold``: it builds only while still held, and starting the build is what lets
-    it go. Once started, the supervisor is told its tasks start."""
+    it go. Once started, the supervisor is told its tasks start. A version made by
+    "Approve as built" (brindle.plan_as_built) is never built (``as_built``)."""
     from brindle import agents, plan_answers, plan_docs
 
     _person_only(plan_id, approval, "builds a plan")
@@ -2995,6 +3039,9 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     paused = None
     from brindle import plan_ownership
 
+    if db.conn.execute("SELECT 1 FROM plan_versions WHERE plan_id=? AND version=? AND state<>?"
+                       " AND as_built_commit IS NOT NULL", (p["id"], n, V_BUILDING)).fetchone():
+        raise ServiceError("as_built", f"version {n} is the plan as the code has it: there is nothing to build", 409)
     plan_ownership.claim_at_build(db, p["id"], n, expected_hold=expected_hold)  # the Library's claim first (use case 19)
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Validate and claim under the write lock: a draft, ask or another Build may have landed meanwhile.
@@ -3064,7 +3111,7 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
     A draft already open (another window started one) is that draft: it is returned, never
     replaced by a second one. A caller that sends ``rev`` or ``on_screen_version``, what is
     on its screen, is refused (``stale``) once the plan has moved past it."""
-    from brindle import plan_docs
+    from brindle import plan_as_built, plan_docs
 
     if author not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
         raise ServiceError("invalid", "a draft is started by the person or the supervisor", 400)
@@ -3102,6 +3149,7 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
         # Who the version still owes an ask, as the draft starts: a discard puts it back (discard_draft).
         c.execute("UPDATE plan_shares SET reviewers_at_draft=json_object('wanted', reviewers_wanted) WHERE plan_id=?",
                   (p["id"],))
+        plan_as_built.close_for_draft(c, p["id"], latest["version"], at)
         if paused:
             c.execute("UPDATE plan_versions SET state=?, paused_at=? WHERE plan_id=? AND version=?",
                       (V_PAUSED, at, p["id"], latest["version"]))
@@ -3251,6 +3299,110 @@ def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
     return out
 
 
+# -- compared with the code (brindle.plan_as_built) --------------------------------------
+
+COMPARE_KIND = "plan_compare"       # the Inbox kind of a comparison that waits on the person
+COMPARED_KIND = "plan_compared"     # the Inbox kind of its notices: the code matches, or the plan was updated
+
+
+def require_repo_supervisor(db: DB, caller: Agent | None, p: dict) -> str:
+    """The session of ``caller``, refused unless ``caller`` is its supervisor and it is in the
+    repository of plan ``p`` (as ``get`` gives it): who may ask for a comparison for the person."""
+    root, ws = visuals._session(db, caller)
+    if caller.id != root.id or not paths.same(ws.repo_root, p["visual"]["repo_root"]):
+        raise ServiceError("forbidden", "Only a supervisor in the plan's repository can start this.", 403)
+    return root.id
+
+
+def comparison_standing(db: DB, p) -> dict | None:
+    """Where plan ``p``'s latest comparison with the code stands, or None when it has none for
+    its latest version: ``{version, state, turn, turn_of, undecided, next, latest}``.
+    ``turn_of`` is ``person``, ``session`` or None when nothing waits on anyone.
+    ``version`` is the one compared; ``latest`` is the plan's latest version row. The one
+    reading of a comparison that chat, ``brindle plans`` and the Inbox share."""
+    from brindle import plan_as_built as built
+
+    latest = db.latest_plan_version(p["id"])
+    row = db.conn.execute("SELECT * FROM plan_comparisons WHERE plan_id=? ORDER BY version DESC LIMIT 1",
+                          (p["id"],)).fetchone()
+    if latest is None or row is None:
+        return None
+    state = row["state"]
+    # "Approve as built" leaves the row on version N, with version N+1 the latest.
+    if latest["version"] != row["version"] + (state == built.DONE):
+        return None
+    states = [r[0] for r in db.conn.execute("SELECT state FROM plan_differences WHERE plan_id=? AND version=?",
+                                            (p["id"], row["version"]))]
+    undecided = states.count(built.OPEN)
+    turn_of = None
+    if state == built.COMPARING:
+        turn_of = "session"
+        doing = "is fixing the code" if built.TO_FIX in states else "is comparing the plan with the code"
+        nxt = f"The plan's session {doing}."
+    elif state == built.UPDATING:
+        turn_of, nxt = "session", "The plan's session is writing the updated plan."
+    elif state == built.REVIEW and undecided:
+        turn_of, nxt = "person", "Open the plan in the app and choose fix or accept for each difference."
+    elif state == built.REVIEW and built.ACCEPTED in states:
+        turn_of, nxt = "person", "Update the plan to as-built in the app."
+    elif state == built.REVIEW:
+        nxt = "The code matches the plan."
+    elif state == built.PROPOSED and built._held_text(db.conn, dict(row)) is not None:
+        turn_of, nxt = "person", "Read the updated plan in the app and approve it."
+    elif state == built.DONE:
+        nxt = f"Version {latest['version']} is the plan as built."
+    else:
+        nxt = "A new draft ended this comparison. Compare again."
+    return {"version": row["version"], "state": state, "turn": row["turn"], "turn_of": turn_of,
+            "undecided": undecided, "next": nxt, "latest": latest}
+
+
+def comparison_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
+    """The Inbox's comparison rows (InboxItemDTO) for the plans of account ``me``, one a plan at
+    most: ``plan_compare`` while differences, the update or an updated plan wait on the person, and a
+    ``plan_compared`` notice when the code matches or the plan was updated to as-built by itself
+    (its history has ``as_built:<rev>``; one the person approved tells nobody). A shared plan
+    somebody else owns, or one handed to them, has none. ``request_id`` (``<version>:<turn>``) is what a dismissal is
+    kept under, so a later turn shows again."""
+    from brindle.plan_ownership import TAKEN
+    from brindle.service.dto import InboxItemDTO
+
+    if not visuals.enabled():
+        return []
+    out = []
+    for r in db.conn.execute(
+            "SELECT DISTINCT p.id, p.root_id, p.created_at, v.title, s.owner FROM plan_comparisons c"
+            " JOIN plans p ON p.id=c.plan_id JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
+            " WHERE p.state!=? AND p.id NOT IN (SELECT plan_id FROM plan_archives) ORDER BY p.created_at, p.id",
+            (TAKEN,)).fetchall():
+        root = db.get_agent(r["root_id"])
+        ws = db.get_workspace(root.workspace_id) if root else None
+        if ws is None or (repo_root and ws.repo_root != repo_root) or r["owner"] not in (None, me):
+            continue
+        at = comparison_standing(db, r)
+        if at is None:
+            continue
+        kind, version, n = COMPARE_KIND, at["version"], at["undecided"]
+        if at["turn_of"] == "person" and at["state"] == "review" and n:
+            reason = f"{n} difference{'s' * (n != 1)} from the code to decide"
+        elif at["turn_of"] == "person" and at["state"] == "review":
+            reason = "Ready to update the plan"      # the fixes are in, and the rest was accepted
+        elif at["turn_of"] == "person" and at["state"] == "proposed":
+            reason = "An updated plan is ready to read"
+        elif at["state"] == "review" and at["turn_of"] is None:
+            kind, reason = COMPARED_KIND, "The code matches the plan"
+        elif at["state"] == "done" and db.conn.execute(
+                "SELECT 1 FROM plan_history_events WHERE plan_id=? AND event_key=?",
+                (r["id"], f"as_built:{at['latest']['rev']}")).fetchone():
+            kind, version, reason = COMPARED_KIND, at["latest"]["version"], "The plan was updated to as-built"
+        else:
+            continue
+        out.append(InboxItemDTO(
+            kind=kind, reason=reason, detail=r["title"], plan_version=version, request_id=f"{version}:{at['turn']}",
+            visual_id=r["id"], visual_kind="plan", agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))
+    return out
+
+
 def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = None) -> dict:
     """The person discards the open draft: its revisions are kept as discarded history
     (plan_docs.discard_draft_revisions), the plan's current revision goes back to the
@@ -3277,6 +3429,9 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
         # A plan can be marked shipped before it was ever built: its work still waits for Build.
         built = (latest["state"] in (V_PAUSED, V_BUILDING)
                  or latest["state"] == V_SHIPPED and latest["built_at"] is not None)
+        # As the code has it and never built: there is no Build for the draft's queued work to wait for.
+        unbuildable = not built and latest["as_built_commit"] is not None
+        queued = hold_unbuildable(c, p, at) if unbuildable else None
         if resumed:
             c.execute("UPDATE plan_versions SET state=?, paused_at=NULL WHERE plan_id=? AND version=?",
                       (V_BUILDING, p["id"], latest["version"]))
@@ -3291,7 +3446,7 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
                   " updated_at=MAX(updated_at, ?),"
                   " decision=CASE WHEN json_extract(decision, '$.approved') THEN decision END WHERE id=?",
                   (latest["rev"], kept["markdown"], json.dumps(kept["decisions"]), json.dumps(kept["split"]),
-                   kept["ask"], "approved" if built else "open", at, p["id"]))
+                   kept["ask"], "approved" if built or unbuildable else "open", at, p["id"]))
         if built:       # after the plans row is back on the version's rev, which linking reads
             _link_queued_milestones(db, c, p["root_id"])
         title = kept.get("title") or _title(kept["markdown"])
@@ -3299,6 +3454,8 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
             c.execute("UPDATE visuals SET title=? WHERE id=?", (title, p["id"]))
     if resumed:
         bus.publish_agent(db, "plan.resumed", p["root_id"], visual=p["id"], version=latest["version"])
+    if queued is not None:
+        push_queued(db, p["root_id"], queued)
     if built:
         _dispatch_approved_tasks(db, p["root_id"])      # the work the pause or the draft held goes on
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=latest["rev"])
