@@ -223,8 +223,8 @@ function temporaryPlanReadFailure(error: unknown): boolean {
 
 /* A request can link to a plan outside the channel's board. Read it with the same
    Library access as the full plan and keep the request in view alongside it. */
-export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen }: {
-  client: DaemonClient; doc: string; folded?: boolean; onClose(): void; onOpen(): void;
+export function RequestPlanPanel({ client, doc, folded = false, backLabel, onClose, onOpen }: {
+  client: DaemonClient; doc: string; folded?: boolean; backLabel?: string; onClose(): void; onOpen(): void;
 }) {
   const signIn = useLibrarySignIn();
   const changes = useLibraryChanges();
@@ -265,8 +265,9 @@ export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen 
   const approved = [...new Set(plan?.sign_offs?.filter((row) => row.rev === plan.rev).map((row) => row.sub) ?? [])];
   return <RailShell label="Plan" testId="request-plan-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
     <header className="flex min-h-[52px] shrink-0 items-center justify-end gap-2 px-6">
+      {folded && backLabel && <button type="button" className="btn btn-quiet mr-auto text-xs" onClick={onClose}>{backLabel}</button>}
       {plan && <button type="button" className="text-xs text-ink-3 hover:underline" onClick={onOpen}>Open the plan</button>}
-      <button type="button" className={railIconButton} aria-label="Hide plan" onClick={onClose}><CloseIcon size={13} /></button>
+      {(!folded || !backLabel) && <button type="button" className={railIconButton} aria-label="Hide plan" onClick={onClose}><CloseIcon size={13} /></button>}
     </header>
     <article className="min-h-0 flex-1 overflow-y-auto break-words px-6 pb-7 pt-2 text-sm text-ink-2">
       {!plan ? <>

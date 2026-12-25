@@ -109,6 +109,7 @@ const SCENES: Record<string, Route> = {
   "inbox-shelf": { screen: "inbox" },
   "inbox-empty": { screen: "inbox" },
   "inbox-offer": { screen: "inbox" },
+  "inbox-chat": { screen: "inbox" },
   // The session itself failed (its supervisor stopped with an error), and one worker that failed: failedScenes.ts.
   "session-failed": failedRoutes(REPO)["session-failed"],
   // Settings is tabs: the key and the sign-in are on Workers & providers, the health list on About.
@@ -566,7 +567,7 @@ if (libraryScene) {
 const inboxScene = scene.startsWith("inbox");
 if (inboxScene) {
   if (scene === "inbox-empty" || scene === "inbox-clear") daemon.data.inbox = [];
-  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon, scene === "inbox-rest");
+  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon);
   else daemon.data.inbox = scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
   if (scene === "inbox-empty" && daemon.data.account?.signed_in) {
     daemon.data.account = { ...daemon.data.account, orgs: [] };
@@ -731,7 +732,10 @@ const THEN: Record<string, () => void> = {
     void screenshot().then((shot) =>
       document.querySelector('[data-testid="terminal-surface"]')?.dispatchEvent(new DragEvent("dragenter", { dataTransfer: carrying(shot), bubbles: true, cancelable: true }))),
   // The Inbox with the comment thread open: read it and reply without leaving.
-  "inbox-thread": () => need(document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]'), "the comment row's summary").click(),
+  "inbox-thread": () => {
+    press("css:.iq-team-toggle");
+    need(document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]'), "the comment row's summary").click();
+  },
   // The PR diff in its Split layout.
   "session-review-diff-split": () => press("Split"),
 };

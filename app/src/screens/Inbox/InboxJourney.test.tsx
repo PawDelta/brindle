@@ -17,9 +17,10 @@ it("reviews a plan, waits for a revision, then approves the new version", async 
     kind: "review_requested", reason: "Review requested", doc: "csv", detail: "Add CSV export to reports",
     item_key: "review:csv", plan_version: 1, from_person: author, read: false,
   };
+  const waitingApproval = { plan: "csv", version: 1, waiting_on: [author], approved_by: [], needs: "revision" as const };
   const waiting: InboxItemDTO = {
     kind: "waiting_approval", reason: "Approval requested", doc: requested.doc, detail: requested.detail, read: true,
-    waiting_approval: { plan: "csv", version: 1, waiting_on: [author], approved_by: [] },
+    waiting_approval: waitingApproval,
   };
   let design: SharedDesignDTO = {
     id: "csv", title: requested.detail!, rev: 1, author: author.sub, me: "reviewer", state: "open",

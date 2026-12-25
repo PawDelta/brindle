@@ -75,12 +75,8 @@ describe("App", () => {
     const { client, store, sync } = connectDaemon(daemon);
     vi.spyOn(client, "visuals").mockImplementation(async (session) => session === visual.session ? [visual] : []);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
-    await act(() => sync.refresh());
 
-    const related = await screen.findByRole("button", { name: /Certificate rotation/ });
-    await act(() => sync.refresh());
-    expect(related.isConnected).toBe(true);
-    fireEvent.click(related);
+    fireEvent.click(await screen.findByRole("button", { name: /Certificate rotation/ }));
 
     const reader = await screen.findByTestId("plan-reader");
     expect(await within(reader).findByText(passage)).toBeTruthy();

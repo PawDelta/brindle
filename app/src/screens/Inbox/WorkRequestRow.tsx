@@ -62,20 +62,20 @@ export function WorkRequestRow({ row, client, navigate, open, stacked, offerList
       data-part={row.part} data-state={waiting ? "waiting" : plan ? "settled" : isUnread ? "unread" : "read"} data-asks={asking} data-offer={plan ? "plan" : undefined}
       data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isUnread || undefined}
       data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} ${asks}`}>
-      <div className="iq-r" onClick={(event) => {
-        if (!(event.target as HTMLElement).closest("button")) onToggle();
-      }}>
+      <div className="iq-r" data-testid="row-summary" role="button" tabIndex={0} aria-expanded={open} onClick={onToggle}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          onToggle();
+        }}>
         <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
-          <button type="button" className="iq-t w-full text-left" data-field="title" aria-expanded={open}
-            onClick={onToggle}>{plan && open ? who : title}</button>
+          <div className="iq-t" data-field="title">{plan && open ? who : title}</div>
           <div className="iq-m">{!(plan && open) && <><b>{who}</b> {asks}</>}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
-          {plan && !open && <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
-            aria-expanded={false} onClick={onToggle}>Open</button>}
         </div>
       </div>
       {open && <div className="iq-body" data-field="body"><Opened client={client} got={got} passed={passed} title={title} navigate={navigate}

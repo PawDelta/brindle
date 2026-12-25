@@ -13,6 +13,7 @@ import { authorChoice, decisionDelivery, hasRequestedChanges, ownRequestState, r
 import { useInboxDraft, useInboxDraftValue } from "./inboxDrafts";
 import { itemKey } from "./items";
 import { useInboxDesignRepo } from "./useInboxDesignRepo";
+import { ItemActionLink } from "./ItemLinks";
 
 const DocPresence = lazy(() => import("../Session/Visuals/DocPresence").then(m => ({ default: m.DocPresence })));
 const button = "btn btn-secondary text-xs";
@@ -73,12 +74,13 @@ type ReviewProps = Omit<PlanReviewBodyProps, "items" | "repoOf" | "sessionRootOf
 
 function ReviewHeading({ item, doc, reviewRev, onOpen, titleInRow }: Pick<ReviewProps, "item" | "onOpen" | "titleInRow"> & { doc?: SharedDesign | null; reviewRev?: number }) {
   const title = doc?.title || item.detail || "Plan";
+  if (titleInRow && title === item.detail) return null;
   return <header className="iq-plan-heading">
     <div className="min-w-0">
-      <h3 className={titleInRow && title === item.detail ? "sr-only" : "m-0 text-sm font-semibold"}>{title}</h3>
+      <h3 className="m-0 text-sm font-semibold">{title}</h3>
       <div className="iq-facts">{decisionCount(item)}{reviewRev != null && <span>Version {reviewRev}</span>}</div>
     </div>
-    {onOpen && <button type="button" className={quiet} data-testid="review-in-library" onClick={() => onOpen(item)}>Open plan ↗</button>}
+    {onOpen && <ItemActionLink label="Open plan" onOpen={() => onOpen(item)} />}
   </header>;
 }
 
@@ -342,7 +344,7 @@ function ReviewContent({ visible, plan, reviewRev, frozenTexts, senderName, item
         return section(id, decision.title, <>
           {decision.challenge && <p>{decision.challenge}</p>}
           <div className="iq-plan-options" role="radiogroup" aria-label={decision.title}>
-            {options.map(option => <label key={option.id} className="iq-plan-option" data-voted={(vote ?? author) === option.id || undefined}>
+            {options.map(option => <label key={option.id} className="iq-plan-option" data-voted={vote === option.id || undefined}>
               <input type="radio" name={JSON.stringify([itemKey(item), id])} checked={vote === option.id} disabled={!canComment}
                 onChange={() => onVote(decision.id, option.id)} />
               <span>{option.label}{option.detail && <small className="block">{option.detail}</small>}</span>

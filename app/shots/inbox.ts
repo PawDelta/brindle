@@ -3,6 +3,7 @@
 import type { DaemonClient } from "../src/api/client";
 import type { InboxItemDTO, SharedDesignDTO } from "../src/api/schema";
 import { dismissChatHint } from "../src/store/storage";
+import { seenAt } from "../src/screens/Inbox/items";
 import type { FakeDaemon } from "../src/test/fakeDaemon";
 import { REPO } from "./fixtures";
 import { need, type Step } from "./sceneReady";
@@ -64,15 +65,15 @@ const offeredPlan: SharedDesignDTO = {
 export const inboxMain: InboxItemDTO[] = [invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady,
   ...retries, billing, rateLimits];
 
-const shelfItems: InboxItemDTO[] = ["Audit log export", "Pricing page", "Webhook delivery with retries"].map((title, index) => ({
+const shelfItems: InboxItemDTO[] = ["Audit log export", "Pricing page", "Webhook delivery", "Archive documents"].map((title, index) => ({
   kind: "waiting_approval", reason: "Approval requested", detail: title, read: true, root_id: "sup-42", doc: `d_shelf_${index}`,
   waiting_approval: {
     plan: `v_demo_${index}`, version: 1, waiting_on: [index === 2 ? sam : ana], approved_by: index === 0 ? [chen] : [],
-    asked_at: Date.now() / 1000 - (index + 2) * 86400, holding_up: `The build, ${[6, 3, 4][index]} tasks`,
+    asked_at: Date.now() / 1000 - (4 - index) * 86400, holding_up: `The build, ${[6, 3, 4, 2][index]} tasks`,
   },
 }));
 
-export function prepareInboxDesign(daemon: FakeDaemon, atRest: boolean): void {
+export function prepareInboxDesign(daemon: FakeDaemon): void {
   const { chat, inbox } = teamChatScene();
   const from = { kind: "person" as const, ...sam };
   const direct = { id: "dm-sam:1", seq: 1, at: Date.now() / 1000 - 900, by: from,
@@ -89,7 +90,7 @@ export function prepareInboxDesign(daemon: FakeDaemon, atRest: boolean): void {
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
   daemon.data.libraryDocs = [csv, offeredPlan].map((plan) => ({ doc_id: plan.id, title: plan.title, kind: "design" }));
   daemon.data.inbox = [
-    invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, ...(atRest ? [] : [prReady]),
+    invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady,
     ...inbox,
     { kind: "chat_direct", reason: "Messaged you", excerpt: direct.text, item_key: direct.id, read: false,
       inbox_group: "from_team", from_person: sam,
@@ -104,6 +105,10 @@ export function prepareInboxDesign(daemon: FakeDaemon, atRest: boolean): void {
     }),
     ...shelfItems,
   ];
+  const minutes = [12, 2880, 180, 28, 15, 60, 1440];
+  daemon.data.inbox.forEach((item, index) => {
+    if (!item.waiting_approval) seenAt(item, Date.now() - minutes[index % minutes.length] * 60_000);
+  });
   dismissChatHint();
 }
 
@@ -150,13 +155,24 @@ export const inboxDesignSteps: Record<string, Step> = {
     shows: () => { need(document.querySelector('[data-testid="all-clear"]'), "empty Inbox"); },
   },
   "inbox-offer": {
-    open: `css:${offerRow} [data-field="title"]`,
+    open: `css:${offerRow} [data-testid="row-summary"]`,
     then: () => {
       const offer = need(document.querySelector(offerRow), "plan offer");
       const actions = [...offer.querySelectorAll("button")];
       need(actions.find((action) => action.textContent === "View the plan"), "View the plan").click();
     },
     shows: () => { need(document.querySelector('[data-testid="request-plan-panel"] h2'), "offered plan"); },
+  },
+  "inbox-chat": {
+    then: () => {
+      need(document.querySelector<HTMLButtonElement>(".iq-team-toggle"), "From the team").click();
+      const threads = need(document.querySelector<HTMLDetailsElement>('[data-testid="inbox-quiet-threads"]'), "followed threads");
+      threads.open = true;
+      threads.scrollIntoView({ block: "end" });
+    },
+    shows: () => {
+      need(document.querySelector('[data-testid="inbox-quiet-threads"][open] [data-key]'), "quiet followed thread");
+    },
   },
 };
 

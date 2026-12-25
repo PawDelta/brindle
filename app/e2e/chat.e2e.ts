@@ -22,6 +22,8 @@ test("c2 a mention in a channel reaches the Inbox, opens the channel at the mess
   await expect(page.locator('button[data-conv="c_dev"]')).toHaveAttribute("data-mark", "none");
 
   // Open goes to the channel at that message.
+  await page.getByTestId("inbox-team").getByRole("button", { name: /from the team/i }).click();
+  await row.getByTestId("row-summary").click();
   await row.getByTestId("row-go").click();
   const channel = page.getByRole("region", { name: "#general" });
   await expect(channel).toBeVisible();

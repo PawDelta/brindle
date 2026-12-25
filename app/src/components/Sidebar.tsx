@@ -48,7 +48,7 @@ import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
-import { subscribeInboxAttention, teamNews, waitingCount } from "../store/appUpdates";
+import { sidebarWaitingCount, subscribeInboxAttention, teamNews } from "../store/appUpdates";
 import { cliStatus, formatAge, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
 import { planWindows, providerName, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
@@ -214,7 +214,7 @@ function useInboxAttention<T>(select: (state: AppState) => T): T {
 const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  const total = useInboxAttention(waitingCount);
+  const total = useInboxAttention(sidebarWaitingCount);
   const terminals = useTerminals();
   const media = useMediaEnabled();
   return (
@@ -714,7 +714,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
    counts too (store/appUpdates.ts). */
 function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   // Count waits and announce unread team activity separately.
-  const total = useInboxAttention(waitingCount);
+  const total = useInboxAttention(sidebarWaitingCount);
   const news = useInboxAttention(teamNews);
   const on = route.screen === "inbox";
   // A count that rose since last drawn: the pill glows once (a new key restarts the animation).

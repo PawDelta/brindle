@@ -90,6 +90,8 @@ export interface Row {
   items: InboxItemDTO[];
 }
 
+export const isOwnNextStep = (row: Row) => row.kind === "pr_ready" || row.kind === "plan_approved";
+
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
 /* The rows of one part, in order. Comment threads on one design are one row (its threads inside);

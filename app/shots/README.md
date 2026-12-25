@@ -16,8 +16,8 @@ node shots/shots.mjs --step x --scene library --channel chrome        # the Chro
 Run the Inbox design scenes from `app` on a machine enabled for browser captures.
 
 ```sh
-node shots/shots.mjs --out shots/out/inbox-round7 --step 1240 --viewport 1240,820 --theme dark,light --scene inbox-rest,inbox-plan,inbox-related,inbox-shelf,inbox-empty,inbox-offer
-node shots/shots.mjs --out shots/out/inbox-round7 --step 860 --viewport 860,820 --theme dark --scene inbox-rest,inbox-plan,inbox-related,inbox-shelf,inbox-empty,inbox-offer
+node shots/shots.mjs --out shots/out/inbox-round7 --step 1240 --viewport 1240,820 --theme dark,light --scene inbox-rest,inbox-plan,inbox-related,inbox-shelf,inbox-empty,inbox-offer,inbox-chat
+node shots/shots.mjs --out shots/out/inbox-round7 --step 860 --viewport 860,820 --theme dark --scene inbox-rest,inbox-plan,inbox-related,inbox-shelf,inbox-empty,inbox-offer,inbox-chat
 ```
 
 - `shots.mjs` serves `preview.html` with Vite (in-process, on a free port

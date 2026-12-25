@@ -123,7 +123,17 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
   // detail mounted so it can show the response even after its row has left the feed.
   const shown = open && selected && !liveSelection ? [...items, selected] : [...items];
   const sorted = shown.sort((a, b) => Number(arrivals.has(versionKey(b))) - Number(arrivals.has(versionKey(a)))
-    || (b.waiting_approval.asked_at ?? 0) - (a.waiting_approval.asked_at ?? 0));
+    || (a.waiting_approval.asked_at ?? Infinity) - (b.waiting_approval.asked_at ?? Infinity));
+  const namesByFirst = new Map<string, Set<string>>();
+  for (const item of items) {
+    for (const person of item.waiting_approval.waiting_on) {
+      const first = person.name?.trim().split(/\s+/)[0];
+      if (!first) continue;
+      const subs = namesByFirst.get(first) ?? new Set<string>();
+      subs.add(person.sub);
+      namesByFirst.set(first, subs);
+    }
+  }
   const closeSelection = () => {
     setSelected(undefined);
     if (!items.length) setOpen(false);
@@ -139,7 +149,11 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     const key = versionKey(item);
     const { waiting_on: waiting, approved_by: approved, asked_at: asked } = item.waiting_approval;
     const person = waiting[0];
-    const names = waiting.map((p) => p.name?.trim()).filter(Boolean);
+    const names = waiting.map((p) => {
+      const name = p.name?.trim();
+      const first = name?.split(/\s+/)[0];
+      return !open && first && namesByFirst.get(first)?.size === 1 ? first : name;
+    }).filter(Boolean);
     const who = names.length === waiting.length && names.length ? names.join(", ") : `${waiting.length} ${waiting.length === 1 ? "person" : "people"}`;
     const landed = arrivals.has(key);
     return <button type="button" className="inbox-shelf-row" data-arrived={landed || undefined} data-shelf-key={key}
@@ -155,7 +169,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
       <span className="min-w-0">
         <span className="block truncate font-medium text-ink" data-shelf-title>{item.detail || item.reason}</span>
         <span className="block truncate text-xs text-ink-2">
-          {who} to approve{asked != null && ` · ${open ? "asked " : ""}${formatAgo(asked)}`}
+          {who} to approve{asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
           {open && approved.length > 0 && ` · ${approved.length} approved`}
         </span>
       </span>
@@ -171,7 +185,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
       </svg>
     </button>
     <div id={id} ref={body} data-shelf-body className={open ? "inbox-shelf-list" : "inbox-shelf-previews"}>
-      {(open ? sorted : sorted.slice(0, 3)).map((item) => <div key={versionKey(item)} className="min-w-0">
+      {(open ? sorted : sorted.slice(0, 3)).map((item) => <div key={versionKey(item)} className="min-w-0" data-selected={open && selectedKey === versionKey(item) || undefined}>
         {row(item)}
         {open && selectedKey === versionKey(item) && renderDetail(item)}
       </div>)}

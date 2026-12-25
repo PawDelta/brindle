@@ -6,7 +6,7 @@
    `automatic`) has one. */
 
 import type { AppUpdateStatus, AppUpdates } from "../api/tauri";
-import { activeRows, isChat, onTriage, unread, type ChatPrefs, type Part } from "../screens/Inbox/queue";
+import { activeRows, isChat, isOwnNextStep, onTriage, unread, type ChatPrefs, type Part } from "../screens/Inbox/queue";
 import { inboxActionHidden, type AppState, type AppStore } from "./store";
 
 export interface AppUpdateItem {
@@ -48,6 +48,8 @@ function attentionRows(state: AppState, part: Part) {
 export const waitingCount = (state: AppState): number => attentionRows(state, "wait").length
   + attentionRows(state, "team").filter((row) => row.items.some(isChat) && unread(row)).length
   + (appUpdateItem(state.appUpdate) ? 1 : 0);
+
+export const sidebarWaitingCount = (state: AppState): number => attentionRows(state, "wait").filter((row) => !isOwnNextStep(row)).length;
 
 /* A team row the person hasn't read: the sidebar's dot beside the count. */
 export const teamNews = (state: AppState): boolean => attentionRows(state, "team").some(unread);

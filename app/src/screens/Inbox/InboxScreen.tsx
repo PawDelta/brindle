@@ -91,6 +91,15 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const asks = usePermissionAsks(client, inbox);
   const permissionArea = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
+  const planReturn = useRef<{ scroll: number; focus: HTMLElement | null } | null>(null);
+  const planCoversInbox = folded && !!requestPlan;
+  useLayoutEffect(() => {
+    if (planCoversInbox || !planReturn.current) return;
+    const { scroll, focus } = planReturn.current;
+    planReturn.current = null;
+    if (queue.current) queue.current.scrollTop = scroll;
+    if (focus?.isConnected) focus.focus({ preventScroll: true });
+  }, [planCoversInbox]);
   const owner = actions.draftOwner;
   const place = inboxPlace(client, owner, session);
   const [queueView, setQueueView] = useState(() => ({ client, session, owner, key: place.id }));
@@ -199,6 +208,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       if (route.screen === "shared-design" && route.workRequest && route.planOffer) {
         const conv = inbox.find((item) => item.chat?.org === chat.org && item.chat?.request === route.workRequest)?.chat?.conv;
         if (conv && chat.convs[conv]) {
+          if (folded) planReturn.current = { scroll: queue.current?.scrollTop ?? 0, focus: document.activeElement as HTMLElement | null };
           setOpenedPlan({ route, account, conv });
           return;
         }
@@ -254,7 +264,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   );
 
   const content = (
-    <section hidden={folded && !!requestPlan} className={folded && requestPlan ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
+    <section hidden={planCoversInbox} className={planCoversInbox ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
       <PageHeader title="Inbox">
         {incoming && (
           <button type="button" className={quiet} data-testid="permission-notice"
@@ -331,7 +341,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   );
   return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1 gap-s2" data-testid="inbox-layout">
     {content}
-    {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
+    {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded} backLabel="Back to Inbox"
       onClose={() => setOpenedPlan(undefined)} onOpen={() => onNavigate?.(requestPlan)} />}
   </div>;
 }

@@ -77,7 +77,7 @@ export function QuestionMenu({ item, actions, onAnswered, placeholder, view, tri
       {draftKey && sending && <span role="status">Sending…</span>}
       <div className="iq-acts">
         <button type="submit" className="btn btn-primary text-xs" data-primary data-testid="answer-send"
-          disabled={busy || (options && !selected && (draft.choice !== "other" || !draft.text.trim()))}>Answer <kbd>⏎</kbd></button>
+          disabled={busy || (options && !selected && (draft.choice !== "other" || !draft.text.trim()))}>Answer</button>
         {view}{triage}
       </div>
     </form>

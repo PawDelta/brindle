@@ -65,11 +65,26 @@ function mountSidebar(client: DaemonClient, store: AppStore) {
 }
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="inbox-row"][data-kind="${kind}"]`)!;
+function expandTeam() {
+  const toggle = within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+}
+function expandThreads() {
+  const fold = screen.getByTestId<HTMLDetailsElement>("inbox-quiet-threads");
+  if (!fold.open) {
+    fold.open = true;
+    fireEvent(fold, new Event("toggle"));
+  }
+}
 /* The row open, where its answers are (the first waiting row opens by itself). */
-const opened = async (kind: string) => {
-  await waitFor(() => expect(row(kind)).toBeTruthy());
+const expandRow = (kind: string) => {
+  if (row(kind).closest("[data-testid=inbox-team]")) expandTeam();
   if (!row(kind).dataset.open) fireEvent.click(within(row(kind)).getByTestId("row-summary"));
   return row(kind);
+};
+const opened = async (kind: string) => {
+  await waitFor(() => expect(row(kind)).toBeTruthy());
+  return expandRow(kind);
 };
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
@@ -213,8 +228,8 @@ describe("the Inbox queue", () => {
     expect(item.dataset.layout).toBe("stacked");
     const summary = within(item).getByTestId("row-summary");
     const title = summary.querySelector('[data-field="title"]')!;
-    const action = within(summary).getByTestId("row-go");
-    expect(title.compareDocumentPosition(action)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(title.compareDocumentPosition(summary.querySelector(".iq-age")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(within(summary).queryByTestId("row-go")).toBeNull();
 
     act(() => resize?.(1088));
 
@@ -465,7 +480,7 @@ describe("the Inbox queue", () => {
     expect([notice.dataset.kind, notice.dataset.new, notice.dataset.read]).toEqual(["plan_moved", "true", undefined]);
     expect(notice.querySelector<HTMLElement>("[data-ownership-by]")?.dataset.ownershipBy).toBe("u_ana");
     expect(notice.querySelector<HTMLElement>("[data-ownership-to]")?.dataset.ownershipTo).toBe("u_chen");
-    fireEvent.click(within(notice).getByTestId("row-go"));
+    fireEvent.click(within(await opened("plan_moved")).getByRole("button", { name: "Open plan" }));
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ screen: "shared-design", doc: "ad_9" }));
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toEqual([{ item_keys: ["ownership:ad_9"] }]));
     await waitFor(() => expect(row("plan_moved").dataset.read).toBe("true"));
@@ -697,6 +712,7 @@ describe("the Inbox queue", () => {
     try {
       mount([progress]);
       await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
+      expandRow("signoff_progress");
       fireEvent.click(within(row("signoff_progress")).getByTestId("row-later"));
       fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
       expect(row("signoff_progress")).toBeNull();
@@ -711,6 +727,7 @@ describe("the Inbox queue", () => {
 
   it("setting rows aside clears Inbox alerts until they return, even after leaving the Inbox", async () => {
     const { client, store, sync, unmount, view } = mount([asked, progress]);
+    vi.spyOn(client, "markInboxRead").mockRejectedValue(new Error("Library refused the read mark"));
     mountSidebar(client, store);
     const counts: number[] = [];
     onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
@@ -721,6 +738,7 @@ describe("the Inbox queue", () => {
     vi.useFakeTimers();
     try {
       for (const kind of ["question", "signoff_progress"]) {
+        expandRow(kind);
         fireEvent.click(within(row(kind)).getByTestId("row-later"));
         fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
         expect(row(kind)).toBeNull();
@@ -764,9 +782,11 @@ describe("the Inbox queue", () => {
 
   it.each(["row", "all"])("Done on a team row the Library refuses keeps its error until marked read: %s", async (scope) => {
     const { client } = mount([progress, comment(11, "u_chen", "c:11")]);
-    vi.spyOn(client, "markInboxRead").mockRejectedValueOnce(new Error("Library refused the read mark"));
+    vi.spyOn(client, "markInboxRead")
+      .mockRejectedValueOnce(new Error("Library refused the read mark"))
+      .mockRejectedValueOnce(new Error("Library refused the read mark"));
     await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
-    fireEvent.click(within(row("signoff_progress")).getByTestId("row-done"));
+    fireEvent.click(within(await opened("signoff_progress")).getByTestId("row-done"));
     await waitFor(() => expect(within(row("signoff_progress")).getByRole("alert")).toBeTruthy());
     expect(within(row("shared_doc_comment")).queryByRole("alert")).toBeNull();
     expect(document.querySelector("[data-testid=inbox-line]")).toBeNull();
@@ -782,22 +802,23 @@ describe("the Inbox queue", () => {
   it("a team row's Done is sent once however often it is pressed, and a late answer never hides a row put back since", async () => {
     const { client } = mount([progress]);
     const answers: ((v: { read: string[] }) => void)[] = [];
-    const read = vi.spyOn(client, "markInboxRead").mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const read = vi.spyOn(client, "markInboxRead").mockRejectedValueOnce(new Error("Library refused the read mark"))
+      .mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
     await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
-    const press = within(row("signoff_progress")).getByTestId("row-done");
+    const press = within(await opened("signoff_progress")).getByTestId("row-done");
     // Both presses land before React commits anything: only the guard can stop the second.
     act(() => {
       fireEvent.click(press);
       fireEvent.click(press);
     });
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
     await act(async () => answers[0]({ read: ["signoffs:ad_5"] }));
     fireEvent.click(await screen.findByTestId("put-back"));
     expect(row("signoff_progress")).toBeTruthy();
 
     // Done again, then set aside and put back before the Library answers: its late answer clears nothing.
-    fireEvent.click(within(row("signoff_progress")).getByTestId("row-done"));
-    expect(read).toHaveBeenCalledTimes(2);
+    fireEvent.click(within(await opened("signoff_progress")).getByTestId("row-done"));
+    expect(read).toHaveBeenCalledTimes(3);
     fireEvent.click(within(row("signoff_progress")).getByTestId("row-later"));
     fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
     fireEvent.click(await screen.findByTestId("put-back"));
@@ -841,7 +862,6 @@ describe("the Inbox queue", () => {
     // Each kind is its own row; what someone is stopped on waits, under Waiting on you, the person's first.
     for (const item of items) expect(chatRow(item.kind), item.kind).toBeTruthy();
     const team = within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i });
-    fireEvent.click(team);
     expect(chatRow("chat_mention").closest("[hidden]")).toBeTruthy();
     fireEvent.click(team);
     expect(chatRow("chat_mention").closest("[hidden]")).toBeNull();
@@ -854,12 +874,14 @@ describe("the Inbox queue", () => {
     expect([...chatRow("chat_mention").querySelectorAll("[data-mention]")].map((node) => node.textContent)).toEqual(["@sam"]);
 
     // Each opens what it is about: the message, the direct conversation, the thread; and is read on opening.
-    fireEvent.click(within(chatRow("chat_mention")).getByRole("button", { name: /look at sam/ }));
+    fireEvent.keyDown(within(chatRow("chat_mention")).getByTestId("row-summary"), { key: "Enter" });
     expect(chatRow("chat_mention").dataset.open).toBe("true");
     expect(onNavigate).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Enter" });
+    fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-summary"));
     fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-go"));
-    fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("chat-row-show"));
+    expandThreads();
+    fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-summary"));
     expect(chatRow("chat_mention").dataset.open).toBeUndefined();
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
     expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
@@ -869,6 +891,7 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"], expected_sub: "u_me" }));
 
     expect(chatRow("chat_answer").querySelector("[data-field=title]")?.textContent).toBe(items[3].excerpt);
+    fireEvent.click(within(chatRow("chat_answer")).getByTestId("row-summary"));
     fireEvent.click(within(chatRow("chat_answer")).getByTestId("row-go"));
     expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:6"], expected_sub: "u_me" });
 
@@ -968,10 +991,12 @@ describe("the Inbox queue", () => {
     const client = { chatPrefs, chatThreads };
     const open = vi.fn();
     render(<StoreContext.Provider value={store}>
-      <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" heading stacked open={open} />
+      <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" stacked open={open} />
     </StoreContext.Provider>);
     const group = await screen.findByTestId("inbox-quiet-threads");
     expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
+    expandThreads();
+    fireEvent.click(within(group).getByTestId("row-summary"));
     fireEvent.click(within(group).getByRole("button", { name: "Open" }));
     expect(open).toHaveBeenCalledWith("c_general", 9);
     hold = true;
@@ -991,7 +1016,9 @@ describe("the Inbox queue", () => {
       chat: { key, org: state.org, conv: "c_general", root: 2 },
     }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { ...state.me } } }));
-    fireEvent.click(await screen.findByTestId("chat-row-show"));
+    await screen.findByTestId("inbox-quiet-threads");
+    expandThreads();
+    fireEvent.click(within(await screen.findByTestId("chat-row")).getByTestId("row-summary"));
     const unfollow = await screen.findByTestId("row-unfollow");
     return { daemon, store, sync, state, unfollow };
   }
@@ -1027,7 +1054,8 @@ describe("the Inbox queue", () => {
       await sync.idle();
     });
     expect(daemon.chatFollows).toHaveLength(1);
-    fireEvent.click(screen.getByTestId("chat-row-show"));
+    expandThreads();
+    fireEvent.click(within(screen.getByTestId("chat-row")).getByTestId("row-summary"));
     expect(screen.getByTestId("row-unfollow").hasAttribute("disabled")).toBe(false);
     expect(daemon.data.inbox[0].read).toBe(false);
   });
@@ -1128,7 +1156,7 @@ describe("the Inbox queue", () => {
     expect(screen.queryByTestId("work-request")).toBeNull();
     act(() => daemon.publish("chat.changed", { payload: { org: state.org, what: "request", request: offer.request } }));
     await waitFor(() => expect(row.dataset.offer).toBe("plan"));
-    expect(within(row).getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(within(row).getByTestId("row-summary").getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("work-request")).toBeNull();
   });
 
@@ -1166,7 +1194,11 @@ describe("the Inbox queue", () => {
     act(() => store.dispatch({ type: "chat_state", state }));
     const card = await screen.findByTestId("work-request");
     expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
+    const viewPlan = within(card).getByRole("button", { name: "View the plan" });
+    const list = screen.getByLabelText("Queue");
+    list.scrollTop = 64;
+    viewPlan.focus();
+    fireEvent.click(viewPlan);
     const plan = within(await screen.findByTestId("request-plan-panel"));
     expect(await plan.findByText("Limit the cache size.")).toBeTruthy();
     expect(plan.getByText(/Current Reviewer/).textContent).not.toContain("Old Reviewer");
@@ -1177,6 +1209,11 @@ describe("the Inbox queue", () => {
     await act(async () => { fireEvent.keyDown(window, { key: "e" }); });
     expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(0);
 
+    list.scrollTop = 0;
+    fireEvent.click(plan.getByRole("button", { name: "Back to Inbox" }));
+    expect(list.scrollTop).toBe(64);
+    expect(document.activeElement).toBe(viewPlan);
+    fireEvent.click(viewPlan);
     act(() => measures.get(screen.getByTestId("inbox-layout"))?.(840));
     expect(screen.getByTestId("inbox-queue").closest("[hidden]")).toBeNull();
     fireEvent.keyDown(window, { key: "j" });

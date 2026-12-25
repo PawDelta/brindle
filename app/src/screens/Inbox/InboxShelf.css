@@ -1,5 +1,6 @@
 .inbox-shelf {
   display: flex;
+  container-type: inline-size;
   flex-direction: column;
   flex: none;
   min-height: 0;
@@ -94,9 +95,17 @@
 }
 
 .inbox-shelf-row:hover,
-.inbox-shelf-more:hover,
-.inbox-shelf-row[aria-expanded="true"] {
+.inbox-shelf-more:hover {
   background: var(--surface-2);
+}
+
+.inbox-shelf-list > [data-selected="true"] {
+  background: var(--iq-open-surface);
+  border-radius: var(--s-1);
+}
+
+@container (max-width: 600px) {
+  .inbox-shelf-age { display: none; }
 }
 
 .inbox-shelf-sent {

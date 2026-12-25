@@ -152,9 +152,12 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
       data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "person"}
       data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isUnread || undefined}
       aria-label={`${who}${where ? ` in ${where}` : ""}`}>
-      <div className="iq-r" onClick={rule ? undefined : (event) => {
-        if (!(event.target as HTMLElement).closest("button")) onToggle();
-      }}>
+      <div className="iq-r" data-testid="row-summary" role="button" tabIndex={0} aria-expanded={open} onClick={onToggle}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          onToggle();
+        }}>
         <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
@@ -162,9 +165,9 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
             <div className="iq-t" data-field="title">Rule suggestion: {item.excerpt}</div>
             {where && <div className="iq-m truncate">{where}</div>}
           </> : <>
-            <button type="button" className="iq-t text-left" data-field="title" aria-expanded={open} onClick={onToggle}>
+            <div className="iq-t" data-field="title">
               {item.excerpt ? excerptWithMentions(item.excerpt) : item.reason}
-            </button>
+            </div>
             <div className="iq-m">
               <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
               {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
@@ -173,19 +176,16 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
-          {followed ? (
-            <button type="button" className="btn btn-secondary iq-go text-xs" aria-expanded={open} data-testid="chat-row-show"
-              onClick={onToggle}>{open ? "Hide" : "Show"}</button>
-          ) : (!open || rule) && openMessage}
         </div>
       </div>
       {open && !rule && <div className="iq-body" data-field="body">
         <div className="iq-acts">{openMessage}{followed && <Unfollow client={client} chat={chat} read={read} />}</div>
       </div>}
-      {rule && chat.suggestion && (
+      {open && rule && chat.suggestion && (
         <div className="iq-body">
           <RuleSuggestion message={{ seq: chat.seq, rule: { suggestion: chat.suggestion } } as ChatPostDTO} conv={chat.conv} client={client}
             navigate={navigate} inbox={{ decided: read }} />
+          <div className="iq-acts">{openMessage}</div>
         </div>
       )}
     </div>

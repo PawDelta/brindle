@@ -1,9 +1,9 @@
 /* The followed threads with no reply waiting in the Inbox, so a quiet one can still be opened and
    unfollowed. A server without the list (404) adds nothing. */
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
-import { CommentIcon } from "../../components/icons";
+import { ChevronRightIcon, CommentIcon } from "../../components/icons";
 import { alert, quiet } from "../../components/ui";
 import type { ChatFollowedThread } from "../../store/chat";
 import { chatAccountFresh, type ChatAccount } from "../../store/chatAccount";
@@ -11,16 +11,18 @@ import { useAppState, useStore } from "../../store/useStore";
 
 const key = (conv: string, root: number) => `${conv}:${root}`;
 
-export function QuietThreads({ client, account, shown, heading, stacked, open }: {
+export function QuietThreads({ client, account, shown, stacked, open, replyCount = 0, children, onExpanded }: {
   client: DaemonClient; account: ChatAccount;
   /* The threads the reply rows above already show, as `conv:root`. */
-  shown: string; heading: boolean; stacked: boolean; open(conv: string, root: number): void;
+  shown: string; stacked: boolean; open(conv: string, root: number): void;
+  replyCount?: number; children?: ReactNode; onExpanded?(expanded: boolean): void;
 }): ReactElement | null {
   const store = useStore();
   const [threads, setThreads] = useState<ChatFollowedThread[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [unread, setUnread] = useState<string | null>(null);
   const [unfollowed, setUnfollowed] = useState(0);
+  const [selected, setSelected] = useState<string>();
   const read = useRef(0);       // the newest list asked for; an unfollow makes every earlier one too old
   const link = useAppState((s) => s.chat.link);
   const fresh = () => chatAccountFresh(store.getState().chat, account);
@@ -40,7 +42,7 @@ export function QuietThreads({ client, account, shown, heading, stacked, open }:
 
   const above = new Set(shown.split(" "));
   const rows = threads.filter((t) => !above.has(key(t.conv, t.root)));
-  if (rows.length === 0 && !unread) return null;
+  if (rows.length === 0 && replyCount === 0 && !unread) return null;
   const unfollow = (t: ChatFollowedThread) => {
     if (!fresh()) return;
     setError(null);
@@ -55,12 +57,22 @@ export function QuietThreads({ client, account, shown, heading, stacked, open }:
     );
   };
   return (
-    <div role="group" aria-label="Threads you follow" data-testid="inbox-quiet-threads">
-      {heading && <h3 className="iq-sec-h text-[12.5px]">Threads you follow</h3>}
+    <details className="iq-fold" data-testid="inbox-quiet-threads" onToggle={(event) => onExpanded?.(event.currentTarget.open)}>
+      <summary data-testid="threads-summary"><ChevronRightIcon /><b>Threads you follow</b> {rows.length + replyCount}</summary>
       {(error ?? unread) && <p className={alert} role="alert">{error ?? unread}</p>}
-      {rows.map((t) => (
-        <div key={key(t.conv, t.root)} className="iq-item read" data-layout={stacked ? "stacked" : "inline"} data-key={key(t.conv, t.root)}>
-          <div className="iq-r">
+      {children}
+      {rows.map((t) => {
+        const id = key(t.conv, t.root);
+        const expanded = selected === id;
+        const toggle = () => setSelected(expanded ? undefined : id);
+        return (
+        <div key={id} className={`iq-item read${expanded ? " open" : ""}`} data-layout={stacked ? "stacked" : "inline"} data-key={id}>
+          <div className="iq-r" data-testid="row-summary" role="button" tabIndex={0} aria-expanded={expanded} onClick={toggle}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              toggle();
+            }}>
             <span className="iq-u" />
             <span className="iq-av"><CommentIcon /></span>
             <div className="iq-tx">
@@ -69,13 +81,16 @@ export function QuietThreads({ client, account, shown, heading, stacked, open }:
                 {t.last_reply_at ? ` · last reply ${new Date(t.last_reply_at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}
               </div>
             </div>
-            <div className="iq-end">
+          </div>
+          {expanded && <div className="iq-body">
+            <div className="iq-acts">
               <button type="button" className="btn btn-secondary iq-go text-xs" onClick={() => open(t.conv, t.root)}>Open</button>
               <button type="button" className={`${quiet} text-xs`} onClick={() => unfollow(t)}>Unfollow</button>
             </div>
-          </div>
+          </div>}
         </div>
-      ))}
-    </div>
+        );
+      })}
+    </details>
   );
 }

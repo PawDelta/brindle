@@ -37,7 +37,7 @@ it("opens a collapsed plan offer from the request listing without a separate rea
   const onToggle = vi.fn();
   render(<WorkRequestRow row={rowOf("chat_work_request", { request: "wr_plan", sender: { kind: "person", handle: "maya" } })}
     {...props} offerListed open={false} onToggle={onToggle} />);
-  const open = await screen.findByRole("button", { name: "Open" });
+  const open = await screen.findByTestId("row-summary");
   expect(screen.getByTestId("chat-row").getAttribute("aria-label")).toContain("asks you to take this plan");
   fireEvent.click(open);
   expect(onToggle).toHaveBeenCalled();
