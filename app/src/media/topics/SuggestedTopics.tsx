@@ -38,13 +38,13 @@ export function SuggestedTopics({ suggestions, onDecide, onDraft }: MediaTopicsD
     notify();
     try {
       if (await act() === "queued") {
-        notify({ text: "Media will draft this next, after the current pass.", failed: false, queuedAfter });
+        notify({ text: "Encore will draft this next, after the current pass.", failed: false, queuedAfter });
       }
     } catch (error) {
       if (draft && error instanceof DaemonError && error.code === "media_target_omitted") {
         notify({ text: error.message, failed: false });
       } else {
-        notify({ failed: true, text: draft ? "Media couldn’t prepare a draft yet. Try again." : "That did not save. Try again." });
+        notify({ failed: true, text: draft ? "Encore couldn’t prepare a draft yet. Try again." : "That did not save. Try again." });
       }
     } finally {
       setBusy(null);

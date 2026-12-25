@@ -1,0 +1,107 @@
+{
+ "method": "GET",
+ "path": "/chat/search",
+ "route": "chatSearch",
+ "shape": {
+  "fields": {
+   "hits": {
+    "items": {
+     "fields": {
+      "at": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "by": {
+       "fields": {
+        "device": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "session": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        }
+       },
+       "optional": false,
+       "types": [
+        "object"
+       ]
+      },
+      "conv": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "root": {
+       "optional": false,
+       "types": [
+        "null",
+        "number"
+       ]
+      },
+      "seq": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "snippet": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "source": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

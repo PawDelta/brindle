@@ -156,7 +156,7 @@ export function Privacy({ client, openUrl }: { client: DaemonClient; openUrl?: O
         </div>
       )}
       {!status && !error && <p className="text-sm text-ink-3">Loading…</p>}
-      {error && <p role="alert" className="text-sm text-sap">{error}</p>}
+      {error && <p role="alert" className="text-sm text-fail">{error}</p>}
       <p className="text-sm"><PrivacyPolicyLink openUrl={openUrl}>Privacy policy</PrivacyPolicyLink> <span className="text-ink-3">getbrindle.io/privacy</span></p>
     </section>
   );

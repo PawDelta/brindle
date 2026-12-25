@@ -109,6 +109,7 @@ def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(d
 # The builder revises the imported plan: what the previous builder merged is that work, whatever id
 # the revised split gives it, and a revision that edits the merged worker itself keeps it as it was.
 @pytest.mark.parametrize("split, states, done, kept", [
+    pytest.param([{"id": "ui", "title": "UI"}], ["merged", "queued"], ["schema"], ["schema"], id="omitted"),
     pytest.param([{"id": "schema", "title": "Schema v2", "files": ["src/audit.py"]}, {"id": "ui", "title": "UI"}],
                  ["merged", "queued"], ["schema"], ["schema"], id="edited"),
     pytest.param([{"id": "tables", "title": "Schema"}, {"id": "ui", "title": "UI"}], ["merged", "queued"],

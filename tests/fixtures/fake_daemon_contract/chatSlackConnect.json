@@ -1,0 +1,19 @@
+{
+ "method": "POST",
+ "path": "/chat/slack/connect",
+ "route": "chatSlackConnect",
+ "shape": {
+  "fields": {
+   "url": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

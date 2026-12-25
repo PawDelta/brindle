@@ -56,7 +56,7 @@ import { plain } from "../../api/wording";
 import { Sheet } from "../../components/Sheet";
 import { RuleTarget, type Target } from "./RuleTarget";
 import { LoadingButton } from "../../components/LoadingButton";
-import { alert, button, card, field, h2, mono, pill, quiet } from "../../components/ui";
+import { notice, button, card, field, h2, mono, pill, quiet } from "../../components/ui";
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
 
@@ -92,7 +92,7 @@ interface Activity {
 }
 
 /* The same tones on a rule's pill: in the text only (pills are hairlines, never a fill). */
-const INK: Record<string, string> = { deny: "text-sap", ask: "text-branch", allow: "text-pass" };
+const INK: Record<string, string> = { deny: "text-fail", ask: "text-ink", allow: "text-pass" };
 const fieldLabel = "flex min-w-0 flex-col gap-1 text-xs font-medium text-ink-3";
 const iconButton = `${quiet} inline-flex size-8 items-center justify-center p-0`;
 
@@ -252,7 +252,7 @@ export function Permissions({ client, rule: openId, ask }: PermissionsProps) {
         </div>
       )}
       {loadError && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not load the permission policy: {loadError}</span>
           <button type="button" className={button} onClick={() => void load()}>
             Retry
@@ -260,7 +260,7 @@ export function Permissions({ client, rule: openId, ask }: PermissionsProps) {
         </div>
       )}
       {feedback && (
-        <p role={feedback.failed ? "alert" : "status"} className={`text-sm ${feedback.failed ? "text-sap" : "text-ink-2"}`} data-testid="permissions-feedback">
+        <p role={feedback.failed ? "alert" : "status"} className={`text-sm ${feedback.failed ? "text-fail" : "text-ink-2"}`} data-testid="permissions-feedback">
           {feedback.text}{" "}
           {feedback.undo && (
             <button type="button" className={`${quiet}`} disabled={busy} onClick={feedback.undo}>
@@ -413,7 +413,7 @@ function GroupsView({ client, policy, report, busy, run, record, onOpen }: {
   return (
     <div className="flex flex-col gap-s2">
       {off && (
-        <div role="status" className={`${card} flex flex-wrap items-center gap-s2 border-branch p-s2`} data-testid="policy-off">
+        <div role="status" className={`${card} flex flex-wrap items-center gap-s2 border-line p-s2`} data-testid="policy-off">
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold">Permission rules are off</h3>
             <p className="text-xs text-ink-2">
@@ -453,7 +453,7 @@ function GroupsView({ client, policy, report, busy, run, record, onOpen }: {
             </div>
           ))}
         </div>
-        <p className="border-l-2 border-branch px-s1 py-1 text-sm" aria-live="polite" data-testid="ask-rate">
+        <p className="px-s1 py-1 text-sm" aria-live="polite" data-testid="ask-rate">
           {!report
             ? "The ask rate is not available right now."
             : report.decisions === 0
@@ -496,7 +496,7 @@ function GroupsView({ client, policy, report, busy, run, record, onOpen }: {
                   {g.subs.map(([sub, name, hint]) => {
                     const o = overrideOf(g.id, sub);
                     return (
-                      <div key={sub} data-sub={sub} className={`flex flex-wrap items-center gap-s2 border-b border-line border-l-2 py-s1 pl-s1 text-sm last:border-b-0 ${o === "inherit" ? "border-l-transparent" : "border-l-pass bg-pass-soft"}`}>
+                      <div key={sub} data-sub={sub} className={`flex flex-wrap items-center gap-s2 border-b border-line py-s1 pl-s1 text-sm last:border-b-0 ${o === "inherit" ? "" : "bg-here-block"}`}>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1">
                             {name}
@@ -574,7 +574,7 @@ function Dangerous({ client, policy, busy, run, record }: {
   };
   return (
     <div className="flex flex-col gap-s1 border-t border-line pt-s2" data-testid="dangerous">
-      <h3 className="text-sm font-semibold text-sap">Dangerous</h3>
+      <h3 className="text-sm font-semibold text-fail">Dangerous</h3>
       <div id={UNCHECKED_ROW} className={`${card} flex flex-col gap-s1 p-s2`}>
         <div className="flex flex-wrap items-center gap-s2">
           <div className="min-w-0 flex-1">
@@ -588,14 +588,14 @@ function Dangerous({ client, policy, busy, run, record }: {
             aria-checked={on}
             aria-label="Run unchecked commands without asking"
             disabled={busy || !!lockedBy}
-            className={`${button} ${on ? "text-sap" : ""}`}
+            className={`${button} ${on ? "text-fail" : ""}`}
             onClick={() => (on ? set("ask") : setConfirming(true))}
           >
             {on ? "On" : "Off"}
           </button>
         </div>
         {confirming && !on && (
-          <div role="alertdialog" aria-label="Confirm unchecked commands" className="flex flex-col gap-s1 rounded-md border border-sap p-s2 text-sm">
+          <div role="alertdialog" aria-label="Confirm unchecked commands" className="flex flex-col gap-s1 rounded-md border border-fail p-s2 text-sm">
             <p>Agents will run commands brindle can't read without asking you first. Turn this on only if you accept that.</p>
             <div className="flex gap-s1">
               <button type="button" className={button} disabled={busy} onClick={() => set("allow")}>
@@ -918,7 +918,7 @@ function RuleEditor({ client, rule, rules, onClose, onSaved }: {
     >
       {conflicts ? (
         <div className="flex flex-col gap-s2" data-testid="conflict-review">
-          <div className="border-l-2 border-sap px-s2 py-s1 text-sm">
+          <div className="px-s2 py-s1 text-sm">
             <span className="text-[11px] font-medium uppercase tracking-wider text-ink-3">
               {conflicts.length} {conflicts.every((c) => c.certain) ? `conflict${conflicts.length === 1 ? "" : "s"}` : "possible overlap"} found
             </span>
@@ -1030,14 +1030,14 @@ function RuleEditor({ client, rule, rules, onClose, onSaved }: {
             </Step>
           )}
           {error && (
-            <p role="alert" className={alert}>
+            <p role="alert" className={notice}>
               {error}
             </p>
           )}
         </>
       )}
       {conflicts && error && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           {error}
         </p>
       )}
@@ -1214,11 +1214,11 @@ function SavedEditor({ client, saved: s, onClose, onDelete, onSaved }: { client:
           {life === "session" ? "Ends when the session it was saved in closes." : life === "forever" ? "Stays until you delete it here." : "Expires after this time, counted from when you save."}
         </p>
       </Step>
-      <p className={`border-l-2 px-s1 py-1 text-xs text-ink-2 ${decision === "deny" ? "border-sap" : "border-pass"}`} aria-live="polite" data-testid="saved-summary">
+      <p className={`px-s1 py-1 text-xs text-ink-2`} aria-live="polite" data-testid="saved-summary">
         {decision === "deny" ? "Deny" : "Allow"} without asking · {kindLabel(s.kind)} · {covers} · {life === "session" ? "this session" : life === "forever" ? "until deleted" : `${amount} ${unit}`}
       </p>
       {error && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           {error}
         </p>
       )}

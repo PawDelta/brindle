@@ -14,7 +14,7 @@ import type { AppUpdateItem } from "../../store/appUpdates";
 
 const ACT = "inline-flex h-6 items-center whitespace-nowrap rounded-md border px-2 text-[13px] font-medium disabled:opacity-50";
 const PLAIN = "border-line-strong bg-transparent text-ink hover:bg-surface-2";
-const LINK = "text-[11.5px] text-branch hover:underline";
+const LINK = "text-[11.5px] text-ink underline underline-offset-2";
 
 export function AppUpdateCard({ item, updates, openUrl }: { item: AppUpdateItem; updates: AppUpdates; openUrl: OpenUrl }) {
   const [busy, setBusy] = useState(false);
@@ -37,7 +37,7 @@ export function AppUpdateCard({ item, updates, openUrl }: { item: AppUpdateItem;
       <div className="text-[13.5px] font-semibold leading-[1.35]">{pending ? `brindle ${item.version} is installed` : `Updated to brindle ${item.version}`}</div>
       {pending && <div className="text-[12.5px] leading-[1.45] text-ink-2">It starts the next time brindle opens; restart whenever suits you.</div>}
       {error && (
-        <p className="text-xs text-sap" role="alert">
+        <p className="text-xs text-fail" role="alert">
           {error}
         </p>
       )}

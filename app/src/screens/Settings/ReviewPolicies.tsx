@@ -7,7 +7,9 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { DaemonError, type DaemonClient, type DraftImpact, type LibraryPerson, type ReviewPoliciesState, type ReviewPolicyRule } from "../../api/client";
 import { LoadingButton } from "../../components/LoadingButton";
-import { alert, button, field, main, notice, quiet } from "../../components/ui";
+import { initials } from "../../components/PersonAvatar";
+import { PrincipalOptions } from "../../components/PrincipalPicker";
+import { button, field, main, notice, quiet } from "../../components/ui";
 
 type Draft = {
   /* The rule being edited, or null for a new one. */
@@ -39,7 +41,6 @@ const slug = (name: string, taken: string[]) => {
   return id;
 };
 
-const initials = (name: string) => name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
 function WhenCell({ rule }: { rule: ReviewPolicyRule }) {
   const { kind, paths = [], label } = rule.when;
@@ -183,7 +184,7 @@ function Policies({ client }: { client: DaemonClient }) {
   if (!state) {
     return (
       <section className="space-y-s2" aria-label="Review policies">
-        {error ? <><p role="alert" className={alert}>{error}</p><button type="button" className={button} onClick={() => void load()}>Load review policies</button></>
+        {error ? <><p role="alert" className={notice}>{error}</p><button type="button" className={button} onClick={() => void load()}>Load review policies</button></>
           : <p role="status" className="text-sm text-ink-3">Loading review policies…</p>}
       </section>
     );
@@ -258,7 +259,7 @@ function Policies({ client }: { client: DaemonClient }) {
                 <div className="space-y-1 border-b border-line pb-s1 text-sm text-ink-2" data-testid={`review-policy-remove-${rule.id}`}>
                   <p>{`Remove ${rule.name}?`}</p>
                   {!removalAnswer && <p role="status" className="text-xs text-ink-3">Counting the plans the rest would cover…</p>}
-                  {removalAnswer && !removalAnswer.result && <p role="alert" className={alert}>Couldn't count the plans, so nothing can be removed yet. Keep it, then choose Remove again.</p>}
+                  {removalAnswer && !removalAnswer.result && <p role="alert" className={notice}>Couldn't count the plans, so nothing can be removed yet. Keep it, then choose Remove again.</p>}
                   {removal && (
                     <p className={notice} data-testid="review-policy-remove-applies" data-count={removal.count} data-truncated={removal.truncated || undefined}>
                       {`Without it, ${removal.truncated ? "at least " : ""}${removal.count} plan${removal.count === 1 ? "" : "s"} in review ${removal.count === 1 ? "is" : "are"} still covered by the policies left`}
@@ -277,8 +278,8 @@ function Policies({ client }: { client: DaemonClient }) {
       </div>
       {state.in_review.truncated && <p className="text-xs text-ink-3">Counts cover the newest plans you can open.</p>}
 
-      <form className="grid gap-s2 border-t border-branch pt-s2 text-sm text-ink-2" aria-label={draft.editing ? "Edit policy" : "New policy"} onBlur={() => setSettled(draft)} onSubmit={(e) => { e.preventDefault(); void save(); }}>
-        <span className="text-xs font-medium uppercase tracking-wider text-branch">{draft.editing ? "Edit policy" : "New policy"}</span>
+      <form className="grid gap-s2 border-t border-line pt-s2 text-sm text-ink-2" aria-label={draft.editing ? "Edit policy" : "New policy"} onBlur={() => setSettled(draft)} onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        <span className="text-xs font-medium uppercase tracking-wider text-ink">{draft.editing ? "Edit policy" : "New policy"}</span>
         <label className="grid gap-1 sm:grid-cols-[118px_minmax(0,1fr)] sm:items-center"><span className="text-ink-3">Name</span>
           <input className={field} value={draft.name} onChange={(e) => set("name", e.target.value)} />
         </label>
@@ -297,9 +298,11 @@ function Policies({ client }: { client: DaemonClient }) {
             <span>approval from</span>
             <select className={`${field} min-w-52 flex-1`} aria-label="Approvers" value={draft.needs} onChange={(e) => set("needs", e.target.value)}>
               <option value="">Choose who…</option>
-              <optgroup label="Teams">{state.directory.teams.map((t) => <option key={t.id} value={`team:${t.id}`}>{t.name}</option>)}</optgroup>
-              <optgroup label="Roles">{state.directory.roles.map((r) => <option key={r.id} value={`role:${r.id}`}>{r.name}</option>)}</optgroup>
-              <optgroup label="People">{people.map((p) => <option key={p.sub} value={`person:${p.sub}`}>{p.email || p.sub}</option>)}</optgroup>
+              <PrincipalOptions groups={[
+                { label: "Teams", rows: state.directory.teams.map((t) => ({ value: `team:${t.id}`, label: t.name })) },
+                { label: "Roles", rows: state.directory.roles.map((r) => ({ value: `role:${r.id}`, label: r.name })) },
+                { label: "People", rows: people.map((p) => ({ value: `person:${p.sub}`, label: p.email || p.sub })) },
+              ]} />
             </select>
           </div>
         </div>
@@ -314,7 +317,7 @@ function Policies({ client }: { client: DaemonClient }) {
             {". Only plans you can open are counted; plans already building aren't stopped."}
           </p>
         )}
-        {error && <p role="alert" className={alert}>{error}</p>}
+        {error && <p role="alert" className={notice}>{error}</p>}
         <div className="flex items-center justify-end gap-s1">
           <span className="mr-auto text-xs text-ink-3">Every policy change is recorded with who made it and when.</span>
           <button type="button" className={quiet} disabled={busy} onClick={() => void load()}>{stale ? "Reload policies and keep my draft" : "Reload policies"}</button>

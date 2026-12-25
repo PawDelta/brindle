@@ -374,7 +374,7 @@ def launch_matcher(**ctx):
 def test_worker_file_tools_are_denied_the_credential_stores():
     """A worker's Read and Edit are denied every store its shell commands are
     (the hook denies `cat ~/.ssh/x`; Read must not print it instead); an
-    interactive pane, a person's own chat, keeps Claude Code's own rules."""
+    interactive pane keeps access to personal credentials."""
     from brindle.daemon import lifecycle
 
     def settings(mode):
@@ -392,7 +392,8 @@ def test_worker_file_tools_are_denied_the_credential_stores():
             f"Read({absolute(lifecycle.info_path())})",
             f"Edit({absolute(lifecycle.info_path().parent / 'pro')}/**)"} <= denied
     assert "AskUserQuestion" in denied      # a question in a pane nobody watches stalls the worker
-    assert "permissions" not in settings("interactive")
+    interactive = settings("interactive")["permissions"]["deny"]
+    assert "AskUserQuestion" not in interactive and "Read(~/.ssh/**)" not in interactive
 
 
 @pytest.mark.variant("file and dynamic MCP denies require an all-tool hook matcher")

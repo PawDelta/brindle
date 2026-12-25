@@ -45,7 +45,7 @@ function Standing({ p, nameOf }: { p: PlanGatePolicyDTO; nameOf(sub: string): st
   const standing = p.stand_ins ?? [];
   const signer = (sub: string) => (standing.some((s) => s.stand_in === sub) ? `${nameOf(sub)} (stand-in)` : nameOf(sub));
   if (p.status === "waived" && p.waiver) return <span className="text-ink-3">{`waived once by ${nameOf(p.waiver.by)}: ${p.waiver.reason}`}</span>;
-  if (p.changes_by?.length) return <span className="text-sap">{`changes requested by ${p.changes_by.map(nameOf).join(", ")}`}</span>;
+  if (p.changes_by?.length) return <span className="text-ink">{`changes requested by ${p.changes_by.map(nameOf).join(", ")}`}</span>;
   if (p.status === "signed_off") return <span className="text-pass">{p.met_by?.length ? `✓ met by ${p.met_by.map(signer).join(", ")}` : "✓ met"}</span>;
   return <span className="text-ink-3">waiting</span>;
 }
@@ -87,7 +87,7 @@ function Override({ plan, rev, policy, action, client, candidates, label, busy, 
         </>
       )}
       <input className={`${field} text-[12.5px]`} aria-label="Reason" placeholder={standIn ? "Why they're standing in" : "Why it's waived for this revision"} value={reason} onChange={(e) => setReason(e.target.value)} />
-      {stale && <p role="alert" className="m-0 text-xs text-sap">This plan has a new revision. Cancel, read it, and start again.</p>}
+      {stale && <p role="alert" className="m-0 text-xs text-fail">This plan has a new revision. Cancel, read it, and start again.</p>}
       <div className="flex items-center gap-1.5">
         <button type="button" className={`${main} text-xs`} disabled={busy || !ready} onClick={() => void send()}>{standIn ? "Name stand-in" : "Waive once"}</button>
         <button type="button" className={`${quiet} text-xs`} onClick={close}>Cancel</button>

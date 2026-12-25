@@ -188,7 +188,10 @@ def mark_signed_out(provider: str) -> None:
 
 def effective_home(provider: str) -> Path | None:
     """The config folder ``provider``'s CLI runs with under brindle: brindle's
-    own once it is in use, else the person's own (None for Antigravity)."""
+    own once it is in use, else the person's own (None for Antigravity).
+
+    Find a provider's config through this on every OS, and brindle's own files
+    under ``config.brindle_home()``; never hardcode ``~/.config``."""
     if home(provider) is None:
         return None
     return home(provider) if launch_env(provider) else source(provider)

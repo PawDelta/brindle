@@ -1200,6 +1200,10 @@ def _apply(db: DB, p: dict, cur: dict, sid: str, pos: int, before: str, after: s
     now = time.time()
     with revision_guard(db, p["id"]), db.tx() as c:
         rev = db.next_plan_rev(c, p["id"])
+        # An accepted suggestion is matched to the revision it made by this time (shared_docs._pending_accepts),
+        # and two accepts can read the same clock tick (about 16 ms on Windows).
+        while c.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND created_at=?", (p["id"], now)).fetchone():
+            now = math.nextafter(now, math.inf)
         # Claimed from the revision on screen, while it is an open draft: a second edit made
         # against the same revision (another window), or one made after the person asked
         # for approval of it, is refused, never merged blind.

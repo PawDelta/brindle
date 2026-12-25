@@ -77,9 +77,9 @@ export function ChatDrop({ enabled, onFiles, onDragging, className = "", childre
     >
       {children}
       {over && (
-        <div className="pointer-events-none absolute -inset-1.5 z-30 flex items-center justify-center rounded-[10px] border-2 border-dashed border-pass bg-[color-mix(in_srgb,var(--canvas)_62%,transparent)]" data-testid="chat-drop-card">
+        <div className="pointer-events-none absolute -inset-1.5 z-30 flex items-center justify-center rounded-[10px] border-2 border-dashed border-line-strong bg-[color-mix(in_srgb,var(--canvas)_62%,transparent)]" data-testid="chat-drop-card">
           <div className="flex w-[366px] max-w-[calc(100%-32px)] flex-col items-center gap-2 rounded-[10px] border border-line-strong bg-field px-s3 py-s3 text-center shadow-[0_16px_40px_rgba(0,0,0,0.32)]">
-            <span className="mb-1 inline-flex size-9 items-center justify-center rounded-full bg-pass-soft text-pass">
+            <span className="mb-1 inline-flex size-9 items-center justify-center rounded-full bg-here text-ink">
               <PaperclipIcon size={18} />
             </span>
             <p className="text-[15px] font-semibold text-ink">{CARD[over].title}</p>
