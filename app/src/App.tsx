@@ -70,7 +70,7 @@ import { KnowledgeScreen } from "./screens/Knowledge";
 import { NewSession } from "./screens/New";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
-import { MediaScreen, MediaSidebar, syncMediaEnabled, useMediaEnabled } from "./media";
+import { MediaScreen, MediaSidebar, useMediaEnabled } from "./media";
 import { useMediaStoreChanging, useMediaSwitchFailure } from "./media/enabled";
 import { syncMediaStore, useMediaSessionRevision } from "./media/serverSignIn";
 import { useCalendar, type CalendarState } from "./media/calendar/state";
@@ -347,11 +347,8 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // (`brindle media on|off` from a terminal), and again whenever the window comes back to the front.
   useEffect(() => {
     if (!client) return;
-    // The store too, whatever the switch says: turning Encore on is a write that names it.
-    const sync = () => {
-      void syncMediaStore(client);
-      void syncMediaEnabled(client);
-    };
+    // It comes with its store, which is needed whatever the switch says: turning Encore on is a write that names it.
+    const sync = () => void syncMediaStore(client);
     sync();
     window.addEventListener("focus", sync);
     return () => window.removeEventListener("focus", sync);
