@@ -725,8 +725,16 @@ describe("the Inbox queue", () => {
     const account = { org: "o_acme", sub: "u_me", gen: 0 };
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state });
-    const chatPrefs = vi.fn(async () => ({ conv: "c_general" }));
-    const client = { chatPrefs, chatThreads: async () => ({ threads: [2, 9].map((root) => ({ conv: "c_general", conv_name: "general", root, excerpt: "quiet", replies: 0 })) }) };
+    let followed = [2, 9];
+    let late: (() => void) | null = null;       // a list the server read before the unfollow, still on its way
+    let hold = false;
+    const chatPrefs = vi.fn(async () => { followed = [2]; return { conv: "c_general" }; });
+    const chatThreads = async () => {
+      const threads = followed.map((root) => ({ conv: "c_general", conv_name: "general", root, excerpt: "quiet", replies: 0 }));
+      if (hold) { hold = false; await new Promise<void>((done) => { late = done; }); }
+      return { threads };
+    };
+    const client = { chatPrefs, chatThreads };
     const open = vi.fn();
     render(<StoreContext.Provider value={store}>
       <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" heading open={open} />
@@ -735,8 +743,12 @@ describe("the Inbox queue", () => {
     expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
     fireEvent.click(within(group).getByRole("button", { name: "Open" }));
     expect(open).toHaveBeenCalledWith("c_general", 9);
+    hold = true;
+    act(() => store.dispatch({ type: "chat_state", state: { ...state, link: "connecting" } as typeof state }));
     await act(async () => { fireEvent.click(within(group).getByRole("button", { name: "Unfollow" })); });
     expect(chatPrefs).toHaveBeenCalledWith("c_general", { follow: { root: 9, on: false } }, expect.anything());
+    expect(late).not.toBeNull();
+    await act(async () => late!());
     expect(screen.queryByTestId("inbox-quiet-threads")).toBeNull();
   });
 
