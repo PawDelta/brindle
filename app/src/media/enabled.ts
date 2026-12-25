@@ -128,10 +128,10 @@ async function complete(client: DaemonClient, session: MediaServerSession): Prom
   if (session.enabled !== undefined) return session;
   const own = await client.mediaSwitch().catch(() => undefined);
   if (own && !own.available) throw new DaemonError("forbidden", "Encore isn't offered here.", 403);
-  const after = await readSession(client).catch(() => undefined);
-  const same = after?.store === session.store && after?.connected === session.connected &&
+  const after = await readSession(client);
+  const same = after.store === session.store && after.connected === session.connected &&
     (session.store !== undefined || !session.connected);
-  return { ...(after ?? session), enabled: same && own?.available ? own.enabled : null };
+  return { ...after, enabled: same && own?.available ? own.enabled : null };
 }
 
 function hold(client: DaemonClient, held: Media["held"]): void {

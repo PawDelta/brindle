@@ -503,7 +503,7 @@ it.each([
 ])("sends no Media write until the daemon first says which store it uses: %s", async (_which, store, failsFirst) => {
   const daemon = mediaDaemon();
   let answer = held<Response>();
-  const session = vi.fn(() => answer.promise);
+  const session = vi.fn(() => answer.promise.then((response) => response.clone()));
   const writes = withStore(daemon, session);
   const client = daemon.client();
   show({ screen: "settings", tab: "general" }, daemon, client);

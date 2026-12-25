@@ -365,6 +365,26 @@ it("shows the switch of a team connected while an old engine's sign-in was carry
   expect(daemon.writes).toEqual([]);
 });
 
+it("keeps writes waiting when an old engine's team can't be read again after its switch", async () => {
+  let refused = false;
+  let readable = true;
+  const daemon = engine("team-a", { "team-a": true, "team-b": false, "team-c": true, "team-d": true }, ({ method, path }) => {
+    if (!readable) throw new Error("The daemon didn't answer");
+    if (method === "POST") daemon.store = "team-b";
+    if (method === "PUT") { daemon.store = "team-c"; refused = true; }
+    if (refused && method === "GET" && path === "/v1/media/switch") { daemon.store = "team-d"; readable = false; }
+  });
+  daemon.names = false;
+  const client = tauriClient();
+  await syncMediaStore(client);
+  const signIn = await signInToMediaServer(client, new AbortController().signal).then(() => "saved", () => "failed");
+  expect([signIn, mediaStoreChanging(client)]).toEqual(["failed", true]);
+  readable = true;
+  refused = false;
+  await syncMediaStore(client);
+  expect([heldMediaStore(client), mediaStoreChanging(client)]).toEqual(["team-d", false]);
+});
+
 it("keeps the confirmed result of a switch write sent before a failed store check", async () => {
   const sent = gate();
   const reply = gate();
