@@ -1,5 +1,14 @@
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from "react";
 import type { DaemonClient } from "../../api/client";
+import type { AppState } from "../../store/store";
+
+export function inboxDraftOwner(state: AppState): string | null {
+  if (state.account?.signed_in === false) return null;
+  if (state.account?.subject) return `subject:${state.account.subject}`;
+  if (state.account?.email) return `email:${state.account.email}`;
+  const subject = state.chatAccount.sub ?? state.chat.me?.sub;
+  return subject ? `subject:${subject}` : null;
+}
 
 export interface InboxPlace {
   id: number;
@@ -31,6 +40,7 @@ export function inboxPlace(client: DaemonClient, account: string | null, session
 export interface InboxDraftKey {
   item: string;
   revision?: string | number | null;
+  owner?: string | null;
 }
 
 interface InboxDraft {
@@ -78,7 +88,7 @@ function save(key: string, draft: Draft) {
 
 /** A keyed editor keeps its text, choice and caret even when its row unmounts. */
 export function useInboxDraft(identity?: InboxDraftKey): InboxDraft {
-  const key = identity ? `brindle.inbox.draft:${JSON.stringify([identity.item, identity.revision ?? null])}` : null;
+  const key = identity ? `brindle.inbox.draft:${JSON.stringify([identity.owner ?? null, identity.item, identity.revision ?? null])}` : null;
   const [current, setCurrent] = useState(() => ({ key, draft: read(key) }));
   const draft = current.key === key ? current.draft : read(key);
   if (current.key !== key) setCurrent({ key, draft });

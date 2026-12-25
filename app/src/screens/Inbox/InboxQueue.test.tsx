@@ -305,6 +305,9 @@ describe("the Inbox queue", () => {
     const picks = within(card).getAllByTestId("question-choice");
     expect(picks.map((b) => b.dataset.choice)).toEqual(["1", "2"]);
     fireEvent.click(picks[1]);
+    picks[1].focus();
+    fireEvent.keyDown(picks[1], { key: "h" });
+    expect(screen.getByTestId("later-menu")).toBeTruthy();
     expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(0);
     fireEvent.click(within(row("question")).getByTestId("answer-send"));
     await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", choice: "2" }]));
@@ -430,6 +433,29 @@ describe("the Inbox queue", () => {
     expect(row("shared_doc_comment").dataset.open).toBe("true");
     expect(posts(daemon, "/inbox/read").slice(readsBeforeReply).map((r) => r.body)).toEqual([{ item_keys: ["c:11"] }]);
     expect(screen.getByTestId("inbox-line").dataset.what).toBe("Replied");
+  });
+
+  it("keeps an unsent reply private when a different account opens the same thread", async () => {
+    const { client, store } = mount([comment(11, "u_chen", "c:11")]);
+    const account = (subject: string) => act(() => store.dispatch({
+      type: "account", account: { signed_in: true, subject, email: `${subject}@example.com` },
+    }));
+    vi.spyOn(client, "sharedDesign").mockResolvedValue({
+      id: "ad_7", rev: 3,
+      threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0, author: "teammate:u_chen",
+        text: "Is a separate cap needed?", anchor: { kind: "text" }, replies: [] }],
+    } as unknown as SharedDesignDTO);
+    const reply = async () => within(await opened("shared_doc_comment")).findByTestId<HTMLTextAreaElement>("reply-box");
+    const box = await reply();
+    box.focus();
+    account("first");
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: "My unsent reply" } });
+
+    account("second");
+    expect((await reply()).value).toBe("");
+    account("first");
+    expect((await reply()).value).toBe("My unsent reply");
   });
 
   it("Done (E) clears the open row and keeps it under Done today", async () => {

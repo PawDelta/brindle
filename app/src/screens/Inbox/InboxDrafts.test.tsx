@@ -133,5 +133,37 @@ it("keeps a pending answer visible until a conflict and shows the saved draft wh
   view();
   expect(screen.queryByTestId("answer-box")).toBeNull();
   expect(screen.queryByTestId("inbox-line")).toBeNull();
-  expect(screen.getByRole("status").textContent).toContain("Use the current revision");
+  const notice = screen.getByRole("status");
+  expect(notice.textContent).toContain("Use the current revision");
+  fireEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
+  expect(notice.isConnected).toBe(false);
+});
+
+it("holds a pending question in its place when the feed drops it before confirmation", async () => {
+  const second = { ...question, agent_id: "second", request_id: "second" };
+  const third = { ...question, agent_id: "third", request_id: "third" };
+  const daemon = new FakeDaemon({ inbox: [question, second, third] });
+  const { client, store, sync } = connectDaemon(daemon);
+  onTestFinished(() => sync.stop());
+  store.dispatch({ type: "chat_state", state: { on: false } });
+  let confirm!: () => void;
+  vi.spyOn(client, "inboxAction").mockImplementation(() => new Promise((resolve) => { confirm = () => resolve({}); }));
+  render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} />, { client, store }, { daemon: true, sessions: true }));
+  await act(() => sync.refresh());
+  const [first, sending, next] = screen.getAllByTestId("inbox-row");
+  fireEvent.click(within(sending).getByTestId("row-summary"));
+  const box = within(sending).getByTestId<HTMLTextAreaElement>("answer-box");
+  fireEvent.change(box, { target: { value: "Ship on Tuesday" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(within(sending).getByTestId<HTMLButtonElement>("row-later").disabled).toBe(true);
+  fireEvent.keyDown(window, { key: "h" });
+  expect(screen.queryByTestId("later-menu")).toBeNull();
+  daemon.data.inbox = [question, third];
+  await act(() => sync.refresh());
+  expect(screen.getAllByTestId("inbox-row").map((row) => row.dataset.key)).toEqual([first.dataset.key, sending.dataset.key, next.dataset.key]);
+  expect(box.isConnected).toBe(true);
+
+  await act(async () => confirm());
+  expect(sending.isConnected).toBe(false);
+  expect(next.dataset.open).toBe("true");
 });

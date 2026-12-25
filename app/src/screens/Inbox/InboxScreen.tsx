@@ -90,8 +90,13 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const asks = usePermissionAsks(client, inbox);
   const permissionArea = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
-  const owner = useAppState((s) => s.account?.email ?? s.chatAccount.sub ?? null);
+  const owner = actions.draftOwner;
   const place = inboxPlace(client, owner, session);
+  const [queueView, setQueueView] = useState(() => ({ client, session, owner, key: place.id }));
+  if (queueView.client !== client || queueView.session !== session || queueView.owner !== owner) {
+    const accountLoaded = queueView.client === client && queueView.session === session && queueView.owner === null;
+    setQueueView({ client, session, owner, key: accountLoaded ? queueView.key : place.id });
+  }
   useLayoutEffect(() => {
     const list = queue.current;
     return () => { if (list) place.scroll = list.scrollTop; };
@@ -119,8 +124,16 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   // answered where the hold is, not a local permission card.
   const availablePermissions = eligible.filter((i) => i.kind === "permission" && !i.chat);
   const permissions = availablePermissions.filter((i) => inSession(i) || seenKey(i) === permissionVisit?.key);
-  const queued = [...here.filter((i) => !isWaitingApproval(i) && (i.kind !== "permission" || !!i.chat)),
-    ...actions.sending.filter((item) => inSession(item) && !inbox.some((i) => itemKey(i) === itemKey(item)))];
+  const queued = here.filter((i) => !isWaitingApproval(i) && (i.kind !== "permission" || !!i.chat));
+  // A feed update can remove the editor before its send confirms. Keep it beside its surviving neighbors.
+  for (const { item, before, after } of actions.sending) {
+    if (!inSession(item) || inbox.some((i) => itemKey(i) === itemKey(item))) continue;
+    const positions = new Map(queued.map((i, at) => [itemKey(i), at]));
+    const following = after.find((key) => positions.has(key));
+    const previous = before.find((key) => positions.has(key));
+    const at = following !== undefined ? positions.get(following)! : previous !== undefined ? positions.get(previous)! + 1 : 0;
+    queued.splice(at, 0, item);
+  }
   const shelf = here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval);
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
@@ -199,7 +212,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     }))),
     ...availablePermissions.map((item) => ({ key: seenKey(item), card: seenKey(item), title: ctx.sessionTitle(item) })),
   ].filter((target) => !isSetAside([target.key]));
-  const incoming = permissionTargets.find((target) => fresh.has(target.key));
+  const incoming = permissionTargets.find((target) => target.key !== permissionVisit?.key && fresh.has(target.key));
   const visiting = permissionTargets.some((target) => target.key === permissionVisit?.key);
   useLayoutEffect(() => {
     if (!permissionVisit || !visiting) return;
@@ -240,9 +253,11 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const content = (
     <section hidden={folded && !!requestPlan} className={folded && requestPlan ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
       <PageHeader title="Inbox" lede="What the team needs from you, in one place.">
-        {incoming && !permissionVisit && (
+        {incoming && (
           <button type="button" className={quiet} data-testid="permission-notice"
-            onClick={() => setPermissionVisit({ ...incoming, scroll: queue.current?.scrollTop ?? 0, focus: editor.current })}>
+            onClick={() => setPermissionVisit((current) => ({ ...incoming,
+              scroll: current?.scroll ?? queue.current?.scrollTop ?? 0, focus: current ? current.focus : editor.current,
+            }))}>
             Permission needed{incoming.title ? ` in ${incoming.title}` : ""}
           </button>
         )}
@@ -280,7 +295,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         {session === null && <StorageNudge client={client} onNavigate={onNavigate} />}
         {(synced || !error) && (
           <InboxQueue
-            key={JSON.stringify([place.id, workRequest])}
+            key={JSON.stringify([queueView.key, workRequest])}
             items={queued}
             synced={synced}
             fresh={fresh}

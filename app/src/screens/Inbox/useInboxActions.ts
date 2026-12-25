@@ -4,9 +4,10 @@
 import { useCallback, useMemo, useState } from "react";
 import { DaemonError, type DaemonClient, type InboxAction } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
-import { inboxActionHidden, snapshotTicket } from "../../store/store";
+import { inboxActionHidden, snapshotTicket, type PendingInboxEditor } from "../../store/store";
 import { useAppState, useStore } from "../../store/useStore";
 import { actionId, itemDecision, itemKey, prDecision } from "./items";
+import { inboxDraftOwner } from "./inboxDrafts";
 
 /* The engine's 409 wording for "nothing waits on that any more" (service/inbox.answer_permission, agents.approve_plan,
    routes_actions.inbox_action), as against a refusal about the action itself. */
@@ -37,10 +38,12 @@ export interface InboxActions {
   /* Forget an item's note (a refusal, once read). */
   dismiss(key: string): void;
   /* An item settled outside the action runner, such as a setup fix. */
-  settle(item: InboxItemDTO, until?: "snapshot" | "read"): void;
+  settle(item: InboxItemDTO): void;
   reply(item: InboxItemDTO, write: () => Promise<unknown>, text: string, acked: (ok: boolean) => void): void;
-  sending: readonly InboxItemDTO[];
+  sending: readonly PendingInboxEditor[];
+  draftOwner: string | null;
   draftNotices: Record<string, DraftNotice>;
+  dismissDraftNotice(key: string): void;
   /* One line on an item's card (such a job's failure, in the engine's words). */
   report(item: InboxItemDTO, text: string, failed?: boolean): void;
 }
@@ -50,7 +53,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
   const inbox = useAppState((state) => state.inbox);
   const entries = useAppState((state) => state.inboxActions);
   const notices = useAppState((state) => state.inboxDraftNotices);
-  const owner = useAppState((state) => state.account?.email ?? null);
+  const owner = useAppState(inboxDraftOwner);
   const [notes, setNotes] = useState<Record<string, Note>>({});
 
   const send = useCallback(
@@ -59,9 +62,10 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       const key = itemKey(item);
       const chosen = itemDecision(item);
       const state = store.getState();
-      const owner = state.account?.email ?? null;
+      const owner = inboxDraftOwner(state);
+      const noticeKey = JSON.stringify([owner, key, chosen]);
       const notice = (text: string, draft: string) => store.dispatch({
-        type: "inbox_draft_notice", key: JSON.stringify([owner, key, chosen]), notice: { owner, text, draft },
+        type: "inbox_draft_notice", key: noticeKey, notice: { owner, text, draft },
       });
       if (state.inboxActions.get(key)?.phase === "pending") return;
       if (draft !== undefined && [...state.inboxActions.values()].some((entry) => entry.phase === "pending" && entry.editor)) return;
@@ -71,23 +75,41 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       });
       // The decision binds to what the card showed: an item the engine has since replaced (another plan, other
       // checks, a different request) isn't acted on from the old card; it says so and shows the new one.
-      const now = state.inbox.find((i) => itemKey(i) === key);
+      const index = state.inbox.findIndex((i) => itemKey(i) === key);
+      const now = state.inbox[index];
       if (!now || itemDecision(now) !== chosen) {
         if (draft !== undefined) notice(handledElsewhere, draft);
         else setNotes((n) => ({ ...n, [key]: { text: "This changed while you decided; have another look.", failed: true } }));
         acked?.(false);
         return;
       }
-      store.dispatch({ type: "inbox_action", key, entry: { decision: chosen, phase: "pending", hide, editor: draft === undefined ? undefined : item } });
+      const editor = draft === undefined ? undefined : {
+        item, owner, before: state.inbox.slice(0, index).map(itemKey).reverse(), after: state.inbox.slice(index + 1).map(itemKey),
+      };
+      store.dispatch({ type: "inbox_action", key, entry: { decision: chosen, phase: "pending", hide, editor } });
+      const clearPending = () => store.dispatch({ type: "inbox_action", key, entry: null });
+      const stillOwner = () => !editor || inboxDraftOwner(store.getState()) === editor.owner;
       const acknowledge = () => store.dispatch({ type: "inbox_action", key, entry: {
         decision: chosen, phase: "settled", after: snapshotTicket(), until,
       } });
       void write()
         .then(() => {
+          if (!stillOwner()) {
+            clearPending();
+            void refresh();
+            return;
+          }
           acknowledge();
+          if (editor && store.getState().inboxDraftNotices[noticeKey]) {
+            store.dispatch({ type: "inbox_draft_notice", key: noticeKey, notice: null });
+          }
           acked?.(true);
           void refresh();
         }, (e: unknown) => {
+          if (!stillOwner()) {
+            clearPending();
+            return;
+          }
           acked?.(false);
           // The engine has moved on from the snapshot the card came from: drop it and fetch the truth.
           if (e instanceof DaemonError && e.status === 409 && NO_LONGER.test(e.message)) {
@@ -96,7 +118,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
             void refresh();
             return;
           }
-          store.dispatch({ type: "inbox_action", key, entry: null });
+          clearPending();
           const reason = e instanceof Error ? e.message : String(e);
           const current = store.getState().inbox.find((i) => itemKey(i) === key);
           if (draft !== undefined && (!current || itemDecision(current) !== chosen)) {
@@ -126,7 +148,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
     });
   }, []);
 
-  const settle = useCallback<InboxActions["settle"]>((item, until = "snapshot") => {
+  const settle = useCallback<InboxActions["settle"]>((item) => {
     const key = itemKey(item);
     const chosen = itemDecision(item);
     setNotes((n) => {
@@ -135,7 +157,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
     });
     if (store.getState().inboxActions.get(key)?.phase === "pending") return;
     store.dispatch({ type: "inbox_action", key, entry: {
-      decision: chosen, phase: "settled", after: snapshotTicket(), until,
+      decision: chosen, phase: "settled", after: snapshotTicket(), until: "snapshot",
     } });
   }, [store]);
 
@@ -147,7 +169,11 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
     return new Set(inbox.filter((item) => inboxActionHidden(entries, item)).map(itemKey));
   }, [inbox, entries]);
   const busy = useMemo(() => new Set([...entries].filter(([, entry]) => entry.phase === "pending").map(([key]) => key)), [entries]);
-  const sending = useMemo(() => [...entries.values()].flatMap((entry) => entry.phase === "pending" && entry.editor ? [entry.editor] : []), [entries]);
+  const sending = useMemo(() => [...entries.values()].flatMap((entry) =>
+    entry.phase === "pending" && entry.editor?.owner === owner && entry.editor ? [entry.editor] : []), [entries, owner]);
   const draftNotices = useMemo(() => Object.fromEntries(Object.entries(notices).filter(([, notice]) => notice.owner === owner)), [notices, owner]);
-  return { run, now: run, hidden, busy, notes, dismiss, settle, report, reply, sending, draftNotices };
+  const dismissDraftNotice = useCallback((key: string) => {
+    store.dispatch({ type: "inbox_draft_notice", key, notice: null });
+  }, [store]);
+  return { run, now: run, hidden, busy, notes, dismiss, settle, report, reply, sending, draftOwner: owner, draftNotices, dismissDraftNotice };
 }

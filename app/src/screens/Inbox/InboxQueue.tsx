@@ -125,6 +125,8 @@ interface Line {
 
 // The first pending comment can change while the same document is still open.
 const rowPlace = (row: Row) => row.kind === "shared_doc_comment" ? `thread:${row.items[0].doc ?? ""}` : row.key;
+const rowSending = (row: Row, actions: InboxActions) =>
+  actions.sending.some(({ item }) => row.items.some((source) => itemKey(source) === itemKey(item)));
 
 const personName = (p: PersonDTO | null | undefined) => p?.name || "A teammate";
 const senders = (row: Row) => [...new Map(row.items.flatMap(({ from_person }) => from_person ? [[from_person.sub, from_person] as const] : [])).values()];
@@ -564,6 +566,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   };
 
   const later = (row: Row, until: number, sig?: string) => {
+    const entries = store.getState().inboxActions;
+    if (row.items.some((item) => {
+      const entry = entries.get(itemKey(item));
+      return entry?.phase === "pending" && !!entry.editor;
+    })) return;
     supersede(row.key);
     setAside(row, until, sig);
     settle(row, { what: "Set aside", text: titleOf(row), where: ctx.sessionTitle(row.items[0]) ?? ctx.repoName(row.items[0]) ?? "", back: true });
@@ -601,9 +608,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       return;
     }
     const target = e.target as HTMLElement | null;
-    if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
+    if (target && (target.matches?.("input:not([type=radio]), textarea, select") || target.isContentEditable)) return;
     // Enter on a focused control is that control's own (Later opens its menu); only elsewhere is it the open row's action.
-    if (e.key === "Enter" && target?.closest?.("button, a, summary, [role=menuitem], [role=tab]")) return;
+    if (e.key === "Enter" && target?.closest?.("button, a, summary, input, [role=menuitem], [role=tab]")) return;
     const at = order.findIndex((r) => rowPlace(r) === openKey);
     const row = at >= 0 ? order[at] : undefined;
     const key = e.key.toLowerCase();
@@ -612,7 +619,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       if (next && rowPlace(next) !== openKey) toggle(next);
     } else if (key === "e" && row && canDone(row)) {
       done(row);
-    } else if (key === "h" && row) {
+    } else if (key === "h" && row && !rowSending(row, actions)) {
       setMenu(rowPlace(row));
     } else if (key === "u") {
       const last = [...lines].reverse().find((l) => l.entry.back) ?? triageState().done.find((d) => d.back);
@@ -661,7 +668,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           }} />
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
-        : <QueueRow key={rowPlace(x.row)} row={x.row} stacked={stacked} open={openKey === rowPlace(x.row)} menu={menu === rowPlace(x.row)} isNew={isNew(x.row)}
+        : <QueueRow key={rowPlace(x.row)} row={x.row} stacked={stacked} open={openKey === rowPlace(x.row)} menu={menu === rowPlace(x.row) && !rowSending(x.row, actions)} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           onLater={() => setMenu((m) => (m === rowPlace(x.row) ? null : rowPlace(x.row)))} onLaterAt={(at, sig) => later(x.row, at, sig)}
           settle={(entry, meta, replied) => settle(x.row, entry, meta, replied)}
@@ -713,6 +720,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           <div key={key} className="iq-note" role="status">
             {text}
             {draft && <div className="whitespace-pre-wrap break-words">{draft}</div>}
+            <button type="button" className="btn btn-quiet text-xs" onClick={() => actions.dismissDraftNotice(key)}>Dismiss</button>
           </div>
         ))}
         {anyChat && (
@@ -874,7 +882,8 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
           {!open && (
             <span className="iq-tri">
               {onDone && <button type="button" className="iq-ib" title="Done (E)" aria-label="Done" data-testid="row-done" disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={stop(onDone)}><CheckIcon /></button>}
-              <button type="button" className={`iq-ib${menu ? " on" : ""}`} title="Later (H)" aria-label="Later" data-testid="row-later" aria-haspopup="menu" aria-expanded={menu} onClick={stop(onLater)}><ClockIcon /></button>
+              <button type="button" className={`iq-ib${menu ? " on" : ""}`} title="Later (H)" aria-label="Later" data-testid="row-later" aria-haspopup="menu" aria-expanded={menu}
+                disabled={rowSending(row, actions)} onClick={stop(onLater)}><ClockIcon /></button>
             </span>
           )}
           <span className="iq-age">{ageOf(age)}</span>
@@ -1033,7 +1042,7 @@ function RowContents(props: RowProps & { title: string }) {
       <span className="grow" />
       {onDone && <button type="button" className="btn btn-quiet text-xs" data-testid="row-done"
         disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={onDone}>Done <Kbd k="E" /></button>}
-      <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu" onClick={onLater}>Later <Kbd k="H" /></button>
+      <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu" disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>
     </>
   );
   const go = ctx.goTo(item);
@@ -1171,7 +1180,7 @@ function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps 
   const who = ctx.who(item) ?? "agent";
   const isRoot = !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
   return <QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} view={view} triage={triage}
-    draftKey={{ item: itemKey(item), revision: itemDecision(item) }}
+    draftKey={{ item: itemKey(item), revision: itemDecision(item), owner: actions.draftOwner }}
     placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`}
     onAnswered={(text) => {
       const where = menu ? null : ctx.sessionTitle(item);
@@ -1240,7 +1249,7 @@ function Msg({ who, sub, you, at, text, brindle = false }: { who: string; sub?: 
 }
 
 function Thread({ thread, item, doc, rev, repo, client, actions, after, onSent }: { thread: PlanThreadDTO; item: InboxItemDTO; doc: string; rev: number; repo?: string; client: DaemonClient; actions: InboxActions; after: ReactNode; onSent(text: string): void }) {
-  const draft = useInboxDraft({ item: JSON.stringify(["comment", doc, thread.id]), revision: rev });
+  const draft = useInboxDraft({ item: JSON.stringify(["comment", doc, thread.id]), revision: rev, owner: actions.draftOwner });
   const sending = actions.busy.has(itemKey(item));
   const send = (e?: FormEvent) => {
     e?.preventDefault();
