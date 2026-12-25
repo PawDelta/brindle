@@ -1059,6 +1059,8 @@ def chat_upload(db: DB, params: Params, body: Body) -> dict:
 
 def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     """Offer a Library plan to a teammate in this conversation."""
+    from brindle.pro.chat_link import ChatError
+
     org, sub, link = _expected_account(db, params)
     conv, live = _write_target(db, org, link, params)
     to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
@@ -1081,12 +1083,30 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
         if not present and not accepted():
             raise ServiceError("recipient_not_a_member", "that teammate is no longer in this conversation", 403)
         plan_outbox.queue_chat(db, sub, doc_key, (client_id, "/requests", payload), kind="request")
-    plan_outbox.deliver_chat(db, sub, doc_key, lambda tail, item: link.api.outbox_send(conv, tail, item))
+    refusal = None
+
+    def send(tail: str, item: dict) -> dict:
+        nonlocal refusal
+        try:
+            return link.api.outbox_send(conv, tail, item)
+        except ChatError as error:
+            if item.get("idempotency_key") == client_id:
+                refusal = error
+            raise
+
+    plan_outbox.deliver_chat(db, sub, doc_key, send)
     row = plan_outbox.chat_row_in_doc(db, sub, doc_key, client_id) or {}
+    if row.get("state") == "refused":
+        plan_outbox.discard_chat(db, sub, doc_key, client_id)
     _publish(db, org, "pending", conv=conv, client_id=client_id)
     link.wake(conv)
-    if row.get("state") == "refused" and row.get("code") == "no_plan_access":
-        raise ServiceError("no_plan_access", "This plan can't be offered with the current access.", 403)
+    if row.get("state") == "refused":
+        code = row.get("code") or "refused"
+        if code == "no_plan_access":
+            raise ServiceError(code, "This plan can't be offered with the current access.", 403)
+        if refusal is not None:
+            raise _refusal(refusal)
+        raise ServiceError(code, "The server refused this plan offer.", 409)
     if row.get("state") == "sent":
         return {"client_id": client_id, "conv": conv, "state": "sent"}
     return JSONResponse({"client_id": client_id, "conv": conv, "state": "waiting"}, 202)
@@ -2126,6 +2146,9 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
     with _request_lock(request):
         view = _server(link.api.request, request).get("request") or {}
         conv = str(view.get("conv") or "")
+        offer = _takes_plan(view)
+        legacy_plan = view.get("offer") is None and not view.get("via") and (
+            (view.get("from") or {}).get("kind") == "person" and bool((view.get("about") or {}).get("plan")))
 
         def live() -> bool:
             return memberships(conv)
@@ -2133,9 +2156,9 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         party = view.get("from") if act.action == "delete" else view.get("to")
         if (party or {}).get("sub") != sub:
             raise ServiceError("forbidden", f"{act.action} is not yours to take on this request", 403)
-        if _takes_plan(view) and view.get("state") != "submitted":
+        if offer and view.get("state") != "submitted":
             plan_outbox.discard_refused_acts(db, sub, f"{org}/{conv}", request)
-        if act.action == "accept" and _takes_plan(view) and view.get("state") == "completed":
+        if act.action == "accept" and offer and view.get("state") == "completed":
             return _acted(db, org, sub, view, None, None)
         if act.action == "accept":
             # The session this person already started for it here: a repeated Accept returns it.
@@ -2161,10 +2184,12 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
                               {"action": act.action, "expect": act.expect, "reason": act.reason}, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
-        if _takes_plan(view):
-            # The server settles the offer and transfers ownership in the same mutation.
-            after = _send_act(db, org, sub, link, view, client_id,
-                              {"action": "accept", "expect": act.expect, "offer": "plan"}, live=live)
+        if offer or legacy_plan:
+            # An old ask records an answer. Only the marked offer transfers ownership.
+            accept = {"action": "accept", "expect": act.expect}
+            if offer:
+                accept["offer"] = "plan"
+            after = _send_act(db, org, sub, link, view, client_id, accept, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if recovering:

@@ -805,6 +805,35 @@ describe("the Inbox queue", () => {
     expect(row("question").dataset.open).toBeUndefined();
   });
 
+  it("opens an offered plan beside the Inbox request and shows sign-offs for the displayed revision", async () => {
+    const offer = { request: "wr_offer", kind: "work" as const, offer: "plan" as const, state: "submitted", conv: "c_general",
+      from: { kind: "person" as const, sub: "u_maya" }, to: { sub: "u_me" }, mine: "assignee" as const,
+      title: "Update the cache", about: { plan: "doc_plan" }, actions: ["accept", "reject"] };
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: offer.conv }] };
+    const item: InboxItemDTO = { kind: "chat_work_request", reason: "Asked you to take this plan",
+      inbox_group: "needs_you", item_key: "chat-req:wr_offer", excerpt: offer.title,
+      chat: { key: "chat-req:wr_offer", org: state.org, conv: offer.conv, request: offer.request, waiting: true, offer: "plan" } };
+    const { store, onNavigate } = mount([item], {
+      chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [offer] },
+    }, (_daemon, client) => {
+      vi.spyOn(client, "sharedDesign").mockResolvedValue({
+        id: "doc_plan", title: offer.title, lede: "Limit the cache size.", markdown: "", split: [], sections: [], decisions: [],
+        rev: 2, state: "approved", session: "", me: "u_me", created_at: 1, queued: 0,
+        sign_offs: [{ sub: "u_old", rev: 1, at: 1 }, { sub: "u_current", rev: 2, at: 2 }],
+        teammate_names: { u_old: "Old Reviewer", u_current: "Current Reviewer" },
+      });
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state }));
+    const card = await screen.findByTestId("work-request");
+    fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
+    const plan = within(await screen.findByTestId("request-plan-panel"));
+    expect(await plan.findByText("Limit the cache size.")).toBeTruthy();
+    expect(plan.getByText(/Current Reviewer/).textContent).not.toContain("Old Reviewer");
+    expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   it.each(["accept", "reject", "failed", "withdrawn"] as const)("a3 handles a work request in both surfaces (%s)", async (answer) => {
     const item: InboxItemDTO = {
       kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", read: false, excerpt: "Add a changelog entry",

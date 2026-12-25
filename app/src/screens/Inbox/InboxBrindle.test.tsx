@@ -32,14 +32,10 @@ it.each([
   expect(!!screen.queryByTestId("ai-badge")).toBe(ai);
 });
 
-it("opens a collapsed plan offer even when only its request carries the marker", async () => {
+it("opens a collapsed plan offer from the request listing without a separate read", async () => {
   const onToggle = vi.fn();
-  const client = {
-    chatRequest: async () => ({ request: "wr_plan", offer: "plan", state: "submitted" }),
-    onBus: () => () => undefined,
-  } as unknown as DaemonClient;
   render(<WorkRequestRow row={rowOf("chat_work_request", { request: "wr_plan", sender: { kind: "person", handle: "maya" } })}
-    {...props} client={client} open={false} onToggle={onToggle} />);
+    {...props} offerListed open={false} onToggle={onToggle} />);
   const open = await screen.findByRole("button", { name: "Open" });
   expect(screen.getByTestId("chat-row").getAttribute("aria-label")).toContain("asks you to take this plan");
   fireEvent.click(open);

@@ -195,16 +195,17 @@ def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_st
     assert launched == [] and api.acts == [("req_1", {"action": "accept", "expect": "submitted"})]
 
 
-@pytest.mark.variant("An old unmarked request and a request passed on by brindle both retain work dispatch")
-@pytest.mark.parametrize("marker", [{}, {"via": "brindle", "offer": "plan"}])
-def test_l1_a_work_request_that_names_a_plan_starts_a_session(accepting, marker):
+@pytest.mark.variant("A legacy person request sends an answer alone, while a passed request starts work")
+@pytest.mark.parametrize("marker", [{}, {"via": "brindle", "offer": "plan"}], ids=["legacy", "passed"])
+def test_l1_a_work_request_that_names_a_plan_preserves_its_dispatch(accepting, marker):
     api, launched, client, repo = accepting
     api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, **marker,
                                  **{"from": {"kind": "person", "sub": "usr_maya"}})
-    accepted = client.post("/v1/chat/requests/req_1/act",
-                           json={"action": "accept", "expect": "submitted", "repo": repo})
+    checkout = {"repo": repo} if marker else {}
+    accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", **checkout})
     assert accepted.status_code == 200, accepted.text
-    assert accepted.json()["session"] and len(launched) == 1
+    assert bool(accepted.json()["session"]) == bool(launched) == bool(marker)
+    assert accepted.json()["request"]["state"] == "working"
 
 
 def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_the_assignee_cannot(accepting):

@@ -65,6 +65,15 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
+it("answers an old teammate plan request without a checkout or a handover card", async () => {
+  const request: ChatRequestDTO = { ...waiting, from: { kind: "person", sub: "u_maya" }, about: { plan: "doc_index" } };
+  const { card, chatAct } = mount(request);
+  expect(card.dataset.kind).toBe("work");
+  expect(within(card).queryByRole("combobox")).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+  await waitFor(() => expect(chatAct).toHaveBeenCalledWith(request.request, { action: "accept" }));
+});
+
 it.each([undefined, "brindle"] as const)("opens the work request's plan without answering it (via %s)", async (via) => {
   const request = { ...waiting, via, about: { plan: "doc_index" } };
   const { client, change } = live(request);

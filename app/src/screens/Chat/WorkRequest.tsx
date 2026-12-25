@@ -106,6 +106,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const no = "Decline";
   const why = "Why are you declining it?";
   const planId = typeof request.about?.plan === "string" && request.about.plan ? request.about.plan : null;
+  const legacyPlan = request.offer == null && !request.via && request.from?.kind === "person" && !!planId;
   const [details, setDetails] = useState<{ request: ChatRequestDTO; design?: SharedDesign; doc?: AnalysisDocDetail }>();
   const design = details?.request === request ? details.design : undefined;
   useEffect(() => {
@@ -130,14 +131,15 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const planLine = [stage, design && `${design.split.length} ${design.split.length === 1 ? "step" : "steps"}`,
     ownership ? owner ? owner.id === me ? "yours" : `with ${owner.name || ownerName || "a teammate"}` : "nobody has it" : null].filter(Boolean).join(", ");
   const viewPlan = planId && navigate ? () => {
-    if (fresh(generation.current)) navigate({ screen: "shared-design", doc: planId, workRequest: request.request });
+    if (fresh(generation.current)) navigate({ screen: "shared-design", doc: planId, workRequest: request.request,
+      ...(plan && { planOffer: true }) });
   } : undefined;
   // An explicit checkout overrides the daemon's lookup of the sender's repository.
-  const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
-  const chooseCheckout = !plan && !target;
+  const target = !plan && !legacyPlan && typeof request.about?.repo === "string" ? request.about.repo : null;
+  const chooseCheckout = !plan && !legacyPlan && !target;
   const showState = (inboxShowsBrindle === undefined || state !== "submitted") && (!decision || state === "failed" || state === "completed" || (!mine && !status))
     && (!passed || mine || state !== "submitted");
-  const showSender = inboxShowsBrindle === undefined || !!plan;
+  const showSender = inboxShowsBrindle === undefined || legacyPlan;
   const showVia = shown && !inboxShowsBrindle;
   const canAnswer = actions.includes("accept") && (!passed || mine);
   const canAccept = canAnswer && !rejecting;
@@ -228,7 +230,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         {!plan && !waitingForYou && (showSender || showVia || showState) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-3">
             {(showSender || showVia) && <span>
-              {showSender && <><b className="font-semibold text-ink-2">{sender}</b> asks for work</>}
+              {showSender && <><b className="font-semibold text-ink-2">{sender}</b> {legacyPlan ? "asks you to take a plan" : "asks for work"}</>}
               {showVia && <span data-via="brindle">{showSender && " · "}via @brindle</span>}
             </span>}
             {showState && <span className={pill} data-request-state={state}>{STATES[state] ?? state}</span>}
@@ -289,6 +291,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       {!plan && decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
       {canAnswer && <p className="mt-2 break-words text-xs text-ink-3">{plan
         ? "Accept makes the plan yours. Nothing starts until you build it."
+        : legacyPlan ? "Accepting sends your answer. The plan's owner does not change."
         : <>Accept starts an agent on your Mac, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {!request.allow?.write_files && "It can use local Git and run configured checks, but can’t edit files directly. "}It never pushes or merges.</>}
       </p>}
       {(canAccept || canDelete || open || (!plan && viewPlan)) && (

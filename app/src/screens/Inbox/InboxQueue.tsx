@@ -306,6 +306,37 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     return () => { active = false; };
   }, [account, client, hasChatSenders, store]);
   const knownNames = chatNames?.client === client && chatAccountFresh(chat, chatNames.account) ? chatNames.names : undefined;
+  const unmarkedRequests = JSON.stringify(items.flatMap((item) => {
+    const row = item.chat;
+    return item.kind === "chat_work_request" && row?.request && row.org === org && row.waiting && !row.via && !row.offer
+      && (row.sender?.kind ?? row.sender_kind ?? "person") === "person" ? [row.request] : [];
+  }).sort());
+  const [listedOffers, setListedOffers] = useState<{ client: DaemonClient; account: ChatAccount; ids: Set<string> }>();
+  useEffect(() => {
+    if (!account || unmarkedRequests === "[]") return;
+    let live = true;
+    const read = async () => {
+      // A feed can omit the offer marker. Identify these rows from one assignee
+      // listing, keeping individual reads for the cards the person opens.
+      const missing = new Set<string>(JSON.parse(unmarkedRequests));
+      const ids = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await client.chatRequests({ role: "assignee", open: true, cursor }, account);
+        if (!live || !chatAccountFresh(store.getState().chat, account)) return;
+        for (const request of page.requests) {
+          if (missing.delete(request.request) && request.offer === "plan" && !request.via) ids.add(request.request);
+        }
+        const next = page.more && page.cursor ? page.cursor : undefined;
+        if (next === cursor) break;
+        cursor = next;
+      } while (cursor && missing.size);
+      setListedOffers({ client, account, ids });
+    };
+    void read().catch(() => undefined);
+    return () => { live = false; };
+  }, [account, client, store, unmarkedRequests]);
+  const offerIds = listedOffers?.client === client && chatAccountFresh(chat, listedOffers.account) ? listedOffers.ids : undefined;
   const directory = members?.client === client ? members.people : [];
   const namedPerson = (person: PersonDTO | null | undefined) => {
     if (!person) return person;
@@ -557,6 +588,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     return out.map((x) => ("row" in x
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
         ? <WorkRequestRow key={x.row.key} row={x.row} client={client} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
+          offerListed={x.row.items[0].chat.org === org && offerIds?.has(x.row.items[0].chat.request)}
           navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)}
           hold={(hold, offer) => {
             if (hold && account) {

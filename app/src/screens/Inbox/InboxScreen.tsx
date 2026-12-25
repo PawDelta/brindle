@@ -154,8 +154,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     goTo: (item) => (sessionOf(item) && onOpen ? () => goTo(item) : undefined),
     review: (item) => (sessionOf(item) && onOpen ? () => goTo(item, { kind: "review" }) : undefined),
     onNavigate: (route) => {
-      if (route.screen === "shared-design" && route.workRequest) {
-        const conv = inbox.find((item) => item.chat?.request === route.workRequest)?.chat?.conv;
+      if (route.screen === "shared-design" && route.workRequest && route.planOffer) {
+        const conv = inbox.find((item) => item.chat?.org === chat.org && item.chat?.request === route.workRequest)?.chat?.conv;
         if (conv && chat.convs[conv]) {
           setOpenedPlan({ route, account, conv });
           return;

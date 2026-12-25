@@ -15,6 +15,7 @@ export interface WorkRequestRowProps {
   client: DaemonClient;
   navigate(route: Route): void;
   open: boolean;
+  offerListed?: boolean;
   onToggle(): void;
   hold?(hold: boolean, offer?: "plan"): void;
   /* Opening it marks its Inbox keys read (as the other chat rows do). */
@@ -31,7 +32,7 @@ function Opened({ client, got, passed, title, onOpen, openLabel, navigate, hold 
     onOpen={onOpen} openLabel={openLabel} holdInboxRow={hold} navigate={navigate} onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />;
 }
 
-export function WorkRequestRow({ row, client, navigate, open, onToggle, onRead, hold }: WorkRequestRowProps): ReactElement {
+export function WorkRequestRow({ row, client, navigate, open, offerListed, onToggle, onRead, hold }: WorkRequestRowProps): ReactElement {
   const item = row.items[0];
   const chat = item.chat!;
   const request = chat.request ?? "";
@@ -39,10 +40,8 @@ export function WorkRequestRow({ row, client, navigate, open, onToggle, onRead, 
   const title = item.excerpt || "Work request";
   // @brindle passed it on, said only where the server offers it.
   const passed = useChatFeature("brindle") && chat.via === "brindle";
-  // Some Library feeds omit the marker. Only requests from a person could be offers.
-  const checkOffer = chat.offer == null && !chat.via && (chat.sender?.kind ?? chat.sender_kind ?? "person") === "person";
-  const got = useWorkRequest(client, open || checkOffer ? request : null, open);
-  const plan = !chat.via && (got.request ? got.request.offer === "plan" && !got.request.via : chat.offer === "plan");
+  const got = useWorkRequest(client, open ? request : null, open);
+  const plan = !chat.via && (got.request ? got.request.offer === "plan" && !got.request.via : chat.offer === "plan" || offerListed);
   const asks = plan ? "asks you to take this plan" : "asks for work";
   const isUnread = unread(row);
   const read = () => {

@@ -516,22 +516,34 @@ def test_plan_member_eligibility_is_scoped_to_the_requested_plan(monkeypatch):
     assert ordinary["sub"] == "usr_jon" and "can_take_plan" not in ordinary
 
 
-def test_ask_passes_on_plan_access_refusal(monkeypatch):
+@pytest.mark.parametrize("status,code", [
+    (403, "no_plan_access"),
+    pytest.param(422, "invalid_request", marks=pytest.mark.variant("A synchronous non-access refusal keeps its own status and does not appear queued")),
+])
+def test_ask_passes_on_plan_offer_refusal(monkeypatch, status, code):
     api = FakeApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
     api.members = lambda conv: {"members": [{"sub": "usr_jon"}]}
+    allowed = False
 
     def send(conv, tail, body):
         assert tail == "/requests" and body["about"] == {"plan": "doc_plan"}
         assert body["offer"] == "plan"
-        raise chat_link.ChatError(403, "no_plan_access")
+        if not allowed:
+            raise chat_link.ChatError(status, code)
+        return {"request": {"request": "r_1"}}
 
     api.outbox_send = send
     client = TestClient(Starlette(routes=CHAT_ROUTES))
-    reply = client.post("/v1/chat/conversations/c_general/ask-teammate", json={
+    path = "/v1/chat/conversations/c_general/ask-teammate"
+    body = {
         "client_id": K1, "to": "usr_jon", "doc": "doc_plan", "title": "Billing plan",
-    })
-    assert (reply.status_code, reply.json()["error"]["code"]) == (403, "no_plan_access")
+    }
+    reply = client.post(path, json=body)
+    assert (reply.status_code, reply.json()["error"]["code"]) == (status, code)
+    allowed = True
+    sent = client.post(path, json=body)
+    assert (sent.status_code, sent.json()["state"]) == (200, "sent")
 
 
 def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monkeypatch):

@@ -140,7 +140,7 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
   const [narrowPlansOpen, setNarrowPlansOpen] = useState(false);
   const [requestPlan, setRequestPlan] = useState<Extract<Route, { screen: "shared-design" }>>();
   const requestNavigate = (route: Route) => {
-    if (route.screen === "shared-design" && route.workRequest) setRequestPlan(route);
+    if (route.screen === "shared-design" && route.workRequest && route.planOffer) setRequestPlan(route);
     else navigate(route);
   };
   if (!folded && narrowPlansOpen) setNarrowPlansOpen(false);
@@ -279,13 +279,14 @@ function Open({ client, row, thread, at, navigate, folded, refresh, onLeft }: Om
         aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
           onEdit={channel ? editChannel : undefined} onLeave={channel && me ? leave : undefined}
-          onMute={mute} plansOpen={plansVisible} plansButtonRef={plansTrigger} onPlans={(e) => {
+          onMute={mute} plansOpen={plansVisible && !requestPlan} plansButtonRef={plansTrigger} onPlans={(e) => {
             if (!folded) e.currentTarget.focus();
             if (root !== undefined) {
               threadTrigger.current = null;
               closeThread();
             }
-            changePlans(!plansVisible);
+            changePlans(!plansVisible || !!requestPlan);
+            setRequestPlan(undefined);
           }} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
         <LinkNotice conv={conv} />

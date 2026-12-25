@@ -147,7 +147,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
           {held.who && held.who !== me && <MessagePerson key={held.who} client={client} sub={held.who}
             label={`Message ${named(held.who, held.name).split(/\s+/)[0]}`} onOpen={onMessage} />}
           {means && ownership && <OwnershipActions docId={id} ownership={ownership} means={means}
-            rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved={false} panelAsk={null} />}
+            rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved={false} />}
         </div>
       </div>}
       {prompt && <div className="-mx-3 mt-4">{prompt}</div>}
@@ -235,7 +235,7 @@ export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen 
   const owner = ownership?.owner;
   const phase = plan?.phase ?? (read?.detail && stageOf(read.detail, new Map(), read.detail));
   const ownerLine = ownership ? owner ? (owner.id === account ? "yours" : `with ${owner.name || "a teammate"}`) : "nobody has it" : null;
-  const approved = [...new Set(plan?.sign_offs?.map((row) => row.sub) ?? [])];
+  const approved = [...new Set(plan?.sign_offs?.filter((row) => row.rev === plan.rev).map((row) => row.sub) ?? [])];
   return <RailShell label="Plan" testId="request-plan-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
     <header className="flex min-h-[52px] shrink-0 items-center justify-end gap-2 px-6">
       {plan && <button type="button" className="text-xs text-ink-3 hover:underline" onClick={onOpen}>Open the plan</button>}
