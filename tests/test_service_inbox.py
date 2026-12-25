@@ -708,7 +708,10 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     assert [i.kind for i in cards()] == ["pr_ready"]     # the passed preparation can be opened again
 
 
-@pytest.mark.parametrize("mode, owns", [("interactive", True), ("review", False)])
+@pytest.mark.parametrize("mode, owns", [
+    pytest.param("interactive", True, marks=pytest.mark.variant(
+        "a session that opened its own PR must keep the card, the CI message and the record a reviewer is refused")),
+    ("review", False)])
 def test_pr_reviewer_does_not_own_the_pr_it_reviews(db, tmp_path, monkeypatch, mode, owns):
     """`brindle review pr` checks out someone's PR for a reviewer with no parent: at the same HEAD as
     a session that opened the PR itself, but the PR isn't the person's to act on."""
