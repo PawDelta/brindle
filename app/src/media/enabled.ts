@@ -9,7 +9,8 @@ import { heldMediaStore, holdMediaStore } from "./serverClient";
 export const MEDIA_KEY = "brindle.media.on";
 const STORE_KEY = "brindle.media.store";
 
-type Click = { on: boolean; failed?: boolean };
+/* A press, with the store revision it was for. Before the daemon first named its store: the changes sent by then. */
+type Click = { on: boolean; failed?: boolean; revision?: number; changes?: number; failedChecks?: number };
 type Media = {
   session?: MediaServerSession;
   /* The daemon has said which store it uses. An older one's answer may name none: its writes go unnamed. */
@@ -41,6 +42,18 @@ function mediaOf(client: DaemonClient): Media {
     clients.set(client, media);
   }
   return media;
+}
+
+/* Whether a press may still wait its turn: a failed check of the store ends it, and any queued behind an earlier write. */
+function isWaiting(media: Media, click: Click): boolean {
+  return !click.failed && click.failedChecks === media.failedChecks;
+}
+
+/* Whether a waiting press is still for the store in use. One made before the first answer is for the store that names,
+   unless a sign-in or disconnect came between. */
+function isCurrent(media: Media, click: Click): boolean {
+  if (!isWaiting(media, click)) return false;
+  return click.revision === undefined ? click.changes === media.changes : click.revision === media.revision;
 }
 
 function saved(key: string): string | undefined {
@@ -172,7 +185,7 @@ export async function changeMediaStore(
   const media = mediaOf(client);
   const held = heldMediaStore(client);
   const { click } = media;
-  const enable = click && !click.failed ? click.on : mediaEnabled();
+  const enable = click && isCurrent(media, click) ? click.on : mediaEnabled();
   let writes = media.writes;
   media.reads++;
   media.changes++;
@@ -225,8 +238,7 @@ export async function changeMediaStore(
 }
 
 /* Flip the switch of the store the person sees, in the order of their presses, and show what it answers. A press whose
-   store is gone by its turn is not sent. One made before the daemon first named its store is for the one it names, unless
-   a sign-in or disconnect came between.
+   store is gone by its turn is not sent.
    Without a client (the demo) only the app's copy changes. */
 export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boolean> {
   if (!client) {
@@ -235,24 +247,24 @@ export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boo
     return Promise.resolve(true);
   }
   const media = mediaOf(client);
-  const click: Click = { on, failed: media.held === "unconfirmed" };
-  // A failed check also invalidates presses still queued behind an earlier write.
-  const failedChecks = media.failedChecks;
-  const pressed = media.known ? media.revision : undefined;
-  const changes = media.held === "changing" ? undefined : media.changes;
+  const click: Click = {
+    on, failed: media.held === "unconfirmed",
+    revision: media.known ? media.revision : undefined,
+    changes: media.held === "changing" ? undefined : media.changes,
+    failedChecks: media.failedChecks,
+  };
   media.click = click;
   const write = media.clicks.then(() => apply(client));
   media.clicks = write;
   return write;
 
   async function apply(daemon: DaemonClient): Promise<boolean> {
-    const canApply = () => !click.failed && failedChecks === media.failedChecks;
-    while (canApply() && mediaStoreChanging(daemon)) {
-      await waitForMediaStoreChange(daemon, () => !canApply());
+    while (isWaiting(media, click) && mediaStoreChanging(daemon)) {
+      await waitForMediaStoreChange(daemon, () => !isWaiting(media, click));
     }
     const { revision } = media;
     let own: boolean | undefined;
-    if (canApply() && (pressed === undefined ? changes === media.changes : pressed === revision)) {
+    if (isCurrent(media, click)) {
       try {
         const { enabled } = await daemon.setMediaSwitch(on);      // names the store on show: nothing ran in between
         media.writes++;
@@ -269,7 +281,7 @@ export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boo
       remember(own);
     }
     // One that wasn't sent, or failed, may still find the switch as it asked.
-    const applied = own !== undefined ? own === on : canApply() && media.session?.enabled === on;
+    const applied = own !== undefined ? own === on : isWaiting(media, click) && media.session?.enabled === on;
     if (media.click === click) media.click = applied ? undefined : { on, failed: true };
     publish();
     return applied;

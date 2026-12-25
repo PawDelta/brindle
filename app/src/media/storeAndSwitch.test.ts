@@ -326,6 +326,30 @@ it.each([true, false])("carries On into a replacement team on an old engine (wri
   expect(daemon.writes).toEqual(["team-b"]);
 });
 
+it("doesn't carry a queued press into a sign-in once its team was replaced", async () => {
+  const first = gate();
+  const sent = gate();
+  const enables: unknown[] = [];
+  const daemon = engine("team-a", { "team-a": true, "team-b": false, "team-c": false }, ({ method, body }) => {
+    if (method === "PUT") { sent.open(); return first.opened; }
+    if (method === "POST") { enables.push((JSON.parse(body) as { enable?: boolean }).enable); daemon.store = "team-c"; }
+  });
+  const client = tauriClient();
+  await syncMediaStore(client);
+  const off = setMediaEnabled(false, client);
+  const on = setMediaEnabled(true, client);
+  await sent.opened;
+  daemon.store = "team-b";      // another caller's sign-in
+  await syncMediaStore(client);
+  try {
+    await signInToMediaServer(client, new AbortController().signal);
+  } finally {
+    first.open();
+  }
+  await Promise.all([off, on]);
+  expect(enables).toEqual([false]);
+});
+
 it("shows the switch of a team connected while an old engine's sign-in was carrying On to another", async () => {
   const daemon = engine("team-a", { "team-a": true, "team-b": false, "team-c": true }, ({ method }) => {
     if (method === "POST") daemon.store = "team-b";
