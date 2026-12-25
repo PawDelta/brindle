@@ -461,6 +461,12 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     return design
 
 
+def read_captured(doc_id: str, client, token) -> tuple[int, dict]:
+    """Read just the Library design with the review feed's captured credential."""
+    status, view = client.call("GET", sd._path(doc_id), None, token=token)
+    return status, view if isinstance(view, dict) else {}
+
+
 def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant",
                    client=None, store=None, expect=None) -> dict:
     """Ask as the signed-in reader, or grant a request as its author; the Library checks both."""

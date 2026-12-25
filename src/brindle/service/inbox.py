@@ -393,6 +393,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.visual_id, item.request_id])
     if item.kind == inbox_team.WAITING_APPROVAL and (waiting := item.waiting_approval) is not None:
         # A dismissal belongs to the version shown, even as approval progress changes.
+        if waiting.needs == "revision":
+            return json.dumps([item.kind, waiting.needs, item.item_key, waiting.version])
         return json.dumps([item.kind, item.root_id, waiting.plan, waiting.version])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
@@ -553,7 +555,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         # Keep the approval notices for every repo when deciding which feed progress to omit.
         approvals = plans.approval_inbox_items(db, None, me)
         waiting = _waiting_approval_items(db, repo_root, me)
-        progress_docs = {i.doc for i in (*approvals, *waiting) if i.doc is not None}
+        progress_docs = {i.doc for i in (*approvals, *waiting) if i.doc is not None
+                         and (i.waiting_approval is None or i.waiting_approval.needs == "approval")}
         team_items = _team_items(db, me, progress_docs) + _unsent_items(db, me)
         if scoped:
             team_items = [i for i in team_items if i.chat is None or i.chat.org == expected_org]
@@ -561,7 +564,12 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         # Prefer the author's cross-device notice, which carries the reviewer and their note.
         reviews = _review_items(db, repo_root, me) if me is not None else []
         review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
-        waiting_plans = {i.waiting_approval.plan for i in waiting if i.waiting_approval is not None}
+        requested_docs = {i.doc for i in reviews if i.kind == inbox_team.REVIEW}
+        # The in-memory review queue can advance while the Inbox DB snapshot is open.
+        waiting = [i for i in waiting if i.doc not in requested_docs
+                   or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
+        waiting_plans = {i.waiting_approval.plan for i in waiting if i.waiting_approval is not None
+                         and i.waiting_approval.needs == "approval"}
         visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
@@ -822,7 +830,7 @@ def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
 
 
 def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None) -> list[InboxItemDTO]:
-    """Project the current waits into quiet, session-linked Inbox rows."""
+    """Project current waits into quiet Inbox rows."""
     from brindle import inbox_waiting
 
     workspace_by_root: dict[str, str] = {}
@@ -845,6 +853,8 @@ def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None) ->
                                                 approved_by=plan.approved_by, asked_at=plan.asked_at,
                                                 holding_up=plan.holding_up),
         ))
+    if repo_root is None:
+        out.extend(inbox_waiting.revision_items(db, owner))
     return out
 
 

@@ -33,6 +33,14 @@ interface ApproverPicker {
 export function ShelfDetail(props: ShelfDetailProps) {
   const approval = props.item.waiting_approval;
   const accountGeneration = useAppState((state) => state.chatAccount.generation);
+  if (approval.needs === "revision") return (
+    <div className="grid gap-2 rounded-md bg-here-block p-3">
+      <ItemLinks item={props.item} ctx={props.ctx} />
+      {approval.requested && <dl className="grid gap-1 text-xs text-ink-2">
+        <div className="flex gap-2"><dt className="font-medium">You asked</dt><dd>{approval.requested}</dd></div>
+      </dl>}
+    </div>
+  );
   return <OpenShelfDetail key={JSON.stringify([approval.plan, approval.version, accountGeneration])} {...props} />;
 }
 
