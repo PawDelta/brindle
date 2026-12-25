@@ -676,6 +676,23 @@ def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move,
     assert offered == [conv if how in ("shared", "during", "after", "refused") else None, conv if how == "shared" else None]
 
 
+def test_private_follows_work_that_moves_again_meanwhile(db, quota_move, monkeypatch):
+    from brindle.pro import session_log
+
+    first = quota_move()
+    db.add_agent(replace(first, id="second", tmux_window="@second"))
+    switch = session_log._set_private
+
+    def switching(db, root_id, *args):
+        if root_id == first.id:     # moved on, still public, just before its own switch
+            db.set_mark(first.id, sessions.TRANSFERRED_TO, "second")
+        return switch(db, root_id, *args)
+
+    monkeypatch.setattr(session_log, "_set_private", switching)
+    session_log.set_private(db, "root", True)
+    assert session_log.private_here(db, "second")
+
+
 def _accepted_request(db, root_id):
     from brindle.pro import session_log
 
