@@ -1034,7 +1034,7 @@ function RowContents(props: RowProps & { title: string }) {
   </>;
 
   if (row.kind === "review_requested") {
-    return <PlanReviewBody key={props.reviewAccount} items={row.items} senderName={personName(item.from_person)} client={props.client} repoOf={ctx.repo} inactive={props.inactiveReview}
+    return <PlanReviewBody key={props.reviewAccount} items={row.items} senderName={personName(item.from_person)} client={props.client} sessionRootOf={ctx.sessionRoot} inactive={props.inactiveReview}
       triage={props.inactiveReview ? null : triage} onOpen={nav && ((i) => { markRead(); nav(sharedDesignRoute(i, ctx)); })}
       onReviewed={(verdict) => {
         if (row.items.length === 1) settle({ what: verdict === "approved" ? "Approved" : "Requested changes", text: title, where: "", back: false });

@@ -30,6 +30,7 @@ const review: InboxItemDTO = {
   kind: "review_requested", reason: "Review requested", inbox_group: "needs_you", doc: "ad_2", detail: "CSV export",
   from_person: { sub: "u_ana", name: "Ana Ruiz" }, item_key: "review:ad_2", read: false,
 };
+const reviewDoc = { doc_id: "ad_2", title: "CSV export", kind: "design" };
 const progress: InboxItemDTO = {
   kind: "signoff_progress", reason: "2 of 3 signed off", inbox_group: "from_team", doc: "ad_5", detail: "Rate limits",
   from_person: { sub: "u_chen", name: "Chen Wei" }, item_key: "signoffs:ad_5", read: false,
@@ -262,7 +263,7 @@ describe("the Inbox queue", () => {
       id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
       created_at: 0, decisions: [], lede: "", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
     };
-    const { daemon, store, sync } = mount([review], {}, (_daemon, client) => {
+    const { daemon, store, sync } = mount([review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
       client.sharedDesign = async () => design;
       return client;
     });
@@ -286,7 +287,7 @@ describe("the Inbox queue", () => {
       id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
       created_at: 0, decisions: [], lede: "", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
     };
-    const { daemon, sync } = mount([review], {}, (_daemon, client) => {
+    const { daemon, sync } = mount([review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
       client.sharedDesign = async () => design;
       client.writeSharedDesign = async (_doc, _tail, body) => {
         if (body.rev === design.rev) design = { ...design, signed_off: true };
