@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import { ACCOUNTS } from "../fixtures";
 import { AccountsView } from "../AccountsView";
+import { EmailPane } from "./EmailAccounts";
 import type { EmailAccount, EmailData } from "./types";
 
 afterEach(cleanup);
@@ -71,17 +73,39 @@ it("shows a refused key as a plain sentence without the key, and a sign-in tool 
 });
 
 it("saves the sender on Enter, without leaving the field", async () => {
-  const connect = vi.fn().mockResolvedValue(ACCOUNT);
-  const client = open(connect) as ReturnType<typeof open> & { updateMediaEmailAccount?: ReturnType<typeof vi.fn> };
-  client.updateMediaEmailAccount = vi.fn(async () => ACCOUNT);
-  fireEvent.click(await screen.findByRole("button", { name: /Connect an email tool/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Mailchimp/ }));
-  fireEvent.change(screen.getByLabelText(/Mailchimp api key/i), { target: { value: "abc-us21" } });
-  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-  const name = await screen.findByLabelText("Sender name");
-  fireEvent.change(name, { target: { value: "Fernhill" } });
-  fireEvent.keyDown(name, { key: "Enter" });
-  await waitFor(() => expect(client.updateMediaEmailAccount).toHaveBeenCalledTimes(1));
+  let saved = ACCOUNT;
+  const client = {
+    mediaEmailAudiences: async () => ({ canSegment: true, audiences: [] }),
+    updateMediaEmailAccount: async (_id: string, changes: Partial<EmailAccount>) => {
+      saved = { ...saved, ...changes };
+      return saved;
+    },
+  } as unknown as DaemonClient;
+
+  function OpenAccount({ account }: { account: EmailAccount }) {
+    useLayoutEffect(() => {
+      // Type after the field is mounted, before passive mount effects run.
+      fireEvent.change(screen.getByLabelText("Sender name"), { target: { value: "Fernhill" } });
+    }, []);
+    return <EmailPane client={client} data={{ ...DATA, accounts: [account] }} selected={account.id} reload={async () => true} onSelect={() => {}} />;
+  }
+
+  const view = render(null);
+  await act(async () => { view.rerender(<OpenAccount account={ACCOUNT} />); });
+  const name = screen.getByLabelText<HTMLInputElement>("Sender name");
+  expect(name.value).toBe("Fernhill");
+  await act(async () => { fireEvent.keyDown(name, { key: "Enter" }); });
+  expect(saved.senderName).toBe("Fernhill");
+
+  fireEvent.change(name, { target: { value: "Draft" } });
+  view.rerender(<OpenAccount account={{ ...ACCOUNT, live: true }} />);
+  expect(name.value).toBe("Draft");
+  view.rerender(<OpenAccount account={saved} />);
+  expect(name.value).toBe("Draft");
+
+  fireEvent.change(name, { target: { value: "Another draft" } });
+  await act(async () => { view.rerender(<OpenAccount account={{ ...saved, id: "another-account" }} />); });
+  expect(screen.getByLabelText<HTMLInputElement>("Sender name").value).toBe("Fernhill");
 });
 
 /** Mailchimp connected and its sender form open; each save waits for `finish`. */
