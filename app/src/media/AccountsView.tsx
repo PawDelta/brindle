@@ -166,14 +166,17 @@ export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, 
   const ordered = [...accounts].sort((a, b) => Number(b.platform === "x") - Number(a.platform === "x"));
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>(ALL);
-  const [selectedId, setSelectedId] = useState(accounts.find((a) => a.id === focus)?.id ?? ordered[0]?.id);
-  /* Email: the person's own email tools, listed beneath the networks and opened in the same pane. */
-  const email = useEmail(client);
-  const [emailSel, setEmailSel] = useState<EmailSelection>(null);
   const focusedId = accounts.find((a) => a.id === focus)?.id;
   const loginTarget = login?.target?.view === "accounts" ? login.target : undefined;
   const connectedId = loginTarget ? connectedLoginAccount(accounts, login?.account)?.id : undefined;
   const loginAccountId = login?.account ? connectedId : loginTarget?.accountId;
+  // Sign-in reloads the account store during the same visit. Restore the row the person clicked, ahead of old route focus.
+  const sameVisitLoginId = loginTarget?.visit !== undefined && loginTarget.visit === visit ? loginAccountId : undefined;
+  const [selectedId, setSelectedId] = useState(sameVisitLoginId ?? focusedId ?? ordered[0]?.id);
+  const restoredLogin = useRef(sameVisitLoginId ? { focus, visit } : undefined);
+  /* Email: the person's own email tools, listed beneath the networks and opened in the same pane. */
+  const email = useEmail(client);
+  const [emailSel, setEmailSel] = useState<EmailSelection>(null);
   const loginAccount = login?.account;    // one object per finished login
   // Opening a chosen account must not jump back to one from a login that already finished.
   const selectedLogin = useRef<{ account: typeof loginAccount; id: string } | undefined>(
@@ -181,10 +184,12 @@ export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, 
   // a search that opens an account selects it on each visit, and drops a search or filter that would hide it
   useEffect(() => {
     if (!focusedId) return;
+    if (restoredLogin.current && restoredLogin.current.focus === focus && restoredLogin.current.visit === visit) return;
+    restoredLogin.current = undefined;
     setSelectedId(focusedId);
     setQuery("");
     setFilter(ALL);
-  }, [focusedId, visit]);
+  }, [focus, focusedId, visit]);
   useEffect(() => {
     if (!connectedId || connectedId === loginTarget?.accountId) return;
     const previous = selectedLogin.current;
@@ -201,6 +206,11 @@ export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, 
   );
   const groups = [...new Set(shown.map((a) => a.group))].map((g) => ({ name: g, items: shown.filter((a) => a.group === g) }));
   const selected = accounts.find((a) => a.id === selectedId) ?? ordered[0];
+  const selectedLoginRow = selected?.id === loginAccountId && selected?.platform === loginTarget?.platform;
+  const detachedLogin = loginTarget && !login?.account && (
+    !accounts.some((a) => a.id === loginAccountId && a.platform === loginTarget.platform)
+    || ((login?.phase === "signing-in" || login?.phase === "saving-session") && (!selectedLoginRow || emailSel !== null))
+  );
   const engineAccount = engineAccounts?.find((a) => a.id === selected?.id)
     ?? (!engineAccounts && (selected?.state === "connected" || selected?.state === "paused") ? selected : undefined);
   const platforms = [...new Set(ordered.map((a) => a.platform))];
@@ -254,12 +264,14 @@ export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, 
           {client && email.data && filter === ALL && <EmailSection data={email.data} selected={emailSel} onSelect={setEmailSel} />}
         </div>
         <div className="px-10 pb-s4 pt-2 min-[1280px]:overflow-y-auto min-[1280px]:pl-0">
+          {detachedLogin && login && <ConnectStatus login={login} />}
           {client && email.data && emailSel ? (
             <EmailPane client={client} data={email.data} selected={emailSel} reload={email.reload} onSelect={setEmailSel} />
           ) : selected ? (
             <Detail account={selected} engineAccount={engineAccount} onPause={onPause}
-              onConnect={onConnect && (() => onConnect(selected))} connecting={connecting}
-              login={selected.id === loginAccountId ? login : undefined} connectionWarning={connectionWarning} />
+              onConnect={onConnect && (() => onConnect(selected))}
+              connecting={connecting || (detachedLogin && login?.phase === "waiting" && selected.platform === loginTarget?.platform)}
+              login={selectedLoginRow ? login : undefined} connectionWarning={connectionWarning} />
           ) : connectionWarning}
         </div>
       </div>

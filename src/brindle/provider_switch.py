@@ -397,7 +397,9 @@ def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
         return None
     if root.provider not in SUPERVISOR_PROVIDERS:
         return None
-    target = next(iter(_checked_targets(db, root.provider, ws.repo_root, now, place=(ws.path, ws.tmux_session))), None)
+    target = (None if session_switch.stays(db, root_id)
+              else next(iter(_checked_targets(db, root.provider, ws.repo_root, now,
+                                                place=(ws.path, ws.tmux_session))), None))
     if target is None:
         return None
     offer_id = uuid.uuid4().hex

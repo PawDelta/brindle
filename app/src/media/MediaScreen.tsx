@@ -1,10 +1,12 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "../api/client";
 import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
-import { accountIdentity, connectedLoginAccount, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
+import { ConnectStatus } from "./connect/ConnectStatus";
+import { useMediaStoreChanging } from "./enabled";
+import { accountIdentity, connectedLoginAccount, enterOfficialConnectView, leaveOfficialConnectView, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
 import { EngineReview } from "./review/EngineReview";
@@ -13,7 +15,8 @@ import { CalendarArea } from "./calendar/CalendarArea";
 import type { CalendarState } from "./calendar/state";
 import { SourcesView } from "./SourcesView";
 import { TodayView } from "./TodayView";
-import { ScreenBoundary, ScreenState } from "./ScreenState";
+import { MediaStoreBoundary, ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
+import { isEncoreSignedOut, useCaptureMediaAction, useMediaSessionRevision, type MediaAction } from "./serverSignIn";
 import { SuggestedTopics } from "./topics/SuggestedTopics";
 import { MissedReportCard } from "./missed/MissedReportCard";
 import { PauseView } from "./setup/PauseView";
@@ -30,7 +33,7 @@ import { blankLaunch, LaunchesView } from "./launch/LaunchesPage";
 import type { LaunchFields, LaunchOffer } from "./launch/made";
 import { InsightsArea } from "./insights/InsightsArea";
 import { quiet } from "./parts";
-import { PLATFORM_NAMES, type MediaAccount, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
+import { PLATFORM_NAMES, type MediaAccount, type MediaSource, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
 import "./palette.css";
 
 /* brindle Encore's screens. Nothing here shows unless the person has turned Encore on: `enabled` is that
@@ -40,23 +43,25 @@ import "./palette.css";
    it done only once the engine has saved it. */
 
 /* What the engine holds for a view, read when the view opens, again when `key` changes and on `again`. `data` is null
-   until it answers; `failed` says it could not. `stale` says the latest read failed, so `data` is the last one that
+   until it answers; `failure` holds the error. `stale` says the latest read failed, so `data` is the last one that
    worked. Only the newest read counts, whichever asked for it. */
-function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0, client?: DaemonClient): { data: T | null; failed: boolean; stale: boolean; again(): Promise<void> } {
+function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0, client?: DaemonClient) {
   const [data, setData] = useState<T | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<LoadFailure>();
   const newest = useRef(0);
   const again = async () => {
     if (!load) return;
     const read = ++newest.current;
-    if (data === null) setFailed(false);
+    if (data === null) setFailure((current) => isEncoreSignedOut(current?.error) ? current : undefined);
     try {
       const answer = await load();
       if (read !== newest.current) return;
       setData(answer);
-      setFailed(false);
-    } catch {
-      if (read === newest.current) setFailed(true);
+      setFailure(undefined);
+    } catch (error) {
+      if (read !== newest.current) return;
+      if (isEncoreSignedOut(error)) setData(null);
+      setFailure({ error });
     }
   };
   useEffect(() => {
@@ -65,12 +70,15 @@ function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0,
     // The loader is rebuilt on every render; the client and the key are what it depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, client]);
-  return { data: load ? data : null, failed: failed && data === null, stale: failed && data !== null, again };
+  return { data: load ? data : null, failure: data === null ? failure : undefined, stale: !!failure && data !== null, again, setData };
 }
 
 /* A view's title over what stands in for it until what it shows has been read. */
-function Waiting({ title, load }: { title: string; load: { failed: boolean; again(): Promise<void> } }) {
-  return <ScreenState title={title} failed={load.failed} loading={!load.failed} onAgain={() => void load.again()} />;
+function Waiting({ title, load, client }: {
+  title: string; load: { failure?: LoadFailure; again(): Promise<void> }; client?: DaemonClient;
+}) {
+  return <ScreenState title={title} failure={load.failure} loading={!load.failure} client={client}
+    onAgain={() => void load.again()} />;
 }
 
 /* Each view's own loader, so it reads its data once, when it opens. Without a client (the demo) the
@@ -124,7 +132,7 @@ function Today({ client, focus, visit, review, dispatch, onAccounts, onResults, 
       }
     });
   }, [store]);
-  const load = useLoaded<TodayData>(client ? () => client.mediaToday() : null, revision);
+  const load = useLoaded<TodayData>(client ? () => client.mediaToday() : null, revision, client);
   const loaded = load.data ?? (client ? null : TODAY);
   const [reviewing, setReviewing] = useState<{ open?: string } | null>(null);
   const [draftPass, setDraftPass] = useState<"pending" | "failed">();
@@ -133,7 +141,7 @@ function Today({ client, focus, visit, review, dispatch, onAccounts, onResults, 
   const [offerBusy, setOfferBusy] = useState(false);
   // Going to another view (or back to Today from the sidebar) leaves the review.
   useEffect(() => setReviewing(null), [visit]);
-  if (!loaded) return <Waiting title="Today" load={load} />;
+  if (!loaded) return <Waiting title="Today" load={load} client={client} />;
   const data = client ? loaded : withReview(loaded, review);
   const refresh = () => setRevision((r) => r + 1);
   const actOnIssue = async (issue: TodayIssue) => {
@@ -192,21 +200,25 @@ function offerFields(offer: LaunchOffer): LaunchFields {
 }
 
 function Sources({ client, focus, visit }: { client?: DaemonClient; focus?: string; visit: number }) {
-  const load = useLoaded<SourcesData>(client ? () => client.mediaSources() : null);
+  const load = useLoaded<SourcesData>(client ? () => client.mediaSources() : null, 0, client);
   const data = load.data ?? (client ? null : SOURCES);
-  if (!data) return <Waiting title="Sources" load={load} />;
-  return <SourcesView data={data} focus={focus} visit={visit} onRule={client && (async (id, rule, was) => (await client.setMediaSourceRule(id, rule, was)).rule)} />;
+  if (!data) return <Waiting title="Sources" load={load} client={client} />;
+  const added = (source: MediaSource) => load.setData((current) =>
+    current && !current.sources.some((s) => s.id === source.id)
+      ? { ...current, sources: [...current.sources, source] }
+      : current);
+  return <SourcesView data={data} focus={focus} visit={visit} client={client} onAdded={added} />;
 }
 
 function Team({ client, onSettings }: { client: DaemonClient; onSettings?: () => void }) {
-  const load = useLoaded(() => client.mediaTeam());
+  const load = useLoaded(() => client.mediaTeam(), 0, client);
   const { data } = load;
   const edits = {
     role: (id: string, role: string) => client.setMediaRole(id, role),
     invite: (email: string) => client.inviteMediaPerson(email),
     coverage: (launchId: string, choice: string, personId: string | null) => client.saveMediaCoverage(launchId, choice, personId),
   };
-  return data ? <TeamView data={data} edits={edits} onSettings={onSettings} /> : <Waiting title="Team" load={load} />;
+  return data ? <TeamView data={data} edits={edits} onSettings={onSettings} /> : <Waiting title="Team" load={load} client={client} />;
 }
 
 /* One account's pause, as the engine holds it. Pausing, resuming and Pause all are written before the page moves on. */
@@ -220,20 +232,23 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
 }) {
   const [rev, setRev] = useState(0);
   const [failed, setFailed] = useState(false);
-  const load = useLoaded(() => client.mediaPause(account.id), rev);
+  const captureAction = useCaptureMediaAction(client);
+  const load = useLoaded(() => client.mediaPause(account.id), rev, client);
   const state = load.data;
-  if (!state || state.accountId !== account.id) return <Waiting title="Pause" load={load} />;
+  if (!state || state.accountId !== account.id) return <Waiting title="Pause" load={load} client={client} />;
   const changed = async () => {
     setRev((r) => r + 1);
     await onChanged();
   };
   /* The alert lives here, not in the page: when part of a bulk change was saved the page is rebuilt from what was. */
-  const attempt = async (act: () => Promise<void>) => {
+  const attempt = async (act: (action: MediaAction) => Promise<void>) => {
+    const action = captureAction();
+    if (!action.canWrite()) return;
     setFailed(false);
     try {
-      await act();
+      await act(action);
     } catch {
-      setFailed(true);
+      if (await action.acceptReply()) setFailed(true);
     }
   };
   const pause = state.paused ? (state as PauseInfo) : undefined;
@@ -245,21 +260,26 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
       pause={pause}
       prefs={{ mode: state.mode, askAgain: state.askAgain }}
       failed={failed}
-      onResume={(mode, askAgain) => void attempt(async () => {
+      onResume={(mode, askAgain) => void attempt(async ({ acceptReply }) => {
         await client.setMediaPause(account.id, { paused: false, mode, askAgain });
+        if (!(await acceptReply())) return;
         await changed();
-        onResumed();
+        if (await acceptReply()) onResumed();
       })}
-      onPause={() => void attempt(async () => {
+      onPause={() => void attempt(async ({ acceptReply }) => {
         await client.setMediaPause(account.id, { paused: true });
-        await changed();
+        if (await acceptReply()) await changed();
       })}
-      onPauseAll={() => void attempt(async () => {
+      onPauseAll={() => void attempt(async ({ acceptReply }) => {
         // Some accounts may be paused before one fails: whatever was written is read back, then the failure is shown.
         try {
-          for (const a of accounts) if (a.state === "connected" && !a.person) await client.setMediaPause(a.id, { paused: true });
+          for (const a of accounts) {
+            if (a.state !== "connected" || a.person) continue;
+            await client.setMediaPause(a.id, { paused: true });
+            if (!(await acceptReply())) return;
+          }
         } finally {
-          await changed();
+          if (await acceptReply()) await changed();
         }
       })}
       onOpen={onOpen}
@@ -334,7 +354,8 @@ type MediaProps = { client?: DaemonClient; calendar?: CalendarState; view?: Medi
 export function MediaScreen(props: MediaProps & { enabled: boolean }) {
   // kept here so what was done in the review outlasts a visit to another view
   const [review, dispatch] = useReview();
-  if (!props.enabled) return null;
+  const changing = useMediaStoreChanging(props.client);
+  if (!props.enabled && !changing) return null;
   return <MediaBody {...props} review={review} dispatch={dispatch} />;
 }
 
@@ -349,14 +370,30 @@ function DemoLaunchResults({ view, focus, visit, onBack }: { view: MediaView; fo
 type BodyProps = MediaProps & { review: ReviewState; dispatch: ReviewDispatch };
 
 function MediaBody(props: BodyProps) {
-  const { view, visit = 0, onView } = props;
+  const { client, view, visit = 0, onView } = props;
   const connect = useOfficialConnect();
+  const sessionRevision = useMediaSessionRevision(client);
+  // The first visit can be routed into Set up automatically. That is the same screen for a login.
+  const connectView = view === undefined ? "setup" : view;
+  useLayoutEffect(() => {
+    if (connectView === "accounts" || connectView === "setup") enterOfficialConnectView(client, connectView, visit);
+  }, [client, connectView, visit]);
+  useLayoutEffect(() => {
+    if (connectView === "accounts" || connectView === "setup") {
+      return () => leaveOfficialConnectView(client, connectView);
+    }
+  }, [client, connectView]);
+  const progress = connect.phase === "saving-session" && connect.target?.view === connectView
+    ? <ConnectStatus login={connect} /> : undefined;
   return (
     <div data-media data-media-root className="flex min-h-0 flex-1">
-      {/* Back never opens the screen that failed: the calendar stands in for Today. */}
-      <ScreenBoundary resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
-        <Screens key={connect.sessionRevision} {...props} connect={connect} />
-      </ScreenBoundary>
+      <MediaStoreBoundary client={client} title={view === "calendar" ? "Calendar" : view === "drafts" ? "Drafts" : "Encore"} progress={progress}>
+        {/* The loaders and editors in Screens all belong to one store. */}
+        {/* Back never opens the screen that failed: the calendar stands in for Today. */}
+        <ScreenBoundary key={sessionRevision} resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
+          <Screens {...props} connect={connect} />
+        </ScreenBoundary>
+      </MediaStoreBoundary>
     </div>
   );
 }
@@ -382,11 +419,12 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
   // A finished login says so only while the lists agree.
   const login = connect.phase !== "connected" || !accounts || connectedLoginAccount(accounts, connect.account)?.state === "connected"
     ? connect : { ...connect, phase: "idle" as const, target: undefined, account: undefined };
-  const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev);
+  const savedLoad = useLoaded<SavedSetup>(client ? () => client.mediaSetup() : null, rev, client);
   const saved = savedLoad.data;
   const beginConnect = client ? (target: ConnectTarget) => { void startOfficialConnect(client, target); } : undefined;
-  const connecting = connect.phase === "starting" || connect.phase === "finishing";
-  const connectionWarning = client && (officialLoad.failed || officialLoad.stale) && (
+  const connecting = connect.phase === "starting" || connect.phase === "signing-in"
+    || connect.phase === "saving-session" || connect.phase === "finishing";
+  const connectionWarning = client && (officialLoad.failure || officialLoad.stale) && (
     <div className="mt-s2 flex items-center gap-s2 rounded-xl bg-surface-2 px-s2 py-2 text-sm text-ink-2">
       <p role="alert">Couldn't check which accounts are connected.</p>
       <button type="button" className={quiet} onClick={() => void officialLoad.again()}>Try again</button>
@@ -396,6 +434,7 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
     setRev((r) => r + 1);
     await accountsLoad.again();
   };
+  const setupLoad = saved || isEncoreSignedOut(accountsLoad.failure?.error) ? accountsLoad : savedLoad;
 
   // Encore opens on Set up until the engine holds a finished one, whether or not the server can be asked which networks
   // are signed in to: signing in connects an account there, and only finishing Set up adds it to the engine.
@@ -428,11 +467,13 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
       {shown === "sources" && <Sources client={client} focus={item} visit={visit} />}
       {shown === "accounts" && accounts && <AccountsView accounts={accounts} engineAccounts={engineAccounts} client={client} focus={item} visit={visit}
         onAdd={() => go("setup")} onPause={(id) => go("pause", id)}
-        onConnect={beginConnect && ((account) => beginConnect({ view: "accounts", accountId: account.id, platform: account.platform }))}
+        onConnect={beginConnect && ((account) => beginConnect({ view: "accounts", accountId: account.id, platform: account.platform, visit }))}
         connecting={connecting} login={login} connectionWarning={connectionWarning} />}
-      {shown === "accounts" && !accounts && <Waiting title="Accounts" load={accountsLoad} />}
-      {shown === "setup" && client && (!saved || !accounts) && <Waiting title="Set up" load={saved ? accountsLoad : savedLoad} />}
-      {shown === "pause" && client && !accounts && <Waiting title="Pause" load={accountsLoad} />}
+      {shown === "accounts" && !accounts && <Waiting title="Accounts" load={accountsLoad} client={client} />}
+      {shown === "setup" && client && (!saved || !accounts) && (
+        <Waiting title="Set up" load={setupLoad} client={client} />
+      )}
+      {shown === "pause" && client && !accounts && <Waiting title="Pause" load={accountsLoad} client={client} />}
       {shown === "pause" && client && accounts && !target && <ScreenState title="Pause">No accounts yet. Add one to start posting.</ScreenState>}
       {shown === "setup" && client && saved && accounts && (
         <SetupView

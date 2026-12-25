@@ -13,6 +13,8 @@ import type { BusEvent, OrgNotice, StreamMessage, StreamState } from "../api/eve
 import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
+import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
+import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
@@ -38,10 +40,16 @@ export interface AppState {
   /* Shared identity and the ticket of the newest account read applied. */
   account: AccountInfo | null;
   accountBegan: number;
+  /* Last confirmed IDs survive partial account reads. Only account resets fence GET /chat. */
+  chatAccount: { sub?: string; org?: string; generation: number };
   /* The newest bus event id applied: what a reconnect resumes from. */
   lastEventId: number;
   /* The last event that may change the Library's list of local plans. */
   libraryPlanEvent: number;
+  /* A plan event without a document ID requires every mounted record to be read again. */
+  libraryUnscopedEvent: number;
+  /* Per-document invalidation for mounted chat cards. */
+  libraryDocChanges: ReadonlyMap<string, number>;
   workspaces: WorkspaceDTO[];
   inbox: InboxItemDTO[];
   /* Inbox decisions in flight or acknowledged since the last relevant read. */
@@ -60,6 +68,8 @@ export interface AppState {
   stale: boolean;
   /* A snapshot has arrived: the inbox is the daemon's, not the empty start. */
   synced: boolean;
+  /* The Inbox can sync before an account is known. Even an empty owned read seeds chat notifications. */
+  chatInboxSynced: boolean;
   /* Advances only when a successful snapshot is applied, not when a refresh settles. */
   snapshotVersion: number;
   /* When the read whose rows are applied began (snapshotTicket): a read begun before it,
@@ -79,11 +89,15 @@ export interface AppState {
   /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
      begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
   settledVisuals: Record<string, number>;
+  /* Confirmed message deletions for this chat account, including replies never opened here. */
+  deletedMessages: ReadonlySet<string>;
   /* The newest bus events, oldest first (for notifications). */
   recent: BusEvent[];
   error: string | null;
   /* The app's own updates, as the shell last announced them (appUpdates.ts); null without a shell. */
   appUpdate: AppUpdateStatus | null;
+  /* Team chat (store/chat.ts): every action passes through its reducer. */
+  chat: ChatState;
 }
 
 export type Action =
@@ -92,11 +106,13 @@ export type Action =
   | { type: "inbox_action"; key: string; entry: InboxActionState | null }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
-  | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number }
+  | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
+      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | ChatAction;
 
 export const initialState: AppState = {
   connection: "idle",
@@ -107,8 +123,11 @@ export const initialState: AppState = {
   lifecycleVersion: 0,
   account: null,
   accountBegan: 0,
+  chatAccount: { generation: 0 },
   lastEventId: 0,
   libraryPlanEvent: 0,
+  libraryUnscopedEvent: 0,
+  libraryDocChanges: new Map(),
   workspaces: [],
   inbox: [],
   inboxActions: new Map(),
@@ -119,14 +138,17 @@ export const initialState: AppState = {
   org: { bar: null, notices: [] },
   stale: false,
   synced: false,
+  chatInboxSynced: false,
   snapshotVersion: 0,
   snapshotBegan: 0,
   sessionViews: {},
   panes: {},
   settledVisuals: {},
+  deletedMessages: new Set(),
   recent: [],
   error: null,
   appUpdate: null,
+  chat: initialChat,
 };
 
 let tickets = 0;
@@ -141,11 +163,88 @@ export function snapshotTicket(): number {
   return ++tickets;
 }
 
+// service.inbox scopes notices, reviews, plan approvals and the team feed to
+// the account. Group alone can't distinguish these from local permission blocks.
+const accountKinds = new Set([
+  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved",
+  "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
+  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released",
+]);
+
+function localInboxItem(item: InboxItemDTO): boolean {
+  return !item.chat && !accountKinds.has(item.kind);
+}
+
+// Work requests and permission prompts have their own access rules. Message excerpts
+// stay hidden after access is lost even when the daemon serves its last good feed.
+function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet<string>): boolean {
+  if (!item.chat) return true;
+  const { org, conv } = item.chat;
+  if (org !== chat.org) return false;
+  // `chat_unsent` is listed because its conversation is gone.
+  if (item.kind === "chat_work_request" || item.kind === "permission" || item.kind === "chat_unsent") return true;
+  if (deleted.has(JSON.stringify([org, conv, item.chat.root ?? 0, item.chat.seq]))) return false;
+  // A reset clears removal history. The daemon supplies the full list with the verified account.
+  return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
+}
+
 export function reduce(state: AppState, action: Action): AppState {
+  const next = reduceApp(state, action);
+  const chat = reduceChat(next.chat, action);
+  // Connecting chat has no subject to compare, so verification can reveal a
+  // different owner without bumping gen. Only keep a known matching feed.
+  const verified = chat !== state.chat && !verifiedChatAccount(state.chat) && verifiedChatAccount(chat);
+  const changedOwner = verified && (verified.sub !== state.chatAccount.sub || verified.org !== state.chatAccount.org);
+  // Either reducer can change the account. Compare once against the state before dispatch.
+  // The daemon also reports signed_out while the chat link is absent,
+  // even when the app has confirmed a signed-in Library account.
+  if (chat.gen !== state.chat.gen || changedOwner
+    || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
+    return { ...next, chat, chatInboxSynced: false, deletedMessages: new Set(), inbox: next.inbox.filter(localInboxItem) };
+  }
+  if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
+    const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
+    if (inbox.length !== next.inbox.length) return { ...next, chat, inbox };
+  }
+  return chat === next.chat ? next : { ...next, chat };
+}
+
+function accountOrg(account: AccountInfo | null) {
+  return account?.org_id || account?.orgs?.find((org) => org.current)?.id;
+}
+
+export function memberOrgId(account: AccountInfo | null) {
+  if (!account?.signed_in) return;
+  const id = accountOrg(account);
+  if (id && !account.orgs?.some(org => org.id === id && org.personal)) return id;
+}
+
+function chatForAccount({ chat, account, chatAccount }: AppState, next: AccountInfo): Pick<AppState, "chat" | "chatAccount"> {
+  // Chat can verify the person before the account read, or keep that identity through
+  // an incomplete account read. Only two known, different IDs establish a switch.
+  const sub = chat.me?.sub || chatAccount.sub;
+  const org = chat.org || chatAccount.org;
+  const nextOrg = accountOrg(next);
+  const signedOut = next.signed_in === false;
+  const reset = signedOut ? account?.signed_in !== false || chat.on
+    : (sub && next.subject && sub !== next.subject) || (org && nextOrg && org !== nextOrg);
+  const generation = chatAccount.generation + (reset ? 1 : 0);
+  if (reset) {
+    chat = { ...initialChat, gen: chat.gen + 1, opened: chat.opened, reread: chat.reread + 1,
+      whyOff: signedOut ? "signed_out" : null };
+  } else if (account?.signed_in === false && next.signed_in) {
+    chat = { ...chat, reread: chat.reread + 1 };
+  }
+  return { chat, chatAccount: signedOut ? { generation }
+    : { generation, sub: next.subject || sub, org: nextOrg || org } };
+}
+
+function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
       if (action.began !== undefined && action.began < state.accountBegan) return state;
-      return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan };
+      return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan,
+        ...chatForAccount(state, action.account) };
     case "app_update":
       return { ...state, appUpdate: action.status };
     case "inbox_action": {
@@ -163,11 +262,28 @@ export function reduce(state: AppState, action: Action): AppState {
       // The pane gate can apply ready rows before inbox answers. Keep the
       // inbox's contents and initial-sync status until that read arrives.
       let { inbox = state.inbox } = action;
+      let { chatInboxSynced } = state;
       let settledVisuals = state.settledVisuals;
       if (action.inbox !== undefined) {
         // A visual settled after these reads began stays out; one settled before is the engine's to say.
         const since = action.since ?? state.lastEventId;
-        inbox = inbox.filter((i) => !i.visual_id || !((state.settledVisuals[i.visual_id] ?? 0) > since));
+        // Sync sends null for a read begun without an identity. Only locally supplied
+        // snapshots omit the owner. An unowned read still updates the rest of the Inbox.
+        const owner = action.chatOwner;
+        const { chat } = state;
+        const currentChat = owner === undefined || (owner !== null && chatAccountFresh(chat, owner));
+        if (currentChat) chatInboxSynced = true;
+        // Library and org activity also work with chat disabled. An unowned
+        // read must still be in the same generation and still unowned.
+        const currentAccount = currentChat || (owner === null
+          && action.inboxGen === chat.gen && !verifiedChatAccount(chat)
+          && (state.account?.signed_in || chat.whyOff !== "signed_out"));
+        inbox = inbox.filter((i) => {
+          if (i.visual_id && (state.settledVisuals[i.visual_id] ?? 0) > since) return false;
+          // The person's own unsent words are theirs with chat off too; no excerpt of anyone else's is.
+          if (i.chat) return (currentChat || (i.kind === "chat_unsent" && currentAccount)) && visibleInChat(i, chat, state.deletedMessages);
+          return currentAccount || localInboxItem(i);
+        });
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
@@ -180,7 +296,7 @@ export function reduce(state: AppState, action: Action): AppState {
         Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces), panes);
       const live = liveSnapshot(workspaces, inbox, state.pastWorkers);
       return { ...state, ...live, stale: false,
-        synced: state.synced || action.inbox !== undefined, error: null,
+        synced: state.synced || action.inbox !== undefined, chatInboxSynced, error: null,
         snapshotVersion: state.snapshotVersion + 1, snapshotBegan: Math.max(state.snapshotBegan, action.began ?? 0),
         inboxActions: action.inbox === undefined ? state.inboxActions : reconcileInboxActions(state.inboxActions, live.inbox, action.began),
         settledVisuals, sessionViews, panes };
@@ -199,6 +315,8 @@ export function reduce(state: AppState, action: Action): AppState {
         || (message.kind === "agent.status" && message.payload.status === "rewound"));
       return applyMessage(ended ? { ...state, lifecycleVersion: state.lifecycleVersion + 1 } : state, message);
     }
+    default:
+      return state;     // a chat action: reduceChat's
   }
 }
 
@@ -287,12 +405,19 @@ function liveSnapshot(workspaces: WorkspaceDTO[], inbox: InboxItemDTO[], previou
 function applyMessage(state: AppState, m: StreamMessage): AppState {
   switch (m.type) {
     case "event": {
-      const changesLibrary = m.kind === "visual.plan_changed" || m.kind === "visual.published" || m.kind === "library.plan_filed"
+      const changesLibrary = m.payload.library_refresh_deferred !== true && (m.kind === "visual.plan_changed"
+        || m.kind === "visual.published" || m.kind === "library.plan_filed"
         || m.kind === "library.plan_archive_changed"
-        || (m.kind === "visual.answered" && m.payload.option === "approved");
+        || (m.kind === "visual.answered" && m.payload.option === "approved"));
+      const doc = m.payload.doc_id;
+      const libraryDocChanges = changesLibrary && typeof doc === "string"
+        ? new Map(state.libraryDocChanges).set(doc, (state.libraryDocChanges.get(doc) ?? 0) + 1)
+        : state.libraryDocChanges;
       return applyEvent(
         { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS),
-          libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent },
+          libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent,
+          libraryUnscopedEvent: changesLibrary && typeof doc !== "string" ? Math.max(state.libraryUnscopedEvent, m.id) : state.libraryUnscopedEvent,
+          libraryDocChanges },
         m,
       );
     }
@@ -331,8 +456,19 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
 
 function applyEvent(state: AppState, e: BusEvent): AppState {
   switch (e.kind) {
+    case "inbox.changed": {
+      const message = e.payload.deleted_message;
+      if (!message || typeof message !== "object") return { ...state, stale: true };
+      const { org, sub, conv, root, seq } = message as Record<string, unknown>;
+      if (!sub || sub !== state.chat.me?.sub || org !== state.chat.org || typeof conv !== "string"
+        || !Number.isSafeInteger(root) || !Number.isSafeInteger(seq)) return { ...state, stale: true };
+      const key = JSON.stringify([org, conv, root, seq]);
+      return { ...state, stale: true, deletedMessages: new Set(state.deletedMessages).add(key) };
+    }
     case "session.changed":
       return state;
+    case "chat.changed":
+      return state;     // the chat slice's (reduceChat): the snapshot holds no chat
     case "agent.closed":
       if (!e.agent_id) return { ...state, stale: true };
       return {

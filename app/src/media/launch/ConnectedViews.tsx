@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
-import { ScreenState } from "../ScreenState";
+import { ScreenState, type LoadFailure } from "../ScreenState";
+import { isEncoreSignedOut } from "../serverSignIn";
 import { CARD, quiet, SectionHead } from "../parts";
 import { LaunchesView, type LaunchActions } from "./LaunchesPage";
 import { LaunchView } from "./LaunchView";
@@ -8,7 +9,7 @@ import type { MadeLaunch } from "./made";
 import { BackToInsights, ResultsView } from "./ResultsView";
 import type { Answer, DigestState, StoredLaunch, StoredResults } from "./model";
 
-type Load<T> = { client: DaemonClient; data: T } | { client: DaemonClient; failed: true };
+type Load<T> = { client: DaemonClient; data: T } | { client: DaemonClient; failure: LoadFailure };
 
 /* The engine's side of the launch page's actions. */
 export function launchActions(client: DaemonClient): LaunchActions {
@@ -33,14 +34,21 @@ export function ConnectedLaunches({ client, focus, visit }: { client: DaemonClie
   const [heldOpen, setHeldOpen] = useState<{ id: string | null; visit?: number }>();
   useEffect(() => {
     let live = true;
-    Promise.all([client.mediaLaunches(), client.mediaHeldLaunches().catch(() => ({ launches: [] as StoredLaunch[] }))]).then(
-      ([made, held]) => { if (live) setLoaded({ client, data: { made: made.launches, held: held.launches } }); },
-      () => { if (live) setLoaded({ client, failed: true }); },
+    const made = client.mediaLaunches();
+    const held = client.mediaHeldLaunches().catch((error) => isEncoreSignedOut(error) ? { failure: { error } } : undefined);
+    Promise.all([made, held]).then(
+      ([made, held]) => {
+        if (!live) return;
+        setLoaded(held && "failure" in held ? { client, failure: held.failure }
+          : { client, data: { made: made.launches, held: held?.launches ?? [] } });
+      },
+      (error) => { if (live) setLoaded({ client, failure: { error } }); },
     );
     return () => { live = false; };
   }, [client, again]);
   if (loaded?.client !== client) return <ScreenState title="Launches" loading />;
-  if ("failed" in loaded) return <ScreenState title="Launches" failed onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />;
+  if ("failure" in loaded) return <ScreenState title="Launches" failure={loaded.failure} client={client}
+    onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />;
   const { made, held } = loaded.data;
   const heldFocus = held.find((l) => l.id === focus || l.posts.some((p) => p.id === focus));
   const openHeld = heldOpen && heldOpen.visit === visit ? heldOpen.id : heldFocus?.id;
@@ -85,7 +93,7 @@ export function ConnectedHeldLaunches({ client, focus, visit, only, onBack }: {
     let live = true;
     client.mediaHeldLaunches().then(
       ({ launches }) => { if (live) setLoaded({ client, data: launches }); },
-      () => { if (live) setLoaded({ client, failed: true }); },
+      (error) => { if (live) setLoaded({ client, failure: { error } }); },
     );
     return () => { live = false; };
   }, [client, again]);
@@ -95,8 +103,8 @@ export function ConnectedHeldLaunches({ client, focus, visit, only, onBack }: {
     ?? launches.find((launch) => launch.id === focus || launch.posts.some((post) => post.id === focus))
     ?? launches.find((launch) => launch.id === only)
     ?? launches[0];
-  if (!selected) return "failed" in loaded
-    ? <ScreenState title="Launches" failed onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />
+  if (!selected) return "failure" in loaded
+    ? <ScreenState title="Launches" failure={loaded.failure} client={client} onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />
     : <ScreenState title="Launches">No launches yet.</ScreenState>;
   const update = async (action: Promise<StoredLaunch>) => {
     const changed = await action;
@@ -130,14 +138,15 @@ export function ConnectedResults({ client, focus, initial, onBack }: {
     let live = true;
     client.mediaResults(undefined, focus).then(
       (data) => { if (live) setLoaded({ client, data }); },
-      () => { if (live) setLoaded({ client, failed: true }); },
+      (error) => { if (live) setLoaded({ client, failure: { error } }); },
     );
     return () => { live = false; };
   }, [client, focus, again]);
   const lead = onBack && <BackToInsights onBack={onBack} />;
   if (loaded?.client !== client) return <ScreenState title="Everything that went out" lead={lead} loading />;
-  if ("failed" in loaded) return (
-    <ScreenState title="Everything that went out" lead={lead} failed onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />
+  if ("failure" in loaded) return (
+    <ScreenState title="Everything that went out" lead={lead} failure={loaded.failure} client={client}
+      onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />
   );
   const { data } = loaded;
   const update = async (act: () => Promise<(fresh: StoredResults) => StoredResults>) => {

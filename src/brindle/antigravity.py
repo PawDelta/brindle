@@ -28,7 +28,8 @@ agy's hooks, mapped onto brindle's:
   brindle's Stop hook would block with (the report reminder, autopilot): a
   ``{"decision": "continue"}`` turn would have no MCP tools to act on it.
 - ``PostToolUse``: a tool ran, so a permission prompt was answered.
-- ``PreToolUse`` (only with ``permission_policy: "on"``): brindle's permission
+- ``PreToolUse``: with the policy off it is there only if Team chat was in use at launch; it denies calls into
+  chat's storage and otherwise has no opinion (AGY_NO_OPINION). With ``permission_policy: "on"`` brindle's permission
   policy (brindle.permissions) answers deny, or what agy would do anyway (allow
   for a file inside the workspace, else ask), never nothing. Under
   agy_approvals "brindle" (unset, for workers and for an interactive agent on
@@ -204,12 +205,13 @@ def _hook_command(event: str) -> str:
 
 def install(workspace: str, permission_policy: bool = False, strict: bool = False,
             hidden: list[str] | None = None) -> None:
-    """Give the checkout brindle's MCP server, hooks and rule for agy (and,
-    with ``permission_policy``, the PreToolUse hook that applies it; with
-    ``strict``, the one for agy_approvals "brindle", on every tool).
+    """Give the checkout brindle's MCP server, hooks and rule for agy.
+    With the policy off, PreToolUse only guards Team chat storage, and is left out while chat isn't in use.
+    Strict launches gate every tool.
     ``hidden``: brindle tools a short-lived agent's role doesn't use
     (agents.short_lived_tools), left out of its context as the server's
     ``disabledTools``. The launch after it in this checkout writes its own."""
+    from brindle import chat_storage
     from brindle.providers import brindle_invocation
 
     cmd = brindle_invocation()
@@ -236,8 +238,12 @@ def install(workspace: str, permission_policy: bool = False, strict: bool = Fals
         timeout = load_repo_config(workspace).permission_hold_seconds + HOOK_SLACK
         hooks["PreToolUse"] = [{"matcher": "*", "hooks": [
             {"type": "command", "command": _hook_command(STRICT_EVENT), "timeout": timeout}]}]
-    elif permission_policy:
-        hooks["PreToolUse"] = [{"matcher": PRE_TOOL_MATCHER, "hooks": handler("PreToolUse")}]
+    elif permission_policy or chat_storage.in_use():
+        from brindle import permissions
+
+        matcher = PRE_TOOL_MATCHER if permission_policy else "|".join(
+            name for name, kind in permissions.AGY_KINDS.items() if kind in permissions.PATH_KINDS or kind == "bash")
+        hooks["PreToolUse"] = [{"matcher": matcher, "hooks": handler("PreToolUse")}]
     _merge_json(workspace, AGENTS_DIR / "hooks.json", "", "brindle", hooks)
     rule = Path(workspace) / AGENTS_DIR / "rules" / "brindle.md"
     if not rule.exists() or rule.read_text(encoding="utf-8") != RULE:
@@ -432,7 +438,26 @@ def _flush_soon(agent_id: str, delay: float = 1.5) -> None:
     spawn.detach([*brindle_invocation(), "_flush", agent_id, "--delay", str(delay)])
 
 
-def pre_tool_decision(db, agent_id: str | None, payload: object, strict: bool = False) -> dict:
+# agy has no "no opinion" answer. "allow" is it: agy still applies its own permissions to the call
+# (google-antigravity/antigravity-cli#1053; seen headless and interactive on 1.6.4), as with no hook, where "ask"
+# prompts for commands it would have run and an empty answer or {} are reported to deny.
+AGY_NO_OPINION = {"decision": "allow", "reason": "brindle: no opinion"}
+
+
+def _policy_off(req, beside_strict: bool) -> dict:
+    """The answer with the permission policy off: nothing changes, except that chat storage is
+    denied while Team chat is in use. ``beside_strict``: a prompting agent reaching the strict
+    hook another launch installed, which keeps its "ask"."""
+    from brindle import permissions
+
+    denial = permissions.chat_storage_denial(req)
+    if denial or beside_strict:
+        return permissions.agy_output(denial)
+    return dict(AGY_NO_OPINION)
+
+
+def pre_tool_decision(db, agent_id: str | None, payload: object, strict: bool = False,
+                      beside_strict: bool = False) -> dict:
     """agy's PreToolUse: brindle's permission policy as deny or ask (with
     ``strict``, agy_approvals "brindle": allow or deny; see
     permissions.agy_strict_output)."""
@@ -444,18 +469,27 @@ def pre_tool_decision(db, agent_id: str | None, payload: object, strict: bool = 
     output = permissions.agy_strict_output if strict else permissions.agy_output
     agent = db.get_agent(agent_id) if agent_id else None
     ws = db.get_workspace(agent.workspace_id) if agent else None
-    if ws is None or not isinstance(payload, dict):
+    if not isinstance(payload, dict):
         return output(None)
+    spaces = payload.get("workspacePaths")
+    spaces = [s for s in spaces if isinstance(s, str) and s] if isinstance(spaces, list) else []
+    if ws is None:
+        # Not a brindle agent: the person's own agy in a checkout brindle set up.
+        known = [w for s in spaces if (w := db.workspace_by_path(s))]
+        if strict or not known or any(load_repo_config(w.repo_root).permission_policy == "on" for w in known):
+            return output(None)
+        req = permissions.from_agy(payload, worktree=known[0].path, repo_root=known[0].repo_root)
+        return _policy_off(req, beside_strict)
     if agent.mode == "doc_question":
         from brindle.pro import doc_questions
 
         req = permissions.from_agy(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
         allowed = req is not None and doc_questions.tool_allowed(agent, req.tool)
         return {"decision": "allow" if allowed else "deny", "reason": "This session only answers its design question."}
+    req = asked_by(agent, permissions.from_agy(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id))
     cfg = load_repo_config(ws.repo_root)
     if cfg.permission_policy != "on" and not strict:
-        return output(None)
-    req = asked_by(agent, permissions.from_agy(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id))
+        return _policy_off(req, beside_strict)
     rules = [*permissions.all_rules(ws.repo_root), *profile_rules_for(agent.profile, ws.repo_root)]
     escalate = False
     if strict:
@@ -485,8 +519,6 @@ def pre_tool_decision(db, agent_id: str | None, payload: object, strict: bool = 
         decision = ((req is not None and permissions.deny_in_parts(req, checks=cfg.checks, rules=rules))
                     or (decision.rule is None and permissions.allowlist_decision(req, rules, cfg.checks, cd_root=ws.path))
                     or decision)
-    spaces = payload.get("workspacePaths")
-    spaces = [s for s in spaces if isinstance(s, str) and s] if isinstance(spaces, list) else []
     if strict:
         # Only what brindle knows, not the payload's word: the worktree, and
         # agy's folder for this conversation's plans and task lists.
@@ -656,10 +688,11 @@ def pre_tool_main(stdin_text: str, db_factory=None, strict: bool = False) -> str
         if db_factory is None:
             from brindle.db import DB as db_factory
         db = db_factory()
+        beside_strict = False
         if strict and _prompting_agent(db, agent_id) and _launched_with_skip_flag() is False:
             # An agent that prompts as usual, beside one the strict hook gates.
-            strict, fallback = False, PRE_TOOL_FALLBACK
-        out = pre_tool_decision(db, agent_id, payload, strict=strict)
+            strict, fallback, beside_strict = False, PRE_TOOL_FALLBACK, True
+        out = pre_tool_decision(db, agent_id, payload, strict=strict, beside_strict=beside_strict)
         allowed = ("deny", "allow") if strict else ("deny", "ask", "allow")
         if isinstance(out, dict) and out.get("decision") in allowed:
             return json.dumps(out)

@@ -19,8 +19,15 @@ function handBack(to: HTMLElement | null | undefined) {
   handingBack = false;
 }
 
-export function useDismiss(open: boolean, close: (how: Dismissal) => void, ...inside: RefObject<HTMLElement | null>[]) {
-  const latest = useRef({ close, inside });
+type Dismiss = (how: Dismissal) => void;
+
+export function useDismiss(open: boolean, dismissal: Dismiss | {
+  close(how: Dismissal): false | void;
+  beforeOutsideClick: boolean;
+}, ...inside: RefObject<HTMLElement | null>[]) {
+  const close = typeof dismissal === "function" ? dismissal : dismissal.close;
+  const beforeOutsideClick = typeof dismissal !== "function" && dismissal.beforeOutsideClick;
+  const latest = useRef<{ close(how: Dismissal): false | void; inside: typeof inside }>({ close, inside });
   latest.current = { close, inside };
   useEffect(() => {
     if (!open) return;
@@ -40,25 +47,31 @@ export function useDismiss(open: boolean, close: (how: Dismissal) => void, ...in
     };
     // a drag that starts inside and ends outside is not a click outside
     let startedInside = false;
-    const onDown = (e: MouseEvent) => { startedInside = within(e.target as Node); };
-    const onClick = (e: MouseEvent) => {
+    const onDown = (e: Event) => { startedInside = within(e.target as Node); };
+    const onClick = (e: Event) => {
       const dragged = startedInside;
       startedInside = false;
       if (dragged || within(e.target as Node)) return;
       const button = opener();
       const at = document.activeElement;
       const nowhere = !at || at === document.body || within(at);
-      latest.current.close("outside");
+      if (latest.current.close("outside") === false && beforeOutsideClick) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
       if (nowhere) handBack(button);
     };
     document.addEventListener("keydown", onKey, true);
-    document.addEventListener("mousedown", onDown, true);
-    document.addEventListener("click", onClick, true);
+    // A nested picker can keep its value before a containing panel handles the same click.
+    const pointerTarget = beforeOutsideClick ? window : document;
+    pointerTarget.addEventListener("mousedown", onDown, true);
+    pointerTarget.addEventListener("click", onClick, true);
     return () => {
       stack.splice(stack.indexOf(me), 1);
       document.removeEventListener("keydown", onKey, true);
-      document.removeEventListener("mousedown", onDown, true);
-      document.removeEventListener("click", onClick, true);
+      pointerTarget.removeEventListener("mousedown", onDown, true);
+      pointerTarget.removeEventListener("click", onClick, true);
     };
-  }, [open]);
+  }, [open, beforeOutsideClick]);
 }

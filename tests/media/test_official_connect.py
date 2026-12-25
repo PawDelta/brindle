@@ -75,6 +75,14 @@ def test_staff_can_finish_connect_and_read_the_server_account(api, network, plat
     assert [row["id"] for row in rows] == ["row"]
 
 
+def test_a_login_meant_for_a_replaced_store_is_not_started(api, network, monkeypatch):
+    forwarded = []
+    monkeypatch.setattr(network, "posting_request", lambda *args: forwarded.append(args) or (200, {}))
+    refused = api("POST", f"{CALL}/x", params={"_media_source": "server-if-connected", "_media_store": "replaced"})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "media_store_changing")
+    assert forwarded == []
+
+
 def test_a_login_started_in_a_replaced_server_session_is_not_finished(api, network):
     grant = api("POST", f"{CALL}/x").json()
     network._revision = "replaced"

@@ -1216,13 +1216,17 @@ class WsConnection:
         self.closed_code: int | None = None
 
     @classmethod
-    async def open(cls, reader, writer, host: str, target: str, token: str) -> WsConnection:
+    async def open(cls, reader, writer, host: str, target: str, token: str, *,
+                   subprotocols: list[str] | None = None,
+                   extra_headers: tuple[tuple[bytes, bytes], ...] = ()) -> WsConnection:
         from wsproto import ConnectionType, WSConnection
         from wsproto.events import AcceptConnection, RejectConnection, RejectData, Request
 
         ws = WSConnection(ConnectionType.CLIENT)
         headers = [(b"authorization", f"Bearer {token}".encode())] if token else []
-        writer.write(ws.send(Request(host=host, target=target, extra_headers=headers)))
+        headers.extend(extra_headers)
+        writer.write(ws.send(Request(host=host, target=target, extra_headers=headers,
+                                     subprotocols=subprotocols or [])))
         await writer.drain()
         self = cls(reader, writer, ws)
         while True:
@@ -1282,9 +1286,11 @@ class WsConnection:
         from wsproto.connection import ConnectionState
         from wsproto.events import CloseConnection
 
-        if self.closed_code is None and self._ws.state == ConnectionState.OPEN:
-            self.closed_code = code
-            self._writer.write(self._ws.send(CloseConnection(code=code)))
-            await self._writer.drain()
-        self._writer.close()
+        try:
+            if self.closed_code is None and self._ws.state == ConnectionState.OPEN:
+                self.closed_code = code
+                self._writer.write(self._ws.send(CloseConnection(code=code)))
+                await self._writer.drain()
+        finally:      # a close frame that fails or is cut short still lets the socket go
+            self._writer.close()
 
