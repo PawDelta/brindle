@@ -442,10 +442,12 @@ def _record_wait(db: DB, root: Agent, repo_root: str, until: float, now: float) 
                          "AND NOT EXISTS (SELECT 1 FROM events s WHERE s.id>w.id AND s.agent_id=w.root_id "
                          "AND s.kind='agent.status' AND json_extract(s.payload, '$.status')='processing') LIMIT 1",
                          (root.id, until)).fetchone():
-            stays = session_switch.stays(db, root.id)
-            bus.publish_agent(db, "provider_switch.waiting", root.id, reset=until, stays=stays,
-                              reason="Waiting for quota: a session from an accepted request stays on its provider."
-                              if stays else "Waiting for quota or an eligible replacement provider.")
+            if session_switch.stays(db, root.id):
+                bus.publish_agent(db, "provider_switch.waiting", root.id, reset=until, stays=True,
+                                  reason="Waiting for quota: a session from an accepted request stays on its provider.")
+            else:
+                bus.publish_agent(db, "provider_switch.waiting", root.id, reset=until,
+                                  reason="Waiting for quota or an eligible replacement provider.")
 
 
 def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
