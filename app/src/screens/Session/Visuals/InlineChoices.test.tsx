@@ -403,7 +403,7 @@ it.each([
   const snapshots: string[] = [];
   const picks = { first: "B" };
   const page = (snapshotRequest: number) => (
-    <InlineChoices visual={row} html={html} picks={picks} zoom={1} onPick={() => {}} onBack={() => {}}
+    <InlineChoices visual={row} html={html} picks={picks} zoom={1} onPick={() => {}} onSend={() => {}} onBack={() => {}}
       snapshotRequest={snapshotRequest} onSnapshot={html => snapshots.push(html)} />
   );
   const load = (frame: HTMLIFrameElement) => {
