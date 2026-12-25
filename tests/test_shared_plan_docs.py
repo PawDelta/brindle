@@ -633,6 +633,7 @@ def test_ask_the_supervisor_on_a_local_doc(db, parts):
 
 def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(db, parts, backend, monkeypatch):
     """Sharing, editing reviewers, a teammate's sign-off and the build, as the app drives them."""
+    from brindle import bus
     from brindle.pro import library_folders
 
     pid, lib, net = parts
@@ -668,7 +669,10 @@ def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(d
         assert post("decide", rev=1, approved=True).json()["error"]["code"] == "gate_closed"
 
         # The owner signs from the doc; a teammate signs in the Library and the sync brings it back.
+        before_sign_off = bus.tail(db)[-1]["id"]
         assert post("sign-off", rev=1).json()["gate"]["signed"] == 1
+        assert any(e["payload"].get("doc_id") == DOC
+                   for e in bus.tail(db, before_sign_off, kinds=("visual.plan_changed",)))
         lib.sign_offs.append({"rev": 1, "sub": "u_a", "at": 9.0})
         assert post("sync").json()["gate"]["state"] == "ready"
         from brindle.pro import shared_reader
@@ -1410,11 +1414,14 @@ def test_an_accept_the_library_refuses_holds_the_text_until_it_goes_through(db, 
     assert len(sent(backend, f"POST {DESIGN}/threads/1")) == 2
 
 
-def test_acceptances_replay_in_order_on_the_text_each_was_made_on(db, parts, backend):
+def test_acceptances_replay_in_order_on_the_text_each_was_made_on(db, parts, backend, monkeypatch):
     pid, lib, net = parts
     sd.share(db, pid, TEAM, **net)
-    plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 1, "summary", 0, "Workers", "Hosts"), 1)
-    plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 2, "summary", 0, "Hosts", "Agents"), 2)
+    with monkeypatch.context() as m:        # both in one tick of a coarse clock, as on Windows
+        tick = time.time()
+        m.setattr(time, "time", lambda: tick)
+        plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 1, "summary", 0, "Workers", "Hosts"), 1)
+        plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 2, "summary", 0, "Hosts", "Agents"), 2)
 
     # The suggestion can't be made yet: nothing goes past it, and the text waits.
     lib.refuse_suggest = True

@@ -244,7 +244,7 @@ it("keeps an approved plan board live from recorded worker events and drops stal
   await act(async () => reads.shift()!(approved));
   expect(within(board()).getByTestId("task-schema").textContent).toContain("a_schema");
   expect(within(board()).getByTestId("task-ui").textContent).toContain("in review");
-  expect(within(board()).getByTestId("task-schema").querySelector("[data-test-state]")?.className).toContain("text-fail");
+  expect(within(board()).getByTestId("task-schema").querySelector<HTMLElement>("[data-test-state]")?.dataset.testState).toBe("failing");
   expect(screen.getByTestId("plan-board-progress").textContent).toContain("1 of 3 green");
   await act(async () => older({ ...plan, state: "approved" }));
   // The verdict's own reply is older than what the events brought: it changes nothing, and the
@@ -1276,7 +1276,8 @@ it("explains why a personal plan can't be shared, then opens Share when it has a
   expect(screen.queryByTestId("plan-review")).toBeNull();
   fireEvent.mouseDown(screen.getByTestId("plan-doc"));
   expect(panel.hidden).toBe(false);
-  await act(async () => fireEvent.click(within(await screen.findByTestId("share-link")).getByRole("button", { name: "Copy link" })));
+  const link = await screen.findByTestId("share-link");
+  await act(async () => fireEvent.click(within(link).getByRole("button", { name: "Copy link" })));
   expect(copies).toEqual([plan.id]);
   expect((within(screen.getByTestId("share-link")).getByRole("textbox") as HTMLInputElement).value).toBe(url);
   fireEvent.click(screen.getByRole("button", { name: "Close share" }));

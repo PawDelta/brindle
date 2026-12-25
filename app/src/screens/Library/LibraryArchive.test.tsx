@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { LibraryRail } from "../../components/LibraryRail";
 import { useLibraryDocs } from "../../components/useLibraryDocs";
@@ -9,6 +9,7 @@ import { useLibraryChanges } from "../../store/libraryReader";
 import { DocsView } from "../Knowledge/DocsView";
 import { stageCounts } from "./libraryStages";
 
+beforeEach(() => localStorage.setItem("brindle.library.view", "list"));
 afterEach(() => {
   cleanup();
   localStorage.removeItem("brindle.library.view");

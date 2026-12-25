@@ -130,10 +130,17 @@ def _can(view: dict, me: str, name: str) -> bool:
     return isinstance(own, dict) and bool(own.get(name) or own.get("can_edit"))
 
 
-def _can_sign(view: dict, me: str, author: Any) -> bool:
+def _history(view: dict) -> list[dict]:
+    return [r for r in view.get("revisions") or [] if isinstance(r, dict) and isinstance(r.get("rev"), int)
+            and r.get("source") in REVISION_SOURCES]
+
+
+def _can_sign(view: dict, me: str) -> bool:
     """Use the Library's decision, or infer eligibility on older servers."""
     if "can_sign_off" in view:
         return view["can_sign_off"] is True
+    history = _history(view)
+    author = history[0].get("author") if history else view.get("author")
     people = view.get("reviewers") or []
     return me == author or bool(view.get("policy_reviewers")) or any(isinstance(r, dict) and r.get("sub") == me for r in people)
 
@@ -158,8 +165,7 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
         decisions.append({**d, "votes": {option: [_who(s, me) for s in subs] for option, subs in cast.items()},
                           "confirmed": next((option for option, subs in cast.items() if me in subs), None),
                           "answers": _answers(view, d["id"], cast, me)})
-    history = [r for r in view.get("revisions") or [] if isinstance(r, dict) and isinstance(r.get("rev"), int)
-               and r.get("source") in REVISION_SOURCES]
+    history = _history(view)
     author = history[0].get("author") if history else view.get("author")
     threads = [t for t in (_thread(x, me) for x in view.get("threads") or []) if t]
     written = {}                                # the names the Library wrote win over the directory's
@@ -198,7 +204,7 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
         author=_who(author, me) if isinstance(author, str) else None,
         can_edit=_can(view, me, "can_edit"),     # may write in its live draft (the reader's Editing)
         can_comment=_can(view, me, "can_comment"), can_suggest=_can(view, me, "can_suggest"),
-        can_sign_off=review and view.get("as_built") is not True and _can_sign(view, me, author),
+        can_sign_off=review and view.get("as_built") is not True and _can_sign(view, me),
         sign_off=sign_off if sign_off in ("required", "optional") else None,
         sign_offs=sign_offs,
         access_request=view.get("access_request"),
@@ -296,7 +302,7 @@ def _deliver_after_read(path, owner, doc, client, store, observed) -> None:
 def drain_pending(db, owner, client, store, *, org_id=None):
     """Deliver a signed-in reviewer's changes on the daemon's shared-plan sync pass."""
     _drain_visual_replies(db, owner, org_id, client, store)
-    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND state='waiting' "
+    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind='plan' AND state='waiting' "
                            "GROUP BY doc ORDER BY min(seq)", (owner,)).fetchall()
     for row in docs:
         key = (db.path, owner, row["doc"])
@@ -398,6 +404,9 @@ def _asked(doc_id: str, work, client, store) -> dict:
 
 
 def _write_view(doc_id: str, view: dict, me: str, client, store) -> dict:
+    if "rev" not in view and isinstance(view.get("access_request"), dict):
+        # Someone who may not read the design is told only that they asked (UC-36).
+        return {"id": doc_id, "me": me, "access_request": view["access_request"]}
     names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
     return _dto(doc_id, _titled(doc_id, view, client, store), me, names=names)
 
@@ -458,14 +467,18 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     return design
 
 
-def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant", client=None, store=None) -> dict:
+def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant",
+                   client=None, store=None, expect=None) -> dict:
     """Ask as the signed-in reader, or grant a request as its author; the Library checks both."""
     if role not in ("comment", "edit"):
         raise ServiceError("invalid", "request comment or edit access", 400)
     if action not in ("grant", "decline"):
         raise ServiceError("invalid", "grant or decline the access request", 400)
     tail = "/access-requests" + (f"/{quote(sub, safe='')}/{action}" if sub is not None else "")
-    return _ask(doc_id, "POST", tail, {"role": role}, client, store)
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+    view = ad.api("POST", sd._path(doc_id, tail), {"role": role}, client=client, store=store, expect=expect)
+    return _write_view(doc_id, view, me, client, store)
 
 
 def _str(raw: Any) -> str:

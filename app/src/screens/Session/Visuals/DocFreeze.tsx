@@ -12,6 +12,7 @@ import type { ReactNode } from "react";
 import type { LiveDocState, LiveRefusal } from "../../../api/client";
 import { planReviewMessage } from "../../../api/wording";
 import { button, main, quiet } from "../../../components/ui";
+import { StateMark } from "../../../components/StateMark";
 
 const strip = "flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-line px-s2 py-[7px] font-sans text-[12.5px] text-ink";
 
@@ -30,7 +31,7 @@ export function names(list: string[]): string {
 function Refused({ refused }: { refused: LiveRefusal | null }) {
   if (!refused) return null;
   return (
-    <p role="alert" data-state={`${refused.action}-refused`} className="m-0 basis-full text-sap">
+    <p role="alert" data-state={`${refused.action}-refused`} className="m-0 basis-full text-fail">
       {refused.action === "freeze" ? "Not frozen" : "Not reopened"}{refused.reason ? `: ${planReviewMessage(refused.reason)}` : ""}
     </p>
   );
@@ -56,8 +57,8 @@ export function LiveStrip({ isAuthor, author, here, reviewers, editing, connecte
     : `${others > 0 ? `${names(here)} are in this plan.` : "Nobody else is in this plan."}`;
   const asks = reviewers.length ? ` and asks ${names(reviewers)} to approve it` : "";
   return (
-    <section aria-label="Live plan" data-state="editing" data-testid="doc-live-strip" className={`${strip} bg-[color-mix(in_srgb,var(--group-1)_9%,transparent)]`}>
-      <span aria-hidden className="size-[7px] flex-none rounded-full bg-[var(--group-1)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--group-1)_25%,transparent)]" />
+    <section aria-label="Live plan" data-state="editing" data-testid="doc-live-strip" className={strip}>
+      <StateMark mark="working" label="Editing" />
       <b className="font-semibold">Live</b>
       <span className="min-w-0 text-ink-2">{who}</span>
       <span className="flex-1" />
@@ -91,8 +92,8 @@ export function LockStrip({ version, author, writers, isAuthor, connected, refus
   asBuilt?: boolean;
 }) {
   return (
-    <section aria-label="Live plan" data-state="sign_off" data-testid="doc-lock-strip" className={`${strip} bg-branch-soft`}>
-      <LockIcon className="text-branch" />
+    <section aria-label="Live plan" data-state="sign_off" data-testid="doc-lock-strip" className={`${strip} bg-here-block`}>
+      <LockIcon className="text-ink" />
       <b className="font-semibold" data-testid="doc-version" data-version={version.id}>{`rev ${version.id} is locked${asBuilt ? "" : " for approval"}`}</b>
       <span className="text-ink-2">
         {`Frozen by ${author || "the author"} · written by `}
@@ -113,7 +114,7 @@ export function LockStrip({ version, author, writers, isAuthor, connected, refus
 
 export function OfflineStrip({ author, children }: { author: string; children?: ReactNode }) {
   return (
-    <section aria-label="Live plan" data-state="author_offline" className={`${strip} bg-sap-soft`}>
+    <section aria-label="Live plan" data-state="author_offline" className={`${strip} bg-here-block`}>
       <p role="status" className="m-0 text-ink">{`${author || "The author"} went offline while editing · comments and suggestions only`}</p>
       {children}
     </section>

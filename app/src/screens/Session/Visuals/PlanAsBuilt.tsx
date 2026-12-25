@@ -140,7 +140,7 @@ export function PlanAsBuilt({ plan, client, busy, run }: PlanAsBuiltProps) {
                 {(["fix", "accept"] as const).map((choice) => (
                   <button key={choice} type="button" aria-pressed={choiceOf(d) === choice} disabled={busy} data-testid={`plan-difference-${choice}`}
                     onClick={() => set(d, { choice })}
-                    className={`cursor-pointer px-2.5 py-0.5 focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45 ${choiceOf(d) === choice ? "bg-branch-soft font-medium text-branch" : "text-ink-3 enabled:hover:text-ink"}`}>
+                    className={`cursor-pointer px-2.5 py-0.5 focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45 ${choiceOf(d) === choice ? "bg-here font-medium text-ink" : "text-ink-3 enabled:hover:text-ink"}`}>
                     {CHOICES[choice]}
                   </button>
                 ))}
@@ -205,7 +205,7 @@ export function PlanAsBuilt({ plan, client, busy, run }: PlanAsBuiltProps) {
       {state === "proposed" && compared?.commit_sha && <p className="m-0">Checked against commit <code>{compared.commit_sha.slice(0, 7)}</code>.</p>}
       {wanted && !read && <p role="status" className="m-0 text-ink-3">Reading the changes…</p>}
       {read?.failed && (
-        <div role="alert" className="grid justify-items-start gap-1 text-sap">
+        <div role="alert" className="grid justify-items-start gap-1 text-fail">
           <p className="m-0">{read.failed}</p>
           <button type="button" className={`${button} text-xs`} data-testid="plan-as-built-reread" onClick={() => setTries((n) => n + 1)}>Try again</button>
         </div>

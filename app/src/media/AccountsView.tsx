@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../api/client";
+import { ConnectStatus } from "./connect/ConnectStatus";
+import { NetworkButton } from "./connect/NetworkButton";
+import { connectedLoginAccount, type ConnectSnapshot } from "./connect/officialConnect";
 import { PageHeader } from "../components/PageHeader";
 import { EmailPane, EmailSection, useEmail, type EmailSelection } from "./email/EmailAccounts";
 import { ChevronDownIcon, PlusIcon } from "../components/icons";
@@ -7,7 +10,7 @@ import { PauseIcon } from "./setup/controls";
 import { ArrowUpRightIcon, DialIcon, FilterIcon, ListeningIcon, MessageIcon, PeopleIcon, PostIcon, ReplyIcon, SearchGlyph, StatsIcon, VoiceIcon } from "./icons";
 import type { MediaAccount, Platform } from "./types";
 import { PLATFORM_NAMES } from "./types";
-import { button, CARD, EMPTY, main,PAGE_HEAD, PersonFace, PlatformMark, SectionHead, WorkspaceLogo } from "./parts";
+import { button, CARD, EMPTY, PAGE_HEAD, PersonFace, PlatformMark, quiet, SectionHead, WorkspaceLogo } from "./parts";
 import type { ComponentType } from "react";
 
 /* Accounts: every account that can be posted from, grouped by platform, with a search, a platform filter,
@@ -63,10 +66,11 @@ function AccountRow({ account, selected, reveal, onSelect }: { account: MediaAcc
 function Trailing({ account }: { account: MediaAccount }) {
   const slot = "flex justify-end";
   if (account.state === "reconnect")
-    return <span className={slot}><span className={`${button} pointer-events-none gap-2 text-sm`}><span className="size-1.5 rounded-full bg-sap" />Reconnect</span></span>;
+    return <span className={`${slot} whitespace-nowrap text-sm text-sap`}>Needs sign-in</span>;
   if (account.state === "paused")
     return <span className={slot}><span data-state="paused" className="flex items-center gap-2 whitespace-nowrap text-sm text-ink-2"><PauseIcon size={13} />Paused</span></span>;
-  if (account.state === "not-connected") return <span className={slot}><span className={`${button} pointer-events-none text-sm`}>Connect</span></span>;
+  if (account.state === "not-connected") return <span className={`${slot} whitespace-nowrap text-sm text-ink-2`}>Not connected</span>;
+  if (account.state === "unknown") return <span className={`${slot} whitespace-nowrap text-sm text-ink-2`}>Connection unknown</span>;
   if (account.state === "invited") return <span className={`${slot} whitespace-nowrap text-sm text-ink-3`}>Invite sent</span>;
   return (
     <span className={`${slot} pr-1`}>
@@ -93,31 +97,46 @@ const SETTING_ICON: Record<string, ComponentType<{ size?: number; className?: st
   Posts: PostIcon, Replies: ReplyIcon, Messages: MessageIcon, Listening: ListeningIcon, Stats: StatsIcon, "Each day": DialIcon, Voice: VoiceIcon,
 };
 
-function Detail({ account, onPause }: { account: MediaAccount; onPause?: (id: string) => void }) {
+function Detail({ account, engineAccount, onPause, onConnect, connecting, login, connectionWarning }: { account: MediaAccount; engineAccount?: MediaAccount; onPause?: (id: string) => void; onConnect?: () => void; connecting?: boolean; login?: ConnectSnapshot; connectionWarning?: React.ReactNode }) {
   const connected = account.state === "connected";
   const paused = account.state === "paused";
+  const connect = onConnect && (account.state === "not-connected" || account.state === "reconnect");
+  const waiting = login?.phase === "waiting";
   return (
     <section aria-label={`${account.name} details`} className={`${CARD} px-6 py-5`}>
-      <header className="flex flex-wrap items-center gap-s2">
-        <Avatar account={account} size={44} />
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-lg font-semibold leading-6">{account.name}</h2>
-          <p className="flex items-center gap-1.5 whitespace-nowrap text-[13px] text-ink-2">
-            <PlatformMark platform={account.platform} size={14} />
-            {account.handle}
-            {account.followers !== undefined && ` · ${account.followers.toLocaleString("en-US")} followers`}
-          </p>
+      <header className="flex flex-wrap items-center gap-x-s2 gap-y-s1">
+        <div className="flex min-w-0 flex-[1_1_144px] items-center gap-s2">
+          <Avatar account={account} size={44} />
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-lg font-semibold leading-6">{account.name}</h2>
+            <p className="flex min-w-0 items-center gap-1.5 text-[13px] text-ink-2">
+              <span className="shrink-0"><PlatformMark platform={account.platform} size={14} /></span>
+              <span className="truncate">
+                {account.handle}
+                {account.followers !== undefined && ` · ${account.followers.toLocaleString("en-US")} followers`}
+              </span>
+            </p>
+          </div>
         </div>
-        <span className={`flex items-center gap-2 whitespace-nowrap text-[13px] ${connected ? "text-pass" : "text-sap"}`} data-state={account.state}>
-          <span aria-hidden className={`size-1.5 rounded-full ${connected ? "bg-pass" : "bg-sap"}`} />
-          {connected ? "Connected" : paused ? "Paused" : account.state === "reconnect" ? "Needs reconnecting" : account.state === "invited" ? "Invite sent" : "Not connected"}
-        </span>
-        {onPause && (connected || paused) && (
-          <button type="button" className={button} onClick={() => onPause(account.id)}>
-            {paused ? "Resume" : "Pause"}
-          </button>
-        )}
+        <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-s1">
+          <span className={`flex items-center gap-2 whitespace-nowrap text-[13px] ${connected ? "text-pass" : "text-sap"}`} data-state={account.state}>
+            <span aria-hidden className={`size-1.5 rounded-full ${connected ? "bg-pass" : "bg-sap"}`} />
+            {connected ? "Connected" : paused ? "Paused" : account.state === "reconnect" ? "Needs reconnecting" : account.state === "invited" ? "Invite sent" : account.state === "unknown" ? "Connection unknown" : "Not connected"}
+          </span>
+          {onPause && engineAccount && (
+            <button type="button" className={quiet} onClick={() => onPause(engineAccount.id)}>
+              {engineAccount.state === "paused" ? "Resume" : "Pause"}
+            </button>
+          )}
+        </div>
       </header>
+      {(connect || login) && (
+        <div className={`mt-s2 flex flex-wrap items-center gap-y-s1 ${waiting ? "gap-x-6" : "gap-x-s1"}`}>
+          {connect && <NetworkButton platform={account.platform} disabled={connecting || waiting} onClick={onConnect} />}
+          {login && <ConnectStatus login={login} inline={waiting} />}
+        </div>
+      )}
+      {connectionWarning}
       <dl className="mt-s3">
         {account.settings.map((s) => {
           const Icon = SETTING_ICON[s.label];
@@ -143,33 +162,63 @@ function Detail({ account, onPause }: { account: MediaAccount; onPause?: (id: st
 }
 
 /* `onPause` opens an account's Pause page: to pause it, or, when it is paused already, to see why and resume it. */
-export function AccountsView({ accounts, onAdd, onPause, focus, visit, client }: { accounts: MediaAccount[]; onAdd?: () => void; onPause?: (id: string) => void; focus?: string; visit?: number; client?: DaemonClient | null }) {
+export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, visit, client, onConnect, connecting, login, connectionWarning }: { accounts: MediaAccount[]; engineAccounts?: MediaAccount[]; onAdd?: () => void; onPause?: (id: string) => void; focus?: string; visit?: number; client?: DaemonClient | null; onConnect?: (account: MediaAccount) => void; connecting?: boolean; login?: ConnectSnapshot; connectionWarning?: React.ReactNode }) {
+  const ordered = [...accounts].sort((a, b) => Number(b.platform === "x") - Number(a.platform === "x"));
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>(ALL);
-  const [selectedId, setSelectedId] = useState(accounts.find((a) => a.id === focus)?.id ?? accounts[0]?.id);
+  const focusedId = accounts.find((a) => a.id === focus)?.id;
+  const loginTarget = login?.target?.view === "accounts" ? login.target : undefined;
+  const connectedId = loginTarget ? connectedLoginAccount(accounts, login?.account)?.id : undefined;
+  const loginAccountId = login?.account ? connectedId : loginTarget?.accountId;
+  // Sign-in reloads the account store during the same visit. Restore the row the person clicked, ahead of old route focus.
+  const sameVisitLoginId = loginTarget?.visit !== undefined && loginTarget.visit === visit ? loginAccountId : undefined;
+  const [selectedId, setSelectedId] = useState(sameVisitLoginId ?? focusedId ?? ordered[0]?.id);
+  const restoredLogin = useRef(sameVisitLoginId ? { focus, visit } : undefined);
   /* Email: the person's own email tools, listed beneath the networks and opened in the same pane. */
   const email = useEmail(client);
   const [emailSel, setEmailSel] = useState<EmailSelection>(null);
+  const loginAccount = login?.account;    // one object per finished login
+  // Opening a chosen account must not jump back to one from a login that already finished.
+  const selectedLogin = useRef<{ account: typeof loginAccount; id: string } | undefined>(
+    focusedId && connectedId ? { account: loginAccount, id: connectedId } : undefined);
   // a search that opens an account selects it on each visit, and drops a search or filter that would hide it
   useEffect(() => {
-    const hit = accounts.find((a) => a.id === focus);
-    if (!hit) return;
-    setSelectedId(hit.id);
+    if (!focusedId) return;
+    if (restoredLogin.current && restoredLogin.current.focus === focus && restoredLogin.current.visit === visit) return;
+    restoredLogin.current = undefined;
+    setSelectedId(focusedId);
     setQuery("");
     setFilter(ALL);
-  }, [accounts, focus, visit]);
+  }, [focus, focusedId, visit]);
+  useEffect(() => {
+    if (!connectedId || connectedId === loginTarget?.accountId) return;
+    const previous = selectedLogin.current;
+    if (previous && previous.account === loginAccount && (previous.id === connectedId || selectedId !== previous.id)) return;
+    selectedLogin.current = { account: loginAccount, id: connectedId };
+    setSelectedId(connectedId);
+    setEmailSel(null);
+    setQuery("");
+    setFilter(ALL);
+  }, [connectedId, loginAccount, loginTarget?.accountId, selectedId]);
   const q = query.trim().toLowerCase();
-  const shown = accounts.filter(
+  const shown = ordered.filter(
     (a) => (filter === ALL || a.platform === filter) && (!q || a.name.toLowerCase().includes(q) || a.handle.toLowerCase().includes(q)),
   );
   const groups = [...new Set(shown.map((a) => a.group))].map((g) => ({ name: g, items: shown.filter((a) => a.group === g) }));
-  const selected = accounts.find((a) => a.id === selectedId);
-  const platforms = [...new Set(accounts.map((a) => a.platform))];
+  const selected = accounts.find((a) => a.id === selectedId) ?? ordered[0];
+  const selectedLoginRow = selected?.id === loginAccountId && selected?.platform === loginTarget?.platform;
+  const detachedLogin = loginTarget && !login?.account && (
+    !accounts.some((a) => a.id === loginAccountId && a.platform === loginTarget.platform)
+    || ((login?.phase === "signing-in" || login?.phase === "saving-session") && (!selectedLoginRow || emailSel !== null))
+  );
+  const engineAccount = engineAccounts?.find((a) => a.id === selected?.id)
+    ?? (!engineAccounts && (selected?.state === "connected" || selected?.state === "paused") ? selected : undefined);
+  const platforms = [...new Set(ordered.map((a) => a.platform))];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>
         <PageHeader title="Accounts">
-          <button type="button" className={main} onClick={onAdd}>
+          <button type="button" className={button} onClick={onAdd}>
             <PlusIcon size={14} /> Add account
           </button>
         </PageHeader>
@@ -215,9 +264,15 @@ export function AccountsView({ accounts, onAdd, onPause, focus, visit, client }:
           {client && email.data && filter === ALL && <EmailSection data={email.data} selected={emailSel} onSelect={setEmailSel} />}
         </div>
         <div className="px-10 pb-s4 pt-2 min-[1280px]:overflow-y-auto min-[1280px]:pl-0">
+          {detachedLogin && login && <ConnectStatus login={login} />}
           {client && email.data && emailSel ? (
             <EmailPane client={client} data={email.data} selected={emailSel} reload={email.reload} onSelect={setEmailSel} />
-          ) : selected && <Detail account={selected} onPause={onPause} />}
+          ) : selected ? (
+            <Detail account={selected} engineAccount={engineAccount} onPause={onPause}
+              onConnect={onConnect && (() => onConnect(selected))}
+              connecting={connecting || (detachedLogin && login?.phase === "waiting" && selected.platform === loginTarget?.platform)}
+              login={selectedLoginRow ? login : undefined} connectionWarning={connectionWarning} />
+          ) : connectionWarning}
         </div>
       </div>
     </div>

@@ -25,6 +25,7 @@ from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimat
 from brindle import supervisor_recovery
 from brindle import model_choice
 from brindle.pro import brief_learning
+from brindle.chat_verbs import DESCRIPTIONS as _VERB_HELP
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
 from brindle.profiles import list_profiles, load_profile
@@ -76,7 +77,7 @@ class _Server(MCPServer):
 
             if not doc_questions.tool_allowed(_calling_agent(), name):
                 raise ToolError("This read-only supervisor can only answer its design question.")
-            refused = coordinator.refusal(_calling_agent(), name)
+            refused = coordinator.refusal(_calling_agent(), name) or _chat_refusal(_calling_agent(), name)
             if refused:
                 raise ToolError(refused)
             result = await super().call_tool(name, arguments, context)
@@ -125,9 +126,11 @@ class _Server(MCPServer):
 
         agent = _calling_agent()
         hidden = () if visuals.enabled() else VISUAL_TOOLS
+        offered = _chat_verbs(agent)        # the chat verbs: an offered session's lead, a request's lead its own
         tools = [t for t in await super().list_tools()
                  if coordinator.refusal(agent, t.name) is None and t.name not in hidden
-                 and doc_questions.tool_allowed(agent, t.name)]
+                 and doc_questions.tool_allowed(agent, t.name)
+                 and _chat_refusal(agent, t.name, offered) is None]
         if pidctl.WINDOWS:   # the shell checks run in there, where the model writes one
             tools = [t.model_copy(update={"description": f"{t.description or ''}\n\n{spawn.CMD_CHECK_NOTE}"})
                      if t.name in CHECK_TOOLS else t for t in tools]
@@ -2062,7 +2065,8 @@ def who_is_working(paths: list[str] | None = None, query: str | None = None) -> 
 
 def _decision_line(d: dict) -> str:
     why = f" Why: {d['rationale']}" if d["rationale"] else ""
-    return (f"{d['id'][:8]} [{', '.join(d['scope']) or 'whole repo'}] {d['topic']}: {d['body']}{why}")
+    unshared = f" (Not shared with your team: {d['not_shared']}.)" if d.get("not_shared") else ""
+    return (f"{d['id'][:8]} [{', '.join(d['scope']) or 'whole repo'}] {d['topic']}: {d['body']}{why}{unshared}")
 
 
 @mcp.tool()
@@ -2097,6 +2101,8 @@ def record_decision(topic: str, decision: str, rationale: str, paths: list[str] 
                 f"{_decision_line(existing)}\nPass supersedes={existing['id'][:8]} to replace it.")
     told = knowledge.notify_decision(db, target.repo_root, made, root_id)
     text = f"Recorded decision {made['id'][:8]}."
+    if made.get("not_shared"):
+        text += f" It was recorded on this machine but not shared with your team: {made['not_shared']}."
     if made["supersedes"]:
         text += f" It supersedes {made['supersedes'][:8]}."
     if told:
@@ -2763,6 +2769,8 @@ def handover(to: str, note: str | None = None) -> str:
     the new supervisor needs) move across, and the new supervisor's first
     message carries the note. Afterwards you have nothing left to supervise:
     tell the user and stop."""
+    from brindle import session_switch
+
     db = DB()
     caller, _ = _caller(db)
     if not caller:
@@ -2773,6 +2781,7 @@ def handover(to: str, note: str | None = None) -> str:
     if not ws:
         return "No session to hand over."
     try:
+        session_switch.check_may_move(db, root_id)
         dest = workspaces.checkout_for_target(db, ws.path, to)
         h = sessions.handover_to(db, root_id, dest, note, pause_old=False)
     except (git.GitError, workspaces.WorkspaceError, agents.AgentError, ValueError) as e:
@@ -3204,11 +3213,14 @@ def _report_server_exit(error: Exception | None = None) -> None:
     )
     logger = logging.getLogger(__name__)
     logger.error(notice, exc_info=error is not None)
+    agent_id = os.environ.get("BRINDLE_AGENT_ID")
+    if not agent_id:
+        # No recipient. Creating an empty database here can race the replacement's schema check.
+        return
     try:
         db = DB()
         try:
-            agent_id = os.environ.get("BRINDLE_AGENT_ID")
-            agent = db.get_agent(agent_id) if agent_id else None
+            agent = db.get_agent(agent_id)
             if agent is None or agent.provider == "native" or not agents.is_alive(agent):
                 return
             # send_message normally holds the body for read_messages. Push
@@ -3228,6 +3240,82 @@ def _wants_reload(reloaded: bool) -> bool:
     migrated the database. A server that a reload started and still finds
     the database newer than its code gets nothing from another one."""
     return upgrade.install.changed() or (not reloaded and migrated_by_newer())
+
+
+# -- Team chat: the verbs (card s2; docs/design/team-chat/spec.md, 5.10) -----------------------------
+#
+# Each is chat_verbs' function, registered once here and once in native/tools.py (chat_tools). Only an
+# offered session's lead sees or may call them (_chat_refusal, in list_tools and call_tool).
+
+
+def _chat_verbs(agent: Agent | None) -> tuple[str, ...]:
+    from brindle import chat_verbs
+
+    return () if agent is None else chat_verbs.verbs(DB(), agent.id)
+
+
+def _chat_refusal(agent: Agent | None, name: str, offered: tuple[str, ...] | None = None) -> str | None:
+    from brindle import chat_verbs
+
+    if name not in chat_verbs.VERBS:
+        return None
+    offered = _chat_verbs(agent) if offered is None else offered
+    if not offered:
+        return ("Team chat verbs are for an offered session's lead: this session is private, its repository "
+                "isn't linked to a channel you are in, or Team chat is off.")
+    if name not in offered:
+        return ("This session was started for a work request: in Team chat it reports on that request "
+                "(team_request_status) and reads it, nothing else.")
+    return None
+
+
+def _verb(name: str, args: dict) -> str:
+    from brindle import chat_verbs
+    from brindle.service.errors import ServiceError
+
+    given = {k: v for k, v in args.items() if v is not None}
+    given[chat_verbs.CALLER] = os.environ.get("BRINDLE_AGENT_ID") or ""
+    try:
+        return getattr(chat_verbs, name)(given)
+    except (chat_verbs.VerbError, ServiceError) as e:
+        raise ToolError(str(e)) from None
+
+
+@mcp.tool(description=_VERB_HELP["team_search"])
+def team_search(area: str, query: str, channel: str | None = None, sender: str | None = None,
+                after: str | None = None, before: str | None = None, thread: str | None = None,
+                limit: int | None = None, cursor: str | None = None) -> str:
+    return _verb("team_search", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_read"])
+def team_read(id: str, area: str | None = None, around: int | None = None, section: str | None = None) -> str:  # noqa: A002
+    return _verb("team_read", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_list"])
+def team_list(area: str, channel: str | None = None, what: str | None = None, repo: str | None = None,
+              limit: int | None = None, cursor: str | None = None, thread: str | None = None,
+              id: str | None = None) -> str:  # noqa: A002
+    return _verb("team_list", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_propose"])
+def team_propose(area: str, body: dict, idempotency_key: str | None = None) -> str:
+    return _verb("team_propose", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_send_work_request"])
+def team_send_work_request(to: str, channel: str, title: str, text: str, repo: str | None = None,
+                           branch: str | None = None, may_write_files: bool | None = None,
+                           idempotency_key: str | None = None) -> str:
+    return _verb("team_send_work_request", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_request_status"])
+def team_request_status(id: str, action: str | None = None, text: str | None = None,  # noqa: A002
+                        summary: str | None = None, reason: str | None = None) -> str:
+    return _verb("team_request_status", locals())
 
 
 def _reload_policy(backend: bool) -> Callable[[bool], bool]:

@@ -26,6 +26,7 @@ from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
 from brindle.providers import get_provider
 from brindle.service.dto import (
+    ChatInboxDTO,
     InboxActionDTO,
     InboxChoiceDTO,
     InboxItemDTO,
@@ -67,7 +68,10 @@ CONFIRM_SECONDS = 5.0    # for the hook to take the answer
 # before it did) isn't taken for one.
 FAILED = {"auth": "credentials need attention",
           "model": "failed: its model isn't available on this route",
-          "delivery": "failed: its brief wasn't delivered; check its pane and restart it"}
+          "delivery": "failed: its brief wasn't delivered; check its pane and restart it",
+          # A3: a session for a work request whose restricted preset left the permission store
+          # (pro.session_log.stop_without_preset); the request is failed on the server.
+          "preset": "stopped: its restricted preset is missing"}
 FAILED_UNKNOWN = "failed: check its pane and restart it"
 
 
@@ -124,11 +128,11 @@ def _kind(agent: dict, ws: dict, reason: str) -> str:
     return "merge_failed" if reason.startswith("merge failed") else "review"
 
 
-def _org_notices() -> list[InboxItemDTO]:
+def _org_notices(org_id: str | None = None) -> list[InboxItemDTO]:
     from brindle.pro import status
 
     try:
-        notices = status.unread(status.load())
+        notices = status.unread(status.load(org_id) if org_id else status.load())
     except Exception:  # noqa: BLE001 - notices are an extra: never break the inbox
         return []
     return [InboxItemDTO(kind="org_notice", reason=n["text"], detail=n["from_role"], notice_id=n["id"],
@@ -392,6 +396,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
     if data.get("choices") is None:
         data.pop("choices", None)   # added later: an item without choices keeps the key it always had
+    if data.get("chat") is None:
+        data.pop("chat", None)      # Team chat's rows (c2): every other row keeps the key it always had
     # Added with the team Inbox, so every kind that existed before keeps the key
     # it always had (a dismissal stored then still hides its card). The group and
     # the read state never tell two rows apart, and a team row's read mark must
@@ -438,7 +444,8 @@ def dismiss_item(db: DB, value: dict) -> dict:
 
 
 def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
-          known_git: view.KnownGit | None = None, *, snapshot_rows: list[dict] | None = None) -> list[InboxItemDTO]:
+          known_git: view.KnownGit | None = None, *, snapshot_rows: list[dict] | None = None,
+          expected_org: str | None = None, expected_sub: str | None = None) -> list[InboxItemDTO]:
     """Everything waiting on a person in ``repo_root``'s sessions (every
     session when None), then the org's unread notices. Each agent's item
     names its session (``root_id``), so the app can link into it.
@@ -526,13 +533,23 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         detail=login.refresh_cmd))
     from brindle import plans
 
-    me = _my_sub()
+    # Bind every account-backed source to the same feed owner, even if sign-in
+    # changes while assembling the local cards. Older clients send neither key.
+    scoped = expected_org is not None or expected_sub is not None
+    me = _my_sub(expected_org, expected_sub) if scoped else _my_sub()
+    if scoped:
+        notices = _org_notices(expected_org) if me is not None else []
+    else:
+        notices = _org_notices()
     # Every repo's: the feed row for a plan the person was told about is hidden whichever repo is shown.
     approvals = plans.approval_inbox_items(db, None, me)
-    team_items = _team_items(db, me, {i.doc for i in approvals if i.doc is not None})
+    team_items = _team_items(db, me, {i.doc for i in approvals if i.doc is not None}) + _unsent_items(db, me)
+    if scoped:
+        team_items = [i for i in team_items if i.chat is None or i.chat.org == expected_org]
     team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
     # Prefer the author's cross-device notice, which carries the reviewer and their note.
-    review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
+    reviews = _review_items(db, repo_root, me) if me is not None else []
+    review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
     visual_items, visual_questions = _visual_items(db, repo_root)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
@@ -543,7 +560,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items))
                  + _unlocked(plans.comparison_inbox_items(db, repo_root, me)) + _setup_items()
                  + _worker_consents(db, repo_root)
-                 + _org_blocks(db, repo_root) + _org_notices() + team_items)
+                 + _org_blocks(db, repo_root) + notices + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
@@ -553,7 +570,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Fold only the question occurrence that an open choice visual represents.
     choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
                 if i.kind == "visual" and i.visual_id in visual_questions}
-    return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
+    return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
             for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing] + _media_items(hidden)
 
 
@@ -859,12 +876,16 @@ def _doc_items(db: DB, repo_root: str | None, shown: set[str]) -> list[InboxItem
     return out
 
 
-def _my_sub() -> str | None:
+def _my_sub(expected_org: str | None = None, expected_sub: str | None = None) -> str | None:
     """The signed-in account, or None offline, logged out or air-gapped: no review cards, never an error."""
     from brindle.pro import license
 
     try:
-        return license.current(refresh=False).sub
+        ent = license.current(refresh=False)
+        if expected_org is not None or expected_sub is not None:
+            if not expected_org or not expected_sub or (ent.org_id, ent.sub) != (expected_org, expected_sub):
+                return None
+        return ent.sub
     except Exception:  # noqa: BLE001 - the inbox must still load without Pro
         return None
 
@@ -935,7 +956,25 @@ def _team_items(db: DB, owner: str | None, approved: set) -> list[InboxItemDTO]:
             and (item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item))]
 
 
-def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+def _unsent_items(db: DB, owner: str | None) -> list[InboxItemDTO]:
+    """What ``owner`` wrote and could not send before being removed from the conversation: one row each,
+    to copy or discard (``request_id`` is its outbox key, ``detail`` the server's reason)."""
+    if owner is None:
+        return []
+    from brindle import plan_outbox
+
+    out = []
+    for row in plan_outbox.unsent_removed(db, owner):
+        org, _, conv = row["doc"].partition("/")
+        key = f"chat-unsent:{conv}:{row['client_id']}"
+        out.append(InboxItemDTO(
+            kind="chat_unsent", reason="Not sent", item_key=key, read=True, request_id=row["client_id"],
+            detail=row["code"], excerpt=plan_outbox.unsent_text(row),
+            chat=ChatInboxDTO(key=key, org=org, conv=conv, root=row["body"].get("root") or None, waiting=True)))
+    return out
+
+
+def _review_items(db: DB, repo_root: str | None, me: str | None = None) -> list[InboxItemDTO]:
     """Cards for shared design docs, derived from the stored review state so
     they clear on their own once acted on: "review_requested" while the
     Library's queue asks this account (pro/review_queue);
@@ -943,7 +982,8 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     open for review. Each opens the doc (``doc`` = the Library's id)."""
     from brindle import plans
 
-    me = _my_sub()
+    if me is None:
+        me = _my_sub()
     if me is None:
         return []
     out = []

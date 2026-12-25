@@ -31,7 +31,7 @@ export interface SharePeopleTarget {
   revoke(sub: string): Promise<Answer>;
   revokeScope(scope: Scope): Promise<Plan>;
   /* The author's plan only: share with a team or the org, and stop sharing with everyone. */
-  shareScope?(scope: Scope, access: ShareAccessLevel, onlyIfExists?: boolean): Promise<Plan>;
+  shareScope?(scope: Scope, access: ShareAccessLevel, onlyIfExists?: boolean, includeAccess?: boolean): Promise<Plan & { access?: ShareAccess | null }>;
   stopAll?(): Promise<Plan>;
   /* The author's plan only: the changes still being sent, from this Mac (shown while the Library
      can't be reached), and letting a refused one go. */
@@ -75,6 +75,7 @@ const list = (names: string[]) => names.length < 2 ? names.join("") : `${names.s
 type Person = { sub: string; name: string; access: ShareAccessLevel | null; signOff: "required" | "optional" | null;
   sent?: ShareQueued["state"] | "unconfirmed"; op?: ShareQueued["op"]; why?: string | null; receipt?: string | null; rev?: number };
 type Work = { key: string; label: string; run(target: SharePeopleTarget): Promise<Plan> };
+type ScopeShare = { target: SharePeopleTarget; answer: Promise<Plan & { access?: ShareAccess | null }> };
 /* A write out now, or one the Library refused, kept so Try again sends the same one. */
 type Busy = Record<string, { state: "saving" | "failed"; refused?: Work; why?: string; net?: LibraryNetwork | null }>;
 
@@ -128,6 +129,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   const mounted = useRef(true);
   const accessGeneration = useRef(0);
   const wasShared = useRef(shared);
+  const firstScopeShare = useRef<ScopeShare | null>(null);
   const latest = useRef({ target, writes, onBusy, onStopAll, isCurrent });
   latest.current = { target, writes, onBusy, onStopAll, isCurrent };
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; accessGeneration.current++; invitesGeneration.current++; }; }, []);
@@ -162,13 +164,21 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   useEffect(() => {
     const firstShare = shared && !wasShared.current;
     wasShared.current = shared;
+    const scopeShare = firstShare && firstScopeShare.current?.target === target ? firstScopeShare.current : null;
+    if (shared || !visible || firstScopeShare.current?.target !== target) firstScopeShare.current = null;
     const generation = ++accessGeneration.current;
     const invitesAt = ++invitesGeneration.current;
     setAccessReadyFor(null);
     if (!visible || !target) return;
     setAccessError(null);
     setAccessNet(null);
-    const request = firstShare && target.syncAccess ? target.syncAccess() : target.access();
+    // The change event can reach the panel before the share's response. Join that request;
+    // older daemons omit access and still need the separate sync.
+    const refresh = () => firstShare && target.syncAccess ? target.syncAccess() : target.access();
+    const request = scopeShare ? scopeShare.answer.then(({ access }) => {
+      if (access === undefined) return refresh();
+      return access ?? target.access();
+    }) : refresh();
     request.then((got) => {
       if (accessGeneration.current !== generation) return;
       setAccess(got);
@@ -283,12 +293,17 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     setBusy((old) => ({ ...old, [work.key]: { state: "saving" } }));
     setMenu(null);
     queue.current = queue.current.then(async () => {
+      let refreshedOnShare = false;
       try {
         if (current.isCurrent?.() === false) { unsent(); return; }
         answered.current = await work.run(target);
+        // The transition to shared consumes this same response, even if the stream showed
+        // the shared plan first. A second reload here would discard that access refresh.
+        refreshedOnShare = "access" in answered.current && isShared(answered.current);
         if (mounted.current) setBusy((old) => { const next = { ...old }; delete next[work.key]; return next; });
         if (work.key === "all" && current.isCurrent?.() !== false) current.onStopAll?.();
       } catch (e) {
+        firstScopeShare.current = null;
         const why = e instanceof Error ? e.message : "";
         if (mounted.current) setBusy((old) => ({ ...old, [work.key]: { state: "failed", refused: work, why, net: libraryNetwork(e) } }));
       } finally {
@@ -299,7 +314,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
           current.writes.end(current.isCurrent?.() === false ? null : answered.current);
           answered.current = null;
           current.onBusy(false);
-          if (mounted.current) setReload((n) => n + 1);
+          if (mounted.current && !refreshedOnShare) setReload((n) => n + 1);
         }
       }
     });
@@ -319,9 +334,15 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     } });
   const scopeWork = (s: Scope, label: string, call: (t: SharePeopleTarget) => Promise<Plan>): Work =>
     ({ key: `scope:${scopeKey(s)}`, label, run: call });
-  const shareScope = (s: Scope, level: ShareAccessLevel, onlyIfExists?: boolean) =>
+  const shareScope = (s: Scope, level: ShareAccessLevel, onlyIfExists?: boolean) => {
+    const first = !shared && out.current === 0;
     run(scopeWork(s, onlyIfExists ? "Couldn't change" : "Couldn't share",
-      (t) => t.shareScope!({ kind: s.kind, id: s.id }, level, onlyIfExists)));
+      (t) => {
+        const answer = t.shareScope!({ kind: s.kind, id: s.id }, level, onlyIfExists, first);
+        if (first) firstScopeShare.current = { target: t, answer };
+        return answer;
+      }));
+  };
 
   const open = (p: LibraryPerson) => {
     if (!accessReady) return;
