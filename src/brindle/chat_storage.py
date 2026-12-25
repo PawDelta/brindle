@@ -137,9 +137,9 @@ def _is_storage(path: str | os.PathLike[str]) -> bool:
             try:
                 info = os.stat(written)
             except (FileNotFoundError, NotADirectoryError):
-                # A missing component or a non-directory parent leaves no file
-                # to compare. Protected names were already denied above.
-                return False
+                # A missing component or a non-directory parent leaves no file to compare, but
+                # Windows says the same of a name too long. Protected names were already denied above.
+                continue
             except OSError as e:
                 if e.errno != errno.ENAMETOOLONG:
                     raise
