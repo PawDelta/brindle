@@ -48,14 +48,32 @@ it("a passed-on message still says which session got it and how (UC-23)", () => 
 
 it("inline sources open what the reader may see and link nothing else", () => {
   const navigate = vi.fn();
+  const request = { kind: "request", id: "req_1", title: "Rebuild the index", detail: "Sent to @maya", linked: true };
+  const unlinked = { kind: "request", id: "req_2", title: "Check the rollout", detail: "Restricted request", linked: false };
+  const doc = { kind: "doc", id: "adoc_3", title: "Index guide", linked: true };
   render(<SourcesLink conv="c_general" navigate={navigate} sources={[
+    request,
+    unlinked,
     { kind: "plan", id: "adoc_1", title: "Index rebuild", detail: "Building", linked: true },
     { kind: "plan", id: "adoc_2", title: "Cut-over runbook", detail: "", linked: false },
+    doc,
+    { kind: "rule", id: "rule_1", title: "Keep stable IDs", linked: true },
+    { kind: "learning", id: "learning_1", title: "Index migration notes", linked: true },
     { kind: "message", id: "c_general:7:2", title: "Maya in # general", detail: "Lock work", linked: true },
     { kind: "a_later_kind", id: "x", title: "Unknown", detail: "", linked: true },
   ]} />);
   const sources = within(screen.getByTestId("sources"));
-  expect(sources.getAllByRole("button")).toHaveLength(2);
+  const requestLink = sources.getByRole("button", { name: request.title });
+  expect(requestLink.parentElement?.textContent).toContain(request.detail);
+  expect(requestLink.parentElement?.nextElementSibling?.textContent).toContain(unlinked.title);
+  fireEvent.click(requestLink);
+  expect(navigate).toHaveBeenLastCalledWith({ screen: "chat-request", request: request.id });
+  expect(sources.getByText(unlinked.title).closest("button, a")).toBeNull();
+  expect(sources.queryByText(unlinked.detail)).toBeNull();
+  fireEvent.click(sources.getByRole("button", { name: doc.title }));
+  expect(navigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: doc.id, title: doc.title });
+  expect(sources.getByText("Keep stable IDs").closest("button, a")).toBeNull();
+  expect(sources.getByText("Index migration notes").closest("button, a")).toBeNull();
   expect(sources.getByText("Cut-over runbook").closest("button, a")).toBeNull();
   expect(sources.queryByText("Unknown")).toBeNull();
   fireEvent.click(sources.getByRole("button", { name: /Maya/ }));
