@@ -148,7 +148,7 @@ describe("App", () => {
       if (!holdRepos) await waitFor(() => expect(treeSession("sup1")).toBeTruthy());
       if (!card.dataset.open) fireEvent.click(within(card).getByTestId("row-summary"));
       if (!sessionLinked) await within(card).findByText("Workers run here.");
-      fireEvent.click(within(card).getByRole("button", { name: "Review in Library" }));
+      fireEvent.click(within(card).getByTestId("review-in-library"));
     }
     if (sessionLinked) await act(async () => releaseRepos());
     const words = (await screen.findByText("Workers run here.")).firstChild!;
@@ -1606,6 +1606,8 @@ describe("App", () => {
     await waitFor(() => expect(row("org_notice")).toBeTruthy());
     const posts = () => daemon.requests.filter((r) => r.method === "POST" && r.path.startsWith("/inbox/")).map((r) => r.path);
     // Mark read, on the notice's row: the request goes at once, no moment to undo, and the row is gone.
+    fireEvent.click(within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i }));
+    fireEvent.click(within(row("org_notice")!).getByTestId("row-summary"));
     fireEvent.click(within(row("org_notice")!).getByTestId("row-go"));
     await waitFor(() => expect(posts()).toEqual(["/inbox/n-18/read"]));
     await waitFor(() => expect(row("org_notice")).toBeNull());
