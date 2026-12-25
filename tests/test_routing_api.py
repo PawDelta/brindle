@@ -7,6 +7,7 @@ from brindle import agents, config, doctor, keystore, model_catalog, providers, 
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 from brindle.model_availability import Availability
+from brindle.service.routing import RoutingPolicy
 
 
 @pytest.fixture
@@ -80,6 +81,70 @@ def test_rule_write_against_an_older_rule_is_refused(routing_client, tmp_path, s
     refused = put(stale, first)
     assert refused.status_code == 409, refused.text
     assert config.load_repo_config(tmp_path, user_only=True).routing_rules["medium"] == newer
+
+
+def test_undo_restores_a_rule_whose_model_is_gone(routing_client, tmp_path):
+    def put(rule, base, **more):
+        return routing_client.put("/v1/routing/rules/medium",
+                                  json={"repo": str(tmp_path), "scope": "user", "rule": rule, "base": base, **more})
+
+    gone = {"always": "removed-model", "if_busy": "dev.claude-opus"}
+    config.set_user("routing_rules", {"medium": gone})
+    assert put({}, gone).json()["previous"] == gone
+    assert put(gone, {}).status_code == 400     # a new choice still needs a model that can run
+    undone = put(gone, {}, undo=True)
+    assert undone.status_code == 200, undone.text
+    assert config.user_settings()["routing_rules"] == {"medium": gone}
+
+
+def test_undo_never_restores_a_model_the_org_refuses(routing_client, tmp_path, monkeypatch):
+    monkeypatch.setattr(RoutingPolicy, "refusal", lambda self, profile, **_: "not allowed here")
+    refused = routing_client.put("/v1/routing/rules/medium", json={
+        "repo": str(tmp_path), "scope": "user", "rule": {"always": "dev.claude-opus"}, "base": {}, "undo": True})
+    assert refused.status_code == 400, refused.text
+    assert "routing_rules" not in config.user_settings()
+
+
+OPUS = {"model": "dev.claude-opus", "fallbacks": []}
+
+
+@pytest.mark.parametrize("settings,change,base", [
+    pytest.param({"agent_models": {"qa": {"medium": ["dev.claude-haiku"]}}},
+                 {"agents": {"qa": {"models": {"medium": None}}}}, {"qa": {"medium": OPUS}}, id="clear"),
+    pytest.param({"agent_models": {"qa": {"medium": ["dev.claude-haiku"]}}},
+                 {"agents": {"qa": {"models": {"medium": OPUS}}}}, {"qa": {"medium": None}}, id="undo",
+                 marks=pytest.mark.variant("nothing was pinned when the pin was cleared, so any pin now is newer")),
+    pytest.param({"review_profile": "review.claude-opus"},
+                 {"agents": {"reviewer": {"models": {"reviewer": None}}}},
+                 {"reviewer": {"reviewer": {"model": "review.gpt-luna"}}}, id="older-reviewer-setting",
+                 marks=pytest.mark.variant("review_profile is kept outside agent_models")),
+    pytest.param({"supervisor_profile": "dev.claude-haiku"},
+                 {"kinds": {"supervisor": {"model": "dev.claude-opus"}}},
+                 {"supervisor": {"supervisor": None}}, id="older-supervisor-setting",
+                 marks=pytest.mark.variant("supervisor_profile is written through kinds")),
+])
+def test_pin_write_against_an_older_pin_is_refused(routing_client, tmp_path, settings, change, base):
+    for key, value in settings.items():
+        config.set_user(key, value)
+    before = config.user_settings()
+    refused = routing_client.put("/v1/routing", json={"repo": str(tmp_path), "scope": "user", **change, "base": base})
+    assert refused.status_code == 409, refused.text
+    assert config.user_settings() == before
+
+
+def test_undo_restores_a_pin_whose_model_is_gone(routing_client, tmp_path):
+    pins = {"qa": {"medium": ["removed-model"]}}
+    config.set_user("agent_models", pins)
+
+    def put(order, base, **more):
+        return routing_client.put("/v1/routing", json={
+            "repo": str(tmp_path), "scope": "user", "agents": {"qa": {"models": {"medium": order}}},
+            "base": {"qa": {"medium": base}}, **more})
+
+    gone = {"model": "removed-model", "fallbacks": []}
+    assert put(None, gone).status_code == 200
+    assert put(gone, None, undo=True).status_code == 200
+    assert config.user_settings()["agent_models"] == pins
 
 
 @pytest.mark.parametrize("settings,size,backup", [

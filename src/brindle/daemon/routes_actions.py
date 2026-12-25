@@ -2102,6 +2102,7 @@ def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
     """Set one scoped rule, or drop that scope's override with a null rule.
     ``base``: the rule in effect for this scope when the caller made the change
     ({} for none); if it has changed since, nothing is written (409).
+    ``undo``: the rule is one saved before, so its models needn't be able to run now.
     ``restore``: for Undo, the ``was`` the save answered: once no rule is left in
     this scope, its setting is off or unset again, as it was before that save."""
     from brindle import config, keystore, profiles
@@ -2118,6 +2119,7 @@ def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("invalid", "rule is required")
     rule = _get(body, "rule", dict)
     base = _get(body, "base", dict)
+    undo = _get(body, "undo", bool, False)
     restore = _get(body, "restore")
     if restore not in (None, "off", "unset"):
         raise ServiceError("invalid", "restore must be off or unset")
@@ -2135,7 +2137,7 @@ def put_routing_rule(db: DB, params: dict, body: Body) -> Any:
         if policy.access.error:
             raise ServiceError("forbidden", policy.access.error, 403)
         try:
-            RoutingPreview(db, cfg, policy, workspace).validate(size, rule or {})
+            RoutingPreview(db, cfg, policy, workspace).validate(size, rule or {}, undo=undo)
         except ValueError as exc:
             raise ServiceError("invalid", str(exc)) from None
 
@@ -2186,7 +2188,51 @@ def post_debug_log(db: DB, params: dict, body: Body) -> Any:
     return {"recorded": recorded}
 
 
+# Held from checking a pin's ``base`` until the change is written: a pin spans several settings.
+_ROUTING_WRITE = threading.Lock()
+
+
 def put_routing(db: DB, params: dict, body: Body) -> Any:
+    """:func:`_put_routing`, one at a time. ``base`` (agent -> job size, or the role's
+    name for its older pin -> the order it had, null for none): the pins the caller
+    is changing; if one has changed since, nothing is written (409)."""
+    with _ROUTING_WRITE:
+        _check_pins(body)
+        return _put_routing(db, params, body)
+
+
+def _check_pins(body: Body) -> None:
+    from brindle import config, profiles
+    from brindle.service.routing import pins_in_scope
+
+    base = _get(body, "base", dict)
+    repo, scope = _get(body, "repo", required=True), _get(body, "scope", required=True)
+    if not base or scope not in config.scope_paths(repo):
+        return
+    library = None if scope == "user" else repo
+    for agent, seen in base.items():
+        if not isinstance(seen, dict):
+            raise ServiceError("invalid", f"{agent}: base must map sizes to the order seen")
+        now = pins_in_scope(repo, scope, agent)
+        change = (_get(body, "agents", dict) or {}).get(agent)
+        models = change.get("models") if isinstance(change, dict) else None
+        clearing = isinstance(models, dict) and not any(models.values())
+        for size, order in seen.items():
+            if order is None:
+                names = None
+            elif isinstance(order, dict) and isinstance(order.get("model"), str):
+                # A role's older pin is one model; its backups are the role's, pinned or not.
+                backups = [] if size == agent else order.get("fallbacks") or []
+                names = list(dict.fromkeys(profiles.current_name(n, library) for n in (order["model"], *backups)))
+            else:
+                raise ServiceError("invalid", f"{agent} {size}: base must be the order seen, or null")
+            if clearing and size == agent and size not in now:
+                continue    # clearing an older pin that is gone already: nothing newer to lose
+            if now.get(size) != names:
+                raise ServiceError("conflict", "This pin has changed since, so nothing was saved. Open it again to see the newer one.", 409)
+
+
+def _put_routing(db: DB, params: dict, body: Body) -> Any:
     """``tiers`` (tier -> profiles to try, in order), ``reviewer`` and
     ``exclude_providers`` into ~/.brindle/config.json (scope "user"), the
     repo's .brindle/config.local.json ("local") or its shared
@@ -2199,6 +2245,7 @@ def put_routing(db: DB, params: dict, body: Body) -> Any:
     removes that scope's ``review_profile`` / ``supervisor_profile``.
     ``clear_orders`` removes saved orders in that scope, by size and setting,
     if they still match the order seen by the caller.
+    ``undo``: the pins are ones saved before, so a model no longer there is accepted.
     A profile the org's policy doesn't allow, or any change while the policy
     applies but can't be read, is refused (403)."""
     from brindle import config, profiles, providers
@@ -2335,7 +2382,8 @@ def put_routing(db: DB, params: dict, body: Body) -> Any:
         for names in sizes.values():
             named.extend(names or [])
     resolved = {name: profiles.current_name(name, profile_root) for name in named}
-    if unknown := sorted(name for name, current in resolved.items() if current not in known):
+    if not _get(body, "undo", bool, False) and (
+            unknown := sorted(name for name, current in resolved.items() if current not in known)):
         raise ServiceError("invalid", f"no such profile(s): {', '.join(unknown)}")
     if excluded is not None and (bad := sorted(set(map(str, excluded)) - set(providers.PROVIDERS))):
         raise ServiceError("invalid", f"no such provider(s): {', '.join(bad)}")
@@ -2343,7 +2391,7 @@ def put_routing(db: DB, params: dict, body: Body) -> Any:
     if policy.applies and policy.access.error:
         raise ServiceError("forbidden", f"routing can't be changed now: {policy.access.error}", 403)
     for name in dict.fromkeys(named):
-        if why := policy.refusal(by_name[resolved[name]]):
+        if resolved[name] in known and (why := policy.refusal(by_name[resolved[name]])):
             raise ServiceError("forbidden", why, 403)
     write, updated = setters[scope], []
     update = {"user": config.update_user, "local": functools.partial(config.update_local, repo),

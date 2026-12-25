@@ -239,7 +239,7 @@ def test_j2_rule_changes_the_pick_and_undo_restores_it(record):
         assert before["sizes"]["medium"]["pick"] != "dev.claude-opus"
         assert picks(after)["medium"] == ("dev.claude-opus", "rule")
         assert after["sizes"]["medium"]["fallback"] == "dev.gpt-sol"
-        j.put_rule("medium", saved["previous"], rule, restore=saved["was"])
+        j.put_rule("medium", saved["previous"], rule, restore=saved["was"], undo=True)
         assert j.page_load()[0] == before
         assert j.page_load()[0] == before   # a reload of the app
 
@@ -290,15 +290,17 @@ def test_j5_pin_is_cleared_restored_and_kept(record):
         assert before["sizes"]["reviewer"]["pin_reason"]
         assert before["sizes"]["reviewer"]["pick"] == finding["fallback"]["reviewer"]
 
-        def pin(order):
+        def pin(order, seen, **more):
             return {"repo": "demo", "scope": "user",
-                    "agents": {"reviewer": {"models": dict.fromkeys(SIZES, order)}}}
+                    "agents": {"reviewer": {"models": dict.fromkeys(SIZES, order)}},
+                    "base": {"reviewer": dict.fromkeys(SIZES, seen)}, **more}
 
-        j.call("PUT", "/v1/routing", pin(None))
+        pinned = {"model": "review.gpt-luna", "fallbacks": []}
+        j.call("PUT", "/v1/routing", pin(None, pinned))
         cleared, findings = j.page_load()
         assert findings == []
         assert cleared["sizes"]["reviewer"]["pick"] and cleared["sizes"]["reviewer"]["pin_reason"] is None
-        j.call("PUT", "/v1/routing", pin({"model": "review.gpt-luna", "fallbacks": []}))
+        j.call("PUT", "/v1/routing", pin(pinned, None, undo=True))
         assert j.page_load() == (before, [finding])
         kept = [{**finding, "acknowledged": True}]
         assert j.call("PUT", DOCTOR, finding) == {"findings": kept}

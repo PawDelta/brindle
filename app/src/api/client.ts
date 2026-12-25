@@ -104,6 +104,9 @@ export interface Transcript {
    .brindle/config.local.json, "repo" its committed .brindle/config.json. */
 export type RoutingScope = "user" | "local" | "repo";
 
+/* An agent's pinned order by job size; null for none. */
+export type PinOrders = Record<string, { model: string; fallbacks?: string[] } | null>;
+
 export interface RoutingPut {
   repo: string;
   scope: RoutingScope;
@@ -118,7 +121,13 @@ export interface RoutingPut {
   kinds?: Record<string, KindPut>;
   /* An agent's own model for a job size (config agent_models), over the
      shared table: null for a size goes back to following the job size. */
-  agents?: Record<string, { models: Record<string, { model: string; fallbacks?: string[] } | null> }>;
+  agents?: Record<string, { models: PinOrders }>;
+  /* The pins this changes, per agent, as the caller saw them; the daemon refuses
+     the change (409) if one differs now. A role's own name is its older
+     review_profile / supervisor_profile pin. */
+  base?: Record<string, PinOrders>;
+  /* Undo: these pins were saved before, so a model no longer there is accepted. */
+  undo?: true;
   /* Remove only these saved entries in scope, leaving locks and learning alone. */
   clear_orders?: Record<string, Pick<RoutingSavedOrderDTO, "setting" | "agent" | "order">[]>;
 }
@@ -3498,9 +3507,10 @@ export class DaemonClient {
     return this.post<{ dismissed: boolean }>("/routing/migration/dismiss", { dismissed });
   }
 
-  /* `base`: the rule the change was made against; the daemon refuses it (409) if that has changed. */
+  /* `base`: the rule the change was made against; the daemon refuses it (409) if that has changed.
+     `restore`: given for Undo only, what the save being undone answered in `was`. */
   putRoutingRule(repo: string, size: string, rule: RoutingRule | null, scope?: RoutingScope, base?: RoutingRule, restore?: RoutingRuleUpdateDTO["was"]) {
-    return this.put<RoutingRuleUpdateDTO>(`/routing/rules/${encodeURIComponent(size)}`, { repo, scope, rule, base, restore: restore ?? undefined });
+    return this.put<RoutingRuleUpdateDTO>(`/routing/rules/${encodeURIComponent(size)}`, { repo, scope, rule, base, restore: restore ?? undefined, undo: restore !== undefined || undefined });
   }
 
   agentsDoctor(repo: string, scope?: "user") {

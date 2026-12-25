@@ -13,12 +13,12 @@
      record. Wording suggestions are optional and never block Save. */
 
 import { useEffect, useRef, useState } from "react";
-import type { AgentDefinition, DaemonClient, DefinitionAudit, DefinitionDisposition, DefinitionRead, DefinitionResult, DefinitionSuggestion, RulePackInfo } from "../../api/client";
+import type { AgentDefinition, DaemonClient, DefinitionAudit, DefinitionDisposition, DefinitionRead, DefinitionResult, DefinitionSuggestion, PinOrders, RulePackInfo } from "../../api/client";
 import type { RoutingDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { Sheet } from "../../components/Sheet";
 import { alert, button, danger, main, mono, quiet, softCheck, softField } from "../../components/ui";
-import { KIND_INFO, SIZES, agentLabel, choiceOf, cleanName, connectedProviders, missingChoice, type Choice, type Size } from "./agents";
+import { KIND_INFO, SIZES, agentLabel, choiceOf, cleanName, connectedProviders, missingChoice, savedPins, type Choice, type Size } from "./agents";
 
 export interface AgentDrawerProps {
   client: DaemonClient;
@@ -178,8 +178,7 @@ export function AgentDrawer({ client, repo, agent, onClose, onSaved }: AgentDraw
   const warned = review?.verdict === "warn" && review.overridable;
   const title = agent === null ? "New agent" : builtin ? agentLabel(agent) : agent;
 
-  const clearSizePins = () => Object.fromEntries(sizePins.map((s) => [s, null]));
-  const putPins = (models: Record<string, { model: string; fallbacks: string[] } | null>) => client.putRouting({ repo, scope: "user", agents: { [name]: { models } } });
+  const putPins = (models: PinOrders, base: PinOrders, undo?: true) => client.putRouting({ repo, scope: "user", agents: { [name]: { models } }, base: { [name]: base }, undo });
 
   /* Publishes the file a save or removal replaced, if nothing has changed since. */
   const restore = async (definition: AgentDefinition, previous: string, expected_version: string | null) => {
@@ -221,18 +220,25 @@ export function AgentDrawer({ client, repo, agent, onClose, onSaved }: AgentDraw
         // If the pin write below fails, saving again replaces this version, not the one opened.
         if (loaded.saved && result.version) setLoaded({ ...loaded, saved: { ...loaded.saved, version: result.version } });
       }
-      const previous = loaded.pins as Record<string, { model: string; fallbacks: string[] }>;
-      const repin = cleared && sizePins.length > 0 ? () => putPins(previous) : null;
+      const previous = loaded.pins as PinOrders;
+      const none: PinOrders = Object.fromEntries(sizePins.map((s) => [s, null]));
+      const seen = savedPins(loaded.routing, name, sizePins);
+      // A role's pin with no order saved for the size is its older one, kept under the role's name.
+      const older = name === "reviewer" || name === "supervisor" ? sizePins.find((s) => !seen[s]) : undefined;
+      if (older) seen[name] = { model: loaded.pins[older]!.model };
+      const unpinned = Object.fromEntries(Object.keys(seen).map((k) => [k, null]));
+      let repin = cleared && sizePins.length > 0 ? () => putPins(previous, unpinned, true) : null;
       const version = result?.version;
       const original = replaced.current;
       // Only an agent this drawer created is removed to take it back.
       const revert = !version ? null : !loaded.saved ? () => client.removeDefinition(repo, name, version) : original ? () => restore(definition, original, version) : null;
-      if (repin) await putPins(clearSizePins());
-      // The size pins go first: writing them twice is harmless if restoring the file then fails.
+      if (repin) await putPins(none, seen);
+      // The size pins go first, and only once: if restoring the file then fails, Undo again does just that.
       const undo =
         repin || revert
           ? async () => {
               await repin?.();
+              repin = null;
               await revert?.();
             }
           : null;
