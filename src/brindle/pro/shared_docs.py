@@ -1987,6 +1987,16 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         log.info("shared doc %s: %s refused (%s)", head.doc_id, tail, resp.get("error"))
 
 
+def as_built_write(write, body: dict) -> tuple[int, dict]:
+    """``write(body)`` for a version updated to match the code (brindle.plan_as_built): marked
+    ``as_built``, so the Library tells its approvers and asks nobody. A Library that doesn't know the
+    mark (422), or doesn't hold the version before as approved, takes it as any other version."""
+    status, resp = write({**body, "as_built": True})
+    if status == 422 or (status == 409 and resp.get("error") == "not_approved"):
+        return write(body)
+    return status, resp
+
+
 def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
     sent = _payload(_content(content), client)
     status, resp = write("/revisions", sent)
@@ -2077,7 +2087,12 @@ def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
     since the read, or if the Library refused the text for good (kept on the
     share: _note_refused), so what the person wrote still goes on the head."""
     content = plan_docs.revision(db, plan_id, rev)
-    status, resp, sent = _write_revision(head.write, content, head.client)
+    write = head.write
+    if db.conn.execute("SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND as_built_commit IS NOT NULL",
+                       (plan_id, rev)).fetchone():
+        def write(tail: str, body: dict) -> tuple[int, dict]:
+            return as_built_write(lambda b: head.write(tail, b), body)
+    status, resp, sent = _write_revision(write, content, head.client)
     if status == 409 and resp.get("error") == "stale":
         head.view = {**head.view, "rev": resp.get("rev")}
         return False

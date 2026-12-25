@@ -121,17 +121,16 @@ sync takes it up where the Library has it. A live draft takes section text only
 **Approvers are told, not asked.** Nobody signs an as-built version before it counts: its gate is
 ``closed`` with nothing required (``plans._gate``), so nothing waits for them, Shipped included.
 On a plan others must approve, one comment on it says it was updated to match the code and what
-changed (:func:`_tell_approvers`), once the Library holds the version. The comment is there to read,
-but sends no notice today: the Library tells only a design's author of a comment, and the author
-posts this one. They can comment as on any version, and later versions need their sign-offs as ever.
+changed (:func:`_tell_approvers`), once the Library holds the version. The version goes up marked
+``as_built`` (``shared_docs.as_built_write``), so the Library asks nobody to sign it and puts a
+``plan_as_built`` notice in its approvers' Inbox. A Library from before the mark takes it as any
+other version: it asks every reviewer, lists their sign-offs as pending, and notifies nobody of the
+comment. They can comment as on any version, and later versions need their sign-offs as ever.
 
-**What the Library can't do today**, and needs a server change:
+**What the Library can't do**, and needs a server change:
 
-* a revision has no field for "as built": the server asks every reviewer to review it, as any new
-  revision, and lists their sign-offs as pending;
-* nor for the commit or the session (``shared_docs._content`` sends every field the API takes), so
-  a teammate reading there sees none of them but what the comment says;
-* notify approvers of that comment;
+* a revision has no field for the commit or the session (``shared_docs._content`` sends every field
+  the API takes), so a teammate reading there sees none of them but what the comment says;
 * freeze only the text brindle read: words a teammate types between that read and the freeze are
   frozen with the version (:func:`freeze_in_library`).
 """
@@ -958,8 +957,14 @@ def freeze_in_library(db: DB, p: dict, share: dict, head: Any) -> bool:
     from brindle.pro import analysis_docs as ad
     from brindle.pro import live_docs, shared_docs
 
+    def call(method: str, tail: str, body: dict | None) -> tuple[int, dict]:
+        return ad._call(method, shared_docs._path(head.doc_id, tail), body, client=head.client, store=head.store)
+
     def ask(method: str, tail: str, body: dict | None = None) -> dict | None:
-        status, got = ad._call(method, shared_docs._path(head.doc_id, tail), body, client=head.client, store=head.store)
+        if tail == "/freeze":
+            status, got = shared_docs.as_built_write(lambda b: call(method, tail, b), body)
+        else:
+            status, got = call(method, tail, body)
         if status != 200:
             log.info("plan %s: the Library refused the as-built text (%s), kept for the next sync", p["id"],
                      got.get("error"))
@@ -1049,8 +1054,8 @@ def freeze_in_library(db: DB, p: dict, share: dict, head: Any) -> bool:
 
 def _tell_approvers(db: DB, c: sqlite3.Connection, p: dict) -> None:
     """One comment on the plan, sent like any other, saying it was updated to match the code and
-    what changed. The Library's own review request can't say so. It shows on the plan and notifies
-    nobody (module docstring). It isn't feedback for the session, so it is marked sent to it."""
+    what changed, which the Library's own notice doesn't (module docstring). It isn't feedback for
+    the session, so it is marked sent to it."""
     from brindle import plan_docs
 
     cur = plan_docs.revision(db, p["id"])

@@ -479,6 +479,7 @@ SUMMARY_EDIT = [{"op": "replace", "id": "summary", "markdown": "Workers run on t
     pytest.param("no overview", marks=pytest.mark.variant("the server makes no draft text for an empty one")),
     pytest.param("raced", marks=pytest.mark.variant("a teammate's words frozen with it must not be tried for ever")),
     pytest.param("refused", marks=pytest.mark.variant("a refused new draft must not abort the rest of the send")),
+    pytest.param("older server", marks=pytest.mark.variant("a server without the as_built mark must still get it")),
 ])
 def test_update_of_a_live_draft_plan_is_written_into_the_draft_and_frozen(db, parts, backend, session, code,  # noqa: F811
                                                                           monkeypatch, case):
@@ -497,10 +498,15 @@ def test_update_of_a_live_draft_plan_is_written_into_the_draft_and_frozen(db, pa
     monkeypatch.setattr(shared_docs, "relays", {DOC: Relay(lib)}, raising=False)
     lose, refuse, typed = [case in ("lost", "raced")], [case == "refused"], [case == "raced"]
 
+    lib.before_mark = case == "older server"
+
     def freeze(form, headers):
+        if refused := lib.mark(form):
+            return refused
         if typed.pop() if typed else False:             # typed after the draft was read, before the freeze
             lib.draft.insert("summary", 0, "Teammate. ")
         lib.freeze()
+        lib.as_built += [lib.rev] if form.get("as_built") else []
         if lose.pop() if lose else False:
             raise auth.AuthError("offline", code="network")
         return 200, lib.view()
@@ -527,7 +533,9 @@ def test_update_of_a_live_draft_plan_is_written_into_the_draft_and_frozen(db, pa
             failed.append(type(e))                      # the lost answer: a later sync goes on from there
 
     assert failed == ([auth.AuthError] if case in ("lost", "raced") else [])
-    assert len(sent(backend, f"POST {DESIGN}/freeze")) == 1 and lib.frozen == lib.rev
+    older = case == "older server"
+    assert len(sent(backend, f"POST {DESIGN}/freeze")) == 1 + older and lib.frozen == lib.rev
+    assert lib.as_built == ([] if older else [lib.rev])     # marked: its approvers are told, not asked
     held = lib.content["sections"][0]["markdown"]
     assert held == ("Teammate. " if case == "raced" else "") + SUMMARY_EDIT[0]["markdown"]
     assert not sent(backend, f"POST {DESIGN}/revisions") and not sent(backend, f"POST {DESIGN}/suggestions")
@@ -573,6 +581,7 @@ def test_update_of_a_shared_plan_tells_the_approvers_and_does_not_wait_for_them(
     assert gate() == (2, "building", "closed")
     assert lib.content["sections"][0]["markdown"] == SUMMARY_EDIT[0]["markdown"]
     assert [v["library_rev"] for v in db.plan_versions(plan_id)][1] == lib.rev
+    assert lib.as_built == [lib.rev]                    # that version alone, not version 1
     [told] = sent(backend, f"POST {DESIGN}/comments")   # once, with what changed
     assert "Summary" in told["text"]
 

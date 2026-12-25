@@ -25,8 +25,9 @@ export function loginProvider(item: InboxItemDTO, provider?: string | null): Log
 /* Shared design docs (service/inbox._review_items): each card opens the doc. */
 export const REVIEW_KINDS = ["review_requested", "changes_requested", "signed_off", "shared_with_you", "access_requested"];
 
-/* A plan changed hands (inbox_team.OWNERSHIP): who did it (from_person), the owner now (to_person), the plan. */
-export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released"];
+/* A plan changed hands, or its owner updated it to match the code (inbox_team.OWNERSHIP): who did it (from_person),
+   the owner now (to_person), the plan. */
+export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built"];
 
 /* Team rows told apart by their Library key, not an agent's id. */
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
@@ -47,6 +48,7 @@ export const KIND_LABEL: Record<string, string> = {
   plan_released: "Plan released",
   plan_assigned: "Assigned to you",
   plan_moved: "Plan moved",
+  plan_as_built: "Plan updated",
   plan_admin_released: "Released by an admin",
   waiting: "Waiting for you",
   permission: "Permission",
@@ -103,6 +105,7 @@ export const KIND_SHORT: Record<string, string> = {
   plan_released: "plan released",
   plan_assigned: "assigned to you",
   plan_moved: "plan moved",
+  plan_as_built: "plan updated",
   plan_admin_released: "plan released",
   waiting: "waiting",
   permission: "permission",

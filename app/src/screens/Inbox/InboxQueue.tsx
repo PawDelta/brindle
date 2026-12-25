@@ -130,6 +130,7 @@ function titleOf(row: Row): string {
     case "plan_assigned":
     case "plan_moved":
     case "plan_admin_released":
+    case "plan_as_built":
       return item.detail || "Plan";
     case "pr_ready":
       return item.detail?.trim() || describeItem(item);
@@ -188,6 +189,7 @@ const OWNERSHIP_DID: Record<string, string> = {
   plan_assigned: "assigned it to you",
   plan_moved: "moved it to",
   plan_admin_released: "released it as an admin",
+  plan_as_built: "updated it to match the code",
 };
 
 function ownershipMeta(item: InboxItemDTO): ReactNode[] {
@@ -721,6 +723,7 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "plan_assigned":
     case "plan_moved":
     case "plan_admin_released":
+    case "plan_as_built":
       return btn("Open plan", item.doc == null || !nav ? undefined : () => {
         markRead();
         nav(sharedDesignRoute(item, ctx));

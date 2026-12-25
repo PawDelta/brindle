@@ -49,6 +49,7 @@ class Library:
         self.answer_status, self.refuse_suggest = 200, False     # once committed, answer this; refuse before committing
         self.refuse_vote, self.draft, self.reject_section = False, None, None
         self.frozen = None                          # the version frozen out of the live draft right now
+        self.as_built, self.before_mark = [], False     # revisions marked as built; a server without the mark
         self.title = "Cloud workers"               # the doc's entry; the design view carries no title
         remote.routes.update({
             f"GET {DESIGN}/people": lambda f, h: (200, {"people": []}),
@@ -177,13 +178,23 @@ class Library:
             return 409, {"error": "live_draft"}
         if refused := self._section_refusal(form):
             return refused
+        if refused := self.mark(form):
+            return refused
         if form["rev"] != self.rev:
             return 409, {"error": "stale", "rev": self.rev}
-        self.rev, self.content = self.rev + 1, {k: copy.deepcopy(v) for k, v in form.items() if k != "rev"}
+        self.rev, self.content = self.rev + 1, {k: copy.deepcopy(v) for k, v in form.items()
+                                                if k not in ("rev", "as_built")}
+        self.as_built += [self.rev] if form.get("as_built") else []
         self.votes = {}                                    # votes belong to the revision they were cast on
         if self.lose_answer:
             raise auth.AuthError("offline", code="network")
         return 200, self.view()
+
+    def mark(self, form):
+        """The refusal of a version marked as built by a server from before the mark, else None."""
+        if "as_built" in form and self.before_mark:
+            return 422, {"detail": [{"type": "extra_forbidden", "loc": ["body", "as_built"]}]}
+        return None
 
     def open_draft(self):
         """As the relay: the head's text, seeded once, becomes the live draft. An empty text gets no
