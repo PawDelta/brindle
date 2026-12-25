@@ -130,10 +130,10 @@ it("groups an unlinked team plan from the Library and puts the unavailable title
 });
 
 it("keeps the last listing during a failed refresh and drops its titles when access ends", async () => {
-  const { client, store, showChannel } = mount({ withTeam: true });
+  const { client, store } = mount({ withTeam: true });
   const title = await screen.findByText(titleOnly.title);
   vi.spyOn(client, "chatChannelPlans").mockRejectedValueOnce(new DaemonError("unreachable", "Offline", 0));
-  await act(async () => showChannel({ ...first, head: 2 }));
+  await act(async () => store.dispatch({ type: "chat_conv", conv: first.conv, row: { ...first, head: 2 } }));
   expect(screen.getByText(titleOnly.title)).toBe(title);
   await act(async () => store.dispatch({ type: "chat_conv", conv: first.conv, row: null }));
   expect(screen.queryByText(titleOnly.title)).toBeNull();

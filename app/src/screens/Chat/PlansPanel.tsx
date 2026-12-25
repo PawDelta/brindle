@@ -49,7 +49,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const org = chat?.account.org ?? null;
   const me = chat?.account.sub ?? "";
   const changes = useLibraryChanges();
-  const { active, teamIds, titleOnly } = useChannelPlanFeed(client, chat, channel);
+  const { denied, teamIds, titles: titleOnly } = useChannelPlanFeed(client, channel.conv, chat);
+  const active = !denied;
   const { docs, records: read } = useLibraryDocs(client, active && !!client.docs && !!client.doc, changes);
   const means = useOwnership(client, undefined, (id) => read.get(id)?.design?.ownership);
   const board = useBoardOrder(chat, active && typeof client.chatOrder === "function" && typeof client.chatPutOrder === "function"
