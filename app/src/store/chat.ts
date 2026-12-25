@@ -78,14 +78,14 @@ export interface ChatStateDTO {
   features?: string[];
 }
 
-/* Where @brindle's answer came from. `linked: false`: the reader can't open it, so it is only named. A kind
-   the app doesn't know is ignored. */
+/* Where @brindle's answer came from. Plans and messages use `linked` to express the reader's access.
+   A `web` source carries its URL in `id` and site name in `detail`. Unknown kinds are ignored. */
 export interface ChatSourceDTO {
   kind: string;
   id: string;
   title: string;
   detail?: string | null;
-  linked: boolean;
+  linked?: boolean;
 }
 
 export interface ChatFileDTO {

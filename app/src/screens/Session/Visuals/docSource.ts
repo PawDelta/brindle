@@ -42,6 +42,15 @@ export interface DocSource<P extends Plan = Plan> {
   lost?(e: unknown): boolean;
 }
 
+/* The daemon can acknowledge a write before it can supply a fresh design. */
+export function planAfterWrite(plan: Plan, result: Plan, viewer?: string | null): Plan | null {
+  if (result.id !== plan.id || (viewer && "me" in result && result.me !== viewer)) return null;
+  if (result.rev !== undefined) return result;
+  return viewer && "me" in result && result.me === viewer && Array.isArray(result.outbox)
+    ? { ...plan, outbox: result.outbox }
+    : null;
+}
+
 export function planSource(client: PlanReaderClient, id: string): DocSource {
   let firstScopeSync: Promise<boolean> | undefined;
   return {
