@@ -1983,7 +1983,7 @@ export type GithubConnect = { route: "gh" } | { route: "token"; token: string };
 
 /* `store` is the daemon's opaque name for the store Media uses now, and `enabled` that store's own switch: null when it
    can't say. An older daemon sends neither, or only the store. */
-export type MediaServerSession = { available: boolean; connected: boolean; store?: string; enabled?: boolean | null };
+export type MediaServerSession = { available: boolean; connected: boolean; store?: string; enabled?: boolean | null; saved?: string };
 
 /* A server's refusal (api/errors.ts). */
 export { DaemonError };

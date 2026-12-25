@@ -165,8 +165,8 @@ def _local_runner() -> Iterator[MediaStore]:
         yield store
 
 
-def set_session(token: str, *, locked_store: MediaStore | None = None, enable: bool | None = None) -> None:
-    """Validate and store a session. If supplied, locked_store already owns the runner lock.
+def set_session(token: str, *, locked_store: MediaStore | None = None, enable: bool | None = None) -> str:
+    """Validate and store a session, and return its store's name. If supplied, locked_store already owns the runner lock.
 
     ``enable``: whether to turn Media on for the session's team. False leaves the team's switch as it is. A caller that
     doesn't say (None) carries this Mac's own switch over when it first connects."""
@@ -212,10 +212,11 @@ def set_session(token: str, *, locked_store: MediaStore | None = None, enable: b
             until = time.monotonic() + _SIGN_IN_SECONDS
             with suppress(ServiceError):
                 _in_time(lambda: client.turn_on(until), until, _sign_in_requests)
+        return revision
 
 
-def exchange_session(code: str, verifier: str, enable: bool | None = None) -> None:
-    """Redeem the browser's one-time code without returning the session to the app."""
+def exchange_session(code: str, verifier: str, enable: bool | None = None) -> str:
+    """Redeem the browser's one-time code. Returns its store's name, never the session itself."""
     if not 0 < len(code) <= 128 or not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
         raise ServiceError("invalid", "The Media sign-in response is invalid.")
     if not status()["available"]:
@@ -223,7 +224,7 @@ def exchange_session(code: str, verifier: str, enable: bool | None = None) -> No
     with _local_runner() as store:
         _require_empty_local_queue(store)
         token = _in_time(lambda: _redeem_code(code, verifier), time.monotonic() + _SIGN_IN_SECONDS, _sign_in_requests)
-        set_session(token, locked_store=store, enable=enable)
+        return set_session(token, locked_store=store, enable=enable)
 
 
 def _redeem_code(code: str, verifier: str) -> str:

@@ -610,7 +610,7 @@ def test_switch_and_store_after_a_sign_in_that_says_whether_to_turn_on(
     response = api("POST", SESSION, json={"code": "code", "code_verifier": "v" * 43, "enable": enable})
     assert response.status_code == 200
     answer = response.json()
-    assert answer["connected"] and answer["store"] == server_client.store_identity() != before
+    assert answer["connected"] and answer["store"] == answer["saved"] == server_client.store_identity() != before
     assert answer["enabled"] is enabled
     assert team["enabled"] is enable
 

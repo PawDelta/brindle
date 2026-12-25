@@ -194,10 +194,12 @@ export async function changeMediaStore(
   hold(client, "changing");
   let session: MediaServerSession;
   let legacy: string | undefined;      // the store an older engine signed in to
+  let made: { store?: string } | undefined;      // the store this very change is known to have made
   try {
     const reply = await send(enable);
     session = await complete(client, reply);
     if (reply.enabled === undefined && reply.connected) legacy = reply.store;
+    made = { store: reply.saved ?? reply.store };
   } catch (error) {
     // The change may have gone through all the same. Only the store's name tells.
     writes = media.writes;
@@ -229,7 +231,7 @@ export async function changeMediaStore(
     }
   }
   // Whoever signed in may not go on, such as to connect an account, on a team that replaced theirs.
-  const replaced = legacy !== undefined && session.store !== legacy;
+  const own = !!made && made.store === session.store;
   const carried = media.click === click;
   const wanted = carried ? enable : media.click?.on;
   // An Off still waiting its turn isn't carried: it finds its store gone, and says so.
@@ -239,7 +241,7 @@ export async function changeMediaStore(
   settle(client, session, { moved: true, origin: signIn });
   // A press sent before the change may have reached the same team after its switch was read.
   if (writes !== media.writes) void syncMediaStore(client);
-  const switchState = replaced ? undefined : !wanted ? "off" : session.enabled ? "on" : "failed";
+  const switchState = !own ? undefined : !wanted ? "off" : session.enabled ? "on" : "failed";
   return { session, switchState } as const;
 }
 

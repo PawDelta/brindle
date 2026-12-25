@@ -106,8 +106,8 @@ def exchange_server_session(db: DB, params: dict, body: dict) -> Any:
     code, verifier, enable = body.get("code"), body.get("code_verifier"), body.get("enable")
     if not isinstance(code, str) or not isinstance(verifier, str) or not isinstance(enable, bool | None):
         raise ServiceError("invalid", "The Media sign-in response is invalid.")
-    server_client.exchange_session(code, verifier, enable)
-    return server_client.current()
+    saved = server_client.exchange_session(code, verifier, enable)
+    return {**server_client.current(), "saved": saved}      # another sign-in may have replaced it by now
 
 
 def delete_server_session(db: DB, params: dict, body: dict) -> Any:

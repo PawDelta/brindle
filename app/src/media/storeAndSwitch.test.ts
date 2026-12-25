@@ -22,7 +22,7 @@ function gate() {
 /* A daemon by its own rules: the store it uses, each store's switch (null: can't be read), and a write that names
    another store refused. `on` takes a call first, and may change the store under it. */
 function engine(store: string, switches: Record<string, boolean | null>, on: (call: Call) => Promise<unknown> | void = () => undefined) {
-  const daemon = { store, switches, names: true, loseWriteReply: false, writes: [] as string[] };
+  const daemon = { store, switches, names: true, saved: undefined as string | undefined, loseWriteReply: false, writes: [] as string[] };
   const reply = (data: unknown, status = 200) => ({ status, body: JSON.stringify(data) });
   const session = () => ({
     available: true, connected: daemon.store !== "local", store: daemon.store,
@@ -43,7 +43,7 @@ function engine(store: string, switches: Record<string, boolean | null>, on: (ca
     const url = new URL(call.path, "http://daemon.test");
     const answer = call.method === "GET" && url.pathname === "/v1/media/server/session" ? session() : undefined;
     await on({ ...call, path: url.pathname });
-    if (url.pathname === "/v1/media/server/session") return reply(answer ?? session());
+    if (url.pathname === "/v1/media/server/session") return reply(answer ?? { ...session(), ...(call.method === "POST" && daemon.names ? { saved: daemon.saved ?? daemon.store } : {}) });
     const named = url.searchParams.get("_media_store");
     if (call.method === "PUT") {
       if (named !== null && named !== daemon.store) return reply({ error: { code: "media_store_changing" } }, 409);
@@ -390,6 +390,20 @@ it("shows the switch of a team connected while an old engine's sign-in was carry
   expect(switchState).toBeUndefined();      // an account isn't connected to a team nobody here signed in to
   expect([heldMediaStore(client), mediaEnabled()]).toEqual(["team-c", true]);
   expect(daemon.writes).toEqual([]);
+});
+
+it.each(["the answer", "a refusal"])("doesn't take another caller's team for the one signed in to (seen in %s)", async (seen) => {
+  const daemon = engine("team-a", { "team-a": true, "team-c": true }, ({ method }) => {
+    if (method !== "POST") return;
+    daemon.store = "team-c";
+    daemon.saved = "team-b";
+    if (seen === "a refusal") throw new Error("Refused");
+  });
+  const client = tauriClient();
+  await syncMediaStore(client);
+  const { session, switchState } = await signInToMediaServer(client, new AbortController().signal);
+  expect([session.store, heldMediaStore(client), mediaEnabled()]).toEqual(["team-c", "team-c", true]);
+  expect(switchState).toBeUndefined();
 });
 
 it("keeps writes waiting when an old engine's team can't be read again after its switch", async () => {
