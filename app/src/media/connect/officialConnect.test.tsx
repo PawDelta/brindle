@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { DeepLinkInbox, useDeepLinks } from "../../lib/deeplink";
 import { AccountsView } from "../AccountsView";
+import { disconnectMediaServer } from "../serverSignIn";
 import type { MediaAccount } from "../types";
 import { handleMediaConnectLink, resetOfficialConnect, startOfficialConnect, useOfficialConnect } from "./officialConnect";
 
@@ -107,6 +108,42 @@ it("selects the account returned by the server when its handle differs", async (
   cleanup();
   render(<Connect client={client} focus="second" />);
   expect(screen.getByRole("region", { name: "Second account details" })).toBeTruthy();
+});
+
+it("finishes a network callback after a pending disconnect fails", async () => {
+  const state = "s".repeat(43);
+  let release!: () => void;
+  const disconnectGate = new Promise<void>((resolve) => { release = resolve; });
+  let finishes = 0;
+  const client = new DaemonClient({ baseUrl: "http://daemon.invalid", token: "test", fetch: async (url, init) => {
+    if (init?.method === "DELETE") {
+      await disconnectGate;
+      return Response.json({ error: { code: "unavailable" } }, { status: 503 });
+    }
+    if (new URL(String(url)).pathname.endsWith("/finish")) {
+      finishes++;
+      return Response.json({ account: { account_id: "third", platform: "bluesky", handle: "@third", status: "connected" } });
+    }
+    return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
+  } });
+  render(<Connect client={client} />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ })));
+  expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("waiting");
+
+  const disconnect = disconnectMediaServer(client).catch((error) => error);
+  try {
+    const callback = `brindle://media/connect?state=${state}&code=accepted`;
+    await act(async () => {
+      handleMediaConnectLink(callback);
+      handleMediaConnectLink(callback);
+    });
+    expect(finishes).toBe(0);
+  } finally {
+    await act(async () => { release(); await disconnect; });
+  }
+  expect(await disconnect).toMatchObject({ code: "unavailable" });
+  expect(finishes).toBe(1);
+  expect(screen.getByRole("status").getAttribute("data-connect-state")).toBe("connected");
 });
 
 it.each([

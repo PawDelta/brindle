@@ -2,7 +2,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { openExternal } from "../../api/open";
-import { signInToMediaServer, subscribeMediaSession } from "../serverSignIn";
+import { mediaStoreChanging, waitForMediaStoreChange } from "../enabled";
+import { mediaSessionRevision, signInToMediaServer, subscribeMediaSession } from "../serverSignIn";
 import type { MediaAccount, Platform } from "../types";
 
 export interface OfficialAccount {
@@ -19,13 +20,14 @@ const CODE = /^[A-Za-z0-9._~+/=-]{1,2113}$/;
 
 type ConnectProblem = "connect_forbidden" | "account_limit" | "connect_conflict" | "tokens_unavailable";
 type Phase = "idle" | "starting" | "signing-in" | "saving-session" | "waiting" | "finishing" | "connected" | "cancelled" | "expired" | "refused" | "unavailable" | "signed-out" | "sign-in-failed" | "failed" | ConnectProblem;
+type Grant = { state: string; session: string; expires: number; revision: number };
 type Attempt = {
   client: DaemonClient;
   target: ConnectTarget;
   signIn?: AbortController;
   leftView?: boolean;
   finishing?: boolean;
-  grant?: { state: string; session: string; expires: number };
+  grant?: Grant;
 };
 export type ConnectTarget = { view: "accounts" | "setup"; accountId: string; platform: Platform; visit?: number };
 export type ConnectSnapshot = { phase: Phase; revision: number; target?: ConnectTarget; account?: OfficialAccount; message?: string;
@@ -130,6 +132,7 @@ export async function startOfficialConnect(client: DaemonClient, target: Connect
 
 async function openNetwork(attempt: Attempt) {
   const { client, target } = attempt;
+  const revision = mediaSessionRevision(client);
   try {
     const grant = await client.startMediaConnect(target.platform);
     if (pending !== attempt) return;
@@ -139,7 +142,7 @@ async function openNetwork(attempt: Attempt) {
       end(attempt, "failed");
       return;
     }
-    attempt.grant = { state: grant.state, expires, session: grant.session };
+    attempt.grant = { state: grant.state, expires, session: grant.session, revision };
     show("waiting");
     if (!expired()) await openExternal(url.href);
   } catch (error) {
@@ -161,7 +164,6 @@ async function networkFailed(attempt: Attempt, error: unknown) {
   show("signing-in");
   try {
     const { session, switchState } = await signInToMediaServer(attempt.client, signIn.signal, {
-      enable: true,
       onExchange: () => show("saving-session"),
     });
     if (pending !== attempt || signIn.signal.aborted) return;
@@ -233,6 +235,26 @@ subscribeMediaSession((client, origin) => {
   }
 });
 
+async function finishNetwork(attempt: Attempt, grant: Grant, code: string) {
+  const { client } = attempt;
+  while (mediaStoreChanging(client)) await waitForMediaStoreChange(client);
+  if (pending !== attempt && !earlier.includes(attempt)) return;
+  const { state, session, revision, expires } = grant;
+  if (revision !== mediaSessionRevision(client) || Date.now() >= expires) {
+    attempt.finishing = false;
+    settle(attempt, "expired");
+    return;
+  }
+  try {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const { account } = await client.finishMediaConnect({ state, session, code, timezone });
+    if (account.status === "connected") settle(attempt, "connected", account);
+    else settle(attempt, "failed");
+  } catch (error) {
+    await networkFailed(attempt, error);
+  }
+}
+
 export function handleMediaConnectLink(raw: string): boolean {
   if (raw !== CALLBACK && !raw.startsWith(`${CALLBACK}?`)) return false;
   if (raw.includes("#")) return true;
@@ -241,7 +263,6 @@ export function handleMediaConnectLink(raw: string): boolean {
   const states = query.getAll("state");
   const attempt = [pending, ...earlier].find((a) => states.length === 1 && a?.grant?.state === states[0]);
   if (!attempt?.grant || attempt.finishing || Date.now() >= attempt.grant.expires) return true;
-  const { state, session } = attempt.grant;
   const codes = query.getAll("code");
   const errors = query.getAll("error");
   if (codes.length === 0 && errors.length === 1 && errors[0]) {
@@ -249,11 +270,7 @@ export function handleMediaConnectLink(raw: string): boolean {
   } else if (errors.length === 0 && codes.length === 1 && CODE.test(codes[0])) {
     attempt.finishing = true;
     if (attempt === pending) show("finishing");
-    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    void attempt.client.finishMediaConnect({ state, session, code: codes[0], timezone }).then(
-      ({ account }) => account.status === "connected" ? settle(attempt, "connected", account) : settle(attempt, "failed"),
-      (error: unknown) => void networkFailed(attempt, error),
-    );
+    void finishNetwork(attempt, attempt.grant, codes[0]);
   }
   return true;
 }
