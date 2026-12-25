@@ -273,22 +273,31 @@ const NETWORKS: Platform[] = ["x", "bluesky", "linkedin", "instagram", "facebook
    be asked again (`stale`), the accounts it last listed stay, but not as connected: only `justConnected` are sure. */
 function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[] | null, justConnected: OfficialAccount[], stale: boolean): MediaAccount[] {
   const older = (listed ?? []).filter((a) => !justConnected.some((c) => c.account_id === a.account_id));
-  // Each server account is one row, matched to at most one of the engine's: two can share a handle.
-  const known = new Set([...older, ...justConnected]);
+  const official = [...older, ...justConnected];
+  const known = new Map(official.map((a) => [a.account_id, a]));
+  const claimed = new Set(accounts.map((a) => a.serverId));
   const state = (a: OfficialAccount): MediaAccount["state"] =>
     stale && !justConnected.includes(a) ? "unknown" : a.status === "connected" ? "connected" : "reconnect";
   const merged = accounts.map((a): MediaAccount => {
-    const identity = accountIdentity(a.platform, a.handle);
-    const match = [...known].find((o) => accountIdentity(o.platform, o.handle) === identity);
+    let match = a.serverId == null ? undefined : known.get(a.serverId);
+    if (a.serverId == null) {
+      const identity = accountIdentity(a.platform, a.handle);
+      const namesakes = official.filter((o) => accountIdentity(o.platform, o.handle) === identity);
+      if (namesakes.length === 1 && !claimed.has(namesakes[0].account_id) &&
+          accounts.filter((local) => accountIdentity(local.platform, local.handle) === identity).length === 1) {
+        match = known.get(namesakes[0].account_id);
+      }
+    }
     if (!match) return { ...a, state: a.state === "invited" ? "invited" : listed === null || stale ? "unknown" : "not-connected" };
-    known.delete(match);
+    known.delete(match.account_id);
     // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking
     // the account, which signing in again ends.
     return { ...a, serverId: match.account_id, state: match.status !== "needs_reconnect" && a.state === "paused" ? "paused" : state(match) };
   });
-  for (const a of known) {
+  for (const a of known.values()) {
     if (!NETWORKS.includes(a.platform)) continue;
-    merged.push({ id: a.account_id, serverId: a.account_id, platform: a.platform, group: PLATFORM_NAMES[a.platform], name: a.handle,
+    const id = accounts.some((local) => local.id === a.account_id) ? `official:${a.account_id}` : a.account_id;
+    merged.push({ id, serverId: a.account_id, platform: a.platform, group: PLATFORM_NAMES[a.platform], name: a.handle,
       handle: a.handle, state: state(a), settings: [] });
   }
   return merged;
@@ -301,7 +310,7 @@ function ownSetup(saved: SavedSetup, accounts: MediaAccount[], reconnect?: Extra
   return {
     typed: true,
     accounts: NETWORKS.flatMap((platform) => {
-      const held = accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle, a.state === "connected" || a.state === "paused", a.serverId));
+      const held = accounts.filter((a) => a.platform === platform).map((a) => row(a.id, platform, a.handle, a.state === "connected" || a.state === "paused", a.serverId ?? undefined));
       if (reconnect?.platform === platform && !held.some((a) => a.connected && accountIdentity(platform, a.handle) === accountIdentity(platform, reconnect.handle))) {
         held.unshift(row(reconnect.accountId, platform, reconnect.handle));
       }

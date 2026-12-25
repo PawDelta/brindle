@@ -110,6 +110,7 @@ it("drops a finished login's status once the account needs signing in again", as
     if (!path.endsWith("/finish")) return Response.json({ authorize_url: "https://network.example/login", expires_at: Math.ceil(Date.now() / 1000) + 60, state, session: "session" });
     const account = { account_id: "server", platform: "bluesky" as const, handle: "@own", status: "connected" as const };
     daemon.mediaOfficial = [account];
+    daemon.mediaServerIds.own = account.account_id;
     return Response.json({ account });
   };
   show({ screen: "media", view: "accounts", item: "own" }, daemon);
@@ -138,9 +139,18 @@ it("drops a finished login's status once the account needs signing in again", as
   ];
   await visit("connected");
   expect(within(screen.getByRole("region", { name: "Bluesky" })).getAllByRole("button", { name: /@own/ })).toHaveLength(2);
-  // the one that signed in is gone, and its namesake's row doesn't claim that login
+  // The local row keeps its own pause while the two server accounts coexist.
+  daemon.mediaPauses.own = { accountId: "own", kind: "manual", date: "Today", reason: "", at: "now", canReconnect: "You", held: [], more: [], told: [] };
+  await visit("paused");
+
   daemon.mediaOfficial = [{ account_id: "namesake", platform: "bluesky", handle: "@own", status: "connected" }];
-  await visit("connected");
+  await visit("not-connected");
+  const rows = within(screen.getByRole("region", { name: "Bluesky" })).getAllByRole("button", { name: /@own/ });
+  expect(rows).toHaveLength(2);
+  const survivor = rows.find((row) => row.querySelector("[data-state=connected]"));
+  expect(survivor).toBeDefined();
+  fireEvent.click(survivor!);
+  expect((await details()).queryByRole("button", { name: /^(Pause|Resume)$/ })).toBeNull();
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
   daemon.mediaOfficialUnavailable = true;
   await visit("unknown");

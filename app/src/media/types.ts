@@ -123,8 +123,8 @@ export type AccountState = "connected" | "reconnect" | "not-connected" | "unknow
 
 export interface MediaAccount {
   id: string;
-  /* The Encore server's id for it, once the server has listed it or a login connected it. */
-  serverId?: string;
+  /* The Encore server's id for this account. Older local rows can be unbound. */
+  serverId?: string | null;
   platform: Platform;
   /* LinkedIn is split in pages and profiles, the others are one group. */
   group: string;
