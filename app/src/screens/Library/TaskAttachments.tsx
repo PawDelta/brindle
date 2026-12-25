@@ -5,6 +5,7 @@ import { parseDeepLink, parseDocLink } from "../../lib/deeplink";
 import { useLibraryDocChanges } from "../../store/libraryReader";
 import { isPlanDoc } from "./libraryStages";
 import { useLibraryChat } from "./useLibraryChat";
+import { useRequestAccess } from "./useRequestAccess";
 
 export type TaskAttachmentClient = Partial<Pick<DaemonClient,
   "doc" | "chatLibraryLinks" | "shareLinkDesign" | "writeSharedDesign" | "designWorkItems" | "linkWorkItem">>;
@@ -37,8 +38,7 @@ function AttachedPlan({ link, client, onOpen }: {
   const token = link.kind === "share" ? link.token : undefined;
   const generation = useLibraryDocChanges(id ?? "");
   const [resolved, setResolved] = useState<{ title: string; closed?: string; chat: typeof chat; generation: number }>();
-  const [asked, setAsked] = useState<"sending" | "sent" | "failed">();
-  const asking = useRef(false);
+  const { ask, state: asked } = useRequestAccess(client, id, chat?.account, () => !!chat?.fresh());
   useEffect(() => {
     let live = true;
     const show = (value: { title: string; closed?: string }) => {
@@ -66,24 +66,11 @@ function AttachedPlan({ link, client, onOpen }: {
   }, [client, id, org, token, chat, generation]);
   const plan = resolved?.chat === chat && resolved.generation === generation ? resolved : undefined;
   if (!plan) return null;
-  const ask = async (id: string) => {
-    if (!client.writeSharedDesign || asking.current || asked === "sent" || !chat?.fresh()) return;
-    asking.current = true;
-    setAsked("sending");
-    try {
-      await client.writeSharedDesign(id, "access-requests", { role: "comment" }, chat.account);
-      setAsked("sent");
-    } catch {
-      setAsked("failed");
-    } finally {
-      asking.current = false;
-    }
-  };
   return <li className="min-w-0 break-words">
     {plan.closed ? <>
       <div className="text-ink-2">{plan.title}</div>
       <button type="button" disabled={!client.writeSharedDesign || asked === "sending" || asked === "sent"}
-        className={`${linkStyle} text-xs text-ink-3`} onClick={() => void ask(plan.closed!)}>
+        className={`${linkStyle} text-xs text-ink-3`} onClick={() => void ask()}>
         {asked === "sent" ? "Access requested" : "Ask for access"}
       </button>
       {asked === "failed" && <div role="alert" className="text-xs text-ink-2">Couldn’t request access.</div>}

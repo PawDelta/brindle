@@ -816,25 +816,25 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
   };
   const row = (r: (typeof rows)[number]) => {
     const current = route.screen === "chat" && route.conv === r.conv;
-    // c2's marks (UC-60, UC-61): a bold name and a dot for unread messages, a small number instead for a mention
-    // or an unread direct message; a muted conversation shows only a mention.
+    // c2's marks (UC-60, UC-61): a bold name for unread messages, direct ones included, and a number only
+    // for mentions; a muted conversation shows only a mention. The button's name says the same.
     const mark = convMark(r);
     const people = r.type === "dm" ? peopleFor(r) : undefined;
     const label = convTitle(r, people);
+    const says = [label, mark.count > 0 ? `${mark.count} ${mark.count === 1 ? "mention" : "mentions"}` : mark.state === "unread" && "unread", r.muted && "muted"].filter(Boolean).join(", ");
     return (
       <li key={r.conv}>
-        <button type="button" data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
+        <button type="button" aria-label={says} data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
           title={r.muted ? "Muted" : mark.state !== "none" ? "Unread messages" : undefined}
-          className={`mx-1 flex min-h-[30px] w-[calc(100%-8px)] items-center gap-2 rounded-[var(--r)] px-2 py-1 text-left text-sm leading-[22px] ${current ? "bg-here font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}>
+          className={`mx-1 flex min-h-[30px] w-[calc(100%-8px)] items-center gap-2 rounded-[var(--r)] px-2 py-1 text-left text-sm leading-[22px] ${current ? "bg-here text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}>
           {r.type === "channel" ? <span className="w-5 shrink-0 text-center font-mono text-ink-3" aria-hidden="true">#</span> : people?.length ? (
             <span className="flex shrink-0 gap-0.5">
               {people.slice(0, 2).map((p) => <PersonAvatar key={p.sub} name={p.name || p.handle || ""} sub={p.sub ?? undefined} quiet size="sm" />)}
             </span>
           ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
           <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
-          {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
-          {mark.state === "unread" && <span className="mr-1.5 size-1.5 shrink-0 rounded-full bg-ink-2" data-testid="conv-dot" aria-hidden="true" />}
-          {r.muted && <span role="img" aria-label="Muted" className="flex shrink-0 text-ink-3"><BellOffIcon size={12} /></span>}
+          {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count">{mark.count}</span>}
+          {r.muted && <span aria-hidden="true" className="flex shrink-0 text-ink-3"><BellOffIcon size={12} /></span>}
         </button>
       </li>
     );
@@ -846,7 +846,7 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
     </div>
   );
   return (
-    <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
+    <div className="side-chat flex max-h-[38%] flex-col overflow-y-auto" data-testid="chat-groups">
       {(!unavailable || channels.length > 0) && <>
         {heading("Channels", "Find or create a channel", () => { setCreating(null); navigate({ screen: "channels" }); }, route.screen === "channels")}
         <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
