@@ -194,7 +194,7 @@ def _rows(raw: object) -> list[dict]:
     return out
 
 
-def poll(db: DB, *, client=None, store=None) -> bool:
+def poll(db: DB, *, client=None, store=None, signed=None) -> bool:
     """Read the signed-in account's feed (``review_queue.account``) and
     remember it under that account. True, with ``inbox.changed`` published,
     when it differs from the last read; a failed read keeps the last one. The
@@ -206,7 +206,8 @@ def poll(db: DB, *, client=None, store=None) -> bool:
     from brindle.pro import review_queue
 
     try:
-        signed = review_queue.account(client, store)
+        if signed is None:
+            signed = review_queue.account(client, store)
         if signed is None:
             return False
         client, sub, token = signed

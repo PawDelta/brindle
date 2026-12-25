@@ -1031,6 +1031,21 @@ CREATE TABLE IF NOT EXISTS inbox_team_changes (
     thread_id INTEGER NOT NULL,
     PRIMARY KEY (owner, doc_id, thread_id)
 );
+-- Confirmed change requests this account sent. Outbox receipts can be pruned.
+CREATE TABLE IF NOT EXISTS inbox_revision_waits (
+    owner TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    author_name TEXT,
+    rev INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    thread_id INTEGER NOT NULL,
+    sent_at REAL NOT NULL,
+    requested TEXT,
+    checked_at REAL NOT NULL,
+    PRIMARY KEY (owner, doc_id)
+);
 -- Recurring requests whose Inbox presentation alone has no occurrence id.
 CREATE TABLE IF NOT EXISTS inbox_occurrences (
     source TEXT PRIMARY KEY,

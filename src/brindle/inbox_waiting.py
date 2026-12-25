@@ -1,16 +1,21 @@
-"""The signed-in person's plans awaiting teammates' approval."""
+"""Plans awaiting a teammate's approval or revision for the signed-in person."""
 
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from sqlite3 import Row
+from sqlite3 import Connection, Row
 
-from brindle import inbox_team, plan_docs, plans, visuals
+from brindle import bus, inbox_team, plan_docs, plans, visuals
 from brindle.db import DB
-from brindle.pro import review_policies, shared_docs
-from brindle.service.dto import PersonDTO
+from brindle.pro import auth, review_policies, review_queue, shared_docs, shared_reader
+from brindle.redact import mask
+from brindle.service.dto import InboxItemDTO, PersonDTO, WaitingApprovalDTO
+
+REVISION_CHECK_INTERVAL = 5 * 60
+REVISION_CHECK_LIMIT = 10
 
 
 @dataclass(frozen=True)
@@ -24,6 +29,134 @@ class WaitingPlan:
     title: str
     doc_id: str
     root_id: str
+
+
+def _request_state(view: dict, rev: int) -> list[int] | None:
+    """Active requests on the reviewed version, including while a new draft is being edited."""
+    if (view.get(review_policies.REFUSED) or view.get("archived") is True or view.get("archived_at") is not None
+            or view.get("state") in ("archived", "withdrawn")):
+        return []
+    versions = view.get("versions")
+    reviewed = shared_docs.library_version(versions, rev)
+    if reviewed and reviewed.get("state") == shared_docs.WITHDRAWN:
+        return []
+    if isinstance(versions, list) and any(isinstance(v, dict) and type(v.get("rev")) is int and v["rev"] > rev
+                                          for v in versions):
+        return []
+    head = view.get("rev")
+    if type(head) is not int:
+        return None
+    if head != rev:
+        draft = view.get("draft")
+        if isinstance(draft, dict) and type(draft.get("frozen")) is int and draft["frozen"] > rev:
+            return []
+        if head < rev:
+            return None
+        if not isinstance(draft, dict) and reviewed is None:
+            return []
+        # The canonical active list follows the head. For an unasked draft,
+        # apply the Library compatibility check to the reviewed version instead.
+        view = {k: v for k, v in view.items() if k != "active_change_requests"}
+        view["rev"] = rev
+    if not isinstance(view.get("active_change_requests"), list) and not isinstance(view.get("threads"), list):
+        return None
+    return shared_docs.active_change_requests(view, plans._signed(view))
+
+
+def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *,
+                      thread_id: int | None, feed: dict, now: float) -> bool:
+    """Record the review while committing its confirmed outbox receipt."""
+    active = _request_state(view, rev)
+    if not active:
+        return False
+    thread = max((t for t in (view.get("threads") or []) if isinstance(t, dict) and t.get("id") in active
+                  and t.get("author") == sub and t.get("rev") == rev and type(t.get("at")) in (int, float)),
+                 key=lambda t: (t["at"], t["id"]), default=None)
+    queued = next((q for q in review_queue.waiting(sub) if q["doc_id"] == doc), {})
+    history = shared_reader._history(view)
+    author = inbox_team.person(history[0].get("author") if history else view.get("author") or queued.get("author"))
+    if thread is None or (thread_id is not None and thread_id != thread["id"]) or author is None or author.sub == sub:
+        return False
+    version = shared_docs.library_version(view.get("versions"), rev) or {}
+    number = version.get("version")
+    title = view.get("title") or feed.get("title") or queued.get("title")
+    sender = feed.get("sender")
+    name = author.name or shared_docs.written_name(view.get("author_name"))
+    if not name and sender and sender.sub == author.sub:
+        name = sender.name
+    note = thread.get("text")
+    return bool(c.execute(
+        "INSERT INTO inbox_revision_waits (owner, doc_id, title, author, author_name, rev, version, thread_id,"
+        " sent_at, requested, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT (owner, doc_id) DO UPDATE SET title=excluded.title, author=excluded.author,"
+        " author_name=excluded.author_name, rev=excluded.rev, version=excluded.version, thread_id=excluded.thread_id,"
+        " sent_at=excluded.sent_at, requested=excluded.requested, checked_at=excluded.checked_at"
+        " WHERE (excluded.rev, excluded.sent_at, excluded.thread_id) > (rev, sent_at, thread_id)",
+        (sub, doc, mask(title) if isinstance(title, str) else "Plan", author.sub,
+         name, rev, number if type(number) is int else rev,
+         thread["id"], thread["at"], mask(note) if isinstance(note, str) and note.strip() else None, now),
+    ).rowcount)
+
+
+def confirm_signoff(c: Connection, sub: str, doc: str, rev: int, view: dict) -> bool:
+    active = _request_state(view, rev)
+    if active is None:
+        return False
+    row = c.execute("SELECT thread_id FROM inbox_revision_waits WHERE owner=? AND doc_id=? AND rev=?",
+                    (sub, doc, rev)).fetchone()
+    return bool(row and row["thread_id"] not in active and c.execute(
+        "DELETE FROM inbox_revision_waits WHERE owner=? AND doc_id=? AND rev=?", (sub, doc, rev)).rowcount)
+
+
+def refresh(db: DB, signed, *, changed: bool, now: float | None = None) -> None:
+    """Recheck a bounded slice on the existing review pass, under that pass's account."""
+    client, sub, token = signed
+    now = time.time() if now is None else now
+    rows = db.conn.execute(
+        "SELECT * FROM inbox_revision_waits WHERE owner=? AND (? OR checked_at<=?)"
+        " ORDER BY checked_at, doc_id LIMIT ?",
+        (sub, changed, now - REVISION_CHECK_INTERVAL, REVISION_CHECK_LIMIT),
+    ).fetchall()
+    removed = False
+    for row in rows:
+        try:
+            status, view = shared_reader.read_captured(row["doc_id"], client, token)
+        except (auth.AuthError, OSError):
+            status, view = 0, {}
+        active = _request_state(view, row["rev"]) if status == 200 else None
+        lost = status in (403, 404) and view.get("error") != "key_unavailable"
+        key = (sub, row["doc_id"], row["thread_id"], row["checked_at"])
+        # A response for an older request must never touch its replacement.
+        if lost or (active is not None and row["thread_id"] not in active):
+            removed |= bool(db.conn.execute(
+                "DELETE FROM inbox_revision_waits WHERE owner=? AND doc_id=? AND thread_id=? AND checked_at=?", key,
+            ).rowcount)
+        else:
+            db.conn.execute("UPDATE inbox_revision_waits SET checked_at=?"
+                            " WHERE owner=? AND doc_id=? AND thread_id=? AND checked_at=?", (now, *key))
+    if removed:
+        bus.publish(db, inbox_team.CHANGED)
+
+
+def revision_items(db: DB, sub: str | None) -> list[InboxItemDTO]:
+    if not sub or not visuals.enabled():
+        return []
+    pending = {q["doc_id"] for q in review_queue.waiting(sub)}
+    out = []
+    for row in db.conn.execute("SELECT * FROM inbox_revision_waits WHERE owner=? ORDER BY doc_id", (sub,)):
+        doc = row["doc_id"]
+        if doc in pending:
+            continue
+        out.append(InboxItemDTO(
+            kind=inbox_team.WAITING_APPROVAL, reason="Changes requested", detail=row["title"], doc=doc, read=True,
+            item_key=json.dumps([sub, doc, row["thread_id"]]),
+            waiting_approval=WaitingApprovalDTO(
+                plan=doc, version=row["version"], needs="revision", asked_at=row["sent_at"],
+                waiting_on=[PersonDTO(sub=row["author"], name=row["author_name"])],
+                approved_by=[], requested=row["requested"],
+            ),
+        ))
+    return out
 
 
 def _asked_at(row: Row, review: dict) -> float | None:

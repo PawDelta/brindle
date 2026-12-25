@@ -1887,17 +1887,21 @@ def _poll_review_queue() -> None:
     bus (``review_queue.changed``, ``inbox.changed``): the app re-reads its
     Inbox only when an event arrives, and it notifies for each new card, so
     without one a request waited for some unrelated event."""
-    from brindle import bus, inbox_team
+    from brindle import bus, inbox_team, inbox_waiting
     from brindle.db import DB
     from brindle.pro import review_queue
 
     try:
-        changed = review_queue.poll()
+        signed = review_queue.account()
+        if signed is None:
+            return
+        changed = review_queue.poll(signed=signed)
         db = DB()
         try:
             if changed:
                 bus.publish(db, "review_queue.changed")
-            inbox_team.poll(db)
+            team_changed = inbox_team.poll(db, signed=signed)
+            inbox_waiting.refresh(db, signed, changed=changed or team_changed)
         finally:
             db.conn.close()
     except Exception:  # noqa: BLE001 - a poll must never stop the watch

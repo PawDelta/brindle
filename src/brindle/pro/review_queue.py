@@ -78,14 +78,15 @@ def account(client=None, store=None) -> tuple[object, str, str | None] | None:
     return client, sub, rec.get("access_token")
 
 
-def poll(*, client=None, store=None) -> bool:
+def poll(*, client=None, store=None, signed=None) -> bool:
     """Read the signed-in account's queue (see ``account``) and remember it
     under that account. True when the queue read differs from the last one
     (the caller tells the app, which only re-reads its Inbox on an event);
     False when it is unchanged, or when logged out, offline, refused, not
     entitled or switched."""
     try:
-        signed = account(client, store)
+        if signed is None:
+            signed = account(client, store)
         if signed is None:
             return False
         client, sub, token = signed

@@ -3,9 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import inbox_waiting
-from brindle.db import Agent, Task, Workspace
-from brindle.pro import license
+from brindle import inbox_waiting, plan_outbox
+from brindle.db import Agent, DB, Task, Workspace
+from brindle.pro import license, review_queue
+from brindle.service import inbox
 
 
 @pytest.fixture
@@ -137,3 +138,90 @@ def test_reasked_plan_does_not_use_the_earlier_freeze_time(db, add_plan):
 
     assert len(rows) == 1
     assert rows[0].asked_at is None
+
+
+@pytest.fixture
+def revision_wait(db, monkeypatch):
+    monkeypatch.setattr(inbox_waiting.visuals, "enabled", lambda: True)
+    monkeypatch.setattr(review_queue, "_seen", {})
+    monkeypatch.setattr(plan_outbox, "time", SimpleNamespace(time=lambda: 30))
+    doc = "ad_review"
+    note = "Cover the rollback."
+    thread = {"id": 12, "rev": 7, "author": "me", "at": 30, "status": "open", "request": True,
+              "kind": "comment", "text": note, "anchor": {"kind": "diagram"}}
+    version = {"rev": 7, "version": 2, "state": "frozen"}
+    view = {"rev": 7, "author": "ana", "title": "Audit log", "threads": [thread],
+            "active_change_requests": [12], "versions": [version], "latest_version": 2}
+
+    def send(tail, body):
+        assert tail == "/comments" and body["request_changes"]
+        return view
+
+    plan_outbox.deliver(db, "me", doc, send, lambda: {**view, "threads": []},
+                        item=("client-id", "/comments",
+                              {"rev": 7, "anchor": thread["anchor"], "text": note, "request_changes": True}, None))
+    return doc, view
+
+
+def test_revision_wait_survives_restart_until_newer_version_is_asked(db, revision_wait, monkeypatch):
+    doc, view = revision_wait
+    reopened = DB(db.path)
+    try:
+        def shelf():
+            return inbox._waiting_approval_items(reopened, None, "me")
+
+        [item] = shelf()
+        wait = item.waiting_approval
+        assert (item.doc, wait.version, wait.asked_at, wait.requested) == (doc, 2, 30, "Cover the rollback.")
+        assert wait.needs == "revision" and [p.sub for p in wait.waiting_on] == ["ana"]
+
+        draft = {**view, "rev": 8, "draft": {"frozen": None}, "active_change_requests": []}
+        client = SimpleNamespace(call=lambda *_args, **_kw: (200, draft))
+        inbox_waiting.refresh(reopened, (client, "me", "token"), changed=True, now=100)
+        assert len(shelf()) == 1
+
+        review_queue._seen["me"] = [{"doc_id": doc, "title": view["title"]}]
+        assert shelf() == []
+        with monkeypatch.context() as context:
+            # The new version arrives after the shelf read, before the review queue read.
+            snapshots = iter([[], review_queue._seen["me"]])
+            context.setattr(inbox, "_my_sub", lambda: "me")
+            context.setattr(review_queue, "waiting", lambda _: next(snapshots))
+            assert [i.kind for i in inbox.items(reopened, None, snapshot_rows=[]) if i.doc == doc] == [
+                "review_requested",
+            ]
+        asked = {**draft, "draft": {"frozen": 8}, "latest_version": 3,
+                 "versions": [*view["versions"], {"rev": 8, "version": 3, "state": "frozen"}]}
+        client.call = lambda *_args, **_kw: (200, asked)
+        inbox_waiting.refresh(reopened, (client, "me", "token"), changed=True, now=101)
+        review_queue._seen["me"] = []
+        assert shelf() == []
+    finally:
+        reopened.conn.close()
+
+
+def test_revision_wait_keeps_offline_state_and_clears_after_not_found(db, revision_wait):
+    from brindle.pro.auth import TransportError
+
+    def offline(*_args, **_kw):
+        raise TransportError("offline")
+
+    client = SimpleNamespace(call=offline)
+    inbox_waiting.refresh(db, (client, "me", "token"), changed=True, now=100)
+    assert len(inbox._waiting_approval_items(db, None, "me")) == 1
+
+    client.call = lambda *_args, **_kw: (404, {})
+    inbox_waiting.refresh(db, (client, "me", "token"), changed=False, now=101)
+    assert len(inbox._waiting_approval_items(db, None, "me")) == 1
+    inbox_waiting.refresh(db, (client, "me", "token"), changed=False, now=401)
+    assert inbox._waiting_approval_items(db, None, "me") == []
+
+
+@pytest.mark.variant("a different account cannot read or display the sender's remembered document")
+def test_revision_wait_is_private_to_the_account_that_requested_changes(db, revision_wait):
+    def unexpected(*_args, **_kw):
+        pytest.fail("another account's plan was read")
+
+    inbox_waiting.refresh(db, (SimpleNamespace(call=unexpected), "other", "token"), changed=True, now=100)
+    assert inbox._waiting_approval_items(db, None, "other") == []
+    assert len(inbox._waiting_approval_items(db, None, "me")) == 1
