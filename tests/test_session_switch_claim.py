@@ -633,6 +633,7 @@ def _running(db):
     pytest.param("older", marks=pytest.mark.variant("It started before chat came on; its successor starts after")),
     pytest.param("shared", marks=pytest.mark.variant("A session that may be shown stays shown")),
     pytest.param("during", marks=pytest.mark.variant("Made private while its successor starts")),
+    pytest.param("after", marks=pytest.mark.variant("The old session is made private once its work has moved")),
     pytest.param("refused", marks=pytest.mark.variant("Made private as the work moves: the move is refused")),
 ])
 def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move, monkeypatch, how):
@@ -669,8 +670,10 @@ def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move,
         new = next(a for a in db.list_agents() if a.id != "root")
     else:
         new = quota_move()
+    if how == "after":
+        session_log.set_private(db, "root", True)
     offered.append(session_log._context(db, "org_1", new.id, {}))
-    assert offered == [conv if how in ("shared", "during", "refused") else None, conv if how == "shared" else None]
+    assert offered == [conv if how in ("shared", "during", "after", "refused") else None, conv if how == "shared" else None]
 
 
 def _accepted_request(db, root_id):

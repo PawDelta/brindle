@@ -217,3 +217,26 @@ def test_archived_goals_are_never_evicted_by_later_ones(monkeypatch):
     db.add_agent(Agent("new", "ws", agents.SUPERVISOR, "claude", None, "interactive", "idle", "", None, time.time()))
     db.add_autopilot("new")
     assert db.restore_goal_archive("s0", "new") and db.get_autopilot("new").goal == "goal 0"
+
+
+@pytest.mark.parametrize("how, private", [
+    pytest.param("switched", True, marks=pytest.mark.variant("The person had made the deleted session private")),
+    pytest.param("older", True, marks=pytest.mark.variant("Chat came on after the session was deleted")),
+    pytest.param("public", False, marks=pytest.mark.variant("An ordinary session's goal leaves the new one public")),
+])
+def test_a_deleted_private_sessions_goal_stays_private_when_taken_back(db, repo, monkeypatch, how, private):
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": []})
+    chat_cache.set_person(db, "org_1", "on_since", 1.0)
+    ws = _session_with_goal(db, repo, on_main=True)
+    if how == "switched":
+        session_log.set_private(db, "c497329d", True)
+    agents.kill(db, "c497329d")
+    if how == "older":
+        chat_cache.set_person(db, "org_1", "on_since", time.time())
+    _supervisor(db, ws, "reopened")
+    assert db.get_autopilot("reopened").goal == "Keep goals when sessions close"
+    assert session_log.private_here(db, "reopened") is private
