@@ -1311,7 +1311,7 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     chat_off (the state route says it is off), and an offered session's verbs are gone."""
     import re
 
-    from brindle import chat_verbs
+    from brindle import chat_storage, chat_verbs
     from brindle.db import Agent, Workspace
     from brindle.native.tools import Toolbox, chat_tools
     from brindle.pro import session_log
@@ -1330,6 +1330,7 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     state = client.get("/v1/chat").json()
     assert (state["on"], state["was_on"]) == (False, True)     # this Mac held chat here: the app says it's off
+    assert not chat_storage.in_use()                           # and that flag alone keeps nothing from agents
     reached = []
     for route in CHAT_ROUTES:
         names = {"conv": conv, "root": "boss"}          # the cached channel and the offered session

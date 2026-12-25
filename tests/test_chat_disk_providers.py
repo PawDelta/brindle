@@ -14,7 +14,7 @@ from brindle.profiles import load_profile
 LONG_MESSAGES = [prefix + "x" * 300 for prefix in (
     "git commit -m ", "git commit -sm ", "git -c commit.gpgsign=false commit -m ",
     "python3 -c ",                  # one argument longer than a file name can be
-)] + ["echo " + "part/" * 900]      # and one longer than a whole path can be, in short parts
+)] + ["python3 -c " + "part/" * 900]      # and one longer than a whole path can be, in short parts
 PADDED_ALIAS = "cat " + "./" * 2100 + "alias.txt"      # too long as written, and still the storage file
 
 

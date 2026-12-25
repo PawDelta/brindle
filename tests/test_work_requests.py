@@ -1601,6 +1601,8 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     assert "request_settled" in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
     chat_verbs.run(db, root, "team_request_status", complete)
     assert "request_settled" not in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
+    with pytest.raises(chat_verbs.VerbError, match="280"):     # the server's limit for a reason
+        chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1", "action": "fail", "reason": "x" * 281})
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert api.requests["req_1"]["state"] == "completed"
     assert api.acts[-1][1]["summary"] == "done" and "as" not in api.acts[-1][1]     # the owner acts, not the session

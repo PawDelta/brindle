@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator, Literal
 
 from brindle import paths
+from brindle.chat_storage import WAS_ON
 from brindle.db import DB
 
 DAY = 86400.0
@@ -249,9 +250,6 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
     """Every cached conversation of ``org``, the newest event first."""
     return [dict(r) for r in db.conn.execute("SELECT * FROM chat_convs WHERE org=? ORDER BY head DESC, conv",
                                              (org,))]
-
-
-WAS_ON = "was_on"       # a bare flag ``forget_org`` leaves: Team chat held this organization's data here
 
 
 def orgs(db: DB) -> list[str]:

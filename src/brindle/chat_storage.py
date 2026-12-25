@@ -39,9 +39,11 @@ def denied_paths() -> tuple[str, ...]:
 # files still to delete, and what outlives turning it off (unsent words, unsettled decisions, sessions'
 # log positions). Not every outbox row is chat's ('plan' rows aren't, nor any in an outbox without
 # kinds), and a session with no organization is only a local private switch.
-_ROWS = (*((table, "", "") for table in ("chat_convs", "chat_person", "chat_messages", "chat_files",
+WAS_ON = "was_on"       # chat_cache: the chat_person flag forgetting an organization leaves, no chat data
+_ROWS = (*((table, "", "") for table in ("chat_convs", "chat_messages", "chat_files",
                                          "chat_file_cleanup", "chat_rereads", "chat_owed_mail",
                                          "chat_decision_intents", "chat_log_heads", "chat_log_attempts")),
+         ("chat_person", "name", f" WHERE name!='{WAS_ON}'"),
          ("plan_outbox", "kind", " WHERE kind!='plan'"),
          ("chat_sessions", "org", " WHERE org!=''"))
 
