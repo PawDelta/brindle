@@ -18,6 +18,7 @@ import asyncio
 import base64
 import json
 import logging
+import random
 import re
 import threading
 import time
@@ -2189,7 +2190,8 @@ class ChatLink:
             if not conv and conn is not None:
                 await _shut(conn)
         delays = (*live_docs.BACKOFF, RECHECK)
-        delay = delays[min(self._refused.get(conv, 1), len(delays)) - 1]
+        # Up to half as long again, so many people's links refused at once don't all ask again at once.
+        delay = delays[min(self._refused.get(conv, 1), len(delays)) - 1] * random.uniform(1, 1.5)
         if recover and recover() and conn is self._conn and await self._busy_wait(delay):
             if recover() and conn is self._conn and conv not in self._subs.values():
                 self._joining.add(conv)
