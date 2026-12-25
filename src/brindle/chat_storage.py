@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import sqlite3
 import stat
 from collections.abc import Callable, Iterator
@@ -137,11 +138,13 @@ def _is_storage(path: str | os.PathLike[str]) -> bool:
             try:
                 info = os.stat(written)
             except (FileNotFoundError, NotADirectoryError):
-                # A missing component or a non-directory parent leaves no file
-                # to compare. Protected names were already denied above.
-                return False
+                # A missing component or a non-directory parent leaves no file to compare, but
+                # Windows says the same of a name too long. Protected names were already denied above.
+                continue
             except OSError as e:
-                if e.errno != errno.ENAMETOOLONG:
+                # Windows calls a path with too long a part invalid, as it does a wildcard, which
+                # stays refused: only the length says which it is.
+                if e.errno != errno.ENAMETOOLONG and all(len(part) <= 255 for part in re.split(r"[\\/]", written)):
                     raise
                 continue
             return protected_link(info)

@@ -1,7 +1,7 @@
 /* The followed threads with no reply waiting in the Inbox, so a quiet one can still be opened and
    unfollowed. A server without the list (404) adds nothing. */
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { alert, quiet } from "../../components/ui";
 import type { ChatFollowedThread } from "../../store/chat";
@@ -19,19 +19,23 @@ export function QuietThreads({ client, account, shown, heading, open }: {
   const [threads, setThreads] = useState<ChatFollowedThread[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [unread, setUnread] = useState<string | null>(null);
+  const [unfollowed, setUnfollowed] = useState(0);
+  const read = useRef(0);       // the newest list asked for; an unfollow makes every earlier one too old
   const link = useAppState((s) => s.chat.link);
   const fresh = () => chatAccountFresh(store.getState().chat, account);
   // Read again when the rows above change (a thread gained or lost a reply, or was unfollowed there),
-  // and when the chat link comes back.
+  // when one is unfollowed here (a list asked for before that would bring it back), and when the chat
+  // link comes back.
   useEffect(() => {
-    let live = true;
     if (typeof client.chatThreads !== "function") return;
-    client.chatThreads(account).then((got) => { if (live && fresh()) { setThreads(got.threads ?? []); setUnread(null); } },
+    const mine = ++read.current;
+    const live = () => mine === read.current && fresh();
+    client.chatThreads(account).then((got) => { if (live()) { setThreads(got.threads ?? []); setUnread(null); } },
       (e: unknown) => {
-        if (live && fresh()) setUnread(e instanceof DaemonError && e.status === 404 ? null : e instanceof Error ? e.message : String(e));
+        if (live()) setUnread(e instanceof DaemonError && e.status === 404 ? null : e instanceof Error ? e.message : String(e));
       });
-    return () => { live = false; };
-  }, [client, shown, link]);
+    return () => { read.current += 1; };
+  }, [client, shown, link, unfollowed]);
 
   const above = new Set(shown.split(" "));
   const rows = threads.filter((t) => !above.has(key(t.conv, t.root)));
@@ -40,7 +44,12 @@ export function QuietThreads({ client, account, shown, heading, open }: {
     if (!fresh()) return;
     setError(null);
     client.chatPrefs(t.conv, { follow: { root: t.root, on: false } }, account).then(
-      () => { if (fresh()) setThreads((now) => now.filter((o) => key(o.conv, o.root) !== key(t.conv, t.root))); },
+      () => {
+        if (!fresh()) return;
+        read.current += 1;
+        setThreads((now) => now.filter((o) => key(o.conv, o.root) !== key(t.conv, t.root)));
+        setUnfollowed((n) => n + 1);
+      },
       (e: unknown) => { if (fresh()) setError(e instanceof Error ? e.message : String(e)); },
     );
   };

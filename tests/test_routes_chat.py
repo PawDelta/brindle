@@ -874,6 +874,7 @@ def test_remote_links_survive_local_replacement_and_unlink(monkeypatch):
     assert api.conv["links"] == [remote]
 
 
+@pytest.mark.variant("a read begun before a rename and a link must not undo either when it arrives after them")
 def test_bootstrap_channel_edit_keeps_rename_and_repo_link_while_refreshing_counts(monkeypatch):
     api = VersionedApi(convs={"c_general": []})
     link = signed_in(monkeypatch, api)

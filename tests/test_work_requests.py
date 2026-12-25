@@ -259,6 +259,7 @@ def test_l1_a_work_request_that_names_a_plan_preserves_its_dispatch(accepting, s
     assert accepted.json()["request"]["state"] == "working"
 
 
+@pytest.mark.variant("the sender is a person's supervisor: only that person may delete, never the assignee")
 def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_the_assignee_cannot(accepting):
     """UC-53: the owner's supervisor sent a teammate a work request; its sender (the owner) can delete it
     while it waits, and the server withdraws it. The assignee has Accept and Reject, never Delete."""

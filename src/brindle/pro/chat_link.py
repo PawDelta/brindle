@@ -18,6 +18,7 @@ import asyncio
 import base64
 import json
 import logging
+import random
 import re
 import threading
 import time
@@ -912,7 +913,7 @@ class ChatTransport:
 OFF = ("chat_off", "entitlement_required")     # the bootstrap's answers that mean Team chat is off here
 REFUSED_CLOSE = (4429,)     # the delivery socket's close code for too many connections: not a drop
 RECHECK = 300.0             # seconds before a refused, switched-off or signed-out link checks again
-AT_ONCE = 4                 # conversations catching up at once (section 5.3)
+AT_ONCE = 4                 # conversations catching up at once (section 5.3), and subscribes awaiting an answer
 DAY = 86400.0               # the retention sweep runs at start and once a day
 UPLOAD_EVERY = 10.0         # seconds between the session uploader's passes (s2; renewals are every 60)
 PRESENCE_EVERY = 60.0       # seconds between presence heartbeats; the server forgets a person after 180
@@ -956,7 +957,11 @@ class ChatLink:
         self._numbered = 0
         self.subscribed: set[str] = set()           # conversations the socket confirmed
         self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
-        self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
+        self._refused: dict[str, int] = {}          # conversation -> times this connection's server refused it
+        self._to_subscribe: dict[str, str] = {}     # conversation -> channel, waiting for a place, in order
+        self._asked: dict[str, bool] = {}           # conversations' unanswered subscriptions -> a keepalive came since
+        self._rechecks: dict[str, asyncio.Task] = {}    # the one settings read for a burst of refusals
+        self._rechecks_again: set[str] = set()      # another refusal came while that read was in flight
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
         self.created: set[str] = set()              # locally created or joined before their first member event
         self._gen = 0                               # moves on when the whole cache is deleted
@@ -1292,6 +1297,8 @@ class ChatLink:
             self._subs.clear()
             self.subscribed.clear()
             self._joining.clear()
+            self._to_subscribe.clear()
+            self._asked.clear()
             self._refused.clear()       # the next connection subscribes to them again
             await _shut(conn)
             if was_live and not self._stopping:     # else an open conversation goes on looking current
@@ -1418,6 +1425,8 @@ class ChatLink:
             del self._subs[sub]
         self.subscribed.clear()
         self._joining.clear()
+        self._to_subscribe.clear()
+        self._asked.clear()
 
         def forget(db: DB) -> None:
             _forget_org(db, self.org, self.expected_sub or self.me.get("sub"))
@@ -1488,23 +1497,42 @@ class ChatLink:
         return url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
 
     async def _subscribe(self, conv: str, path: str) -> None:
+        """Ask for ``conv``'s events once. A person can be in many conversations, and the server checks
+        each one: only ``AT_ONCE`` wait for its answer, the rest for a place. The person's own goes at once."""
         if self._conn is None or conv in self._subs.values():
             return
+        if conv:
+            self._to_subscribe.setdefault(conv, path)
+            await self._subscribe_next()
+        else:
+            await self._ask(conv, path)
+
+    async def _subscribe_next(self) -> None:
+        while self._conn is not None and self._to_subscribe and len(self._asked) < AT_ONCE:
+            conv = next(iter(self._to_subscribe))
+            await self._ask(conv, self._to_subscribe.pop(conv))
+
+    async def _ask(self, conv: str, path: str) -> None:
         self._numbered += 1
         sub = f"s{self._numbered}"
         self._subs[sub] = conv
+        if conv:
+            self._asked[sub] = False
         try:
             await self._conn.send(json.dumps({"type": "subscribe", "id": sub, "channel": path}))
         except BaseException:
             self._subs.pop(sub, None)
+            self._asked.pop(sub, None)
             raise
 
     def _detach(self, conv: str) -> list[str]:
         self.subscribed.discard(conv)
         self._joining.discard(conv)
+        self._to_subscribe.pop(conv, None)
         detached = [s for s, c in self._subs.items() if c == conv]
         for sub in detached:
             del self._subs[sub]
+            self._asked.pop(sub, None)
         return detached
 
     async def _unsubscribe(self, conn: live_docs.Connection | None, detached: list[str]) -> None:
@@ -1513,6 +1541,7 @@ class ChatLink:
                 break
             try:
                 await conn.send(json.dumps({"type": "unsubscribe", "id": sub}))
+                await self._subscribe_next()        # one the server had yet to answer left its place
             except OSError:
                 pass
 
@@ -1526,6 +1555,12 @@ class ChatLink:
         kind, sub = frame.get("type"), frame.get("id")
         if kind in ("data", "subscribe_success", "ka"):
             self._connected = True      # the server took the set-up: a later drop starts the backoff again
+        if kind == "ka":
+            # An answer that never comes holds its place for one whole interval between keepalives.
+            self._asked = {s: True for s, waited in self._asked.items() if not waited}
+        if kind == "ka" or sub in self._asked:
+            self._asked.pop(sub, None)
+            await self._subscribe_next()
         if kind == "subscribe_error" and self._subs.get(sub) == "":
             # The person's own subscription refused: this connection ends (``_subscription_ended``), and
             # the backoff keeps growing. Noted now, as the socket may close before that task gets there.
@@ -1554,11 +1589,9 @@ class ChatLink:
             self.subscribed.discard(conv)
             recover = None
             if conv:
-                # Block immediate resubscription by refresh. Spend at most one delayed attempt
-                # per membership on this socket, even if the server keeps refusing.
-                if conv not in self._refused:
-                    recover = self.still_member(conv)
-                self._refused.add(conv)
+                # Block immediate resubscription by refresh: the delayed attempts below are the only ones.
+                recover = self.still_member(conv)
+                self._refused[conv] = self._refused.get(conv, 0) + 1
                 self._joining.discard(conv)
             self._spawn(self._subscription_ended(self._conn, conv, recover))
 
@@ -1588,7 +1621,7 @@ class ChatLink:
     def _moved_on(self, conv: str) -> None:
         self.members.discard(conv)
         self.created.discard(conv)
-        self._refused.discard(conv)     # joining again subscribes again
+        self._refused.pop(conv, None)   # joining again subscribes again
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
 
@@ -2157,9 +2190,12 @@ class ChatLink:
     async def _subscription_ended(self, conn: live_docs.Connection | None, conv: str,
                                   recover: Callable[[], bool] | None) -> None:
         """Recheck membership and settings. Losing the person log requires a reconnect, but a
-        conversation can recover on the same socket after a delay interrupted by disconnect."""
+        conversation can recover on the same socket after a delay, longer each time it is refused and
+        interrupted by disconnect. A burst of refusals (the server is busy) shares one recheck."""
         try:
-            await self.settings_changed()
+            recheck = self._one_delivery(self._rechecks, self._rechecks_again, "", self._recheck)
+            if recheck is not None:
+                await asyncio.shield(recheck)
         except Exception:  # noqa: BLE001 - a failed refresh must not strand the channel on a live socket
             if not recover:
                 raise
@@ -2168,10 +2204,20 @@ class ChatLink:
             # Close only the socket that lost the person subscription, even if the refresh failed.
             if not conv and conn is not None:
                 await _shut(conn)
-        if recover and recover() and conn is self._conn and await self._busy_wait(live_docs.BACKOFF[0]):
+        delays = (*live_docs.BACKOFF, RECHECK)
+        # Up to half as long again, so many people's links refused at once don't all ask again at once.
+        delay = delays[min(self._refused.get(conv, 1), len(delays)) - 1] * random.uniform(1, 1.5)
+        if recover and recover() and conn is self._conn and await self._busy_wait(delay):
             if recover() and conn is self._conn and conv not in self._subs.values():
                 self._joining.add(conv)
                 await self._subscribe(conv, channel(self.org, conv))
+
+    async def _recheck(self, key: str) -> None:
+        while True:
+            self._rechecks_again.discard(key)
+            await self.settings_changed()
+            if key not in self._rechecks_again:
+                return
 
     # the outbox (section 5.5)
     async def drain_outbox(self, *, wait: bool = True) -> None:
