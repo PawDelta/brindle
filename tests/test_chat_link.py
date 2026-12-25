@@ -2070,6 +2070,31 @@ def test_appsync_link_authenticates_refreshes_and_delivers_events(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_appsync_socket_closes_when_a_subscription_cannot_read_a_token():
+    """Else the link stays up with that conversation silently missing its live events."""
+    closed, sent = [], []
+
+    class Conn:
+        closed_code = None
+
+        async def send(self, text):
+            sent.append(text)
+
+        async def close(self, code):
+            closed.append(code)
+
+    def bearer():
+        raise ChatError(401, "signed_out", "sign in again")
+
+    async def scenario():
+        host = "example.appsync-realtime-api.us-east-1.amazonaws.com"
+        with pytest.raises(ChatError):
+            await chat_link.AppSyncSocket(Conn(), 300.0, host, bearer).send('{"type": "subscribe", "id": "s1"}')
+
+    asyncio.run(scenario())
+    assert closed and not sent
+
+
 def test_appsync_link_refuses_a_foreign_host_before_connecting(monkeypatch):
     api = FakeApi()
     bootstrap = api.bootstrap

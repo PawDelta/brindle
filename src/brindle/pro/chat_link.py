@@ -746,9 +746,16 @@ class AppSyncSocket(DeliverySocket):
         frame = json.loads(text)
         async with self._sending:
             if frame.get("type") == "subscribe":
-                base, token = await asyncio.to_thread(self._bearer)
+                try:
+                    base, token = await asyncio.to_thread(self._bearer)
+                except Exception:
+                    # Left open, the socket would stay up without this conversation: closing it makes the
+                    # link connect and subscribe again.
+                    await _shut(self)
+                    raise
                 frame["authorization"] = _appsync_authorization(self._host, base, token)
                 text = json.dumps(frame)
+            # wsproto's error for a send after the close quotes the whole frame, token included.
             if self.closed_code is not None:
                 raise ConnectionError("the AppSync delivery socket closed before the frame was sent")
             await super().send(text)
