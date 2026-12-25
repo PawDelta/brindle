@@ -551,6 +551,7 @@ def _handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None, *,
     from brindle import autopilot as pilot
     from brindle import identity_lock, provider_switch, session_switch
     from brindle.milestone_gate import landing_owner_lock
+    from brindle.pro import session_log
 
     revision = db.mark(old_root_id, OWNERSHIP_REVISION)
     claim = session_switch.check_transfer_source(db, old_root_id, staging=before_release is not None)
@@ -584,12 +585,19 @@ def _handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None, *,
         why = (f"{new.id} is live in {dest.id} with an unapproved plan of its own ({', '.join(theirs)}), "
                "so a new supervisor was started instead, to take this session's plan with it")
         new = None
+    private = session_log.private_here(db, old_root_id)
+    if new and private and not session_log.private_here(db, new.id):
+        why = (f"{new.id} is live in {dest.id} and may be shown in Team chat, so a new private supervisor was "
+               "started instead")
+        new = None
     took_over = new is not None
     if not took_over:
         # Always a supervisor, even from a session started as something else.
         launch_hook = {"start_paused": True} if worker_routes is not None else {"before_launch": before_release}
-        if ordinary or owner or snapshot or offer_id or worker_routes is not None:
+        if ordinary or owner or snapshot or offer_id or private or worker_routes is not None:
             def record_launch(agent: Agent) -> None:
+                if private:     # before anything can offer it
+                    session_log.start_private(db.conn, agent.id)
                 if ordinary:
                     db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)", (agent.id, STOP_OWED, old_root_id))
                 if offer_id:
@@ -734,12 +742,15 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
     plans' (id, repo_root)."""
     from brindle import autopilot as pilot
     from brindle import chat, provider_switch, session_switch, visual_offers
+    from brindle.pro import session_log
     from brindle.tasks import session_queue_lock
 
     with session_queue_lock(db, old_root_id, transfer=True), db.tx() as c:
         if db.mark(old_root_id, OWNERSHIP_REVISION) != revision:
             raise agents.AgentError("the source took on new work during handover")
         session_switch.check_transfer_target(db, old_root_id, new)
+        if session_log.private_here(db, old_root_id) and not session_log.private_here(db, new.id):
+            raise agents.AgentError("the session was made private during handover")
         if _owns_unfinished_goal(db.get_autopilot(new.id)):
             raise agents.AgentError(f"{new.id} acquired an unfinished goal during handover")
         if worker_routes is not None:

@@ -1258,3 +1258,48 @@ def test_second_switch_routes_active_reviewer_on_destination(db, repo, world, mo
     result = session_switch.switch(db, "root", "codex", NOW)
     moved = db.get_agent(reviewer.id)
     assert (moved.parent_id, moved.provider, moved.profile) == (result["root_id"], "codex", "review.gpt")
+
+
+@pytest.mark.parametrize("how", [
+    pytest.param("switched", marks=pytest.mark.variant("The person made the session private")),
+    pytest.param("older", marks=pytest.mark.variant("It started before chat came on; its successor starts after")),
+    pytest.param("shared", marks=pytest.mark.variant("A session that may be shown stays shown")),
+])
+def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move, monkeypatch, how):
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
+    conv = "c" * 32
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": conv, "type": "channel", "links": ["github.com/acme/search"]}]})
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo: "github.com/acme/search")
+    db.conn.execute("UPDATE agents SET created_at=? WHERE id='root'", (NOW - 100,))
+    chat_cache.set_person(db, "org_1", "on_since", NOW - (50 if how == "older" else 200))
+    if how == "switched":
+        session_log.set_private(db, "root", True)
+    offered = []
+
+    def launching(db, agent, ws, **kwargs):     # its supervisor runs before the work has moved
+        offered.append(session_log._context(db, "org_1", agent.id, {}))
+        launch(db, agent, ws)
+
+    monkeypatch.setattr(agents, "_launch", launching)
+    new = quota_move()
+    offered.append(session_log._context(db, "org_1", new.id, {}))
+    assert offered == [conv if how == "shared" else None] * 2
+
+
+def test_a_session_from_an_accepted_request_stays_with_its_supervisor(db, quota_move):
+    """Its permission limits and the owner's Stop are held by the session that accepted it."""
+    from brindle.pro import session_log
+
+    session_log.record_request(db, "root", "req_1", "c" * 32, "org_1", "restricted", 4, "usr_me", "agent")
+    ws = db.get_workspace(db.get_agent("root").workspace_id)
+    for move in (quota_move, lambda: session_switch.switch(db, "root", "codex", NOW),
+                 lambda: session_switch.targets(db, "root", NOW), lambda: sessions.handover(db, "root", ws)):
+        with pytest.raises(agents.AgentError):
+            move()
+    assert [a.id for a in db.list_agents()] == ["root"] and _running(db) == ["claude"]
+    db.conn.execute("DELETE FROM provider_switches")
+    assert provider_switch.maybe_offer(db, "root", NOW) is None      # and none is offered: it waits
+    assert db.conn.execute("SELECT 1 FROM events WHERE kind='provider_switch.waiting' AND root_id='root'").fetchone()
