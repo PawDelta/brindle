@@ -49,11 +49,13 @@ class _Match:
 
 
 _WORD = re.compile(r"[^\W_]+")
-_FILE = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+_DOTTED_TOKEN = re.compile(r"[\w-]+(?:\.[\w-]+)+")
 _URL_HOST = re.compile(r"\b(?:https?://|www\.)[\w.-]+", re.I)
+_DOMAIN_SUFFIXES = frozenset({"com", "dev", "edu", "gov", "io", "net", "org", "uk"})
 _FILE_EXTENSIONS = frozenset("""
-    bash c cc cfg cmake conf cpp cs css csv go h hpp html ini java js json jsonl jsx kt lua markdown md
-    mjs php ps1 py rb rst rs scss sh sql svg swift toml ts tsx txt vue xml yaml yml zsh
+    bash bat c cc cfg cmake conf cpp cs css csv dart env ex exs go gradle h hpp html ini java js json jsonl jsx
+    kt lock lua markdown md mjs mm mod php plist proto ps1 py rb rst rs scala scss sh sql sum svg swift tf toml
+    ts tsx txt vue xml yaml yml zsh
 """.split())
 _PR = re.compile(r"(?:\b(?:pr|pull request)\s*#?\s*|(?<!\w)#|/pull/)([0-9]+)\b", re.I)
 _COMMON = frozenset("""
@@ -150,7 +152,8 @@ def _lookup(key: tuple, question: str, quote: str | None, source: Source | None,
 
 def _terms(text: str) -> set[str]:
     text = _URL_HOST.sub(" ", text.casefold())
-    text = _FILE.sub(lambda token: token.group() if _is_file(token.group()) else " ", text)
+    text = _DOTTED_TOKEN.sub(
+        lambda token: " " if token.group().rsplit(".", 1)[-1] in _DOMAIN_SUFFIXES else token.group(), text)
     return {w for w in _WORD.findall(text) if len(w) >= 3 and not w.isdecimal()} - _COMMON
 
 
@@ -252,7 +255,7 @@ def _documents(db: DB, repo_key: str, files: set[str], chunks: list[str]):
 def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identity: str | None,
             text: str, deadline: float) -> list[_Match]:
     terms = _terms(text)
-    files = {name for name in _FILE.findall(_URL_HOST.sub(" ", text.lower())) if _is_file(name)}
+    files = {name for name in _DOTTED_TOKEN.findall(_URL_HOST.sub(" ", text.lower())) if _is_file(name)}
     prs = set(_PR.findall(text))
     phrase = " " + " ".join(_WORD.findall(text.casefold())) + " "
     matches = []
@@ -314,7 +317,7 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identit
 def _file_reference(body: str, files: set[str]) -> str:
     if not files:
         return ""
-    return next((name for name in _FILE.findall(_URL_HOST.sub(" ", body)) if name.lower() in files), "")
+    return next((name for name in _DOTTED_TOKEN.findall(_URL_HOST.sub(" ", body)) if name.lower() in files), "")
 
 
 def _readable(db: DB, repo: str, repo_key: str, person: str | None, claude_identity: str | None, matches: list[_Match],

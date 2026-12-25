@@ -15,12 +15,13 @@ def repo(tmp_path, monkeypatch):
     return str(tmp_path)
 
 
-def _plan(db, repo, plan_id, title, owner="reader"):
+def _plan(db, repo, plan_id, title, owner="reader", *, markdown=None):
     with db.tx() as c:
         c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, created_at, updated_at)"
                   " VALUES (?, ?, ?, ?, 'plan', ?, 1, 1, 1)", (plan_id, plan_id, repo, plan_id, title))
         c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at, owner)"
-                  " VALUES (?, ?, 1, ?, '[]', '[]', 'open', 1, 1, ?)", (plan_id, plan_id, title, owner))
+                  " VALUES (?, ?, 1, ?, '[]', '[]', 'open', 1, 1, ?)",
+                  (plan_id, plan_id, markdown if markdown is not None else title, owner))
 
 
 def _index(db, repo_key, folder):
@@ -34,6 +35,8 @@ def test_explicit_references_precede_repo_text_matches(db, repo, tmp_path):
     _plan(db, repo + "/elsewhere", "other-repo", "Certificate Rotation")
     _plan(db, repo, "other-person", "Certificate Rotation", owner="someone-else")
     _plan(db, repo, "weak", "Not working. Buy milk, e.g. oat milk. 0.6.3 on docs.example.com. See src/gc.c.")
+    _plan(db, repo, "db-reader", "Shared reader migration", markdown="DB.reader can replace signin_pause.check.")
+    _plan(db, repo, "deps", "Dependency pinning in uv.lock")
     ws = Workspace("ws", repo, "Past deployment", "main", "main", None, repo, None, "past", 1)
     db.add_workspace(ws)
     db.add_agent(Agent("past", ws.id, "supervisor", "claude", None, "interactive", "done", "", None, 1))
@@ -77,6 +80,10 @@ def test_explicit_references_precede_repo_text_matches(db, repo, tmp_path):
     assert inbox_related.related(db, "How do I install 0.6.3 from docs.example.com?", **options) == []
     assert inbox_related.related(db, "What happened to PR #62?", **options) == []
     assert inbox_related.related(db, "Where is gc.c?", **options)[0].target.id == "weak"
+    assert [[result.target.id for result in inbox_related.related(db, question, **options)]
+            for question in ("Should DB.reader replace signin_pause.check?", "Why did uv.lock change?")] == [
+        ["db-reader"], ["deps"],
+    ]
     (tmp_path / "runbook.md").write_text("<div hidden>Certificate rotation uses the issuer.</div>\n")
     assert inbox_related.related(db, "Can you show me runbook.md?", **options) == []
 
@@ -138,6 +145,7 @@ def test_linked_plan_prefers_confirmed_library_target_on_each_lookup(db, repo):
 def test_related_uses_current_claude_identity(db, repo, monkeypatch):
     _plan(db, repo, "v_0123456789ab", "Certificate Rotation", owner=None)
     _plan(db, repo, "v_0123456789ac", "Certificate Rotation")
+    _plan(db, repo, "v_0123456789ad", "Certificate Rotation", owner=None)
     identities = {"v_0123456789ab": "claude org Previous name (same)",
                   "v_0123456789ac": "claude org Other (other)"}
     monkeypatch.setattr(signin_pause, "_read_state", lambda: {"identity": identities})
