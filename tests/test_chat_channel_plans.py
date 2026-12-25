@@ -67,6 +67,7 @@ def test_channel_plans_discards_pages_after_membership_changes(db, monkeypatch):
         assert listing.json()["error"]["code"] == "not_a_member"
 
 
+@pytest.mark.variant("A cached channel must list its plans before the link has loaded its members")
 def test_channel_plans_reads_a_cached_channel_before_bootstrap(db, monkeypatch):
     api = PlanApi(legacy=False)
     link = signed_in(monkeypatch, api)

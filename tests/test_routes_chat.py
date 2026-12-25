@@ -291,7 +291,8 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
 
 
 @pytest.mark.parametrize("race, raised", [
-    ("sign_out_during_read", "chat_off"),
+    pytest.param("sign_out_during_read", "chat_off", marks=pytest.mark.variant(
+        "Signing out while the file is read must leave no copy, though the channel is still cached")),
     pytest.param("conv_dropped_during_read", "not_a_member", marks=pytest.mark.variant(
         "Losing channel membership during staging must remove the copy even when the account stays signed in")),
     pytest.param("queue_fails", sqlite3.OperationalError, marks=pytest.mark.variant(

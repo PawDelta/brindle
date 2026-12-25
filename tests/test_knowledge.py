@@ -221,7 +221,8 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
     assert sent == ["Decision: ledger", "Backlog"]
 
 
-@pytest.mark.parametrize("removed", [False, pytest.param(True, marks=pytest.mark.variant(
+@pytest.mark.parametrize("removed", [pytest.param(False, marks=pytest.mark.variant(
+    "A link the fresh read confirms must wake the waiting decision and send it once")), pytest.param(True, marks=pytest.mark.variant(
     "Losing channel membership must also wake delivery for rows waiting on its links"))])
 def test_decisions_wait_for_channel_links_to_be_read_again(db, monkeypatch, removed):
     import asyncio
@@ -405,7 +406,8 @@ def test_pre_activation_decisions_stay_local_until_explicitly_shared(db, repo, m
     assert [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", "org_a/library")] == [shared["id"]]
 
 
-@pytest.mark.parametrize("change", ["private", "chat-off", pytest.param("after-link", marks=pytest.mark.variant(
+@pytest.mark.parametrize("change", ["private", pytest.param("chat-off", marks=pytest.mark.variant(
+    "Chat can turn off while the sign-in is read, before any repository check")), pytest.param("after-link", marks=pytest.mark.variant(
     "Chat can turn off after the first positive repository check but before the outbox write"))])
 def test_mcp_decisions_are_rechecked_when_the_daemon_changes_state_during_the_sign_in_read(db, monkeypatch, change):
     """The daemon can make the session private, or switch chat off and drop the cache, while the MCP
