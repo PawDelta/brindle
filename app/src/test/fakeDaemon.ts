@@ -3142,7 +3142,7 @@ export class FakeDaemon {
       return json(method === "PUT" ? { enabled: this.mediaOn } : { enabled: this.mediaOn, available: true });
     }
     if (method === "GET" && path === "/media/release-link") {
-      return json({ available: true, connected: false, baseUrl: "https://media.getbrindle.io",
+      return json({ available: true, connected: false, baseUrl: "https://encore.getbrindle.io",
         repos: [], failure: null, failureKind: null, keychainFailed: false });
     }
     if (path === "/media/settings") {
