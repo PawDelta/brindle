@@ -27,7 +27,7 @@ from brindle.media.sources.transport import get_source
 from brindle.media.types import SourceItem
 from brindle.service.errors import ServiceError
 
-DEFAULT_BASE = "https://media.getbrindle.io"
+DEFAULT_BASE = "https://encore.getbrindle.io"
 _RELEASE_PATH = "/api/v1/releases"
 _REPOS = "media_release_repos"
 _IO_SECONDS = 10
