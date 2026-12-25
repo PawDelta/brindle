@@ -121,7 +121,9 @@ def test_a_local_removal_cancels_the_queued_team_photo(db, team, interrupted):
         # The local file was removed before the queue update could commit.
         profile_photo.remove()
     else:
-        assert delete_photo(db, {"local_only": "1"}, {}) == {"photo": None}
+        assert delete_photo(db, {}, {}) == {"photo": None}
+        # Even when the bytes match again, a local save gives no permission to share.
+        assert put_photo(db, {}, {"image": IMAGE}) == {"photo": IMAGE}
     api.failure = None
 
     async def connect():
@@ -132,7 +134,7 @@ def test_a_local_removal_cancels_the_queued_team_photo(db, team, interrupted):
 
     asyncio.run(connect())
     assert api.version is None
-    assert profile_photo.load() is None
+    assert profile_photo.load() == (None if interrupted else IMAGE)
 
 
 def test_photo_reads_follow_the_directory_version_and_drop_with_the_account(db, team):
