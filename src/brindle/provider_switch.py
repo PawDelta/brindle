@@ -189,15 +189,19 @@ def target_profile(provider: str, repo_root: str | None, gate, *, name=None, age
 def target_model(profile, ws, gate) -> str | None:
     """The model a supervisor on ``profile`` would launch with in ``ws``. Under an
     org's model list, an unpinned profile is judged by the default its launch
-    resolves. Without a list nothing depends on it, so that lookup is skipped."""
+    resolves. Without a list only a one-model cap depends on it, so that lookup
+    is skipped and a model set in the session's environment is enough."""
     from brindle import agents, autopilot
 
-    model = autopilot.effective_profile_model(profile, ws.repo_root) or None
+    model = autopilot.effective_profile_model(profile, ws.repo_root, env={}) or None
     if model is None and gate.access.allowed_models is not None:
         try:
             model = agents.workspace_default_model(profile, ws, "interactive", None)
         except agents.AgentError:
             return None    # unknown, which the org's list refuses
+    elif model is None:
+        env = agents._inherited_environment(ws.tmux_session)
+        model = autopilot.effective_profile_model(profile, ws.repo_root, env=env) or None
     return gate.access.launch_model(profile.provider, model)
 
 
@@ -214,16 +218,22 @@ def target_model_allowed(profile, model: str | None, repo_root: str | None, cfg,
     return policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info)).allowed
 
 
-def _targets(current: str, repo_root: str | None, now: float, *, cwd: str | None = None,
+# A session's worktree and tmux session: the settings in one and the environment
+# of the other can both choose the model a supervisor launches with there.
+Place = tuple[str, str]
+
+
+def _targets(current: str, repo_root: str | None, now: float, *, place: Place | None = None,
              allow_limited: bool = False) -> list[str]:
-    """Eligible targets, ordered by headroom with a stable provider tie break.
-    ``cwd``: the session's worktree, whose own settings can choose the model."""
+    """Eligible targets, ordered by headroom with a stable provider tie break."""
     from brindle import agents
     from brindle.pro import managed_models
 
     cfg, gate, allowed = target_policy(repo_root)
     if not allowed:
         return []
+    cwd, tmux_session = place or (None, "")
+    ws = replace(agents._preview_workspace(repo_root or "", cwd), tmux_session=tmux_session)
     targets = []
     for provider in SUPERVISOR_PROVIDERS:
         if provider == current or not target_allowed(provider, cfg, gate) or not usable(provider, repo_root):
@@ -240,7 +250,7 @@ def _targets(current: str, repo_root: str | None, now: float, *, cwd: str | None
         if quota_switch() == "auto" and (managed_models.has_org_key(gate.managed, provider)
                                           or _key_billed(profile)):
             continue
-        model = target_model(profile, agents._preview_workspace(repo_root or "", cwd), gate)
+        model = target_model(profile, ws, gate)
         if not target_model_allowed(profile, model, repo_root, cfg, gate):
             continue
         if not allow_limited and model and limited_until(provider, now, model, **route) is not None:
@@ -259,54 +269,54 @@ def _targets(current: str, repo_root: str | None, now: float, *, cwd: str | None
 
 
 # What the Inbox cards show is checked here, off the request path: per
-# database (DB.path), (from provider, repo root, worktree, allow_limited) -> the
+# database (DB.path), (from provider, repo root, place, allow_limited) -> the
 # targets ``_targets`` found then. maybe_offer records its own look and each
 # sweep refreshes the lot when its inputs change, so ``inbox_items`` never runs
 # preflight, profiles or policy itself. Pressing Switch checks again
 # (``switch``). An offer no look has covered yet shows no card.
-_card_targets: dict[str, dict[tuple[str, str | None, str | None, bool], list[str]]] = {}
+_card_targets: dict[str, dict[tuple[str, str | None, Place | None, bool], list[str]]] = {}
 
 
-def _sweep_targets(current: str, repo_root: str | None, now: float, *, cwd: str | None = None,
+def _sweep_targets(current: str, repo_root: str | None, now: float, *, place: Place | None = None,
                    allow_limited: bool = False) -> list[str]:
     sweep = _current_sweep.get()
     find = sweep.targets if sweep else _targets
-    return find(current, repo_root, now, cwd=cwd, allow_limited=allow_limited)
+    return find(current, repo_root, now, place=place, allow_limited=allow_limited)
 
 
 def _checked_targets(db: DB, current: str, repo_root: str | None, now: float, *,
-                     cwd: str | None = None, allow_limited: bool = False) -> list[str]:
+                     place: Place | None = None, allow_limited: bool = False) -> list[str]:
     """``_targets``, remembered for this database's Inbox cards."""
-    found = _sweep_targets(current, repo_root, now, cwd=cwd, allow_limited=allow_limited)
-    _card_targets.setdefault(db.path, {})[(current, repo_root, cwd, allow_limited)] = found
+    found = _sweep_targets(current, repo_root, now, place=place, allow_limited=allow_limited)
+    _card_targets.setdefault(db.path, {})[(current, repo_root, place, allow_limited)] = found
     return found
 
 
-def _card_key(db: DB, offer: Offer) -> tuple[str, str | None, str | None, bool] | None:
+def _card_key(db: DB, offer: Offer) -> tuple[str, str | None, Place | None, bool] | None:
     root = db.get_agent(offer.root_id)
     if root is None or not _active_root(root):
         return None
     ws = db.get_workspace(root.workspace_id)
-    return None if ws is None else (offer.from_provider, ws.repo_root, ws.path, offer.kind == "back")
+    return None if ws is None else (offer.from_provider, ws.repo_root, (ws.path, ws.tmux_session), offer.kind == "back")
 
 
 def check_cards(db: DB, now: float) -> None:
     """Look again at the targets of every open offer, for ``inbox_items``."""
-    checked: dict[tuple[str, str | None, str | None, bool], list[str]] = {}
+    checked: dict[tuple[str, str | None, Place | None, bool], list[str]] = {}
     for row in db.conn.execute("SELECT * FROM provider_switches WHERE state='open'"):
         key = _card_key(db, Offer(**dict(row)))
         if key is not None and key not in checked:
-            checked[key] = _sweep_targets(key[0], key[1], now, cwd=key[2], allow_limited=key[3])
+            checked[key] = _sweep_targets(key[0], key[1], now, place=key[2], allow_limited=key[3])
     _card_targets[db.path] = checked
 
 
-def pick_target(current: str, repo_root: str | None, now: float, *, cwd: str | None = None) -> str | None:
+def pick_target(current: str, repo_root: str | None, now: float, *, place: Place | None = None) -> str | None:
     """The provider to move a supervisor on ``current`` to: usable, in quota,
     most headroom first (ties in SUPERVISOR_PROVIDERS order). None when no
     other provider qualifies."""
     if current not in SUPERVISOR_PROVIDERS:
         return None
-    return next(iter(_targets(current, repo_root, now, cwd=cwd)), None)
+    return next(iter(_targets(current, repo_root, now, place=place)), None)
 
 
 def confirmed_until(provider: str, now: float, model: str | None = None, *,
@@ -387,7 +397,7 @@ def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
         return None
     if root.provider not in SUPERVISOR_PROVIDERS:
         return None
-    target = next(iter(_checked_targets(db, root.provider, ws.repo_root, now, cwd=ws.path)), None)
+    target = next(iter(_checked_targets(db, root.provider, ws.repo_root, now, place=(ws.path, ws.tmux_session))), None)
     if target is None:
         return None
     offer_id = uuid.uuid4().hex
@@ -435,7 +445,8 @@ def maybe_offer_back(db: DB, now: float, *, switch_id: str | None = None) -> lis
             continue
         ws = db.get_workspace(root.workspace_id)
         if ws is None or original.from_provider not in _sweep_targets(
-                root.provider, ws.repo_root, now, cwd=ws.path, allow_limited=switch_id is not None):
+                root.provider, ws.repo_root, now, place=(ws.path, ws.tmux_session),
+                allow_limited=switch_id is not None):
             continue
         offer_id = uuid.uuid4().hex
         with db.tx() as c:
@@ -1008,7 +1019,7 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
                 raise agents.AgentError("the quota limit for this offer is no longer current")
             root = db.get_agent(offer.root_id)
             ws = db.get_workspace(root.workspace_id)
-            target = pick_target(root.provider, ws.repo_root, now, cwd=ws.path) if ws else None
+            target = pick_target(root.provider, ws.repo_root, now, place=(ws.path, ws.tmux_session)) if ws else None
             if target is None:
                 dismiss(db, offer.id, now)
                 raise agents.AgentError("no automatic switch target is currently available")
@@ -1030,7 +1041,8 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
                 raise agents.AgentError("the session can no longer switch providers")
             session_switch.check_transfer_source(db, root.id)
             if offer.to_provider not in _targets(
-                    root.provider, ws.repo_root, now, cwd=ws.path, allow_limited=offer.kind == "back"):
+                    root.provider, ws.repo_root, now, place=(ws.path, ws.tmux_session),
+                    allow_limited=offer.kind == "back"):
                 raise agents.AgentError("the target provider is no longer available for this session")
             new = handover_supervisor(db, root, ws, offer.to_provider, now, automatic=automatic)
             with db.tx() as c:
@@ -1129,7 +1141,7 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
                                        or out_of_quota(db, root.id, now) is None):
             continue
         if offer.state != "failed" and offer.to_provider not in checked.get(
-                (offer.from_provider, ws.repo_root, ws.path, offer.kind == "back"), ()):
+                (offer.from_provider, ws.repo_root, (ws.path, ws.tmux_session), offer.kind == "back"), ()):
             continue
         if offer.state == "failed":
             alert(("failed", offer.id)).offers.append((offer, root, ws))

@@ -1365,9 +1365,11 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     return name, bool(pick), why
 
 
-def effective_profile_model(p, repo_root: str | None = None, default: str | None = None) -> str:
+def effective_profile_model(p, repo_root: str | None = None, default: str | None = None, *,
+                            env: dict[str, str] | None = None) -> str:
     """Resolve the model from the profile, an explicit launch default, or the
-    environment, with managed route settings taking precedence."""
+    environment, with managed route settings taking precedence. ``env``: the
+    environment the agent will have, read instead of this process's own."""
     from brindle import profiles
 
     prof = p
@@ -1399,7 +1401,7 @@ def effective_profile_model(p, repo_root: str | None = None, default: str | None
                     break
     if not m:
         for k in provider_keys:
-            val = os.environ.get(k)
+            val = (os.environ if env is None else env).get(k)
             if val and val.strip():
                 m = val.strip()
                 break
