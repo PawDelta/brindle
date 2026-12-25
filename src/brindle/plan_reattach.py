@@ -90,7 +90,9 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> dict:
     from brindle.pro import shared_docs
 
     visuals.require_enabled()
-    with plan_ownership._building(db, plan_id):     # a second press finds the first one's session
+    # A second press finds the first one's session, and another plan of that session finds this one open.
+    with (plan_ownership._building(db, plan_id),
+          plan_ownership._building(db, plans.get(db, plan_id)["root_id"])):
         p = plans.get(db, plan_id)
         visuals._unlocked(p["root_id"])
         root = db.get_agent(p["root_id"])
