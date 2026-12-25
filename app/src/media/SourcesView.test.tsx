@@ -1,9 +1,35 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { FakeDaemon } from "../test/fakeDaemon";
+import { holdMediaWrite } from "../test/mediaSession";
 import { SOURCES, readingOf } from "./fixtures";
+import { MediaScreen } from "./MediaScreen";
+import { disconnectMediaServer } from "./serverSignIn";
 import { SourcesView } from "./SourcesView";
 
 afterEach(cleanup);
+
+it("drops a queued rule for the old Encore session", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  const path = "/v1/media/sources/s4/rule";
+  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const client = daemon.client();
+  render(<MediaScreen enabled client={client} view="sources" />);
+
+  const rule = await screen.findByRole("textbox", { name: "Rule" });
+  fireEvent.change(rule, { target: { value: "Background only" } });
+  fireEvent.blur(rule);
+  await firstWrite;
+  fireEvent.change(rule, { target: { value: "Ask me each time" } });
+  fireEvent.blur(rule);
+  await act(async () => { await disconnectMediaServer(client); });
+  await act(async () => release());
+
+  expect(writes).toEqual([path]);
+  expect(daemon.mediaRules.s4).toBe("Background only");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 
 it("lists public and private sources with their rule, and a suggestion chip rewrites the open rule and its reading", () => {
   const { container } = render(<SourcesView data={SOURCES} />);

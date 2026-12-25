@@ -6,6 +6,7 @@ import { StatusLine } from "../composer/chrome";
 import { DateTimeFields } from "../composer/TimePicker";
 import { SparkleIcon } from "../icons";
 import { button, main, PlatformMark, PREVIEWED } from "../parts";
+import { captureMediaAction } from "../serverSignIn";
 import { EmailPreview, formatEmailDate as when } from "./EmailPreview";
 import { canCancelEmail, type EmailAudiences, type EmailBlock, type EmailDecision, type EmailDraft } from "./types";
 
@@ -71,20 +72,22 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
   };
 
   /* Sends one decision; answers the draft as the engine holds it after, or null when it was refused. */
-  const decide = (decision: EmailDecision): Promise<EmailDraft | null> => {
+  const decide = (decision: EmailDecision, current = captureMediaAction(client)): Promise<EmailDraft | null> => {
     const refusedBefore = refused.current;
     const run = queue.current.then(async (): Promise<EmailDraft | null> => {
       // approving after a change that was refused would approve words the person is no longer looking at
-      if (decision.action === "approve" && refused.current !== refusedBefore) return null;
+      if (!current() || (decision.action === "approve" && refused.current !== refusedBefore)) return null;
       const at = latest.current;
       const sent = decision.action === "edit" ? decision : null;
       setError("");
       try {
         const next = await client.decideMediaEmail(at.id, at.revision, decision);
+        if (!current()) return null;
         adopt(next, sent ? { subject: sent.subject ?? at.subject, previewText: sent.previewText ?? at.previewText, blocks: sent.blocks ?? at.blocks } : at);
         if (sent) setUnconfirmedEdit(false);
         return next;
       } catch (e) {
+        if (!current()) return null;
         refused.current += 1;
         const rejected = e instanceof DaemonError && (e.code === "invalid" || e.code === "conflict");
         setError(failure(e));
@@ -133,10 +136,11 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
   const approving = useRef(false);
   const approve = async () => {
     if (approving.current) return;
+    const current = captureMediaAction(client);
     approving.current = true;
     try {
-      const next = await decide({ action: "approve", expectedLive: draft.live });
-      if (!next) return;
+      const next = await decide({ action: "approve", expectedLive: draft.live }, current);
+      if (!next || !current()) return;
       // The engine answers a refusal from the email tool as an ordinary answer: the email is back in review with the
       // reason. The step stays open, the reason is on screen, and anything already waiting behind it is dropped.
       if (next.state === "awaiting_approval" || next.state === "embargoed") {
@@ -150,15 +154,19 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
     }
   };
   const skip = async () => {
-    if (await decide({ action: "skip" })) onDecided?.("skipped");
+    const current = captureMediaAction(client);
+    if (await decide({ action: "skip" }, current) && current()) onDecided?.("skipped");
   };
   const refreshNumbers = async () => {
+    const current = captureMediaAction(client);
+    if (!current()) return;
     try {
       await client.mediaEmailStats(draft.id);
+      if (!current()) return;
       const next = await client.mediaEmailDraft(draft.id);
-      adopt(next, latest.current);
+      if (current()) adopt(next, latest.current);
     } catch (e) {
-      setError(failure(e));
+      if (current()) setError(failure(e));
     }
   };
 

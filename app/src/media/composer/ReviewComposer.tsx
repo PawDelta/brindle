@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { EmailDraft } from "../email/types";
+import { captureMediaAction } from "../serverSignIn";
 import { button, PlatformMark } from "../parts";
 import { ReleaseTile } from "../review/cards";
 import { demoAsk } from "../review/fixtures";
@@ -138,9 +139,10 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
         mode="approve"
         email={story.email}
         onDraftEmail={onDraftEmail && story.id === (story.group ?? story.id) ? async (doc, account) => {
+          const current = captureMediaAction(client);
           const changes = [...edits(doc), ...plans(doc)];
           if (changes.length) await send(dispatch, changes);
-          return onDraftEmail(story, account);
+          if (current()) return onDraftEmail(story, account);
         } : undefined}
         onEmailChanged={(email) => onEmailChanged?.(story, email)}
         backLabel="Today"
@@ -156,6 +158,7 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
         savedStatus="draft"
         onSave={done ? undefined : async (doc) => { const changes = [...edits(doc), ...plans(doc)]; if (changes.length) await send(dispatch, changes); }}
         onPrimary={done ? undefined : async (doc, email) => {
+          const current = captureMediaAction(client);
           await send(dispatch, [
             ...edits(doc),
             ...plans(doc),
@@ -168,16 +171,19 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
                 : { type: "approve", story, version };
             }),
           ], email);
-          onNext();
+          if (current()) onNext();
         }}
         skipLabel="Skip"
         onSkip={async () => {
+          const current = captureMediaAction(client);
           if (story.email && (story.email.state === "awaiting_approval" || story.email.state === "embargoed") && client) {
             const skipped = await client.decideMediaEmail(story.email.id, story.email.revision, { action: "skip" });
+            if (!current()) return;
             onEmailChanged?.(story, skipped);
           }
+          if (!current()) return;
           await send(dispatch, pending.map((version) => ({ type: "skip", story, version })));
-          onNext();
+          if (current()) onNext();
         }}
         extra={story.tile ? () => <ReleaseTile tile={story.tile!} /> : undefined}
         whenText={times.length ? `Goes out ${times.join(", ")}` : "Encore picks the times"}

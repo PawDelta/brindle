@@ -6,6 +6,8 @@ import { BLEND_PICTURE } from "../art";
 import { ACCOUNTS } from "../fixtures";
 import { MediaScreen } from "../MediaScreen";
 import { FakeDaemon } from "../../test/fakeDaemon";
+import { holdMediaWrite } from "../../test/mediaSession";
+import { disconnectMediaServer } from "../serverSignIn";
 import { HELD, REPLIES, STORIES } from "./fixtures";
 import { FIXTURE_REVIEW, INITIAL_REVIEW, isOver, shorten, useReview } from "./state";
 import { RepliesStep } from "./steps";
@@ -57,6 +59,24 @@ it("opens the engine draft from Today and approves the revision returned by Save
   await waitFor(() => expect(decide).toHaveBeenCalledWith("engine-draft", { action: "approve", revision: 4 }));
   expect(decide).toHaveBeenCalledWith("engine-draft", { action: "edit", text: "CSV export supports headers.", revision: 3 });
   expect((await client.mediaReview()).stories).toHaveLength(0);
+});
+
+it("stops skipping a story when the Encore session changes after skipping its email", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  seedDemoEmail(daemon);
+  daemon.mediaReviewData = demoMediaReview();
+  const path = `/v1/media/email/drafts/${daemon.mediaReviewData.stories[0].email!.id}/decision`;
+  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const client = daemon.client();
+  render(<MediaScreen enabled client={client} view="today" />);
+  fireEvent.click(await screen.findByRole("button", { name: /Review/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
+  await firstWrite;
+  await act(async () => { await disconnectMediaServer(client); });
+  await act(async () => release());
+
+  expect(writes).toEqual([path]);
 });
 
 it("saves a changed link with its scheme, and drops the story's title from a link to another page", async () => {

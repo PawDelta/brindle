@@ -2,8 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
+import { FakeDaemon } from "../../test/fakeDaemon";
+import { holdMediaWrite } from "../../test/mediaSession";
 import { INITIAL_REVIEW, reviewReducer, reviewSteps, startStep } from "../review/state";
 import type { ReviewData } from "../review/types";
+import { disconnectMediaServer } from "../serverSignIn";
 import { EmailEditor } from "./EmailEditor";
 import type { EmailAudiences, EmailDraft } from "./types";
 
@@ -152,6 +155,28 @@ it("sends one decision at a time, each for the revision the one before it left",
   await act(async () => asked[1].answer({ ...DRAFT, revision: 3, subject: "Edited", state: "scheduled" }));
   await waitFor(() => expect(onDecided).toHaveBeenCalledWith("approved"));
   expect(subject.value).toBe("Edited");
+});
+
+it("drops an email approval queued before the Encore session changes", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaReviewData.emails = [structuredClone(DRAFT)];
+  const path = "/v1/media/email/drafts/email-1/decision";
+  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const client = daemon.client();
+  const onDecided = vi.fn();
+  render(<EmailEditor client={client} draft={DRAFT} backLabel="Calendar" onBack={() => {}} onDecided={onDecided} />);
+
+  const subject = screen.getByLabelText("Subject");
+  fireEvent.change(subject, { target: { value: "Edited" } });
+  fireEvent.blur(subject);
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await firstWrite;
+  await act(async () => { await disconnectMediaServer(client); });
+  await act(async () => release());
+
+  expect(writes).toEqual([path]);
+  expect(onDecided).not.toHaveBeenCalled();
 });
 
 it("keeps words typed while a decision was on its way", async () => {

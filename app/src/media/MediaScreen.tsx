@@ -16,7 +16,7 @@ import type { CalendarState } from "./calendar/state";
 import { SourcesView } from "./SourcesView";
 import { TodayView } from "./TodayView";
 import { MediaStoreBoundary, ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
-import { isEncoreSignedOut, useMediaSessionRevision } from "./serverSignIn";
+import { captureMediaAction, isEncoreSignedOut, useMediaSessionRevision } from "./serverSignIn";
 import { SuggestedTopics } from "./topics/SuggestedTopics";
 import { MissedReportCard } from "./missed/MissedReportCard";
 import { PauseView } from "./setup/PauseView";
@@ -203,7 +203,7 @@ function Sources({ client, focus, visit }: { client?: DaemonClient; focus?: stri
   const load = useLoaded<SourcesData>(client ? () => client.mediaSources() : null, 0, client);
   const data = load.data ?? (client ? null : SOURCES);
   if (!data) return <Waiting title="Sources" load={load} client={client} />;
-  return <SourcesView data={data} focus={focus} visit={visit} onRule={client && (async (id, rule, was) => (await client.setMediaSourceRule(id, rule, was)).rule)} />;
+  return <SourcesView data={data} focus={focus} visit={visit} client={client} />;
 }
 
 function Team({ client, onSettings }: { client: DaemonClient; onSettings?: () => void }) {
@@ -236,12 +236,14 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
     await onChanged();
   };
   /* The alert lives here, not in the page: when part of a bulk change was saved the page is rebuilt from what was. */
-  const attempt = async (act: () => Promise<void>) => {
+  const attempt = async (act: (current: () => boolean) => Promise<void>) => {
+    const current = captureMediaAction(client);
+    if (!current()) return;
     setFailed(false);
     try {
-      await act();
+      await act(current);
     } catch {
-      setFailed(true);
+      if (current()) setFailed(true);
     }
   };
   const pause = state.paused ? (state as PauseInfo) : undefined;
@@ -253,21 +255,25 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
       pause={pause}
       prefs={{ mode: state.mode, askAgain: state.askAgain }}
       failed={failed}
-      onResume={(mode, askAgain) => void attempt(async () => {
+      onResume={(mode, askAgain) => void attempt(async (current) => {
         await client.setMediaPause(account.id, { paused: false, mode, askAgain });
+        if (!current()) return;
         await changed();
-        onResumed();
+        if (current()) onResumed();
       })}
-      onPause={() => void attempt(async () => {
+      onPause={() => void attempt(async (current) => {
         await client.setMediaPause(account.id, { paused: true });
-        await changed();
+        if (current()) await changed();
       })}
-      onPauseAll={() => void attempt(async () => {
+      onPauseAll={() => void attempt(async (current) => {
         // Some accounts may be paused before one fails: whatever was written is read back, then the failure is shown.
         try {
-          for (const a of accounts) if (a.state === "connected" && !a.person) await client.setMediaPause(a.id, { paused: true });
+          for (const a of accounts) {
+            if (!current()) return;
+            if (a.state === "connected" && !a.person) await client.setMediaPause(a.id, { paused: true });
+          }
         } finally {
-          await changed();
+          if (current()) await changed();
         }
       })}
       onOpen={onOpen}

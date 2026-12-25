@@ -6,6 +6,7 @@ import type { CalendarAccount, CalPost } from "../calendar/types";
 import { ViewPost } from "../PostLinks";
 import type { Platform } from "../types";
 import { Composer, type ComposerProps } from "./Composer";
+import { captureMediaAction } from "../serverSignIn";
 import { Starters } from "./Starters";
 import { activeTargets, dueAt, localParts, textFor, type AccountOption, type PostDoc, type Target } from "./doc";
 
@@ -106,15 +107,19 @@ export function CalendarComposer({ client, post, today, accounts = [], readOnly,
     ? Object.fromEntries(initial.targets.map((t) => [t.platform, { text: textFor(initial, t.platform), link: initial.link }]))
     : undefined, []); // eslint-disable-line react-hooks/exhaustive-deps
   const keep = async (doc: PostDoc) => {
+    const current = captureMediaAction(client);
     const status = kept.current?.status === "scheduled" ? "scheduled" : "draft";
-    kept.current = await onSave(kept.current, inputOf(doc), status);
-    setScheduled(kept.current.status === "scheduled");
-    return kept.current.email;
+    const saved = await onSave(kept.current, inputOf(doc), status);
+    if (!current()) return;
+    kept.current = saved;
+    setScheduled(saved.status === "scheduled");
+    return saved.email;
   };
   const exists = kept.current?.revision !== undefined;
   const remove = async () => {
+    const current = captureMediaAction(client);
     if (kept.current && kept.current.revision !== undefined && onDelete) await onDelete(kept.current);
-    onDone();
+    if (current()) onDone();
   };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -140,7 +145,9 @@ export function CalendarComposer({ client, post, today, accounts = [], readOnly,
           onEmailChanged?.();
         }}
         onDraftEmail={client && !locked ? async (doc, account) => {
+          const current = captureMediaAction(client);
           await keep(doc);
+          if (!current()) return;
           const saved = kept.current;
           if (saved?.revision === undefined) throw new Error("The post could not be saved.");
           return client.draftMediaEmailVersion("post", account, saved.id, saved.revision);
@@ -148,9 +155,12 @@ export function CalendarComposer({ client, post, today, accounts = [], readOnly,
         savedStatus={scheduled ? "scheduled" : "draft"}
         onSave={locked ? undefined : keep}
         onPrimary={locked ? undefined : async (doc, email) => {
-          kept.current = await onSave(kept.current, {
+          const current = captureMediaAction(client);
+          const saved = await onSave(kept.current, {
             ...inputOf(doc), email: email && { id: email.id, revision: email.revision },
           }, "scheduled");
+          if (!current()) return;
+          kept.current = saved;
           onDone();
         }}
         skipLabel={locked ? undefined : scheduled ? "Skip" : "Discard"}

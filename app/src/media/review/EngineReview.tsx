@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import { captureMediaAction } from "../serverSignIn";
 import type { EmailDraft } from "../email/types";
 import type { TodayData } from "../types";
 import { ReviewHead } from "./chrome";
@@ -91,6 +92,9 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
     }
     const active = request.current;
     if (!active || saving.current) { failed?.(); return; }
+    const sameStore = captureMediaAction(client);
+    const current = () => !active.signal.aborted && sameStore();
+    if (!current()) { failed?.(); return; }
     saving.current = true;
     setBusy(true);
     setError(undefined);
@@ -112,7 +116,7 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
             if (revision === undefined) throw new Error("This draft is no longer in the review.");
             result = await client.decideMediaReviewDraft(id, { ...write, revision });
             changed = true;
-            if (active.signal.aborted) return;
+            if (!current()) return;
             batch.revisions.set(id, result.revision);
           }
           if (result?.state === "you_send" && action.type === "reply") {
@@ -134,7 +138,7 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
           });
           const result = await client.decideMediaReviewStory(writes, { id: email.id, revision: email.revision });
           changed = true;
-          if (active.signal.aborted) return;
+          if (!current()) return;
           result.versions.forEach((version, index) => {
             batch.revisions.set(version.draftId, version.revision);
             const action = storyDecisions[index];
@@ -144,14 +148,17 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
         }
         done?.();
       } catch (failure) {
-        if (!active.signal.aborted) setError(failure instanceof Error ? failure.message : "Couldn’t save this decision.");
-        failed?.();
+        if (current()) {
+          setError(failure instanceof Error ? failure.message : "Couldn’t save this decision.");
+          failed?.();
+        }
       } finally {
         if (!active.signal.aborted) {
           saving.current = false;
           setBusy(false);
-          if (changed) onChanged();
+          if (changed && current()) onChanged();
         }
+        if (!current()) failed?.();
       }
     })();
   };

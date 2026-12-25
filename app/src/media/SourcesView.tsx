@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import type { DaemonClient } from "../api/client";
 import { PageHeader } from "../components/PageHeader";
 import { PlusIcon } from "../components/icons";
 import { readingOf } from "./fixtures";
 import { GithubMark, GlobeIcon, MailIcon, NotionMark, RssIcon, UploadIcon } from "./icons";
 import type { MediaSource, SourceKind, SourcesData } from "./types";
 import { button, CARD, EMPTY, PAGE_HEAD,SectionHead } from "./parts";
+import { captureMediaAction } from "./serverSignIn";
 
 /* Sources: what posts are written from, public and private, each with its rule in plain words. Picking one
    opens a side panel to edit the rule: suggestion chips, and a reading of what was typed. */
@@ -108,7 +110,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, fai
   );
 }
 
-export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: SourcesData; onAdd?: () => void; /* A rule settled: picked from a suggestion, or typed and left. */ onRule?: (id: string, rule: string, was: string) => Promise<string>; focus?: string; visit?: number }) {
+export function SourcesView({ data, onAdd, client, focus, visit }: { data: SourcesData; onAdd?: () => void; client?: DaemonClient; focus?: string; visit?: number }) {
   const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.id === focus)?.id ?? data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
   // a search that opens a source selects it again on each visit, even when it is the one searched for before
   useEffect(() => {
@@ -124,16 +126,20 @@ export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: Sourc
   const queue = useRef<Record<string, Promise<void>>>({});
   const [failed, setFailed] = useState<Record<string, boolean>>({});
   const settle = (source: MediaSource, rule: string) => {
-    if (!onRule) return;
+    if (!client) return;
+    const current = captureMediaAction(client);
     queue.current[source.id] = (queue.current[source.id] ?? Promise.resolve()).then(async () => {
+      if (!current()) return;
       const was = held.current[source.id] ?? source.rule;
       if (rule.trim() === was) return;
       try {
         // The engine's own wording of the rule is the baseline for the next save.
-        held.current[source.id] = await onRule(source.id, rule, was);
+        const kept = await client.setMediaSourceRule(source.id, rule, was);
+        if (!current()) return;
+        held.current[source.id] = kept.rule;
         setFailed((f) => ({ ...f, [source.id]: false }));
       } catch {
-        setFailed((f) => ({ ...f, [source.id]: true }));
+        if (current()) setFailed((f) => ({ ...f, [source.id]: true }));
       }
     });
   };

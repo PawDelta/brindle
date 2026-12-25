@@ -3,7 +3,7 @@ import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
 import { openExternal } from "../api/open";
 import type { DaemonClient } from "../api/client";
 import { DaemonError } from "../api/errors";
-import { captureMediaSwitchIntent, withMediaSwitchWrite } from "./enabled";
+import { captureMediaSwitchIntent, mediaStoreChanging, withMediaSwitchWrite } from "./enabled";
 
 const shell = { ...oauthLoopback, openUrl: openExternal };
 let signingIn = false;
@@ -17,6 +17,12 @@ export function subscribeMediaSession(listener: (client: DaemonClient, origin?: 
 
 export function mediaSessionRevision(client: DaemonClient | null | undefined) {
   return client ? revisions.get(client) ?? 0 : 0;
+}
+
+// Take this before queueing or awaiting work so its continuations stay with the original store.
+export function captureMediaAction(client: DaemonClient | null | undefined) {
+  const revision = mediaSessionRevision(client);
+  return () => revision === mediaSessionRevision(client) && !mediaStoreChanging(client);
 }
 
 export function useMediaSessionRevision(client: DaemonClient | null | undefined) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { carriesFiles } from "../../api/attachments";
 import type { DaemonClient } from "../../api/client";
+import { captureMediaAction } from "../serverSignIn";
 import { ArrowLeftIcon } from "../../components/icons";
 import { normalizeLink } from "../calendar/compose";
 import { EmojiButton } from "../emoji/EmojiButton";
@@ -65,7 +66,7 @@ export interface ComposerProps {
   /* Approve or Schedule. */
   onPrimary?(doc: PostDoc, email?: EmailDraft): Promise<void>;
   email?: EmailDraft;
-  onDraftEmail?(doc: PostDoc, accountId: string): Promise<EmailDraft>;
+  onDraftEmail?(doc: PostDoc, accountId: string): Promise<EmailDraft | undefined>;
   onEmailChanged?(email: EmailDraft): void;
   /* Skip or Discard. */
   skipLabel?: "Skip" | "Discard";
@@ -158,7 +159,7 @@ export function Composer(props: ComposerProps) {
   const [over_, setOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const byAddress = useRef<HTMLDivElement>(null);
-  const saveOnRender = useRef(false);
+  const saveOnRender = useRef<(() => boolean) | null>(null);
   const [altPlatform, setAltPlatform] = useState<Platform | null>(null);
   const [linkOpen, setLinkOpen] = useState(props.doc.wants === "link");
   const [leaving, setLeaving] = useState<((go: boolean) => void) | null>(null);
@@ -223,11 +224,15 @@ export function Composer(props: ComposerProps) {
   /* Writes to the engine go one after another: a save, a final Approve or Schedule, and the next save each wait for
      the one before, and each reads the post as it stands when its turn comes. */
   const chain = useRef<Promise<unknown>>(Promise.resolve());
-  const enqueue = useCallback(<T,>(job: () => Promise<T>): Promise<T> => {
-    const turn = chain.current.then(job);
+  const enqueue = useCallback(<T,>(job: (current: () => boolean) => Promise<T>): Promise<T | undefined> => {
+    const current = captureMediaAction(client);
+    const turn = chain.current.then(() => current() ? job(current) : undefined).catch((error: unknown) => {
+      if (current()) throw error;
+      return undefined;
+    });
     chain.current = turn.catch(() => undefined);
     return turn;
-  }, []);
+  }, [client]);
 
   const dirty = !readOnly && !!onSave && !sameDoc(doc, baseline) && !isEmptyDoc(doc);
   const checks = useMemo(() => checkNetworks(doc, table, props.drafted), [doc, table, props.drafted]);
@@ -277,7 +282,7 @@ export function Composer(props: ComposerProps) {
 
   /* Keeps the post as it stands. Called when the person leaves a field, changes network, keeps a change, closes
      Change, or leaves; never on a clock. */
-  const save = useCallback((): Promise<boolean> => enqueue(async () => {
+  const save = useCallback(async (): Promise<boolean> => (await enqueue(async (current) => {
     const d = docRef.current;
     if (!onSave || readOnly || sameDoc(d, baselineRef.current) || isEmptyDoc(d)) return true;
     const emailOnly = activeTargets(d).length === 0 && (canCancelEmail(emailRef.current) || waitingEmail(emailRef.current));
@@ -285,6 +290,10 @@ export function Composer(props: ComposerProps) {
     setSaving("saving");
     try {
       const kept = await onSave(d);
+      if (!current()) {
+        setSaving("idle");
+        return false;
+      }
       const currentEmail = emailRef.current;
       if (kept && currentEmail && kept.id === currentEmail.id && kept.revision > currentEmail.revision) adoptEmail(kept);
       baselineRef.current = d;
@@ -293,11 +302,15 @@ export function Composer(props: ComposerProps) {
       setSaving("idle");
       return true;
     } catch (error) {
+      if (!current()) {
+        setSaving("idle");
+        return false;
+      }
       setSaveError(error instanceof Error && error.message ? error.message : "Not saved");
       setSaving("failed");
       return false;
     }
-  }), [adoptEmail, enqueue, onSave, readOnly, savedStatus, table, props.drafted]);
+  })) ?? false, [adoptEmail, enqueue, onSave, readOnly, savedStatus, table, props.drafted]);
 
   /* Leaving with changes that are not saved asks first. */
   const asking_ = useRef<Promise<boolean> | null>(null);
@@ -348,32 +361,32 @@ export function Composer(props: ComposerProps) {
     const fresh: Target = { platform: p, on: true, accountId: account?.id, handle: account?.handle, name: account?.name, followers: account?.followers, date: base?.date ?? "", time: base?.time ?? "09:00", ...change };
     return { ...d, targets: [...d.targets, fresh] };
   });
-  const decideEmail = async (decision: EmailDecision) => {
+  const decideEmail = async (decision: EmailDecision, isCurrent: () => boolean) => {
     const current = emailRef.current;
-    if (!current || !client) return;
+    if (!current || !client || !isCurrent()) return;
     const next = await client.decideMediaEmail(current.id, current.revision, decision);
-    adoptEmail(next);
+    if (isCurrent()) adoptEmail(next);
   };
-  const saveEmail = async () => {
+  const saveEmail = async (isCurrent: () => boolean) => {
     const current = emailRef.current;
     const edited = wordsRef.current;
     if (!current || !edited || !waitingEmail(current) || JSON.stringify(edited) === JSON.stringify(emailWords(current))) return;
-    await decideEmail({ action: "edit", ...edited });
+    await decideEmail({ action: "edit", ...edited }, isCurrent);
   };
-  const saveEmailTime = async () => {
+  const saveEmailTime = async (isCurrent: () => boolean) => {
     const edited = emailTimeRef.current;
     const current = emailRef.current;
     if (!waitingEmail(current) || edited === undefined) return;
     const at = new Date(edited);
     if (!edited || Number.isNaN(at.getTime())) throw new Error("Choose a time for the email.");
-    if (edited !== emailLocalTime(current.at)) await decideEmail({ action: "plan", at: at.toISOString() });
-    if (emailTimeRef.current === edited) {
+    if (edited !== emailLocalTime(current.at)) await decideEmail({ action: "plan", at: at.toISOString() }, isCurrent);
+    if (isCurrent() && emailTimeRef.current === edited) {
       emailTimeRef.current = undefined;
       setEmailTimeEdit(undefined);
     }
   };
   const keepEmailTime = () => { void enqueue(saveEmailTime).catch((error: Error) => setActionError(error.message)); };
-  const emailAction = async (work: () => Promise<void>) => {
+  const emailAction = async (work: (current: () => boolean) => Promise<void>) => {
     if (emailWorking.current) return;
     emailWorking.current = true;
     setEmailBusy(true);
@@ -387,11 +400,11 @@ export function Composer(props: ComposerProps) {
       setEmailBusy(false);
     }
   };
-  const addEmail = (account: EmailAccount) => void emailAction(async () => {
+  const addEmail = (account: EmailAccount) => void emailAction(async (current) => {
     const shown = docRef.current;
     if (isEmptyDoc(shown)) throw new Error("Write the post before adding its email version.");
     const next = await props.onDraftEmail?.(shown, account.id);
-    if (!next) return;
+    if (!next || !current()) return;
     adoptEmail(next);
     setWords(emailWords(next));
     setEmailSource(emailSourceOf(shown));
@@ -421,12 +434,15 @@ export function Composer(props: ComposerProps) {
     setBusy(true);
     setActionError("");
     try {
-      await enqueue(async () => {
-        await saveEmail();
-        await saveEmailTime();
+      await enqueue(async (current) => {
+        await saveEmail(current);
+        if (!current()) return;
+        await saveEmailTime(current);
+        if (!current()) return;
         const email = emailRef.current;
         if (waitingEmail(email)) await onPrimary(next, email);
         else await onPrimary(next);
+        if (!current()) return;
         baselineRef.current = next;
         setBaseline(next);
       });
@@ -502,20 +518,23 @@ export function Composer(props: ComposerProps) {
   };
 
   /* A picture, video or title belongs to the network on screen where the post keeps one for each (the morning review). */
-  const addMedia = (item: Attached, on: Platform = platform) => {
+  const addMedia = (item: Attached, on: Platform = platform, current = captureMediaAction(client)) => {
     edit((d) => withAssets(d, on, (a) => ({ ...a, media: [...a.media, item].slice(-4) })));
-    measureMedia(drawnAt(item.url), item.kind, (size) => edit((d) => withAssets(d, on, (a) => ({ ...a, media: a.media.map((m) => m.url === item.url ? { ...m, ...size } : m) }))));
+    measureMedia(drawnAt(item.url), item.kind, (size) => {
+      if (current()) edit((d) => withAssets(d, on, (a) => ({ ...a, media: a.media.map((m) => m.url === item.url ? { ...m, ...size } : m) })));
+    });
     // saved once the post holds it: a file arrives outside an event, before the next render
-    saveOnRender.current = true;
+    saveOnRender.current = current;
   };
   useEffect(() => {
-    if (!saveOnRender.current) return;
-    saveOnRender.current = false;
-    void save();
+    const current = saveOnRender.current;
+    saveOnRender.current = null;
+    if (current?.()) void save();
   }, [doc, save]);
 
   /* Picked, dropped or pasted files: each goes to the engine, then on the post, in the order they were given. */
   const addFiles = async (files: File[]) => {
+    const current = captureMediaAction(client);
     const on = platform;
     const taken = files.filter(isPictureOrVideo);
     // every file that is refused is named with why, and the rest are still added
@@ -526,9 +545,13 @@ export function Composer(props: ComposerProps) {
     setPicking(false);
     setAdding((n) => n + 1);
     for (const file of taken) {
+      if (!current()) break;
       try {
-        addMedia(await addFile(client, file), on);
+        const added = await addFile(client, file, current);
+        if (!added || !current()) break;
+        addMedia(added, on, current);
       } catch (e) {
+        if (!current()) break;
         refuse(file, e instanceof Error && e.message ? e.message : "That file could not be added.");
       }
     }
@@ -937,7 +960,10 @@ export function Composer(props: ComposerProps) {
         versionCount={mode === "approve" ? socialCount + Number(emailWaiting) : undefined}
         skipLabel={emailActive && emailCancelable ? "Cancel email" : emailActive && emailWaiting ? "Skip email" : skipLabel}
         onSkip={emailActive && (emailCancelable || (emailWaiting && !readOnly))
-          ? () => void emailAction(async () => { await decideEmail({ action: "skip" }); setLookingAtEmail(false); })
+          ? () => void emailAction(async (current) => {
+            await decideEmail({ action: "skip" }, current);
+            if (current()) setLookingAtEmail(false);
+          })
           : onSkip && skipLabel && !readOnly && !blank ? () => {
             void enqueue(async () => { await onSkip(docRef.current); }).catch((error: Error) => setActionError(error.message));
           } : undefined}
