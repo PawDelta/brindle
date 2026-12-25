@@ -2,10 +2,11 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import type { InboxItemDTO } from "../../api/schema";
 import { itemKey } from "./items";
 import type { InboxActions } from "./useInboxActions";
+import { useInboxDraft, type InboxDraftKey } from "./inboxDrafts";
 
 export const menuQuestion = (item: InboxItemDTO) => item.kind === "question" && !!item.choices?.length;
 
-export function QuestionMenu({ item, actions, onAnswered, placeholder, view, triage, inline = false }: {
+export function QuestionMenu({ item, actions, onAnswered, placeholder, view, triage, inline = false, draftKey }: {
   item: InboxItemDTO;
   actions: InboxActions;
   onAnswered?(text: string): void;
@@ -13,15 +14,20 @@ export function QuestionMenu({ item, actions, onAnswered, placeholder, view, tri
   view?: ReactNode;
   triage?: ReactNode;
   inline?: boolean;
+  draftKey?: InboxDraftKey;
 }) {
   const [other, setOther] = useState(false);
-  const [text, setText] = useState("");
+  const draft = useInboxDraft(draftKey);
   const busy = actions.busy.has(itemKey(item));
   const menu = menuQuestion(item);
-  const done = (said: string) => (ok: boolean) => { if (ok) onAnswered?.(said); };
+  const done = (said: string) => (ok: boolean) => {
+    if (!ok) return;
+    draft.clear();
+    onAnswered?.(said);
+  };
   const send = (e: FormEvent) => {
     e.preventDefault();
-    const said = text.trim();
+    const said = draft.text.trim();
     if (!said || busy) return;
     if (menu) actions.run(item, "choose", { token: item.request_id, text: said }, done(said));
     else actions.run(item, "answer", { text: said, request_id: item.request_id ?? undefined }, done(said));
@@ -42,8 +48,8 @@ export function QuestionMenu({ item, actions, onAnswered, placeholder, view, tri
   );
   return (
     <form onSubmit={send} data-testid="answer-form">
-      <div className="iq-box"><textarea rows={2} placeholder={placeholder} aria-label="Your answer" data-testid="answer-box" value={text}
-        onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) send(e); }} /></div>
+      <div className="iq-box"><textarea rows={2} placeholder={placeholder} aria-label="Your answer" data-testid="answer-box" {...draft.textarea}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) send(e); }} /></div>
       <div className="iq-acts">
         <button type="submit" className="btn btn-primary text-xs" data-testid="answer-send" disabled={busy}>Answer <kbd>⏎</kbd></button>
         {view}{triage}

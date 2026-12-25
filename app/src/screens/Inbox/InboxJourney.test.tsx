@@ -1,0 +1,28 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { expect, it, onTestFinished } from "vitest";
+import { FakeDaemon } from "../../test/fakeDaemon";
+import { question } from "../../test/fixtures";
+import { connectDaemon, inTestContext } from "../../test/harness";
+import { InboxScreen } from "./InboxScreen";
+import { resetTriage } from "./queue";
+
+it.fails("advances to the next question when setting one aside and reopens the original on Put back", async () => {
+  resetTriage();
+  onTestFinished(resetTriage);
+  const next = { ...question, agent_id: "next-agent", request_id: "next", detail: "Choose a deployment window" };
+  const daemon = new FakeDaemon({ inbox: [question, next] });
+  const { client, store, sync } = connectDaemon(daemon);
+  store.dispatch({ type: "chat_state", state: { on: false } });
+  render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} />, { client, store }, { daemon: true, sessions: true }));
+  await act(() => sync.refresh());
+
+  const [first, second] = screen.getAllByTestId("inbox-row");
+  fireEvent.click(within(first).getByTestId("row-later"));
+  fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+  expect(second.dataset.open).toBe("true");
+
+  fireEvent.keyDown(window, { key: "u" });
+
+  const restored = screen.getAllByTestId("inbox-row").find((row) => row.dataset.key === first.dataset.key);
+  expect(restored?.dataset.open).toBe("true");
+});

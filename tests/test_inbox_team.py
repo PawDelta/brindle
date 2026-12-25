@@ -433,8 +433,10 @@ def test_a_dismissal_stored_before_the_team_inbox_still_hides_its_card(db, libra
         c.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (_legacy_key(old),))
     assert [i["doc"] for i in _inbox(daemon, "review_requested")] == ["ad_3"]
 
-    # A team row dismissed as the app shows it stays dismissed once it is read.
+    # A team row dismissed with related context stays dismissed when read and served without it.
     [comment] = _inbox(daemon, "shared_doc_comment")
+    comment["related"] = [{"kind": "document", "title": "Privacy", "snippet": "Ask before adding members",
+                           "target": {"kind": "document", "id": 12}}]
     assert daemon.post("/v1/inbox/x/dismiss", json={"item": comment}).status_code == 200
     daemon.post("/v1/inbox/read", json={"item_keys": [comment["item_key"]]})
     lifecycle._poll_review_queue()

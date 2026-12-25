@@ -9,7 +9,7 @@
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
-import { OWNERSHIP_KINDS, itemKey, prDecision } from "./items";
+import { OWNERSHIP_KINDS, isWaitingApproval, itemKey, prDecision } from "./items";
 
 export type Part = "wait" | "team";
 
@@ -18,6 +18,7 @@ const TEAM_KINDS = ["signoff_progress", "shared_doc_comment", "signed_off", "cha
   "plan_taken", "plan_released", "plan_moved", "plan_admin_released"];
 
 export function partOf(item: InboxItemDTO): Part {
+  if (isWaitingApproval(item)) return "team";
   if (item.inbox_group) return item.inbox_group === "from_team" ? "team" : "wait";
   if (item.kind === "shared_with_you" && item.share_role === "comment") return "wait";
   return TEAM_KINDS.includes(item.kind) ? "team" : "wait";
@@ -116,7 +117,7 @@ export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | nu
 
 /* A row's team keys (POST /inbox/read), and whether any of them is unread. */
 export const teamKeys = (row: Row) => row.items.map((i) => i.item_key).filter((k): k is string => !!k);
-export const unread = (row: Row) => row.items.some((i) => i.read === false);
+export const unread = (row: Row) => row.items.some((i) => !isWaitingApproval(i) && i.read === false);
 
 /* What a row shows, to tell a row the person cleared from the same row changed since (new comments, another sign-off). */
 export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>

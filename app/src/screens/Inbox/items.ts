@@ -31,6 +31,8 @@ export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", 
 /* Team rows told apart by their Library key, not an agent's id. */
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
 
+export const isWaitingApproval = (item: InboxItemDTO) => item.kind === "waiting_approval";
+
 export const KIND_LABEL: Record<string, string> = {
   doc: "Doc to read",
   review_requested: "Needs your approval",

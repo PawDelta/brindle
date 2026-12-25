@@ -479,6 +479,31 @@ class MediaOfferDTO(_DTO):
     rule_applies: str
 
 
+class WaitingApprovalDTO(_DTO):
+    """The approval outstanding on a specific version of a plan."""
+
+    plan: int | str
+    version: int
+    waiting_on: list[PersonDTO]
+    approved_by: list[PersonDTO]
+    asked_at: float | None = None  # epoch seconds, when the source knows
+
+
+class InboxRelatedTargetDTO(_DTO):
+    kind: Literal["document", "shared_plan", "session"]
+    id: int | str
+    section: str | None = None
+    repo: str | None = None
+    revision: int | None = None
+
+
+class InboxRelatedDTO(_DTO):
+    kind: Literal["document", "plan", "session"]
+    title: str
+    snippet: str
+    target: InboxRelatedTargetDTO
+
+
 class InboxItemDTO(_DTO):
     kind: str
     reason: str
@@ -495,7 +520,9 @@ class InboxItemDTO(_DTO):
     item_key: str | None = None    # a team row's key: POST /v1/inbox/read marks it read
     thread_id: int | None = None   # a shared-doc comment's thread in the design
     excerpt: str | None = None     # a shared-doc comment's newest words
+    related: list[InboxRelatedDTO] | None = Field(default=None, exclude_if=lambda value: value is None)
     signoff: SignoffDTO | None = None
+    waiting_approval: WaitingApprovalDTO | None = Field(default=None, exclude_if=lambda value: value is None)
     access_role: Literal["comment", "edit"] | None = None
     share_role: Literal["view", "comment", "edit", "reviewer"] | None = None
     decision_count: int | None = None  # the requested plan's decisions, when known

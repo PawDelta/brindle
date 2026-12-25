@@ -38,6 +38,10 @@ import {
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
 import { MediaOffer } from "./MediaOffer";
+import { decisionCount, PlanReviewBody } from "./PlanReviewBody";
+import { ItemActionLink, ItemLinks } from "./ItemLinks";
+import { RelatedInfo } from "./RelatedInfo";
+import { useInboxDraft } from "./inboxDrafts";
 import { menuQuestion, QuestionMenu } from "./QuestionMenu";
 import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
@@ -193,10 +197,6 @@ function Pips({ signed, required }: { signed: number; required: number }) {
   return <span className="iq-pips" data-testid="signoff-pips" data-signed={signed} data-required={required} aria-hidden="true">
     {Array.from({ length: Math.max(required, 0) }, (_, i) => <i key={i} className={i < signed ? "on" : ""} />)}
   </span>;
-}
-
-function decisionCount(item: InboxItemDTO) {
-  return item.decision_count != null && <span data-decision-count={item.decision_count}>{item.decision_count} {item.decision_count === 1 ? "decision" : "decisions"}</span>;
 }
 
 function prFacts(item: InboxItemDTO): ReactNode[] {
@@ -956,6 +956,19 @@ const Kbd = ({ k }: { k: string }) => <kbd>{k}</kbd>;
 
 /* The open row: the answer box, the thread, or a preview, with the screen's one green action. */
 function RowBody(props: RowProps & { title: string }) {
+  const { row, ctx } = props;
+  return (
+    <div className="iq-body" data-testid="row-body">
+      <ItemLinks item={row.items[0]} ctx={ctx} />
+      {(row.kind === "question" || row.kind === "shared_doc_comment") && <RelatedInfo
+        results={row.items.some((item) => item.related != null) ? row.items.flatMap((item) => item.related ?? []) : undefined}
+        onNavigate={ctx.onNavigate} />}
+      <RowContents {...props} />
+    </div>
+  );
+}
+
+function RowContents(props: RowProps & { title: string }) {
   const { row, ctx, actions, refresh, onDone, onLater, settle, markRead, title } = props;
   const item = row.items[0];
   const triage = (
@@ -966,58 +979,47 @@ function RowBody(props: RowProps & { title: string }) {
     </>
   );
   const go = ctx.goTo(item);
-  const openSession = go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>Open session ↗</button>;
+  const openSession = go && <ItemActionLink label="Open session" testId="open-session" onOpen={go} />;
   const nav = ctx.onNavigate;
 
   // A draft belongs to this question's request ID.
-  if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox key={item.request_id ?? "question"} {...props} openSession={openSession} triage={triage} /></div>;
-  if (row.kind === "shared_doc_comment") return <div className="iq-body" data-testid="row-body"><Threads {...props} triage={triage} /></div>;
-  if (row.kind === "media_batch") return <div className="iq-body" data-testid="row-body">
+  if (row.kind === "question") return <AnswerBox key={item.request_id ?? "question"} {...props} openSession={openSession} triage={triage} />;
+  if (row.kind === "shared_doc_comment") return <Threads {...props} triage={triage} />;
+  if (row.kind === "media_batch") return <>
     <MediaBatch item={item} client={props.client} refresh={refresh} />
     <div className="iq-acts">{triage}</div>
-  </div>;
-  if (row.kind === "media_offer" && item.media_offer) return <div className="iq-body" data-testid="row-body">
-    <MediaOffer key={item.media_offer.id} offer={item.media_offer} client={props.client} refresh={refresh}
-      onOpenRules={nav && (() => nav({ screen: "settings", tab: "automation" }))} />
-  </div>;
-  if (row.kind === "media_hosting_interest") return <div className="iq-body" data-testid="row-body">
+  </>;
+  if (row.kind === "media_offer" && item.media_offer) return <MediaOffer key={item.media_offer.id} offer={item.media_offer} client={props.client} refresh={refresh}
+    onOpenRules={nav && (() => nav({ screen: "settings", tab: "automation" }))} />;
+  if (row.kind === "media_hosting_interest") return <>
     <div className="rounded-2xl bg-surface-2 px-4 py-3"><p>{item.detail}</p></div>
     <div className="iq-acts">{triage}</div>
-  </div>;
-  if (row.kind === "media_post_blocked") return <div className="iq-body" data-testid="row-body">
+  </>;
+  if (row.kind === "media_post_blocked") return <>
     <p className="whitespace-pre-wrap break-words">{item.detail}</p>
     <div className="iq-acts">
       {nav && <button type="button" className="btn btn-quiet" onClick={() => nav({ screen: "media", view: "sent", item: item.request_id ?? undefined })}>See what went out</button>}
       {triage}
     </div>
-  </div>;
-  if (row.kind === "media_digest") return <div className="iq-body" data-testid="row-body">
+  </>;
+  if (row.kind === "media_digest") return <>
     <p className="whitespace-pre-wrap break-words">{item.detail}</p>
     <div className="iq-acts">{triage}</div>
-  </div>;
+  </>;
 
   if (row.kind === "review_requested") {
-    const open = (i: InboxItemDTO) => () => {
-      markRead();
-      nav?.(sharedDesignRoute(i, ctx));
-    };
-    return (
-      <div className="iq-body" data-testid="row-body">
-        {row.items.length > 1
-          ? <div className="iq-people">{row.items.map((i) => <div key={itemKey(i)}><i>○</i>{i.detail || "Plan"} {decisionCount(i)} <button type="button" className="btn btn-quiet text-xs" disabled={i.doc == null || !nav} onClick={open(i)}>Review</button></div>)}</div>
-          : <div className="iq-facts"><span>plan</span>{decisionCount(item)}{item.from_person && <span>from {personName(item.from_person)}</span>}</div>}
-        <div className="iq-acts">
-          {row.items.length === 1 && <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !nav} onClick={open(item)}>Review <Kbd k="⏎" /></button>}
-          {triage}
-        </div>
-      </div>
-    );
+    return <PlanReviewBody items={row.items} senderName={personName(item.from_person)} client={props.client} repoOf={ctx.repo}
+      triage={triage} onOpen={nav && ((i) => { markRead(); nav(sharedDesignRoute(i, ctx)); })}
+      onReviewed={(verdict) => {
+        if (row.items.length === 1) settle({ what: verdict === "approved" ? "Approved" : "Requested changes", text: title, where: "", back: false });
+        void refresh();
+      }} />;
   }
 
   if (row.kind === "signoff_progress") {
     const s = item.signoff;
     return (
-      <div className="iq-body" data-testid="row-body">
+      <>
         <div className="iq-people" data-testid="signoff-people">
           {item.from_person && <div><i>✓</i>{personName(item.from_person)} <span>approved</span></div>}
           {s && s.signed > 1 && <div><i>✓</i>{s.signed - 1} more <span>approved</span></div>}
@@ -1029,26 +1031,26 @@ function RowBody(props: RowProps & { title: string }) {
             onClick={() => nav?.(sharedDesignRoute(item, ctx))}>Open plan <Kbd k="⏎" /></button>
           {triage}
         </div>
-      </div>
+      </>
     );
   }
 
   if (OWNERSHIP_KINDS.includes(row.kind)) {
     return (
-      <div className="iq-body" data-testid="row-body">
+      <>
         <div className="iq-facts">{joined(ownershipMeta(item))}</div>
         <div className="iq-acts">
           <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !nav}
             onClick={() => { markRead(); nav?.(sharedDesignRoute(item, ctx)); }}>Open plan <Kbd k="⏎" /></button>
           {triage}
         </div>
-      </div>
+      </>
     );
   }
 
   if (row.kind === "org_notice") {
     return (
-      <div className="iq-body" data-testid="row-body">
+      <>
         {row.items.length > 1
           ? <div className="iq-people">{row.items.map((i) => <div key={itemKey(i)}><i>○</i>{i.reason} <button type="button" className="btn btn-quiet text-xs" onClick={() => actions.run(i, "read", {})}>Mark read</button></div>)}</div>
           : item.detail && <p>from your org's {item.detail}</p>}
@@ -1057,7 +1059,7 @@ function RowBody(props: RowProps & { title: string }) {
             onClick={() => actions.run(item, "read", {}, (ok) => ok && settle({ what: "Read", text: title, where: "", back: false }))}>Mark read <Kbd k="⏎" /></button>}
           {triage}
         </div>
-      </div>
+      </>
     );
   }
 
@@ -1065,7 +1067,7 @@ function RowBody(props: RowProps & { title: string }) {
     const branch = ctx.branch(item);
     const review = ctx.review(item);
     return (
-      <div className="iq-body" data-testid="row-body">
+      <>
         <div className="iq-facts">{branch && <span>{branch}</span>}{ctx.repoName(item) && <span>{ctx.repoName(item)}</span>}{joined(prFacts(item))}</div>
         <div className="iq-acts">
           <span data-primary-wrap><OpenPr item={item} actions={actions} onDone={() => void refresh()} openUrl={ctx.openUrl}
@@ -1073,7 +1075,7 @@ function RowBody(props: RowProps & { title: string }) {
           {review && <button type="button" className="btn btn-secondary text-xs" onClick={review}>Review changes first</button>}
           {triage}
         </div>
-      </div>
+      </>
     );
   }
 
@@ -1086,7 +1088,7 @@ function RowBody(props: RowProps & { title: string }) {
   // The way to the session, unless the row's one action already is it.
   const toSession = !opensVisual(item) && (controls !== null || ELSEWHERE.includes(row.kind));
   return (
-    <div className="iq-body" data-testid="row-body">
+    <>
       {detail && <div className="text-[13px] leading-[1.55] text-ink-2">{detail}</div>}
       <div className="iq-acts">
         {controls}
@@ -1094,7 +1096,7 @@ function RowBody(props: RowProps & { title: string }) {
         {toSession && openSession}
         {triage}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -1106,11 +1108,12 @@ function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps 
   const menu = menuQuestion(item);
   const go = menu ? ctx.goTo(item) : undefined;
   const view = menu
-    ? go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>View in session ↗</button>
+    ? go && <ItemActionLink label="View in session" testId="open-session" onOpen={go} />
     : openSession;
   const who = ctx.who(item) ?? "agent";
   const isRoot = !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
   return <QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} view={view} triage={triage}
+    draftKey={{ item: itemKey(item), revision: itemDecision(item) }}
     placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`}
     onAnswered={(text) => {
       const where = menu ? null : ctx.sessionTitle(item);
@@ -1140,7 +1143,7 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
   // The way to the doc and triage share the last thread's row of actions, beside its Reply.
   const rest = (
     <>
-      {nav && <button type="button" className="btn btn-quiet text-xs" onClick={() => nav(sharedDesignRoute(item, ctx))}>Open in the plan ↗</button>}
+      {nav && <ItemActionLink label="Open in the plan" onOpen={() => nav(sharedDesignRoute(item, ctx))} />}
       {triage}
     </>
   );
@@ -1177,17 +1180,17 @@ function Msg({ who, sub, you, at, text, brindle = false }: { who: string; sub?: 
 }
 
 function Thread({ thread, doc, rev, repo, client, after, onSent }: { thread: PlanThreadDTO; doc: string; rev: number; repo?: string; client: DaemonClient; after: ReactNode; onSent(text: string): void }) {
-  const [text, setText] = useState("");
+  const draft = useInboxDraft({ item: JSON.stringify(["comment", doc, thread.id]), revision: rev });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const send = (e?: FormEvent) => {
     e?.preventDefault();
-    const said = text.trim();
+    const said = draft.text.trim();
     if (!said || busy) return;
     setBusy(true);
     setError(null);
     client.writeSharedDesign(doc, "comments", { rev, parent: thread.id, text: said, ...(repo ? { repo } : {}) })
-      .then(() => onSent(said), (err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+      .then(() => { draft.clear(); onSent(said); }, (err: unknown) => setError(err instanceof Error ? err.message : String(err)))
       .finally(() => setBusy(false));
   };
   return (
@@ -1197,7 +1200,7 @@ function Thread({ thread, doc, rev, repo, client, after, onSent }: { thread: Pla
         <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} sub={teammateSub(thread.author)} you={thread.author === "person"} at={thread.at} text={thread.text} brindle={isBrindleAuthor(thread)} />
         {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} sub={teammateSub(r.author)} you={r.author === "person"} at={r.at} text={r.text} brindle={isBrindleAuthor(r)} />)}
       </div>
-      <div className="iq-box"><textarea rows={2} placeholder="Reply in this thread…" aria-label="Your reply" data-testid="reply-box" value={text} onChange={(e) => setText(e.target.value)}
+      <div className="iq-box"><textarea rows={2} placeholder="Reply in this thread…" aria-label="Your reply" data-testid="reply-box" {...draft.textarea}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} /></div>
       {error && <p className="text-fail" role="alert">{error}</p>}
       <div className="iq-acts"><button type="submit" className="btn btn-primary text-xs" data-testid="reply-send" disabled={busy}>Reply <Kbd k="⏎" /></button>{after}</div>

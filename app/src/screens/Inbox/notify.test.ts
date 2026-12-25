@@ -1,10 +1,30 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
 import type { ChatStateDTO } from "../../store/chat";
+import { teamNews, waitingCount } from "../../store/appUpdates";
 import { createAppStore } from "../../store/store";
 import { READY_TITLE, tauriSink, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
+
+it("keeps an outstanding approval quiet when the feed gains one", () => {
+  const store = createAppStore();
+  const notify = vi.fn();
+  const stop = watchInbox(store, { notify, count: () => {} });
+  try {
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [] });
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [{
+      kind: "waiting_approval", reason: "Approval requested", inbox_group: "from_team", doc: "audit", read: false,
+      waiting_approval: { plan: "audit", version: 1, waiting_on: [{ sub: "ana" }], approved_by: [] },
+    }] });
+
+    expect(waitingCount(store.getState())).toBe(0);
+    expect(teamNews(store.getState())).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+});
 
 function deletedMessage(root: number) {
   return { type: "stream", message: { type: "event", id: 1, ts: 1000, kind: "inbox.changed",
