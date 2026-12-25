@@ -74,6 +74,31 @@ describe("l2 Library in chat", () => {
     expect(chatLibraryLinks).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a closed plan closed while it is read again, when that read fails, and when nothing links it", async () => {
+    let answer!: { resolve(links: { links: [] }): void; reject(e: Error): void };
+    const chatLibraryLinks = vi.fn<DaemonClient["chatLibraryLinks"]>()
+      .mockImplementationOnce(async () => ({ links: [{ doc: "doc_plan", access: false }] }))
+      .mockImplementation(() => new Promise((resolve, reject) => { answer = { resolve, reject }; }));
+    const store = chatStore();
+    render(<StoreContext.Provider value={store}>
+      <MessageRow message={message} me={ME} client={{ chatLibraryLinks } as unknown as DaemonClient} navigate={vi.fn()} />
+    </StoreContext.Provider>);
+    const access = () => screen.getByTestId("chat-library-card").dataset.access;
+    await waitFor(() => expect(access()).toBe("closed"));
+    const changed = (id: number) => act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id, ts: 1, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
+    await changed(1);
+    expect(access()).toBe("closed");
+    await act(async () => answer.reject(new Error("offline")));
+    expect(access()).toBe("closed");
+    await changed(2);
+    await act(async () => answer.resolve({ links: [] }));
+    expect(chatLibraryLinks).toHaveBeenCalledTimes(3);
+    expect(access()).toBe("closed");
+  });
+
   it("refreshes only the changed document and ignores its older in-flight read", async () => {
     type Links = Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>;
     let resolveOld!: (links: Links) => void;

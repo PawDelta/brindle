@@ -104,21 +104,24 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
   const [details, setDetails] = useState<{
     link: ChatLibraryLinkDTO; client: DaemonClient; generation: number; review?: ChatLibraryReviewDTO | null;
   }>();
-  const latest = current && details?.client === client && details.generation === generation ? details : undefined;
+  // A plan the person can't open stays closed until a newer answer says otherwise.
+  const latest = current && details?.client === client
+    && (details.generation === generation || details.link.access === false) ? details : undefined;
   const access = latest && (latest.link.access ?? true);
   const postedPlan = kind === "plan" || (!!postedStage && kind !== "decision" && kind !== "backlog_item");
   const link = { doc, title: latest?.link.title ?? title, kind: latest?.link.kind ?? kind,
     access, stage: access ? latest?.link.stage : undefined };
   const request = useRequestAccess(client, doc, account, fresh);
   useEffect(() => {
-    setDetails(undefined);
+    setDetails((previous) => current && previous?.client === client && previous.link.access === false ? previous : undefined);
     if (!current || !store || !account) return;
     let live = true;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
       if (!live || !chatAccountFresh(store.getState().chat, account) ||
         (store.getState().libraryDocChanges.get(doc) ?? 0) !== generation) return;
       const link = got.links.find((l) => l.doc === doc);
-      setDetails(link ? { link, client, generation, review: link.access === false ? undefined : got.review } : undefined);
+      setDetails((previous) => ({ link: link ?? { ...previous?.link, doc, access: false }, client, generation,
+        review: link && link.access !== false ? got.review : undefined }));
     }, () => undefined);
     return () => { live = false; };
   }, [client, doc, generation, store, account, current]);
