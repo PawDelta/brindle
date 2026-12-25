@@ -687,6 +687,9 @@ def _version_row(c, plan_id: str, version: int) -> dict | None:
     return dict(row) if row else None
 
 
+AS_BUILT_REASON = "Updated to match the code: it needs no approval."
+
+
 def _gate(c, p: dict, version: dict | None = None) -> dict | None:
     """Plan ``p``'s build gate, read on connection ``c``; None if it isn't
     shared, or its Team plan has ended and that still holds for whoever is
@@ -756,7 +759,7 @@ def _gate(c, p: dict, version: dict | None = None) -> dict | None:
     if version["state"] == V_ARCHIVED:
         state, reason = "closed", f"Version {version['version']} is archived: a later version replaced it."
     elif as_built:
-        state, reason = "closed", "Updated to match the code: it needs no approval."
+        state, reason = "closed", AS_BUILT_REASON
     elif p["state"] == "approved" or version["state"] in (V_BUILDING, V_PAUSED):
         state, reason = "closed", "The review is closed: this plan is building."
     elif p["state"] == CLOSED:

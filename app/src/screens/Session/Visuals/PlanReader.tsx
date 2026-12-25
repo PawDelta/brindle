@@ -1659,6 +1659,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const versioned = !teammate && !!versions;
   const stage = readOnly ? "Archived" : plan.state === "closed" ? "Closed" : plan.state === "writing" ? "Being written" : plan.state === "superseded" ? "Superseded" : closed ? "Cancelled"
     : phase === "shipped" ? "Shipped" : plan.state === "approved" ? (updated || unbuilt ? "As built" : "Building"): !open || gate?.state === "changes_requested" || changeRequestThreads.size > 0 ? "Changes requested"
+    : teammate && gate?.state === "closed" ? "As built"      // a teammate's review closes only for that (shared_reader._gate)
     : versioned && phase === "paused" ? "Building paused"
     : versioned && phase === "draft" ? "Draft"
     : versioned && phase === "approved" ? (receivedPlan.version?.as_built ? "As built" : "Ready to build")

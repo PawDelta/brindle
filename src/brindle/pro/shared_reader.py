@@ -89,9 +89,13 @@ def _thread(t: Any, me: str) -> dict | None:
 
 
 def _gate(view: dict, me: str) -> dict:
-    """The review's standing as this account sees it, counted as the author's gate is."""
+    """The review's standing as this account sees it, counted as the author's gate is: a version
+    updated to match the code (the Library's ``as_built``) is ``closed``, with nothing to approve."""
     read = plans._review_rows(view)
     people, rules = read or ({}, [])
+    as_built = view.get("as_built") is True
+    if as_built:
+        people, rules = dict.fromkeys(people, False), []
     asked: dict[str, float] = {}
     for t in view.get("threads") or []:
         if isinstance(t, dict) and sd.earlier_feedback(t, view):
@@ -102,6 +106,8 @@ def _gate(view: dict, me: str) -> dict:
     rows, policies, required, met, unmet, changes = plans.tally(people, rules, signed, asked, read is not None, me)
     if read is None:
         state, reason = "waiting", "brindle can't read this plan's review state."
+    elif as_built:
+        state, reason = "closed", plans.AS_BUILT_REASON
     elif changes:
         state, reason = plans.CHANGES, f"Changes requested by {', '.join(changes)}."
     elif unmet:
@@ -192,7 +198,7 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
         author=_who(author, me) if isinstance(author, str) else None,
         can_edit=_can(view, me, "can_edit"),     # may write in its live draft (the reader's Editing)
         can_comment=_can(view, me, "can_comment"), can_suggest=_can(view, me, "can_suggest"),
-        can_sign_off=review and _can_sign(view, me, author),
+        can_sign_off=review and view.get("as_built") is not True and _can_sign(view, me, author),
         sign_off=sign_off if sign_off in ("required", "optional") else None,
         sign_offs=sign_offs,
         access_request=view.get("access_request"),
