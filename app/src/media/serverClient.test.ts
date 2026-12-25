@@ -35,6 +35,7 @@ it("gets connected team data through the daemon and uses local Media when discon
 it("saves a write in neither store when the session changes before the daemon routes it", async () => {
   let store = "local";
   let exchanges = 0;
+  let storeReads = 0;
   const saved: string[] = [];
   let arrive!: () => void;
   const transport = new Promise<void>((resolve) => { arrive = resolve; });
@@ -45,6 +46,7 @@ it("saves a write in neither store when the session changes before the daemon ro
     if (url.pathname === "/v1/media/switch") return reply({ enabled: true, available: true });
     if (url.pathname === "/v1/media/server/session") {
       if (method === "POST") store = `team-${++exchanges}`;
+      else storeReads++;
       return reply({ available: true, connected: store !== "local", store });
     }
     await transport;
@@ -64,7 +66,9 @@ it("saves a write in neither store when the session changes before the daemon ro
   await connect();
   const write = client.addMediaSource("example.com").catch((error: unknown) => error);
   await connect();
+  const readsAfterConnect = storeReads;
   arrive();
   expect(await write).toMatchObject({ code: "media_store_changing" });
+  expect(storeReads).toBe(readsAfterConnect);
   expect(saved).toEqual([]);
 });

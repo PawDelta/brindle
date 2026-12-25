@@ -44,6 +44,11 @@ let writes = 0;
 let reads = 0;
 const intents = new WeakMap<DaemonClient, { on: boolean }>();
 const switchWrites = new WeakMap<DaemonClient, Promise<boolean>>();
+const confirmingSwitchWrites = new WeakSet<DaemonClient>();
+
+export function isConfirmingMediaSwitch(client: DaemonClient): boolean {
+  return confirmingSwitchWrites.has(client);
+}
 
 export function captureMediaSwitchIntent(client: DaemonClient) {
   const before = intents.get(client);
@@ -75,6 +80,10 @@ export function waitForMediaStoreChange(client: DaemonClient): Promise<void> {
   return waitUntil(() => !mediaStoreChanging(client));
 }
 
+export function waitForMediaStoreCheck(client: DaemonClient): Promise<void> {
+  return waitUntil(() => !mediaStoreChanging(client) || !!mediaStoreBlock(client));
+}
+
 export function useMediaStoreChanging(client: DaemonClient | null | undefined): boolean {
   return useSyncExternalStore(subscribe, () => mediaStoreChanging(client));
 }
@@ -100,10 +109,12 @@ export function firstMediaStoreCheck(client: DaemonClient): boolean {
   return identity.get(client) === "asking";
 }
 
-/* Starts the first check, unless the store is known or a change under way will name it. */
-export function beginMediaStoreCheck(client: DaemonClient): boolean {
-  if (identity.has(client) || heldMediaStore(client) !== undefined || mediaStoreChanging(client)) return false;
-  identity.set(client, "asking");
+/* Gate writes until the first answer, or until a refusal's stale store can be checked. */
+export function beginMediaStoreCheck(client: DaemonClient, refused = false): boolean {
+  if (mediaStoreChanging(client)) return false;
+  const first = !identity.has(client) && heldMediaStore(client) === undefined;
+  if (!first && !refused) return false;
+  if (first) identity.set(client, "asking");
   changingStores.add(client);
   publish();
   return true;
@@ -141,36 +152,38 @@ async function changeStore(client: DaemonClient, change: () => Promise<StoreSess
     }
     if (session.store === heldMediaStore(client)) throw error;
   }
-  holdMediaStore(client, session.store);
   return session;
 }
 
 /* Hold background reads during a store change. An explicit switch action may have reached the old store,
    so apply the latest intent to the new store before readers see it. */
-export async function withMediaSwitchWrite(client: DaemonClient, change: () => Promise<StoreSession>, options: {
+export async function withMediaSwitchWrite(client: DaemonClient, change: StoreSession | (() => Promise<StoreSession>), options: {
   intent?: (result: StoreSession) => boolean | undefined;
   onConfirmed: () => void;
 }) {
-  // Confirming a store that changed elsewhere can still be under way when the person starts a change.
-  const free = () => !mediaStoreChanging(client) || !!mediaStoreBlock(client);
-  while (!free()) await waitUntil(free);
+  // A store check hands off its own gate. An explicit change must wait for that gate.
+  const explicit = typeof change === "function";
+  if (explicit) {
+    while (mediaStoreChanging(client) && !mediaStoreBlock(client)) await waitForMediaStoreCheck(client);
+    identity.delete(client);
+  }
   const before = intents.get(client);
   const held = heldMediaStore(client);
   let confirmed = false;
   writing++;
   writes++;
-  identity.delete(client);
   unconfirmed.delete(client);
   changingStores.add(client);
   try {
     publish();
-    const result = await changeStore(client, change);
+    const result = explicit ? await changeStore(client, change) : change;
+    holdMediaStore(client, result.store);
     let intent: ReturnType<typeof intents.get>;
     let on: boolean | undefined;
     let applied: boolean;
     do {
       intent = intents.get(client);
-      on = intent !== before ? intent?.on : options.intent?.(result);
+      if (explicit) on = intent !== before ? intent?.on : options.intent?.(result);
       applied = await applyMediaSwitch(on, client, true);
     } while (intent !== intents.get(client));
     const switchState = on === undefined ? undefined : !applied ? "failed" : on ? "on" : "off";
@@ -235,6 +248,7 @@ async function applyMediaSwitch(on: boolean | undefined, client: DaemonClient, r
       if (current?.available === true && current.enabled === on) {
         applied = true;
       } else {
+        if (readFirst) confirmingSwitchWrites.add(client);
         try {
           const { enabled } = await client.setMediaSwitch(on);
           current = { enabled, available: true };
@@ -242,6 +256,8 @@ async function applyMediaSwitch(on: boolean | undefined, client: DaemonClient, r
         } catch {
           if (mine !== writes) return false;
           current ??= await readMediaSwitch(client);
+        } finally {
+          if (readFirst) confirmingSwitchWrites.delete(client);
         }
       }
     }

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../api/client";
 import { tauriClient } from "../api/tauri";
-import { MEDIA_KEY, mediaEnabled } from "./enabled";
+import { MEDIA_KEY, mediaEnabled, syncMediaEnabled, withMediaSwitchWrite } from "./enabled";
 import { holdMediaStore } from "./serverClient";
 import { disconnectMediaServer, signInToMedia, syncMediaStore, useCaptureMediaAction } from "./serverSignIn";
 import { MediaServerSetting } from "./settings/MediaServerSetting";
@@ -58,6 +58,7 @@ it("connects Media through the system browser and exchanges the loopback code wi
 it("blocks writes when a disconnect's outcome can't be read, until trying again finds the new store", async () => {
   let store = "team";
   let readable = true;
+  let storeReads = 0;
   const saved: string[] = [];
   vi.mocked(invoke).mockImplementation(async (_command, args) => {
     const { method, path } = args as { method: string; path: string };
@@ -67,14 +68,17 @@ it("blocks writes when a disconnect's outcome can't be read, until trying again 
         readable = false;
         throw new Error("The reply was lost");
       }
+      storeReads++;
       if (!readable) throw new Error("The daemon didn't answer");
       return { status: 200, body: JSON.stringify({ available: true, connected: store === "team", store }) };
     }
     if (path.startsWith("/v1/media/sources")) saved.push(new URL(path, "http://daemon.test").searchParams.get("_media_store")!);
-    return { status: 200, body: JSON.stringify({ available: true, enabled: true }) };
+    return { status: 200, body: JSON.stringify({ available: true, enabled: store === "team" }) };
   });
   const client = tauriClient();
   holdMediaStore(client, undefined);
+  await syncMediaEnabled(client);
+  expect(mediaEnabled()).toBe(true);
   const { result: capture } = renderHook(() => useCaptureMediaAction(client));
   render(<MediaServerSetting client={client} />);
   const disconnect = await screen.findByRole("button", { name: "Disconnect" });
@@ -84,12 +88,17 @@ it("blocks writes when a disconnect's outcome can't be read, until trying again 
   const tryAgain = () => within(screen.getByRole("alert")).getByRole<HTMLButtonElement>("button");
   await waitFor(() => expect(document.querySelector("[data-store-unconfirmed]")).toBeTruthy());
   await act(async () => tryAgain().click());      // still no answer
-  await expect(client.addMediaSource("example.com")).rejects.toMatchObject({ code: "media_store_changing" });
+  const beforeLocalRefusal = storeReads;
+  await act(async () => {
+    await expect(client.addMediaSource("example.com")).rejects.toMatchObject({ code: "media_store_changing" });
+  });
+  expect(storeReads).toBe(beforeLocalRefusal);
 
   readable = true;
   await act(async () => tryAgain().click());
   await waitFor(() => expect(document.querySelector("[data-store-unconfirmed]")).toBeNull());
   expect(await queued.acceptReply()).toBe(false);
+  expect(mediaEnabled()).toBe(false);
   await client.addMediaSource("example.com");
   expect(saved).toEqual(["local"]);
 });
@@ -115,6 +124,32 @@ it.each([
   await act(async () => { await name(client); });
   expect(capture.current().canWrite()).toBe(true);
   expect(await queued.acceptReply()).toBe(false);
+});
+
+it("does not start another store check if applying the switch during a connection change is refused", async () => {
+  let storeReads = 0;
+  vi.mocked(invoke).mockImplementation(async (_command, args) => {
+    const { method, path } = args as { method: string; path: string };
+    if (path === "/v1/media/server/session") {
+      if (method === "GET") storeReads++;
+      const store = method === "GET" ? "local" : "team";
+      return { status: 200, body: JSON.stringify({ available: true, connected: store === "team", store }) };
+    }
+    return method === "PUT"
+      ? { status: 409, body: JSON.stringify({ error: { code: "media_store_changing" } }) }
+      : { status: 200, body: JSON.stringify({ available: true, enabled: false }) };
+  });
+  const client = tauriClient();
+  holdMediaStore(client, undefined);
+  try {
+    const { switchState } = await withMediaSwitchWrite(client, () => client.exchangeMediaSession("code", "verifier"), {
+      intent: () => true, onConfirmed: () => undefined,
+    });
+    expect(switchState).toBe("failed");
+    expect(storeReads).toBe(1);
+  } finally {
+    holdMediaStore(client, undefined);
+  }
 });
 
 it("rejects a loopback callback for a different sign-in and releases the listener", async () => {

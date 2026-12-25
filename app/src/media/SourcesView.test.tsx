@@ -4,6 +4,8 @@ import { FakeDaemon } from "../test/fakeDaemon";
 import { holdMediaWrite } from "../test/mediaSession";
 import { SOURCES, readingOf } from "./fixtures";
 import { MediaScreen } from "./MediaScreen";
+import { syncMediaStore } from "./serverSignIn";
+import { holdMediaStore } from "./serverClient";
 import { SourcesView } from "./SourcesView";
 
 afterEach(cleanup);
@@ -35,15 +37,9 @@ it("opens Add source from MediaScreen, dismisses it with Escape, and lists the s
   expect(address()).toBeNull();
 });
 
-it.each(["an invalid address", "a store that changed elsewhere"])("keeps the typed address and allows another attempt after Add source fails (%s)", async (reason) => {
+it("keeps the typed address and allows another attempt after Add source fails validation", async () => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
-  if (reason !== "an invalid address") {
-    const fetch = daemon.fetch;
-    daemon.fetch = async (url, init) => init?.method === "POST" && new URL(String(url)).pathname === "/v1/media/sources"
-      ? Response.json({ error: { code: "media_store_changing", message: "The Media store changed." } }, { status: 409 })
-      : fetch(url, init);
-  }
   render(<MediaScreen enabled client={daemon.client()} view="sources" />);
 
   fireEvent.click(await screen.findByRole("button", { name: "Add source" }));
@@ -56,6 +52,55 @@ it.each(["an invalid address", "a store that changed elsewhere"])("keeps the typ
   await screen.findByRole("alert");
   expect(address.value).toBe("localhost");
   expect(submit.disabled).toBe(false);
+});
+
+it("confirms the daemon's current store after a refused Add and uses it on the next submission", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  let store = "team-a";
+  let storeReads = 0;
+  let confirm!: () => void;
+  const answer = new Promise<void>((resolve) => { confirm = resolve; });
+  const writes: (string | null)[] = [];
+  const fetch = daemon.fetch;
+  daemon.fetch = async (url, init) => {
+    const target = new URL(String(url));
+    if (target.pathname === "/v1/media/server/session") {
+      storeReads++;
+      if (store === "team-b") await answer;
+      return Response.json({ available: true, connected: true, store });
+    }
+    if (target.pathname === "/v1/media/sources" && init?.method === "POST") {
+      const expected = target.searchParams.get("_media_store");
+      writes.push(expected);
+      if (expected !== store) return Response.json({ error: { code: "media_store_changing" } }, { status: 409 });
+    }
+    return fetch(url, init);
+  };
+  const client = daemon.client();
+  try {
+    await syncMediaStore(client);
+    render(<MediaScreen enabled client={client} view="sources" />);
+    const submit = async (concurrent?: () => Promise<unknown>) => {
+      fireEvent.click(await screen.findByRole("button", { name: "Add source" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Feed or website address" }), { target: { value: "example.com/news" } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Add" }));
+        await concurrent?.();
+      });
+    };
+    store = "team-b";
+    await submit(() => expect(client.addMediaSource("example.org")).rejects.toMatchObject({ code: "media_store_changing" }));
+    expect(writes).toEqual(["team-a", "team-a"]);
+    expect(storeReads).toBe(2);
+    await act(async () => confirm());
+    await submit();
+    expect(writes).toEqual(["team-a", "team-a", "team-b"]);
+    expect(await within(screen.getByRole("region", { name: "Public" })).findByText("example.com/news")).toBeTruthy();
+  } finally {
+    confirm();
+    holdMediaStore(client, undefined);
+  }
 });
 
 it.each([false, true])("keeps the saved rule baseline only if the Encore session survives (disconnect fails: %s)", async (disconnectFails) => {

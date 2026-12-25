@@ -12,6 +12,7 @@ import { fromBase64, toBase64 } from "./base64";
 import type { MediaAccount, MediaSource, SourcesData, TodayData } from "../media/types";
 import { mediaServerUrl } from "../media/serverClient";
 import { mediaStoreChanging } from "../media/enabled";
+import { recoverMediaStore } from "../media/serverSignIn";
 import type { MissedData } from "../media/missed/types";
 import type { PauseState, SavedSetup, TeamData } from "../media/setup/types";
 import type { MediaReviewData, ReviewDecision, ReviewDecisionResult } from "../media/review/types";
@@ -4080,6 +4081,7 @@ export class DaemonClient {
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
       if (got?.conflict) throw new DaemonError("conflict", got.conflict.message, response.status, got.conflict);
       const err = got?.error;
+      if (response.status === 409 && err?.code === "media_store_changing" && (init.method ?? "GET") !== "GET" && routed !== url) { void recoverMediaStore(this, routed); }
       if (got?.preflight) {
         const preflight = preflightResult(got.preflight);
         const held = new DaemonError("preflight", err?.message ?? `${preflight.provider} needs setting up first`, response.status, undefined, preflight);

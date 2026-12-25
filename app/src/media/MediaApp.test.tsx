@@ -531,13 +531,34 @@ it("reads a screen again when the store is first named, as what it read before m
   const source = (name: string) => ({ id: name, name, detail: "", kind: "site" as const, visibility: "public" as const, rule: "" });
   daemon.mediaAddedSources = [source("team-a.example")];
   const answer = held<Response>();
-  withStore(daemon, () => answer.promise);
-  show({ screen: "media", view: "sources" }, daemon);
+  const oldSwitch = held<Response>();
+  const newSwitch = held<Response>();
+  let holdSwitch = true;
+  const fetch = daemon.fetch;
+  daemon.fetch = async (url, init) => {
+    if (holdSwitch && new URL(String(url)).pathname === "/v1/media/switch" && !init?.method) {
+      return daemon.mediaOn ? oldSwitch.promise : newSwitch.promise;
+    }
+    return fetch(url, init);
+  };
+  const writes = withStore(daemon, () => answer.promise);
+  const client = daemon.client();
+  show({ screen: "media", view: "sources" }, daemon, client);
   await screen.findAllByText("team-a.example");      // loaded behind the notice, while the store is unknown
 
+  daemon.mediaOn = false;
   daemon.mediaAddedSources = [source("team-b.example")];
   await act(async () => { answer.release(Response.json({ available: true, connected: true, store: "team-b" })); });
-  await screen.findAllByText("team-b.example");
+  await expect(client.addMediaSource("example.com")).rejects.toMatchObject({ code: "media_store_changing" });
+  expect(writes).toEqual([]);
+  await act(async () => { newSwitch.release(Response.json({ enabled: false, available: true })); });
+  expect(document.querySelector("[data-media]")).toBeNull();
+  await act(async () => { oldSwitch.release(Response.json({ enabled: true, available: true })); });
+  expect(document.querySelector("[data-media]")).toBeNull();
+  holdSwitch = false;
+  daemon.mediaOn = true;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByText("team-b.example");
   expect(screen.queryByText("team-a.example")).toBeNull();
 });
 
