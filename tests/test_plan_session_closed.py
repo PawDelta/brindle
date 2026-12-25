@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import (agents, cull, mcp_server, plan_docs, plan_find, plan_followup, plan_ownership, plan_reattach, plans, procs, tasks, tmux, view,
+from brindle import (agents, cull, mcp_server, plan_docs, plan_find, plan_followup, plan_ownership, plan_reattach, plans, procs, providers, tasks, tmux, view,
                      visual_offers, visuals)
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
@@ -482,7 +482,8 @@ def test_a_file_attached_before_the_plan_moved_reaches_its_new_session(db, sent_
     assert got.status_code == 200, got.text
     copied = list((tmp_path / "fresh" / ".brindle" / "attachments").iterdir())
     assert sorted(f.read_bytes() for f in copied) == [b"a picture", b"sent before"]
-    assert all(str(f) in unread(db, "fresh")[-1] for f in copied)
+    said = providers.PROVIDERS["claude"].format_attachment      # the path as the CLI is told it
+    assert all(said(str(f.resolve())) in unread(db, "fresh")[-1] for f in copied)
 
 
 @pytest.mark.parametrize("bad", [{"note": 5}, {"note": False}, {"comments": 5}, {"comments": {}}, {"rev": True},
