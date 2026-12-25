@@ -350,7 +350,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
       {/* An open visual takes the whole window; the session's own chrome waits, mounted, for Back. */}
       <div className="contents" hidden={showVisual}>
       <SessionBar
-        visuals={<><OfferChip client={client} root={root} /><VisualsButton visuals={visuals.visuals} onOpen={openVisual} /></>}
+        visuals={<><OfferChip client={client} root={root} /><VisualsButton visuals={visuals.visuals} expected={visuals.expected} failed={visuals.failed} onRetry={visuals.reload} onOpen={openVisual} /></>}
         client={client}
         root={root}
         repo={repo}

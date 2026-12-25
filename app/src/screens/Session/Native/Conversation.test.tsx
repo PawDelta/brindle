@@ -399,6 +399,14 @@ describe("native conversation", () => {
     render(<Conversation conversation={build(WAITING)} agent="developer" permission={{ always: null, answer: keyed }} />);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(keyed).toHaveBeenLastCalledWith("deny");
+    cleanup();
+
+    // Behind an open doc or the changes, the chat stays mounted, hidden: keys there aren't its answer.
+    const unseen = vi.fn(async () => ({}));
+    render(<div className="hidden"><Conversation conversation={build(WAITING)} agent="developer" permission={{ always: null, answer: unseen }} /></div>);
+    fireEvent.keyDown(window, { key: "Enter" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(unseen).not.toHaveBeenCalled();
   });
 
   it("folds a finished turn's work when the next turn starts, and earlier turns into one chip", () => {
