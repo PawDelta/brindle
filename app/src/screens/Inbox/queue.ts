@@ -37,7 +37,8 @@ export const isStopped = (item: InboxItemDTO) => {
     (item.kind === "chat_question" && (chat.sender_kind ?? chat.sender?.kind) === "agent"));
 };
 
-const isPersonMessage = (item: InboxItemDTO) => item.chat && (item.chat.sender_kind ?? "person") === "person";
+const isPersonMessage = (item: InboxItemDTO) =>
+  item.kind !== "chat_unsent" && item.chat && (item.chat.sender_kind ?? item.chat.sender?.kind ?? "person") === "person";
 const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(item) ? 1 : 2;
 
 /* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
@@ -46,7 +47,6 @@ const WAIT_ORDER = [
   "proposed_checks", "plan_paused", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
 ];
 const rank = (item: InboxItemDTO) => {
-  if (isPersonMessage(item)) return -1;
   const at = WAIT_ORDER.indexOf(item.kind);
   return at < 0 ? WAIT_ORDER.length : at;
 };

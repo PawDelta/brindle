@@ -873,23 +873,30 @@ describe("the Inbox queue", () => {
 
   it("stopped sessions come before messages from people", async () => {
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const message = (kind: string, sender_kind: "person" | "agent", waiting = false): InboxItemDTO => ({
-      kind, reason: kind, inbox_group: "needs_you", item_key: kind,
-      chat: { key: kind, org: state.org, conv: "c_general", sender_kind, waiting },
-    });
-    const work = message("chat_work_request", "person", true);
+    const chat = { org: state.org, conv: "c_general", waiting: true };
+    const work: InboxItemDTO = {
+      kind: "chat_work_request", reason: "Asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1",
+      chat: { ...chat, key: "chat-req:wr_1", request: "wr_1", sender_kind: "person" },
+    };
+    const agentQuestion: InboxItemDTO = {
+      kind: "chat_question", reason: "Asks a question", inbox_group: "needs_you", item_key: "chat:c_general:8",
+      chat: { ...chat, key: "chat:c_general:8", seq: 8, sender_kind: "agent" },
+    };
+    const unsent: InboxItemDTO = {
+      kind: "chat_unsent", reason: "Not sent", item_key: "chat-unsent:c_gone:k_unsent1",
+      request_id: "k_unsent1", detail: "forbidden", excerpt: "Unsent draft", read: true,
+      chat: { ...chat, key: "chat-unsent:c_gone:k_unsent1", conv: "c_gone" },
+    };
     const { store, unmount, view } = mount([
-      message("chat_told", "agent"), message("chat_mention", "person"),
-      { ...work, chat: { ...work.chat!, request: "wr_1" } },
-      message("chat_question", "agent", true), review, asked,
+      unsent, work, agentQuestion, review, asked,
     ], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state }));
 
     const waiting = await screen.findByTestId("inbox-waiting");
     const kinds = () => [...waiting.querySelectorAll<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]')]
       .map((r) => r.dataset.kind);
-    await waitFor(() => expect(kinds()).toHaveLength(6));
-    expect(kinds()).toEqual(["question", "chat_question", "chat_mention", "chat_work_request", "review_requested", "chat_told"]);
+    await waitFor(() => expect(kinds()).toHaveLength(5));
+    expect(kinds()).toEqual(["question", "chat_question", "chat_work_request", "review_requested", "chat_unsent"]);
     await waitFor(() => expect(row("question").dataset.open).toBe("true"));
 
     // A link to the request and a return to that open row still take precedence.
