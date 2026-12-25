@@ -1849,7 +1849,10 @@ def test_r2_an_outside_agents_proposal_changes_nothing_until_a_person_accepts_it
     made = client.post("/v1/chat/suggestions/wr_doc/decide", json={"action": "add", "conv": CONV})
     assert made.status_code == 200, made.text
     queued = db.conn.execute("SELECT tail, payload FROM plan_outbox WHERE kind = 'decision'").fetchall()
-    assert [(t, json.loads(p)["name"]) for t, p in queued] == [("/library", "backlog_item.md")]
+    # The Team plan's Library takes an accepted proposal only by this file name and the whole request id.
+    (tail, payload), = queued
+    item = json.loads(payload)
+    assert (tail, item["name"], item["ref"]) == ("/library", "proposal.md", "request:wr_doc")
     assert made.json()["publication"] == "queued"
     waiting, = client.get("/v1/chat/proposals", params={"conv": CONV}).json()["proposals"]
     assert waiting["proposal"] == "wr_doc" and waiting["publication"] == "queued"
