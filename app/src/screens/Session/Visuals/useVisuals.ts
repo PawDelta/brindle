@@ -57,7 +57,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const account = useAppState((s) => JSON.stringify([s.account?.signed_in, s.account?.subject ?? s.account?.email, orgOf(s.account)]));
   const session = useMemo(() => ({ client, root, account }), [client, root, account]);
   const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] | null } | null>(null);
-  const [failed, setFailed] = useState<{ session: typeof session; retrying: boolean } | null>(null);
+  const [failed, setFailed] = useState<{ session: typeof session; reading: boolean } | null>(null);
   const active = useRef<{ session: typeof session; running: boolean; pending: boolean; edits: number } | null>(null);
   useLayoutEffect(() => {
     active.current = { session, running: false, pending: false, edits: 0 };
@@ -86,14 +86,14 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
     while (active.current === reads && reads.pending) {
       reads.pending = false;
       const edits = reads.edits;
-      setFailed((f) => f && { ...f, retrying: true });
+      setFailed((f) => f && { ...f, reading: true });
       try {
         const visuals = await session.client.visuals(session.root);
         if (active.current === reads && reads.edits === edits) show(visuals);
       } catch (error) {
         if (active.current !== reads || reads.edits !== edits) continue;
         if (error instanceof DaemonError && (error.status === 404 || error.code === "locked")) show(null);
-        else setFailed({ session, retrying: false });
+        else setFailed({ session, reading: false });
       }
     }
     reads.running = false;
@@ -116,7 +116,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const visuals = got?.session === session ? got.visuals : null;
   const hinted = useMemo(() => !!known && readHadDocs().includes(known), [known, got]);
   const missed = failed?.session === session ? failed : null;
-  return { visuals, expected: !visuals && (hinted || !!missed), failed: !!missed && !missed.retrying, reload, put, read };
+  return { visuals, expected: !visuals && (hinted || !!missed), failed: !!missed && !missed.reading, reload, put, read };
 }
 
 /* Open: still asks the person (or asks nothing and isn't answered). Decided: answered. */
