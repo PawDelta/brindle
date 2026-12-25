@@ -71,6 +71,8 @@ import { NewSession } from "./screens/New";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
 import { MediaScreen, MediaSidebar, syncMediaEnabled, useMediaEnabled } from "./media";
+import { useMediaSwitchFailure } from "./media/enabled";
+import { useMediaSessionRevision } from "./media/serverSignIn";
 import { useCalendar, type CalendarState } from "./media/calendar/state";
 import { confirmLeave, hasUnsaved } from "./media/composer/guard";
 import { SessionScreen } from "./screens/Session";
@@ -463,6 +465,8 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const shown = route ?? HOME;
   // Media open: its own sidebar stands in the Dev sidebar's place (which stays mounted, hidden, for its folds and scroll).
   const mediaOpen = useMediaEnabled() && shown.screen === "media";
+  const mediaSwitchFailure = useMediaSwitchFailure(client);
+  const mediaSession = useMediaSessionRevision(client);
   const calendar = useCalendar(client, mediaOpen, visit);
   const draftCount = calendar.data?.posts.filter((post) => post.status === "draft").length;
   // A session visual or a plan opened from the Inbox takes the whole window.
@@ -486,7 +490,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
         </div>
         {mediaOpen && shown.screen === "media" && (
           <div className="contents" inert={held}>
-            <MediaSidebar client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
+            <MediaSidebar key={mediaSession} client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
           </div>
         )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>
@@ -502,7 +506,21 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
               While the engine is away after having answered, the overlay speaks for it instead (no raw error strip). */}
           {away ? null : client ? <Banner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} client={client} store={store} /> : <EngineBanner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} />}
           <main ref={page} data-walkthrough="session-view" className={`relative flex min-h-0 flex-1 flex-col ${fills ? "overflow-hidden" : "gap-s2 overflow-auto p-s3"}`}>
-            {error && !away && <p className={`${alert} ${fills ? "m-s2 mb-0" : ""}`}>{error}</p>}
+            {(mediaSwitchFailure !== undefined || (error && !away)) && (
+              <div className={`${alert} ${fills ? "m-s2 mb-0" : ""}`}>
+                {error && !away && <p>{error}</p>}
+                {mediaSwitchFailure !== undefined && (
+                  <div role="alert" className="flex flex-wrap items-center gap-s2">
+                    <span>Couldn't turn Encore {mediaSwitchFailure ? "on" : "off"}.</span>
+                    {!(shown.screen === "settings" && (!shown.tab || shown.tab === "general")) && (
+                      <button type="button" className={button} onClick={() => navigate({ screen: "settings", tab: "general" })}>
+                        Open Settings to try again
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {client ? (
               route ? (
                 <>

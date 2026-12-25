@@ -4,13 +4,13 @@ import { DaemonClient } from "../../api/client";
 import { AccountsView } from "../AccountsView";
 import { SetupView } from "../setup/SetupView";
 import { PLATFORM_NAMES, type Platform } from "../types";
-import { officialConnectSessionChanged, startOfficialConnect, useOfficialConnect } from "./officialConnect";
+import { resetOfficialConnect, startOfficialConnect, useOfficialConnect } from "./officialConnect";
 
 vi.mock("../../api/open", () => ({ openExternal: async () => {} }));
 
 afterEach(() => {
   cleanup();
-  officialConnectSessionChanged();
+  resetOfficialConnect();
 });
 
 const platforms = Object.keys(PLATFORM_NAMES) as Platform[];

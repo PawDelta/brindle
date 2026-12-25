@@ -3,6 +3,7 @@ import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { ArrowLeftIcon, CheckIcon } from "../../components/icons";
 import { StatusLine } from "../composer/chrome";
+import { DateTimeFields } from "../composer/TimePicker";
 import { SparkleIcon } from "../icons";
 import { button, main, PlatformMark, PREVIEWED } from "../parts";
 import { EmailPreview, formatEmailDate as when } from "./EmailPreview";
@@ -45,6 +46,7 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
   const [unconfirmedEdit, setUnconfirmedEdit] = useState(false);
   const [audiences, setAudiences] = useState<EmailAudiences | null>(null);
   const [timing, setTiming] = useState(false);
+  const [planned, setPlanned] = useState<{ value: string }>();
   /* Decisions go to the engine one at a time, each for the revision the one before it left: a second one made while
      the first is still on its way waits for it, instead of racing it and being answered out of order. */
   const latest = useRef(first);
@@ -219,15 +221,16 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
                   <span data-when>{draft.at ? when(draft.at) : draft.linked ? "Choose a time" : "As soon as you approve"}</span>
                   {!readOnly && <button type="button" onClick={() => setTiming((t) => !t)} aria-expanded={timing} className={button}>Change</button>}
                   {timing && !readOnly && (
-                    <input
-                      type="datetime-local"
-                      aria-label="Send time"
-                      defaultValue={emailLocalTime(draft.at)}
-                      required={draft.linked}
-                      onChange={(e) => {
-                        if (e.target.value || !draft.linked) void decide({ action: "plan", at: e.target.value ? new Date(e.target.value).toISOString() : null });
+                    <DateTimeFields dateLabel="Send date" timeLabel="Send time" fieldClass={SELECT}
+                      value={planned?.value ?? emailLocalTime(draft.at)}
+                      onChange={(value) => {
+                        if (!value && draft.linked) return;
+                        const next = { value };
+                        setPlanned(next);
+                        void decide({ action: "plan", at: value ? new Date(value).toISOString() : null }).then(() => {
+                          setPlanned((current) => current === next ? undefined : current);
+                        });
                       }}
-                      className={SELECT}
                     />
                   )}
                 </>

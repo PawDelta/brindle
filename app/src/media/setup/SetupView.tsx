@@ -37,7 +37,8 @@ function AccountRow({ account, focus, busy, anotherSlot, onConnect, onAnother, l
     if (focus) row.current?.scrollIntoView?.({ block: "nearest" });
   }, [focus]);
   const network = PLATFORM_NAMES[account.platform];
-  const statusHandle = !account.connected || login?.phase === "connected" ? account.handle : undefined;
+  const statusHandle = login?.phase === "connected" || (!account.connected && login?.target?.accountId === account.id)
+    ? account.handle : undefined;
   return (
     <li ref={row} className={`flex min-h-[65px] items-center gap-s2 border-t border-line px-s2 first:border-t-0 ${login ? "py-1" : "py-[13px]"}`}>
       {login ? <ConnectStatus login={login} compact handle={statusHandle} /> : account.connected ? <>
@@ -181,7 +182,11 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
   const accounts = data.accounts.map((a) => !onConnect && demoConnected.includes(a.id) ? { ...a, connected: true } : a);
   const connected = accounts.filter((a) => a.connected);
   const loginTarget = login?.target?.view === "setup" ? login.target : undefined;
-  const loginRowId = loginTarget && (login?.account ? connectedLoginAccount(accounts, login.account)?.id : loginTarget.accountId);
+  const loginNetwork = loginTarget && accounts.filter((a) => a.platform === loginTarget.platform);
+  const loginRow = loginTarget && (login?.account ? connectedLoginAccount(accounts, login.account)
+    : loginNetwork?.find((a) => a.id === loginTarget.accountId)
+      ?? loginNetwork?.find((a) => !a.connected));
+  const detachedLogin = loginTarget && !login?.account && !loginRow;
   // a typed set up lists only what the engine already holds, so all of it is added
   const [added, setAdded] = useState<string[]>(data.sources.filter((s) => data.typed || kept?.sources.some((k) => k.name === s.name)).map((s) => s.id));
   const [mine, setMine] = useState<SetupSource[]>([]);
@@ -215,7 +220,7 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
 
   // "Write your own" needs words: an empty box must not quietly save the preset instead
   const canSave = connected.length > 0 || !!kept;
-  const ready = canSave && !saving && !(useOwn && !ownText.trim());
+  const ready = canSave && !saving && !connecting && !(useOwn && !ownText.trim());
   const addSample = () => {
     const text = paste.trim();
     if (!text) return;
@@ -257,7 +262,7 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
       <div className={PAGE_HEAD}>
         <PageHeader title="Set up">
           <button type="button" className={quiet} onClick={onLater}>Later</button>
-          <button type="button" className={`${mainTone} px-4 py-2`} disabled={!ready} title={ready || saving ? undefined : !canSave ? "Add an account first" : "Write your first post first"} onClick={finish}>
+          <button type="button" className={`${mainTone} px-4 py-2`} disabled={!ready} title={ready || saving || connecting ? undefined : !canSave ? "Add an account first" : "Write your first post first"} onClick={finish}>
             Start drafting <ReturnIcon size={14} />
           </button>
         </PageHeader>
@@ -268,10 +273,12 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
           <section aria-label="Accounts">
             <SectionHead>Accounts</SectionHead>
             {connectionWarning}
+            {detachedLogin && login && <ConnectStatus login={login} compact />}
             <ul className={`${CARD} mt-s2 overflow-hidden`}>
               {accounts.map((a, i) => (
-                <AccountRow key={a.id} account={a} busy={connecting} anotherSlot={data.typed} focus={a.id === focusAccount}
-                  login={a.id === loginRowId ? login : undefined}
+                <AccountRow key={a.id} account={a} busy={connecting || saving || (login?.phase === "waiting" &&
+                  (a === loginRow || (detachedLogin && a.platform === loginTarget.platform)))} anotherSlot={data.typed} focus={a.id === focusAccount}
+                  login={a === loginRow ? login : undefined}
                   onConnect={() => {
                     if (onConnect) onConnect(a);
                     else setDemoConnected((current) => [...current, a.id]);
