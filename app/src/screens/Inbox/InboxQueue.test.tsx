@@ -506,6 +506,19 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(posts(daemon, "/inbox/n1/read")).toHaveLength(1));
   });
 
+  it("restores the open team row after returning to the Inbox", async () => {
+    const { unmount, view } = mount([asked, progress]);
+    await opened("signoff_progress");
+    await waitFor(() => expect(row("signoff_progress").dataset.read).toBe("true"));
+    unmount();
+    view();
+
+    const team = await screen.findByTestId("inbox-team");
+    expect(within(team).getByRole("button", { expanded: true, name: /from the team/i })).toBeTruthy();
+    expect(row("signoff_progress").dataset.open).toBe("true");
+    expect(within(row("question")).queryByTestId("row-body")).toBeNull();
+  });
+
   it("opens a thread row inline with the Library's thread and posts a reply to that thread", async () => {
     const item: InboxItemDTO = { ...comment(11, "u_chen", "c:11"), related: [{
       kind: "plan", title: "Webhook delivery limits", snippet: "Per-project caps",
