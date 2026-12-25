@@ -7,7 +7,7 @@ import { connectedLoginAccount, type ConnectSnapshot } from "../connect/official
 import { countText } from "../emoji/count";
 import { EmojiButton } from "../emoji/EmojiButton";
 import { ReturnIcon } from "../icons";
-import { brandCardStyle, button, CARD, mainTone, PhotoBackdrop, PAGE_HEAD, PlatformMark, quiet, SectionHead, WorkspaceLogo } from "../parts";
+import { brandCardStyle, button, CARD, mainTone, PhotoBackdrop, PAGE_HEAD, PlatformMark, quiet, SectionHead, SourceAddressInput, WorkspaceLogo } from "../parts";
 import { PLATFORM_NAMES, type Platform } from "../types";
 import { Segmented, Switch } from "./controls";
 import { VOICES, type SavedSetup, type SetupAccount, type SetupData, type SetupSource, type Voice, type VoiceSample } from "./types";
@@ -299,7 +299,7 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
               {data.typed && (
                 <li className="border-t border-line px-s2 py-[11px] first:border-t-0">
                   <form className="flex items-center gap-s1" onSubmit={(e) => { e.preventDefault(); addAddress(); }}>
-                    <input aria-label="Feed or website address" placeholder="Feed or website address" value={address} onChange={(e) => setAddress(e.target.value)} className={FIELD} />
+                    <SourceAddressInput value={address} onChange={(e) => setAddress(e.target.value)} />
                     <button type="submit" className={button} disabled={!address.trim()}>Add</button>
                   </form>
                 </li>

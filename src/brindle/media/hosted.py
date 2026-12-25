@@ -297,12 +297,14 @@ def _connected_account(row: object) -> dict:
 
 
 @contextmanager
-def connect_client():
-    from brindle.media.server_client import MediaServerClient
+def connect_client(store: str | None = None):
+    """The connected server's posting API. ``store`` names the session a write was meant for."""
+    from brindle.media.server_client import MediaServerClient, require_store
 
     server = MediaServerClient.connected()
     if server is None:
         raise ServiceError("signed_out", "Sign in to the Encore server first.", 403)
+    require_store(store, server.revision)
     team, session = server.posting_identity()
     try:
         yield HostedClient(team, session, server.posting_request)
