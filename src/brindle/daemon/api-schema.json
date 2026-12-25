@@ -2358,6 +2358,18 @@
               "default": null,
               "title": "Refused Code"
             },
+            "refused_detail": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Detail"
+            },
             "request": {
               "title": "Request",
               "type": "string"
@@ -7162,6 +7174,18 @@
           "default": null,
           "title": "Refused Code"
         },
+        "refused_detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused Detail"
+        },
         "request": {
           "title": "Request",
           "type": "string"
@@ -7496,6 +7520,18 @@
               ],
               "default": null,
               "title": "Refused Code"
+            },
+            "refused_detail": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Detail"
             },
             "request": {
               "title": "Request",

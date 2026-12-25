@@ -481,6 +481,7 @@ body {
 .iq-item + .iq-item::before { content: ""; position: absolute; top: 0; left: 70px; right: 10px; height: 1px; background: var(--line); }
 .iq-item.open::before, .iq-item.open + .iq-item::before { display: none; }
 .iq-item[data-offer="plan"]::before, .iq-item[data-offer="plan"] + .iq-item::before { display: none; }
+[data-field="ownership-actions"]:has(> [data-field="ask-teammate-form"]) > button { display: none; }
 .iq-r { display: grid; grid-template-columns: 14px 28px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; padding: 9px 10px 9px 4px; border-radius: 6px; }
 .iq-item:not(.doneline) > .iq-r { cursor: pointer; }
 .iq-item:not(.open):not(.doneline):not(.hov) > .iq-r:hover { background: color-mix(in srgb, var(--surface-2) 62%, transparent); }

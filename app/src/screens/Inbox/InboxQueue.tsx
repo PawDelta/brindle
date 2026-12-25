@@ -558,8 +558,12 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
         ? <WorkRequestRow key={x.row.key} row={x.row} client={client} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
           navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)}
-          hold={(hold) => {
-            if (hold && account) setHeldWork({ client, account, row: x.row, rejoins: chat.rejoins });
+          hold={(hold, offer) => {
+            if (hold && account) {
+              const item = x.row.items[0];
+              const row = offer && item.chat ? { ...x.row, items: [{ ...item, chat: { ...item.chat, offer } }] } : x.row;
+              setHeldWork({ client, account, row, rejoins: chat.rejoins });
+            }
             else if (!hold) setHeldWork((current) => current?.row.key === x.row.key ? null : current);
           }} />
         : x.row.items[0].chat

@@ -2299,6 +2299,7 @@ class ChatRequestDTO(_DTO):
     # This account's latest act on the request that the server refused, with its code.
     refused_action: str | None = None
     refused_code: str | None = None
+    refused_detail: str | None = None
     session: str | None = None
 
     def to_json(self) -> dict[str, Any]:

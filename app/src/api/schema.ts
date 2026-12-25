@@ -618,6 +618,7 @@ export interface ChatRequestDTO {
   preset?: string | null;
   refused_action?: string | null;
   refused_code?: string | null;
+  refused_detail?: string | null;
   request: string;
   seq?: number;
   session?: string | null;

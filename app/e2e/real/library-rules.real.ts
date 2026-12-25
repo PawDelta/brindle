@@ -447,14 +447,11 @@ async function askTeammate(title: string) {
 
 const request = (who: Who, title: string) => page(who).locator('[data-kind="work_request"]').filter({ hasText: title });
 
-/* The request's own page, from its card in the channel: Open once the card shows the request read (as the
-   person sees it before pressing Open), not while the channel's messages are still coming in. */
-async function openRequest(who: Who, title: string): Promise<Locator> {
+async function shownRequest(who: Who, title: string): Promise<Locator> {
   await openConv(who, made.conv!);
   const card = request(who, title);
   await expect(card.getByTestId("work-request")).toBeVisible();
-  await card.getByRole("button", { name: "Open" }).click();
-  return page(who).getByTestId("work-request-page").getByTestId("work-request");
+  return card.getByTestId("work-request");
 }
 
 step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the member a request to take the plan; the member accepts and the answer comes back to the owner", async () => {
@@ -470,9 +467,9 @@ step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the m
   await expect(theirs).toContainText("The plan is yours");
   await expect(theirs.getByRole("button", { name: "Accept" })).toHaveCount(0);
 
-  const answer = await openRequest("owner", shared.title);
-  await expect(answer).not.toHaveAttribute("data-state", "submitted");
-  await expect(answer.locator('[data-exchange="accepted"]')).toHaveCount(1);
+  const answer = await shownRequest("owner", shared.title);
+  await expect(answer).toHaveAttribute("data-state", "completed");
+  await expect(answer).toContainText("has the plan");
 });
 
 step(8, "UC-49 [backlog] the member declines a plan offer in one click and the owner sees the answer", async () => {
@@ -484,7 +481,7 @@ step(8, "UC-49 [backlog] the member declines a plan offer in one click and the o
   await theirs.getByRole("button", { name: "Decline" }).click();
   await expect(theirs).toHaveAttribute("data-state", "rejected");
 
-  const answer = await openRequest("owner", shared.title);
+  const answer = await shownRequest("owner", shared.title);
   await expect(answer).toHaveAttribute("data-state", "rejected");
 });
 

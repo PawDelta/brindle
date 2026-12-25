@@ -12,6 +12,7 @@ import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { StoreContext } from "../../store/useStore";
+import { stageOf } from "../Library/libraryStages";
 import { personName, useChatFeature, usePerson } from "./people";
 
 export interface WorkRequestProps {
@@ -83,8 +84,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const code = refusal?.before === request ? refusal.code : answered.refused_action === "accept" ? answered.refused_code : null;
   const stopped = plan && answered.state === "submitted" && code ? offerStops.get(code) : undefined;
   const state = stopped ? "unavailable" : answered.state ?? "submitted";
+  const settledPlan = plan && state !== "submitted";
   const pending = state === "submitted" && (!!request.pending_decision || queued === request);
-  const actions = pending || stopped ? [] : answered.actions ?? [];
+  const actions = pending || settledPlan ? [] : answered.actions ?? [];
   /* A request @brindle passed on: it goes to the person named, and only they can answer it, since their
      session would run the work. */
   const passed = request.via === "brindle";
@@ -115,14 +117,16 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
     return () => { live = false; };
   }, [client, plan, planId, request, account, store]);
   const noEdit = plan && state === "submitted" && code === "forbidden";
-  const ownership = details?.request === request ? details.doc?.design?.ownership : undefined;
+  const doc = details?.request === request ? details.doc : undefined;
+  const ownership = doc?.design?.ownership;
   const owner = ownership?.owner;
   const ownerName = personName(usePerson(owner?.id));
   const holder = refusal?.before === request && refusal.holder
     || (owner?.id !== request.from?.sub ? owner?.name || ownerName : null);
-  const stage = ownership?.build || design?.phase === "building" ? "Building"
-    : design?.phase === "shipped" ? "Shipped"
-      : design?.phase === "approved" || (!design?.phase && design?.state === "approved") ? "Approved" : null;
+  const phase = design?.phase ?? (doc && stageOf(doc, new Map(), doc));
+  const stage = phase === "shipped" ? "Shipped"
+    : ownership?.build || phase === "building" ? "Building"
+      : phase === "approved" || (!phase && design?.state === "approved") ? "Approved" : null;
   const planLine = [stage, design && `${design.split.length} ${design.split.length === 1 ? "step" : "steps"}`,
     ownership ? owner ? owner.id === me ? "yours" : `with ${owner.name || ownerName || "a teammate"}` : "nobody has it" : null].filter(Boolean).join(", ");
   const viewPlan = planId && navigate ? () => {
@@ -139,7 +143,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const canAccept = canAnswer && !rejecting;
   const canDelete = actions.includes("delete");
   const waitingForYou = compact && inboxShowsBrindle === undefined && state === "submitted" && (mine || actions.includes("accept"));
-  const open = stopped || waitingForYou || request.session ? undefined : onOpen;
+  const open = plan || waitingForYou || request.session ? undefined : onOpen;
   const title = design?.title || request.title || "A work request";
   const checkout = repos.includes(repo) ? repo : repos[0];
 
@@ -190,7 +194,6 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       } else {
         setError(e instanceof Error ? e.message : String(e));
       }
-      holdInboxRow?.(false);
     }).finally(() => { if (fresh(current)) setBusy(false); });
   };
 
@@ -209,11 +212,15 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
     else setError("Couldn't find the session's checkout on this Mac.");
   };
 
-  const note = request.text && <blockquote className="whitespace-pre-wrap break-words text-sm text-ink-2" data-remote="request-text">{request.text}</blockquote>;
-  const noteAbove = plan && compact && inboxShowsBrindle === undefined;
+  const planOutcome = state === "completed" ? `Accepted by ${mine ? "you" : to}${at}. ${mine ? "The plan is yours" : `${to} has the plan`}`
+    : state === "rejected" ? `Declined by ${mine ? "you" : to}${at}` : STATES[state];
+  const blockedPlan = code === "taken" && holder ? `${holder} has the plan.`
+    : code === "claimed" && holder ? `${holder} is building the plan.` : stopped || "You need edit access to accept this plan.";
+  const note = !settledPlan && request.text && <blockquote className="whitespace-pre-wrap break-words text-sm text-ink-2" data-remote="request-text">{request.text}</blockquote>;
+  const noteAbove = plan && compact;
   return <>
     {noteAbove && note}
-    <article className={plan ? `grid gap-2 rounded-md ${canAnswer ? "bg-surface-2 " : ""}px-4 py-3`
+    <article className={plan ? canAnswer ? "grid gap-2 rounded-md bg-surface-2 px-4 py-3" : "grid gap-[3px]"
       : compact ? `grid gap-[3px]${inboxShowsBrindle === undefined && canAnswer ? " rounded-md bg-surface-2 px-4 py-3" : ""}` : "grid gap-3"} data-testid="work-request" data-kind={plan ? "plan" : "work"} data-request={request.request} data-state={state}>
       <header className="grid gap-[3px]">
         {!plan && !waitingForYou && (showSender || showVia || showState) && (
@@ -231,7 +238,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
               ? <button type="button" className="text-left underline decoration-line underline-offset-2" onClick={viewPlan}>{title}</button> : title}</h3>
             {canAnswer && planLine && <p className="text-xs text-ink-3">{planLine}</p>}
           </div>
-          {viewPlan && !stopped && <button type="button" className={`${button} shrink-0 px-2 py-0.5 text-xs`} onClick={viewPlan}>View the plan</button>}
+          {viewPlan && canAnswer && <button type="button" className={`${button} shrink-0 px-2 py-0.5 text-xs`} onClick={viewPlan}>View the plan</button>}
         </div> : (inboxTitle === undefined || (request.title && request.title !== inboxTitle)) && <h3 className="break-words text-sm font-semibold text-ink">{waitingForYou && onOpen
           ? <button type="button" className="max-w-full break-words text-left hover:underline" onClick={onOpen}>{title}</button>
           : title}</h3>}
@@ -240,16 +247,12 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       {!noteAbove && !stopped && note}
       {plan && canAnswer && design?.lede && <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{design.lede}</p>}
       {plan && !pending && (stopped || noEdit) && <p role="status" className="text-xs text-ink-2" data-state="refused" data-code={code}>
-        {code === "taken" && holder ? `${holder} has the plan.`
-          : code === "claimed" && holder ? `${holder} is building the plan.` : stopped || "You need edit access to accept this plan."}
+        {blockedPlan}
       </p>}
-      {plan && !pending && !stopped && <p className="text-xs text-ink-2" data-request-state={state}>
-        {state === "completed" ? mine ? "Accepted by you. The plan is yours." : `Accepted by ${to}. ${to} has the plan.`
-          : state === "submitted" ? !canAnswer && !noEdit ? `Waiting for ${to}` : null
-            : state === "rejected" ? `Declined by ${mine ? "you" : to}` : STATES[state]}
-      </p>}
-      {request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
-      {!compact && !!request.exchange?.length && (
+      {plan && !pending && !stopped && (state !== "submitted" || (!canAnswer && !noEdit)) &&
+        <p className="text-xs text-ink-2" data-request-state={state}>{settledPlan ? planOutcome : `Waiting for ${to}`}</p>}
+      {!settledPlan && request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
+      {!settledPlan && !compact && !!request.exchange?.length && (
         <ol className="grid gap-1.5" data-testid="request-exchange">
           {request.exchange.map((e, i) => (
             <li key={i} className="text-[13px]" data-exchange={e.type}>
@@ -260,17 +263,17 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
           ))}
         </ol>
       )}
-      {request.session && <p className="text-xs text-ink-2" data-testid="request-session">{onStarted
+      {!settledPlan && request.session && <p className="text-xs text-ink-2" data-testid="request-session">{onStarted
         ? <button type="button" className="text-ink underline" disabled={busy} onClick={() => void openSession(request.session!)}>Open the session</button>
         : "A session on this machine works on it."}</p>}
       {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
-      {!pending && request.refused_action && !stopped && !noEdit && !(plan && code && refreshOffer.has(code)) && (
+      {!settledPlan && !pending && request.refused_action && !noEdit && !(plan && code && refreshOffer.has(code)) && (
         <p className={alert} role="alert" data-state="refused" data-code={request.refused_code ?? undefined}>
-          {plan && request.refused_action === "accept" ? "This plan can't be handed over."
+          {plan && request.refused_action === "accept" ? request.refused_detail || "This plan can't be handed over."
             : <>The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.</>}
         </p>
       )}
-      {error && !stopped && <p className={alert} role="alert">{error}</p>}
+      {error && !settledPlan && <p className={alert} role="alert">{error}</p>}
       {!waitingForYou && status && state === "submitted" && (
         <p className="flex gap-1 text-xs text-ink-2" data-state="waiting-for"><span aria-hidden="true" className="text-ink-3">↳</span>
           <span>Waiting for {to}, whose session would run the work · it does not expire</span></p>
@@ -346,7 +349,7 @@ function useInConversation(conv: string | undefined): boolean {
 /* The request read and kept fresh, with this machine's checkouts to start in. What is read belongs to the
    account it was read for: when access goes (the account changes, chat goes off) or a read is refused, the
    request is dropped at once, and an answer to a read begun under an earlier account is never shown. */
-export function useWorkRequest(client: DaemonClient, request: string | null | undefined) {
+export function useWorkRequest(client: DaemonClient, request: string | null | undefined, loadRepos = true) {
   const store = useContext(StoreContext);
   const access = useRequestAccess();
   const [read, setRead] = useState<{ key: string; turn: number; dto: ChatRequestDTO } | null>(null);
@@ -391,10 +394,11 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     });
   }, [client, request, got?.conv, mayBePending]);
   useEffect(() => {
+    if (!loadRepos) return;
     let live = true;
     client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);
     return () => { live = false; };
-  }, [client]);
+  }, [client, loadRepos]);
   return { request: got, repos, error: error?.key === key ? error.message : null, reload: () => setTurn((t) => t + 1) };
 }
 

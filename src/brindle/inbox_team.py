@@ -249,7 +249,7 @@ def poll(db: DB, *, client=None, store=None) -> bool:
 def _resolved_offer_refusals(db: DB, sub: str, rows: list[dict], client, token) -> list[tuple[dict, dict]]:
     """Recheck blocked offers on the existing Library refresh, under the feed's account."""
     from brindle import plan_outbox
-    from brindle.pro import shared_docs, shared_reader
+    from brindle.pro import shared_docs
 
     availability = {}
     resolved = []
@@ -279,14 +279,15 @@ def _resolved_offer_refusals(db: DB, sub: str, rows: list[dict], client, token) 
                 latest, rev = design.get("latest_version"), design.get("rev")
                 versions = design.get("versions")
                 # Ordinary Take covers unowned plans. For an owned plan, require the
-                # current approved revision, edit access, and the offer's own sender below.
+                # current approved revision and the offer's own sender below.
                 if (type(latest) is int and type(rev) is int and isinstance(versions, list)
-                        and shared_reader._can(design, sub, "can_edit")
                         and any(isinstance(version, dict) and version.get("version") == latest
                                 and version.get("rev") == rev and version.get("state") == "approved"
                                 for version in versions)):
                     eligible_owner = owner.get("id")
-            availability[key] = isinstance(can, dict) and can.get("take") is True, eligible_owner
+            can_take = isinstance(block, dict) and "owner" in block and owner is None and not block.get("build") \
+                and isinstance(can, dict) and can.get("take") is True
+            availability[key] = can_take, eligible_owner
         can_take, eligible_owner = availability[key]
         if can_take or (eligible_owner and eligible_owner == receipt["body"].get("sender")):
             resolved.append((chat, receipt))
@@ -498,7 +499,7 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 continue
             sender = chat.sender
             out.append((r["created_at"], InboxItemDTO(
-                kind=CHAT_KINDS[r["kind"]], reason="Offered a plan" if chat.offer == "plan" else CHAT_REASON[r["kind"]],
+                kind=CHAT_KINDS[r["kind"]], reason="Asked you to take this plan" if chat.offer == "plan" else CHAT_REASON[r["kind"]],
                 inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
                 read=r["read"], excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))

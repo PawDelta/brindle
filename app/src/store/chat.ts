@@ -294,6 +294,7 @@ export interface ChatRequestDTO {
   pending_decision?: "accept" | "reject" | null;
   refused_action?: string | null;            // this account's act the server refused, and why
   refused_code?: string | null;
+  refused_detail?: string | null;
   actions?: string[];
   session?: string | null;
   via?: string | null;                       // "brindle": it passed the request on

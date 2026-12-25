@@ -1730,12 +1730,16 @@ def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
     elif mine == "sender" and waiting:
         actions = ["delete"]
     refused = plan_outbox.refused_act(db, sub, f"{org}/{view.get('conv') or ''}", view.get("request"))
+    if not waiting and plan_outbox.stopped_plan_offer(refused):
+        plan_outbox.clear_stopped_plan_offer(db, sub, refused)
+        refused = None
     if refused and refused["body"].get("expect") not in (None, view.get("state")):
         refused = None      # the request has moved on since: that refusal says nothing about it now
     return ChatRequestDTO.model_validate({**view, "mine": mine, "actions": actions, "session": session,
                                          "pending_decision": decision,
                                          "refused_action": str(refused["body"].get("action")) if refused else None,
-                                         "refused_code": refused["code"] if refused else None})
+                                         "refused_code": refused["code"] if refused else None,
+                                         "refused_detail": refused["body"].get("refused_detail") if refused else None})
 
 
 def chat_requests(db: DB, params: Params, body: Body) -> dict:

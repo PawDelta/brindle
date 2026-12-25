@@ -16,16 +16,15 @@ export interface WorkRequestRowProps {
   navigate(route: Route): void;
   open: boolean;
   onToggle(): void;
-  hold?(hold: boolean): void;
+  hold?(hold: boolean, offer?: "plan"): void;
   /* Opening it marks its Inbox keys read (as the other chat rows do). */
   onRead?(keys: string[]): void;
 }
 
-function Opened({ client, request, passed, title, onOpen, openLabel, navigate, hold }: {
-  client: DaemonClient; request: string; passed: boolean; title: string; onOpen(): void; openLabel: string;
+function Opened({ client, got, passed, title, onOpen, openLabel, navigate, hold }: {
+  client: DaemonClient; got: ReturnType<typeof useWorkRequest>; passed: boolean; title: string; onOpen(): void; openLabel: string;
   navigate(route: Route): void; hold?(hold: boolean): void;
 }) {
-  const got = useWorkRequest(client, request);
   if (got.error) return <p className="text-xs text-ink-3" role="alert">{got.error}</p>;
   if (!got.request) return <p className="text-xs text-ink-3" role="status">Reading the request…</p>;
   return <WorkRequest compact inboxShowsBrindle={passed} inboxTitle={title} request={got.request} client={client} repos={got.repos} onDone={got.reload}
@@ -40,14 +39,18 @@ export function WorkRequestRow({ row, client, navigate, open, onToggle, onRead, 
   const title = item.excerpt || "Work request";
   // @brindle passed it on, said only where the server offers it.
   const passed = useChatFeature("brindle") && chat.via === "brindle";
-  const plan = chat.offer === "plan" && !chat.via;
-  const asks = plan ? "offers a plan" : "asks for work";
+  // Some Library feeds omit the marker. Only requests from a person could be offers.
+  const checkOffer = chat.offer == null && !chat.via && (chat.sender?.kind ?? chat.sender_kind ?? "person") === "person";
+  const got = useWorkRequest(client, open || checkOffer ? request : null, open);
+  const plan = !chat.via && (got.request ? got.request.offer === "plan" && !got.request.via : chat.offer === "plan");
+  const asks = plan ? "asks you to take this plan" : "asks for work";
   const isUnread = unread(row);
   const read = () => {
     const keys = teamKeys(row);
     if (isUnread && keys.length) onRead?.(keys);
   };
   const channel = chat.seq || chat.conv_name ? routeOf(item) : null;
+  const toggle = () => { onToggle(); if (!open && row.part !== "team") read(); };
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-state={plan && !chat.waiting ? "settled" : "waiting"} data-offer={plan ? "plan" : undefined}
@@ -56,17 +59,20 @@ export function WorkRequestRow({ row, client, navigate, open, onToggle, onRead, 
         <span className="iq-u">{!plan && <StateMark mark="waiting" label="Waiting on you" />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
-          <div className="iq-t" data-field="title">
+          {(!plan || !open) && <div className="iq-t" data-field="title">
             <button type="button" className="block w-full text-left" aria-expanded={open}
-              onClick={() => { onToggle(); if (!open && row.part !== "team") read(); }}>{title}</button>
-          </div>
-          <div className="iq-m"><b>{who}</b> {asks}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
+              onClick={toggle}>{title}</button>
+          </div>}
+          <div className="iq-m"><b>{who}</b> {(!plan || !open) && asks}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
+          {plan && !open && <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
+            aria-expanded={false} onClick={toggle}>Open</button>}
         </div>
       </div>
-      {open && <div className="iq-body" data-field="body"><Opened client={client} request={request} passed={passed} title={title} navigate={navigate} hold={hold}
+      {open && <div className="iq-body" data-field="body"><Opened client={client} got={got} passed={passed} title={title} navigate={navigate}
+        hold={(keep) => hold?.(keep, plan ? "plan" : undefined)}
         onOpen={() => { read(); navigate(channel ?? { screen: "chat-request", request }); }}
         openLabel={channel && chat.conv_name ? `Open in #${chat.conv_name}` : "Open request"} /></div>}
     </div>

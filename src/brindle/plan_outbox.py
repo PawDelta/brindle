@@ -737,6 +737,13 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                     break
                 conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "
                              "AND state='waiting'", (code, row["seq"], row["client_id"]))
+                if (plan_accept and getattr(exc, "status", None) == 409
+                        and code not in PLAN_OFFER_STOP_CODES and code not in ("conflict", "request_settled")):
+                    reply = getattr(exc, "reply", None)
+                    description = reply.get("error_description") if isinstance(reply, dict) else None
+                    if isinstance(description, str) and description.strip():
+                        conn.execute("UPDATE plan_outbox SET payload=json_set(payload, '$.refused_detail', ?) "
+                                     "WHERE seq=? AND state='refused'", (mask(description.strip())[:1000], row["seq"]))
                 if plan_accept and code in ("taken", "claimed"):
                     reply = getattr(exc, "reply", None)
                     holder = reply.get("holder") if isinstance(reply, dict) else None

@@ -284,6 +284,7 @@ def test_a_queued_answer_the_server_refuses_later_says_why_and_can_be_given_agai
     pytest.param(True, "taken", marks=pytest.mark.variant("An offline accept keeps the refusal returned by a later drain")),
     pytest.param(False, "shipped", marks=pytest.mark.variant("A shipped plan stops waiting even without a holder")),
     pytest.param(False, "not_approved", marks=pytest.mark.variant("An approved sender-owned plan can be handed over even though ordinary Take is unavailable")),
+    pytest.param(True, "offer_unavailable", marks=pytest.mark.variant("A queued nonterminal 409 keeps the Library explanation without dropping the Inbox count")),
 ])
 def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queued, code):
     from brindle.pro import review_queue
@@ -304,11 +305,12 @@ def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queue
         raise chat_link.ChatError(503, "unavailable")
 
     holder = {"id": "usr_jon", "name": "Jon"}
+    detail = "This plan can't be handed over because the sender left."
 
     def refuse(*args):
         if available:
             return accept(*args)
-        raise chat_link.ChatError(409, code, reply={"holder": holder} if code == "taken" else None)
+        raise chat_link.ChatError(409, code, reply={"holder": holder} if code == "taken" else {"error_description": detail})
 
     monkeypatch.setattr(api, "act", offline if queued else refuse)
     reply = client.post(f"{path}/act", json={"action": "accept"})
@@ -322,6 +324,10 @@ def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queue
     shown = client.get(path).json()
     assert (shown["state"], shown["refused_code"], shown["pending_decision"]) == ("submitted", code, None)
     item, = inbox_team.items(api.sub, db)
+    if code == "offer_unavailable":
+        assert shown["refused_detail"] == detail
+        assert item.chat.waiting and not launched
+        return
     assert not item.chat.waiting and item.inbox_group == inbox_team.FROM_TEAM
     assert not launched
     if code != "shipped":
@@ -331,7 +337,7 @@ def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queue
                     return 200, {"items": [feed]}
                 assert path == "/analysis-docs/doc_plan/design"
                 if code == "not_approved":
-                    return 200, {"can_edit": True, "rev": 3, "latest_version": 1,
+                    return 200, {"rev": 3, "latest_version": 1,
                                  "versions": [{"version": 1, "rev": 3, "state": "approved" if available else "asking"}],
                                  "ownership": {"owner": {"id": "usr_maya"}, "can": {"take": False}}}
                 owner = None if available else holder

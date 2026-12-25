@@ -22,13 +22,16 @@ function mount(request: ChatRequestDTO, repos = ["/w/search", "/w/search-2"]) {
 
 it("UC-49 a plan offer can be accepted without a checkout or declined in one click", async () => {
   const request: ChatRequestDTO = { request: "wr_take", kind: "work", state: "submitted", from: { kind: "person", sub: "u_maya", handle: "maya" },
-    to: { sub: "u_me" }, title: "Tokenizer plan", offer: "plan", about: { plan: "doc_tokenizer" }, mine: "assignee", actions: ["accept", "reject"] };
+    to: { sub: "u_me" }, title: "Tokenizer plan", text: "Could you take over the tokenizer?",
+    offer: "plan", about: { plan: "doc_tokenizer" }, mine: "assignee", actions: ["accept", "reject"] };
   const accepting = live(request);
-  render(<WorkRequestPage client={accepting.client} request={request.request} navigate={() => undefined} />);
+  render(<WorkRequestCard client={accepting.client} request={request.request} title={request.title!} navigate={() => undefined} />);
   const card = await screen.findByTestId("work-request");
   expect(within(card).queryByRole("combobox")).toBeNull();
   fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
   expect(await within(card).findByText(/The plan is yours/)).toBeTruthy();
+  expect(within(card).getAllByRole("button").map((button) => button.textContent)).toEqual([request.title]);
+  expect(screen.queryByText(request.text!)).toBeNull();
   expect(accepting.client.chatAct).toHaveBeenCalledWith("wr_take", { action: "accept" });
   cleanup();
 
@@ -118,6 +121,17 @@ it("reloads a plan offer on conflict and shows the server's explanation for othe
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Accept" }));
   expect((await screen.findByRole("alert")).textContent).toBe(message);
+});
+
+it("shows the server's explanation after a queued accept is refused", async () => {
+  const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" }, conv: "c_general" };
+  const { client, change } = live({ ...request, pending_decision: "accept", actions: [] });
+  const detail = "This plan can't be handed over because the sender left.";
+  render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
+  await screen.findByTestId("work-request");
+  await change({ ...request, refused_action: "accept", refused_code: "offer_unavailable", refused_detail: detail },
+    { what: "pending", conv: request.conv });
+  expect((await screen.findByRole("alert")).textContent).toBe(detail);
 });
 
 it("an edit-access refusal disables Accept and leaves Decline available", () => {

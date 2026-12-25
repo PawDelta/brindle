@@ -8,7 +8,7 @@ import { SessionsContext } from "../../store/sessions";
 import { itemDecision, itemKey } from "../Inbox/items";
 import { QuestionMenu } from "../Inbox/QuestionMenu";
 import type { InboxActions } from "../Inbox/useInboxActions";
-import { asksTeammate, changedAgo, signOffRows, signOffs, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
+import { asksTeammate, changedAgo, signOffRows, signOffs, stageOf, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
 import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
 import { OwnershipActions, type Ownership } from "../Library/PlanOwnership";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
@@ -81,6 +81,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   const canOffer = ask && approved && !building && (!owner || owner.id === ask.account.sub)
     && (!conversation || ask.convs.some((conv) => conv.conv === conversation))
     && asksTeammate(plan, "approved", record);
+  const askAction = canOffer ? <AskTeammate {...ask} docId={id} title={planTitle(plan)} conversation={conversation} panel onShare={onOpen} /> : null;
   const sessions = useContext(SessionsContext);
   const buildSession = ownership?.build?.session ?? plan.source?.session ?? design?.session;
   const session = mine && building && buildSession
@@ -133,9 +134,8 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       <h2 className="text-base font-semibold text-ink">{planTitle(plan)}</h2>
       {statusLine && <p className="text-xs text-ink-3">{statusLine}</p>}
       {approved && !held && (canOffer || (means && ownership)) && <div className="mt-3 flex flex-wrap items-start gap-1.5">
-        {means && ownership && <OwnershipActions docId={id} ownership={ownership} means={means}
-          rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved />}
-        {canOffer && <AskTeammate {...ask} docId={id} title={planTitle(plan)} conversation={conversation} onShare={onOpen} />}
+        {means && ownership ? <OwnershipActions docId={id} ownership={ownership} means={means}
+          rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved panelAsk={askAction} /> : askAction}
       </div>}
       {held && !question && <div className={`-mx-3 mt-4 space-y-2 rounded-md p-3 ${planTint}`}>
         <div className="flex items-center gap-2">
@@ -147,7 +147,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
           {held.who && held.who !== me && <MessagePerson key={held.who} client={client} sub={held.who}
             label={`Message ${named(held.who, held.name).split(/\s+/)[0]}`} onOpen={onMessage} />}
           {means && ownership && <OwnershipActions docId={id} ownership={ownership} means={means}
-            rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved={false} />}
+            rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved={false} panelAsk={null} />}
         </div>
       </div>}
       {prompt && <div className="-mx-3 mt-4">{prompt}</div>}
@@ -233,6 +233,7 @@ export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen 
   }, [client, doc, account]);
   const ownership = read?.detail?.design?.ownership;
   const owner = ownership?.owner;
+  const phase = plan?.phase ?? (read?.detail && stageOf(read.detail, new Map(), read.detail));
   const ownerLine = ownership ? owner ? (owner.id === account ? "yours" : `with ${owner.name || "a teammate"}`) : "nobody has it" : null;
   const approved = [...new Set(plan?.sign_offs?.map((row) => row.sub) ?? [])];
   return <RailShell label="Plan" testId="request-plan-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
@@ -243,7 +244,7 @@ export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen 
     <article className="min-h-0 flex-1 overflow-y-auto break-words px-6 pb-7 pt-2 text-sm text-ink-2">
       {!plan ? <p role="status">{read === null ? "Couldn't open the plan." : "Opening the plan…"}</p> : <>
         <h2 className="text-base font-semibold text-ink">{plan.title}</h2>
-        <p className="text-xs text-ink-3">{[plan.phase === "approved" ? "Approved" : null,
+        <p className="text-xs text-ink-3">{[phase === "approved" ? "Approved" : null,
           `version ${read?.detail?.design?.latest_version ?? plan.rev}`, ownerLine].filter(Boolean).join(", ")}</p>
         {plan.lede && <p className="mt-4 whitespace-pre-wrap">{plan.lede}</p>}
         {!!plan.split.length && <section className="mt-6" aria-label="Steps">
