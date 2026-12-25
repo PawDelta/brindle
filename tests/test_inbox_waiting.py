@@ -67,16 +67,18 @@ def test_waiting_plans_show_current_signoffs_and_include_zero_approvals(db, add_
                      1, None, None, None, None, "pending", 1.0))
     db.conn.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?, 'w1', 't1')", (partial,))
 
-    rows = {r.plan_id: r for r in inbox_waiting.items(db, "me", can_open_session=lambda _: True)}
+    rows = {r.plan: r for r in inbox_waiting.items(db, "me", can_open_session=lambda _: True)}
 
     assert rows.keys() == {partial, empty}
     assert (rows[partial].title, rows[partial].version, rows[partial].asked_at) == ("Plan 1", 1, 20)
+    assert (rows[partial].doc_id, rows[partial].root_id) == ("doc1", root)
     assert [p.name for p in rows[partial].waiting_on] == ["Lee"]
     assert {p.name for p in rows[partial].approved_by} == {"Maya", "Sam"}
-    assert rows[partial].queued_tasks == 1
+    assert rows[partial].holding_up
     assert {p.name for p in rows[empty].waiting_on} == {"Maya", "Lee"}
-    assert rows[empty].approved_by == ()
+    assert rows[empty].approved_by == []
     assert rows[empty].asked_at is None
+    assert rows[empty].holding_up is None
 
 
 def test_waiting_plans_exclude_inaccessible_plans(db, add_plan):
@@ -85,7 +87,7 @@ def test_waiting_plans_exclude_inaccessible_plans(db, add_plan):
     add_plan(3, doc_access="403")
     add_plan(4, owner="someone-else")
 
-    assert [r.plan_id for r in inbox_waiting.items(db, "me", can_open_session=lambda root: root != locked)] == [visible]
+    assert [r.plan for r in inbox_waiting.items(db, "me", can_open_session=lambda root: root != locked)] == [visible]
 
 
 def test_waiting_plan_read_failure_is_distinct_from_no_account(db, add_plan):

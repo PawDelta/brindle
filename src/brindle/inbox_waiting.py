@@ -15,13 +15,15 @@ from brindle.service.dto import PersonDTO
 
 @dataclass(frozen=True)
 class WaitingPlan:
-    plan_id: str
-    title: str
+    plan: str
     version: int
-    waiting_on: tuple[PersonDTO, ...]
-    approved_by: tuple[PersonDTO, ...]
+    waiting_on: list[PersonDTO]
+    approved_by: list[PersonDTO]
     asked_at: float | None
-    queued_tasks: int
+    holding_up: str | None
+    title: str
+    doc_id: str
+    root_id: str
 
 
 class WaitingReadError(RuntimeError):
@@ -113,11 +115,14 @@ def items(db: DB, sub: str | None, *, can_open_session: Callable[[str], bool]) -
                 person = inbox_team.person(raw)
                 if person and person.name:
                     names.setdefault(person.sub, person.name)
+            queued = plans.holding_count(db, row["root_id"], row["id"])
+            task_label = "task" if queued == 1 else "tasks"
             out.append(WaitingPlan(
-                plan_id=row["id"], title=row["title"], version=row["version"],
-                waiting_on=tuple(PersonDTO(sub=s, name=names.get(s)) for s in waiting),
-                approved_by=tuple(PersonDTO(sub=s, name=names.get(s)) for s in signed),
+                plan=row["id"], version=row["version"],
+                waiting_on=[PersonDTO(sub=s, name=names.get(s)) for s in waiting],
+                approved_by=[PersonDTO(sub=s, name=names.get(s)) for s in signed],
                 asked_at=_asked_at(row, review),
-                queued_tasks=plans.holding_count(db, row["root_id"], row["id"]),
+                holding_up=f"{queued} queued {task_label}" if queued else None,
+                title=row["title"], doc_id=row["doc_id"], root_id=row["root_id"],
             ))
     return out
