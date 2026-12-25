@@ -118,19 +118,32 @@ describe("l2 Library in chat", () => {
       chat: { state, messages: { c_general: [message] }, threads: {}, pending: [], members: {}, people: [] },
     });
     const client = daemon.client();
+    const loadLinks = client.chatLibraryLinks.bind(client);
+    let denied = true;
+    vi.spyOn(client, "chatLibraryLinks").mockImplementation(async (...args) => {
+      const links = await loadLinks(...args);
+      if (denied && links.review) links.review.can_sign_off = null;
+      return links;
+    });
     render(<StoreContext.Provider value={store}>
       <MessageRow message={message} me={ME} client={client} navigate={navigate} />
     </StoreContext.Provider>);
-    const card = within(screen.getByTestId("chat-library-card"));
+    const element = screen.getByTestId("chat-library-card");
+    const card = within(element);
+    await card.findByText(/2 of 3 approvals/);
+    expect(element.querySelector("[data-action=library-review]")).toBeNull();
+
+    const refresh = (id: number) => act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id, ts: id, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
+    denied = false;
+    await refresh(1);
     fireEvent.click(await card.findByRole("button", { name: "Review" }));
-    expect(card.getByText(/2 of 3 approvals/)).toBeTruthy();
     expect(navigate).toHaveBeenCalledWith({ screen: "shared-design", doc: "doc_plan", title: "Billing plan" });
 
     signOffs[2] = { sub: ME, rev: 2 };
-    await act(async () => store.dispatch({ type: "stream", message: {
-      type: "event", id: 1, ts: 1, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
-      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
-    } }));
+    await refresh(2);
     await card.findByText(/3 of 3 approvals/);
     expect(card.queryByRole("button", { name: "Review" })).toBeNull();
   });

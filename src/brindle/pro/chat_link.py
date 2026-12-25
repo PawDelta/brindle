@@ -83,8 +83,28 @@ def accepted_here(view: dict, request: str, device: str) -> bool:
         return False
     accepted = [e for e in view.get("exchange") or [] if isinstance(e, dict) and e.get("type") == "accepted"]
     by = accepted[-1].get("by") if accepted else None
-    return (isinstance(by, dict) and by.get("kind") == "person" and bool(by.get("sub"))
-            and by.get("sub") == (view.get("to") or {}).get("sub") and by.get("device") == device)
+    return _acted_here(by, (view.get("to") or {}).get("sub"), device)
+
+
+def _acted_here(by: Any, sub: str | None, device: str) -> bool:
+    return (isinstance(by, dict) and by.get("kind") == "person" and bool(sub)
+            and by.get("sub") == sub and by.get("device") == device)
+
+
+def _settled_here(view: dict, request: str, action: str, sub: str | None, device: str) -> bool:
+    if view.get("request") != request or (view.get("to") or {}).get("sub") != sub:
+        return False
+    if action == "accept":
+        if view.get("state") != "completed" or view.get("offer") != "plan":
+            return False
+        event_type = "accepted"
+    else:
+        if view.get("state") != "rejected":
+            return False
+        event_type = "rejected"
+    exchange = view.get("exchange") or []
+    last = exchange[-1] if exchange else None
+    return isinstance(last, dict) and last.get("type") == event_type and _acted_here(last.get("by"), sub, device)
 
 
 def channel(org: str, conv: str) -> str:
@@ -601,17 +621,19 @@ class ChatApi:
         """Called by the outbox (kind "request"): accept, reject, cancel, ... with ``expect``, the state
         the person saw; and, waited on, by a person's decision on an outside agent's proposal (r2's
         decide route). The route takes no key (it refuses fields it does not know): a repeat answers
-        ``request_settled``, except for an accept this device already made: the daemon can stop after
-        the server commits it and before the outbox records the answer, and the resend must not read
-        as a refusal (see ``_accepted_here``)."""
+        ``request_settled``; the server's exchange can confirm an answer committed before the outbox
+        recorded its receipt."""
         fields = ("action", "expect", "reason", "text", "summary")
         try:
             return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
                               {k: body[k] for k in fields if k in body})
         except ChatError as e:
-            if body.get("action") == "accept" and e.status == 409 and e.code == "request_settled":
+            action = body.get("action")
+            if action in ("accept", "reject") and e.status == 409 and e.code == "request_settled":
                 view = self.request(request).get("request") or {}
-                if accepted_here(view, request, self.device_id()):
+                device = self.device_id()
+                if ((action == "accept" and accepted_here(view, request, device))
+                        or _settled_here(view, request, action, self.pinned_sub, device)):
                     return {"request": view}
             raise
 
@@ -2112,6 +2134,8 @@ class ChatLink:
                 await asyncio.to_thread(self.uploader.tick, self._clock())
                 await self.deliver_sessions()
                 await self.drain_outbox(wait=False)
+                if await self._db(chat_cache.person, self.org, "photo_pending"):
+                    await self._server(self._flush_photo)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - the next pass tries again

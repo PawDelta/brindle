@@ -398,7 +398,7 @@ def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     assert set(shown) <= {"doc", "title", "kind", "stage", "access"}          # title and kind, no content
     assert links.json().get("review") is None
 
-    review = {"rev": 2, "reviewers": [{"sub": "u_maya", "required": True}],
+    review = {"rev": 2, "reviewers": [{"sub": api.sub, "required": True}],
               "sign_offs": [{"sub": "u_maya", "rev": 1, "at": 1}]}
     monkeypatch.setattr(analysis_docs, "api", lambda *_args, **_kwargs: {
         "title": "Billing plan", "kind": "plan", "design": review,
@@ -407,6 +407,10 @@ def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     assert allowed["links"][0]["access"] is True
     assert allowed["review"]["reviewers"] == review["reviewers"]
     assert allowed["review"]["sign_offs"] == [{"sub": "u_maya", "rev": 1}]
+    review["can_sign_off"] = None
+    denied = client.get("/v1/chat/library/doc_plan/links").json()
+    assert denied["review"]["can_sign_off"] is False
+    assert allowed["review"]["can_sign_off"] is True
 
 
 def test_team_rules_cache_is_for_viewing_only(monkeypatch):
