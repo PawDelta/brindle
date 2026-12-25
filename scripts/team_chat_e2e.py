@@ -191,7 +191,8 @@ class Server:
                          f"BRINDLE_SERVER_REPO={self.repo}")
         log = open(self.work / "server.log", "w")
         # l2: Team chat's files go to a folder of this run (blob_store.chat_files_from_env), as a local run may set.
-        env = {**os.environ, "BRINDLE_CHAT_FILES_DIR": str(self.work / "server-files")}
+        env = {**os.environ, "BRINDLE_CHAT_FILES_DIR": str(self.work / "server-files"),
+               "BRINDLE_PLAN_OWNERSHIP": "on"}
         launch = ["-c", SERVER_LAUNCHER] if self.per_caller else []
         self.proc = subprocess.Popen([str(server_python(self.repo)), *launch, str(script), "--port", str(self.port),
                                       "--out", str(self.seed_path)], env=env,
@@ -1782,6 +1783,206 @@ def section_rq(run: Run) -> None:
 
 
 SECTIONS["rq"] = section_rq
+
+
+# -- po: plan offers, channel plans and profile photos ---------------------------------------------
+
+
+class Po:
+    def __init__(self, run: Run) -> None:
+        self.seed = run.server.seed
+        self.owner, self.member = run.daemons["owner"], run.daemons["member"]
+        self.owner_sub, self.member_sub = (sub_of(self.seed, user) for user in USERS)
+        self.org = self.seed["chat"]["org"]
+        self.channel = f"/chat/conversations/{self.seed['chat']['conv']}"
+        self.tag = uuid.uuid4().hex[:8]
+        self.team = ""
+        self.shared: tuple[str, str] = ("", "")
+        self.restricted: tuple[str, str] = ("", "")
+
+    def server(self, method: str, path: str, body: dict) -> dict:
+        """Fixture writes and ordinary request creation, for which the daemon has no matching route."""
+        status, got = http(method, self.seed["base"] + path, self.seed["users"]["owner"]["access_token"],
+                           body, {"X-Brindle-Device-Id": "team-chat-e2e-owner"})
+        if status != 200:
+            raise Failed(f"the server's {method} {path}: HTTP {status} {got}")
+        return got
+
+    def plan(self, title: str, *, edit_member: bool) -> tuple[str, str]:
+        title = f"{title} {self.tag}"
+        made = self.server("POST", "/analysis-docs", {
+            "scope": {"kind": "user", "id": self.owner_sub}, "title": title,
+            "source": {"kind": "task", "ref": f"po-{self.tag}"},
+            "files": [{"name": "plan.md", "md": f"# {title}\n\nVerify the parser before release."}],
+            "design": {"lede": title, "sections": [
+                {"id": "work", "title": "Work", "markdown": "Verify the parser before release."}],
+                "split": [{"id": "parser", "title": "Verify the parser", "files": ["parser.py"]}]},
+        })
+        doc = made["id"]
+        self.owner.api("POST", f"/analysis-docs/{doc}/share", {"scope": f"team:{self.team}"})
+        if edit_member:
+            self.owner.api("POST", f"/library/designs/{doc}/people", {"sub": self.member_sub, "access": "edit"})
+        self.owner.api("POST", f"/shared-designs/{doc}/sign-offs", {"rev": made["version"]})
+        self.server("POST", f"/analysis-docs/{doc}/design/ownership/sync", {})
+        return doc, title
+
+    def ownership(self, doc: str) -> dict:
+        return self.owner.api("GET", f"/analysis-docs/{doc}")["design"]["ownership"]
+
+    def offer(self, doc: str, title: str, client_id: str) -> tuple[int, dict]:
+        return http("POST", f"http://{LOCAL}:{self.owner.port}/v1{self.channel}/ask-teammate", self.owner.token,
+                    {"to": self.member_sub, "doc": doc, "title": title, "client_id": client_id})
+
+    def accept(self, request: str, state: str) -> dict:
+        path = f"/chat/requests/{request}"
+        status, got = http("POST", f"http://{LOCAL}:{self.member.port}/v1{path}/act", self.member.token,
+                           {"action": "accept", "expect": "submitted"})
+        if status not in (200, 202) or got.get("session"):
+            raise Failed(f"the member's accept: HTTP {status} {got}")
+        if status == 200 and (got.get("request") or {}).get("state") != state:
+            raise Failed(f"accept did not return a {state} request: {got}")
+
+        def settled():
+            row = self.member.api("GET", path)
+            return row if row.get("state") == state else None
+
+        return look(f"the member's request to reach {state}", settled, step=SERVER_STEP)
+
+
+def po_setup(p: Po) -> str:
+    for d in (p.owner, p.member):
+        wait_link_settled(d, "connect, subscribe and catch up")
+    # Only the owner is in this team. The member already belongs to the channel and gets
+    # a direct edit grant on the plan offered to them.
+    p.team = p.server("POST", f"/orgs/{p.org}/teams", {"name": f"po-{p.tag}"})["id"]
+    p.server("PUT", f"/orgs/{p.org}/members/{p.owner_sub}/team", {"team": p.team})
+    p.shared = p.plan("Parser release plan", edit_member=True)
+    p.restricted = p.plan("Restricted parser plan", edit_member=False)
+    return f"two approved Library plans shared with team {p.team}"
+
+
+def po_offer(p: Po) -> str:
+    doc, title = p.shared
+    if (p.ownership(doc).get("owner") or {}).get("id") != p.owner_sub:
+        raise Failed("the plan does not belong to the owner before the offer")
+    status, got = p.offer(doc, title, uuid.uuid4().hex)
+    if status not in (200, 202):
+        raise Failed(f"the owner's offer: HTTP {status} {got}")
+
+    def listed():
+        rows = p.member.api("GET", "/chat/requests?role=assignee")["requests"]
+        return next((row for row in rows if row.get("title") == title
+                     and (row.get("about") or {}).get("plan") == doc), None)
+
+    row = look("the offer to reach the member's daemon", listed, step=SERVER_STEP)
+    if row.get("offer") != "plan" or "accept" not in row.get("actions", []):
+        raise Failed(f"the member did not receive an actionable plan offer: {row}")
+    request = row["request"]
+    accepted = p.accept(request, "completed")
+    ownership = p.ownership(doc)
+    if (ownership.get("owner") or {}).get("id") != p.member_sub:
+        raise Failed(f"accepting did not transfer ownership to the member: {ownership}")
+    repeated = p.member.api("POST", f"/chat/requests/{request}/act", {"action": "accept", "expect": "submitted"})
+    if repeated.get("request") != accepted or repeated.get("session") or p.ownership(doc) != ownership:
+        raise Failed("accepting again changed the request or Library ownership")
+    return f"request {request} completed and transferred ownership once"
+
+
+def po_refused(p: Po) -> str:
+    doc, title = p.restricted
+    members = p.owner.api("GET", f"{p.channel}/members?plan={doc}")["members"]
+    member = next((row for row in members if row.get("sub") == p.member_sub), {})
+    if member.get("can_open_plan") is not False:
+        raise Failed(f"the member list did not mark the plan as inaccessible: {member}")
+    key = uuid.uuid4().hex
+    status, got = p.offer(doc, title, key)
+    if status == 202:
+        def delivered():
+            rows = p.owner.api("GET", f"{p.channel}/messages")["pending"]
+            return next((row for row in rows if row.get("client_id") == key and row.get("state") == "refused"), None)
+
+        refused = look("the queued offer to be refused", delivered)
+        if refused.get("code") != "no_plan_access":
+            raise Failed(f"the queued offer was refused for the wrong reason: {refused}")
+    elif status != 403 or (got.get("error") or {}).get("code") != "no_plan_access":
+        raise Failed(f"the inaccessible plan offer was not refused for lack of access: HTTP {status} {got}")
+    return "the member cannot open the plan and the offer was refused"
+
+
+def po_ordinary_request(p: Po) -> str:
+    doc, title = p.plan("Plan mentioned in a work request", edit_member=True)
+    before = p.ownership(doc)
+    if (before.get("owner") or {}).get("id") != p.owner_sub:
+        raise Failed("the plan does not belong to the owner before the work request")
+    made = p.server("POST", f"/orgs/{p.org}{p.channel}/requests", {
+        "to": {"sub": p.member_sub}, "about": {"plan": doc}, "title": title, "idempotency_key": uuid.uuid4().hex,
+    })
+    request = made["request"]["request"]
+    row = p.member.api("GET", f"/chat/requests/{request}")
+    if row.get("offer") is not None or (row.get("about") or {}).get("plan") != doc:
+        raise Failed(f"the member did not see an ordinary request referencing the plan: {row}")
+    p.accept(request, "working")
+    if p.ownership(doc) != before:
+        raise Failed("accepting ordinary work changed Library ownership")
+    return f"request {request} reached working and the plan stayed with its owner"
+
+
+def po_channel_plans(p: Po) -> str:
+    p.owner.api("POST", f"{p.channel}/members", {"add": [{"kind": "team", "id": p.team}]})
+    plans = {row["id"]: row for row in p.member.api("GET", f"{p.channel}/plans")["plans"]}
+    doc, title = p.shared
+    if plans.get(doc) != {"id": doc, "title": title, "can_open": True, "stage": "approved"}:
+        raise Failed(f"the member does not see the approved shared plan: {plans.get(doc)}")
+    doc, title = p.restricted
+    if plans.get(doc) != {"id": doc, "title": title, "can_open": False}:
+        raise Failed(f"the member does not see a title-only card for the restricted plan: {plans.get(doc)}")
+    return "the member sees the approved plan and a title-only card for the restricted plan"
+
+
+def po_photo(p: Po) -> str:
+    import base64
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    def image_url(data: bytes) -> str:
+        return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+    header = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    pixels = chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b"")
+    image = image_url(header + chunk(b"tEXt", b"Comment\x00Team chat metadata") + pixels)
+    own = "/profile/photo?" + urllib.parse.urlencode({"expected_org": p.org, "expected_sub": p.owner_sub})
+    other = f"/chat/people/{p.owner_sub}/photo"
+    try:
+        saved = p.owner.api("PUT", own, {"image": image})
+        if saved.get("team_unshared"):
+            raise Failed("the owner's daemon kept the photo local")
+        shared = look("the owner's photo to reach the member", lambda: p.member.api("GET", other).get("photo"),
+                      step=SERVER_STEP)
+        if shared != image_url(header + pixels):
+            raise Failed("the member did not receive the PNG with its text chunk removed")
+    finally:
+        p.owner.api("DELETE", own)
+    look("the owner's photo to disappear from the member's daemon",
+         lambda: p.member.api("GET", other) == {"photo": None}, step=SERVER_STEP)
+    return "the member read the PNG without its text chunk and saw it disappear after removal"
+
+
+def section_po(run: Run) -> None:
+    """Plan handoff and access, channel plan cards, and shared profile photos through the daemons."""
+    p = Po(run)
+    if not run.check("po", "the owner shares approved Library plans with a team", lambda: po_setup(p)):
+        return
+    run.check("po", "accepting a plan offer transfers ownership exactly once", lambda: po_offer(p))
+    run.check("po", "a member who cannot open the plan cannot be offered it", lambda: po_refused(p))
+    run.check("po", "accepting ordinary work leaves the plan with its owner", lambda: po_ordinary_request(p))
+    run.check("po", "channel plans show the stage or only the title, according to access", lambda: po_channel_plans(p))
+    run.check("po", "the member reads the owner's photo without metadata and sees it removed", lambda: po_photo(p))
+
+
+SECTIONS["po"] = section_po
 
 
 def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, str]]:
