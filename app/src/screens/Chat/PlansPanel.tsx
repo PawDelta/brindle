@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AnalysisDoc, DaemonClient, DocHistoryEntry } from "../../api/client";
-import { DaemonError } from "../../api/errors";
-import type { ChatChannelPlanTitleDTO, InboxItemDTO } from "../../api/schema";
+import type { InboxItemDTO } from "../../api/schema";
 import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { useLibraryDocs } from "../../components/useLibraryDocs";
 import type { Route } from "../../routes";
 import { chatDraftKey, type ChatConvDTO, type ChatPostDTO } from "../../store/chat";
-import { useLibraryChanges, useLibraryPlanChanges } from "../../store/libraryReader";
+import { useLibraryChanges } from "../../store/libraryReader";
 import { useAppState, useStore } from "../../store/useStore";
 import { itemKey } from "../Inbox/items";
 import { useInboxActions } from "../Inbox/useInboxActions";
@@ -20,6 +19,7 @@ import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { channelPlanRows, groupChannelPlans, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
+import { useChannelPlanFeed } from "./useChannelPlanFeed";
 
 const NO_HISTORY = new Map<string, DocHistoryEntry[]>();
 const noRefresh = async () => {};
@@ -50,28 +50,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const org = chat?.account.org ?? null;
   const me = chat?.account.sub ?? "";
   const changes = useLibraryChanges();
-  const fresh = !!chat?.fresh(channel.conv);
-  const planChanges = useLibraryPlanChanges(fresh);
-  const [listing, setListing] = useState<{ teamIds: Set<string>; titles: Map<string, string> } | null>();
-  const { conv, head, version } = channel;
-  useEffect(() => {
-    if (!fresh || !chat || typeof client.chatChannelPlans !== "function") return;
-    let live = true;
-    const current = () => live && chat.fresh(conv);
-    void Promise.all([client.chatMembers(conv, chat.account), client.chatChannelPlans(conv, chat.account)]).then(
-      ([roster, { plans }]) => {
-        if (!current()) return;
-        const titles = plans.filter((plan): plan is ChatChannelPlanTitleDTO => plan.can_open === false);
-        setListing({ teamIds: new Set(roster.teams?.map((team) => team.id)), titles: new Map(titles.map(({ id, title }) => [id, title])) });
-      },
-      (error: unknown) => {
-        if (current() && error instanceof DaemonError &&
-          ([401, 403, 404].includes(error.status) || error.code === "account_changed")) setListing(null);
-      },
-    );
-    return () => { live = false; };
-  }, [client, chat, fresh, conv, head, version, changes, planChanges]);
-  const active = fresh && listing !== null;
+  const { teamIds, titles, denied } = useChannelPlanFeed(client, channel.conv, chat);
+  const active = !denied;
   const { docs, records: read } = useLibraryDocs(client, active && !!client.docs && !!client.doc, changes);
   const means = useOwnership(client, undefined, (id) => read.get(id)?.design?.ownership);
   const board = useBoardOrder(chat, active && typeof client.chatOrder === "function" && typeof client.chatPutOrder === "function"
@@ -104,9 +84,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
     }
     return { linkedDocIds, inaccessibleDocIds };
   }, [messages]);
-  const titles = active ? listing?.titles : undefined;
-  const source = { channel, teamIds: listing?.teamIds ?? new Set<string>(), org, linkedDocIds, inaccessibleDocIds,
-    docs: active ? docs.filter((doc) => !titles?.has(doc.id)) : [], records };
+  const source = { channel, teamIds, org, linkedDocIds, inaccessibleDocIds,
+    docs: active ? docs.filter((doc) => !titles.has(doc.id)) : [], records };
   const rows = channelPlanRows(source);
   const visible = rows.filter((doc) => records.has(doc.id) && !inaccessibleDocIds.has(doc.id));
   const stage = (doc: AnalysisDoc) => stageOf(doc, queue, records.get(doc.id));
@@ -117,7 +96,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const input: ChannelPlansInput = { ...source, queue, history, questionDocIds: new Set(questions.keys()), me, now };
   const groups = groupChannelPlans(input);
   const unavailable = new Map(groups.unavailable.map((doc) => [doc.id, doc.title]));
-  for (const [id, title] of titles ?? []) unavailable.set(id, title);
+  for (const [id, title] of titles) unavailable.set(id, title);
   const approved = orderedColumn(groups.approved, board.order?.columns?.approved ?? []);
   const activePlans = visible.filter((doc) => stage(doc) !== "shipped");
   const open = activePlans.find((doc) => doc.id === opened);

@@ -6,7 +6,7 @@ import { groupChannelPlans, showsChannelPlan, type ChannelPlanGroups, type Chann
 it("uses the first applicable group for the channel's visible plans", () => {
   const now = 1_800_000_000;
   const day = 86_400;
-  const team = { kind: "team", id: "search" };
+  const team = { kind: "group", id: "search" };
   const company = { kind: "org", id: "acme" };
   const privateScope = { kind: "user", id: "me" };
   const reviewer = { sub: "reviewer", required: true };
