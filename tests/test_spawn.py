@@ -585,6 +585,7 @@ def _a_git_status_stopped_partway_leaves_no_index_lock(repo, tmp_path):
     assert not (repo / ".git" / "index.lock").exists()
 
 
+@pytest.mark.variant("input past what a pipe holds, to a slow reader, once left both waiting for good")
 def test_a_child_slow_to_read_a_long_input_still_gets_all_of_it(tmp_path, monkeypatch):
     """More than a pipe holds, to a child that starts reading only after ``read`` has looked at it again
     (a program slow to start): the rest was never sent, and both waited for good."""

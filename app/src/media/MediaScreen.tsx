@@ -4,6 +4,8 @@ import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
+import { ConnectStatus } from "./connect/ConnectStatus";
+import { useMediaStoreChanging } from "./enabled";
 import { accountIdentity, connectedLoginAccount, enterOfficialConnectView, leaveOfficialConnectView, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
@@ -13,8 +15,8 @@ import { CalendarArea } from "./calendar/CalendarArea";
 import type { CalendarState } from "./calendar/state";
 import { SourcesView } from "./SourcesView";
 import { TodayView } from "./TodayView";
-import { ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
-import { isEncoreSignedOut, useMediaSessionRevision } from "./serverSignIn";
+import { MediaStoreBoundary, ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
+import { isEncoreSignedOut, useCaptureMediaAction, useMediaSessionRevision, type MediaAction } from "./serverSignIn";
 import { SuggestedTopics } from "./topics/SuggestedTopics";
 import { MissedReportCard } from "./missed/MissedReportCard";
 import { PauseView } from "./setup/PauseView";
@@ -31,7 +33,7 @@ import { blankLaunch, LaunchesView } from "./launch/LaunchesPage";
 import type { LaunchFields, LaunchOffer } from "./launch/made";
 import { InsightsArea } from "./insights/InsightsArea";
 import { quiet } from "./parts";
-import { PLATFORM_NAMES, type MediaAccount, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
+import { PLATFORM_NAMES, type MediaAccount, type MediaSource, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
 import "./palette.css";
 
 /* brindle Encore's screens. Nothing here shows unless the person has turned Encore on: `enabled` is that
@@ -68,7 +70,7 @@ function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0,
     // The loader is rebuilt on every render; the client and the key are what it depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, client]);
-  return { data: load ? data : null, failure: data === null ? failure : undefined, stale: !!failure && data !== null, again };
+  return { data: load ? data : null, failure: data === null ? failure : undefined, stale: !!failure && data !== null, again, setData };
 }
 
 /* A view's title over what stands in for it until what it shows has been read. */
@@ -201,7 +203,11 @@ function Sources({ client, focus, visit }: { client?: DaemonClient; focus?: stri
   const load = useLoaded<SourcesData>(client ? () => client.mediaSources() : null, 0, client);
   const data = load.data ?? (client ? null : SOURCES);
   if (!data) return <Waiting title="Sources" load={load} client={client} />;
-  return <SourcesView data={data} focus={focus} visit={visit} onRule={client && (async (id, rule, was) => (await client.setMediaSourceRule(id, rule, was)).rule)} />;
+  const added = (source: MediaSource) => load.setData((current) =>
+    current && !current.sources.some((s) => s.id === source.id)
+      ? { ...current, sources: [...current.sources, source] }
+      : current);
+  return <SourcesView data={data} focus={focus} visit={visit} client={client} onAdded={added} />;
 }
 
 function Team({ client, onSettings }: { client: DaemonClient; onSettings?: () => void }) {
@@ -226,6 +232,7 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
 }) {
   const [rev, setRev] = useState(0);
   const [failed, setFailed] = useState(false);
+  const captureAction = useCaptureMediaAction(client);
   const load = useLoaded(() => client.mediaPause(account.id), rev, client);
   const state = load.data;
   if (!state || state.accountId !== account.id) return <Waiting title="Pause" load={load} client={client} />;
@@ -234,12 +241,14 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
     await onChanged();
   };
   /* The alert lives here, not in the page: when part of a bulk change was saved the page is rebuilt from what was. */
-  const attempt = async (act: () => Promise<void>) => {
+  const attempt = async (act: (action: MediaAction) => Promise<void>) => {
+    const action = captureAction();
+    if (!action.canWrite()) return;
     setFailed(false);
     try {
-      await act();
+      await act(action);
     } catch {
-      setFailed(true);
+      if (await action.acceptReply()) setFailed(true);
     }
   };
   const pause = state.paused ? (state as PauseInfo) : undefined;
@@ -251,21 +260,26 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
       pause={pause}
       prefs={{ mode: state.mode, askAgain: state.askAgain }}
       failed={failed}
-      onResume={(mode, askAgain) => void attempt(async () => {
+      onResume={(mode, askAgain) => void attempt(async ({ acceptReply }) => {
         await client.setMediaPause(account.id, { paused: false, mode, askAgain });
+        if (!(await acceptReply())) return;
         await changed();
-        onResumed();
+        if (await acceptReply()) onResumed();
       })}
-      onPause={() => void attempt(async () => {
+      onPause={() => void attempt(async ({ acceptReply }) => {
         await client.setMediaPause(account.id, { paused: true });
-        await changed();
+        if (await acceptReply()) await changed();
       })}
-      onPauseAll={() => void attempt(async () => {
+      onPauseAll={() => void attempt(async ({ acceptReply }) => {
         // Some accounts may be paused before one fails: whatever was written is read back, then the failure is shown.
         try {
-          for (const a of accounts) if (a.state === "connected" && !a.person) await client.setMediaPause(a.id, { paused: true });
+          for (const a of accounts) {
+            if (a.state !== "connected" || a.person) continue;
+            await client.setMediaPause(a.id, { paused: true });
+            if (!(await acceptReply())) return;
+          }
         } finally {
-          await changed();
+          if (await acceptReply()) await changed();
         }
       })}
       onOpen={onOpen}
@@ -340,7 +354,8 @@ type MediaProps = { client?: DaemonClient; calendar?: CalendarState; view?: Medi
 export function MediaScreen(props: MediaProps & { enabled: boolean }) {
   // kept here so what was done in the review outlasts a visit to another view
   const [review, dispatch] = useReview();
-  if (!props.enabled) return null;
+  const changing = useMediaStoreChanging(props.client);
+  if (!props.enabled && !changing) return null;
   return <MediaBody {...props} review={review} dispatch={dispatch} />;
 }
 
@@ -368,13 +383,17 @@ function MediaBody(props: BodyProps) {
       return () => leaveOfficialConnectView(client, connectView);
     }
   }, [client, connectView]);
+  const progress = connect.phase === "saving-session" && connect.target?.view === connectView
+    ? <ConnectStatus login={connect} /> : undefined;
   return (
     <div data-media data-media-root className="flex min-h-0 flex-1">
-      {/* The loaders and editors in Screens all belong to one store. */}
-      {/* Back never opens the screen that failed: the calendar stands in for Today. */}
-      <ScreenBoundary key={sessionRevision} resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
-        <Screens {...props} connect={connect} />
-      </ScreenBoundary>
+      <MediaStoreBoundary client={client} title={view === "calendar" ? "Calendar" : view === "drafts" ? "Drafts" : "Encore"} progress={progress}>
+        {/* The loaders and editors in Screens all belong to one store. */}
+        {/* Back never opens the screen that failed: the calendar stands in for Today. */}
+        <ScreenBoundary key={sessionRevision} resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
+          <Screens {...props} connect={connect} />
+        </ScreenBoundary>
+      </MediaStoreBoundary>
     </div>
   );
 }

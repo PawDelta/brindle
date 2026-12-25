@@ -2035,8 +2035,10 @@ def test_transient_conversation_subscription_refusal_recovers_on_the_live_socket
     pytest.param("behind", [1, 2, 5, 15, 30], marks=pytest.mark.variant(
         "A refused subscription must still catch up from a higher bootstrap head without resubscribing")),
 ])
-def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin(then, delays):
-    """Each refusal waits longer than the last. Only leaving or switching off starts the delays again."""
+def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin(
+        then, delays, monkeypatch):
+    """Each refusal waits longer than the last, spread out. Only leaving or switching off starts them again."""
+    monkeypatch.setattr(chat_link.random, "uniform", lambda low, high: high)
     api = SettingsApi(convs={"c_general": []})
     db = DB()
     conn = ConversationRefusingConnection(times=5)
@@ -2081,7 +2083,7 @@ def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_
         assert not conn.idle
 
     asyncio.run(scenario())
-    assert waits == delays
+    assert waits == [d * 1.5 for d in delays]
     assert sum(f["type"] == "subscribe" and "/p/" not in f["channel"] for f in conn.sent) == 6
 
 

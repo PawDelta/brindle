@@ -173,6 +173,12 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; account: EmailAccount; onChanged(a: EmailAccount): void; onGone(): void }) {
   const [audiences, setAudiences] = useState<EmailAudiences | null>(null);
   const [sender, setSender] = useState({ name: account.senderName, email: account.senderEmail, replyTo: account.replyTo });
+  const [senderSource, setSenderSource] = useState(account);
+  if (account.id !== senderSource.id || account.senderName !== senderSource.senderName ||
+      account.senderEmail !== senderSource.senderEmail || account.replyTo !== senderSource.replyTo) {
+    setSenderSource(account);
+    setSender({ name: account.senderName, email: account.senderEmail, replyTo: account.replyTo });
+  }
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -181,7 +187,6 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
     client.mediaEmailAudiences(account.id).then((a) => { if (current) setAudiences(a); }, (e) => { if (current) setError(failure(e)); });
     return () => { current = false; };
   }, [client, account.id]);
-  useEffect(() => setSender({ name: account.senderName, email: account.senderEmail, replyTo: account.replyTo }), [account.id, account.senderName, account.senderEmail, account.replyTo]);
 
   const change = async (changes: EmailAccountChanges) => {
     setBusy(true);
