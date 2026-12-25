@@ -126,12 +126,12 @@ const openRow = (kind: string) => {
 const positionRow = (kind: string) => need(document.querySelector(row(kind)), kind).scrollIntoView({ block: "start" });
 const shelfHeading = '.inbox-shelf-heading';
 const offerRow = '[data-request="wr_plan"][data-testid="chat-row"]';
+const closeOpenRow = () => {
+  document.querySelector<HTMLElement>('[data-open][data-key] [data-testid="row-summary"]')?.click();
+};
 export const inboxDesignSteps: Record<string, Step> = {
   "inbox-rest": {
-    then: () => {
-      const open = document.querySelector('[data-open][data-key]');
-      open?.querySelector<HTMLElement>('[data-testid="row-summary"], button[data-field="title"]')?.click();
-    },
+    then: closeOpenRow,
     shows: () => {
       need(document.querySelector('[data-kind="chat_mention"]'), "Team chat mention");
       need(document.querySelector('[data-testid="inbox-quiet-threads"] [data-key]'), "quiet followed thread");
@@ -171,13 +171,14 @@ export const inboxDesignSteps: Record<string, Step> = {
   },
   "inbox-chat": {
     then: () => {
+      closeOpenRow();
       need(document.querySelector<HTMLButtonElement>(".iq-team-toggle"), "From the team").click();
       const threads = need(document.querySelector<HTMLDetailsElement>('[data-testid="inbox-quiet-threads"]'), "followed threads");
       threads.open = true;
-      threads.scrollIntoView({ block: "end" });
     },
     shows: () => {
-      need(document.querySelector('[data-testid="inbox-quiet-threads"][open] [data-key]'), "quiet followed thread");
+      const thread = need(document.querySelector('[data-testid="inbox-quiet-threads"][open] [data-key]'), "quiet followed thread");
+      thread.scrollIntoView({ block: "end" });
     },
   },
 };
