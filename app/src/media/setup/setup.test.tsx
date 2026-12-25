@@ -5,8 +5,10 @@ import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
 import type { Route } from "../../routes";
 import { FakeDaemon } from "../../test/fakeDaemon";
+import { holdMediaWrite } from "../../test/mediaSession";
 import { REPO, root } from "../../test/fixtures";
 import { MEDIA_KEY } from "../enabled";
+import { MediaScreen } from "../MediaScreen";
 import { PAUSES, SETUP } from "./fixtures";
 import { SetupView, type SetupResult } from "./SetupView";
 import { DeepLinkInbox } from "../../lib/deeplink";
@@ -312,6 +314,27 @@ it("keeps the alert when Pause all stops part-way, and shows what was saved", as
   // this page's account was saved as paused, so the page is rebuilt as paused, and the alert is still on it
   await waitFor(async () => expect(await status()).toBe("paused"));
   expect(screen.getByRole("alert").getAttribute("data-state")).toBe("error");
+});
+
+it.each([false, true])("finishes Pause all only if the Encore session survives (disconnect fails: %s)", async (disconnectFails) => {
+  const daemon = newDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaOfficial = [];
+  const path = "/v1/media/accounts/a1/pause";
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
+  const client = daemon.client();
+  render(<MediaScreen enabled client={client} view="pause" item="a1" />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Pause all" }));
+  await firstWrite;
+  await disconnectAroundReply(client);
+
+  if (disconnectFails) expect(Object.keys(daemon.mediaPauses)).toContain("a2");
+  else {
+    expect(writes).toEqual([path]);
+    expect(Object.keys(daemon.mediaPauses)).toEqual(["a1"]);
+  }
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("keeps Team in the engine: coverage is saved per person, a person who can't approve is refused, an invite is pending", async () => {

@@ -620,3 +620,113 @@ def test_second_switch_routes_active_reviewer_on_destination(db, repo, world, mo
     result = session_switch.switch(db, "root", "codex", NOW)
     moved = db.get_agent(reviewer.id)
     assert (moved.parent_id, moved.provider, moved.profile) == (result["root_id"], "codex", "review.gpt")
+
+
+@pytest.fixture
+def quota_move(db, repo, world, monkeypatch):
+    """Accept a switch at Claude's confirmed limit, through the real spawn, transfer and pause."""
+    _session(db, repo)
+    config.set_user("quota_switch", "ask")
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    world["quotas"]["claude"] = _limited("claude", NOW + 3600)
+    _offer_row(db, "o1", "root", "switch", "claude", "codex", "open", limited_until=NOW + 3600)
+
+    def move():
+        return provider_switch.switch(db, "o1", NOW)
+
+    move.stopped = []     # whose processes were really stopped, whatever the rows say
+    monkeypatch.setattr("brindle.procs.stop", lambda ids, *args, **kwargs: move.stopped.extend(ids))
+    return move
+
+
+def _running(db):
+    return [a.provider for a in db.list_agents() if a.parent_id is None and a.status not in ("paused", "done")]
+
+
+@pytest.mark.parametrize("how", [
+    pytest.param("switched", marks=pytest.mark.variant("The person made the session private")),
+    pytest.param("older", marks=pytest.mark.variant("It started before chat came on; its successor starts after")),
+    pytest.param("shared", marks=pytest.mark.variant("A session that may be shown stays shown")),
+    pytest.param("during", marks=pytest.mark.variant("Made private while its successor starts")),
+    pytest.param("after", marks=pytest.mark.variant("The old session is made private once its work has moved")),
+    pytest.param("refused", marks=pytest.mark.variant("Made private as the work moves: the move is refused")),
+])
+def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move, monkeypatch, how):
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
+    conv = "c" * 32
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": conv, "type": "channel", "links": ["github.com/acme/search"]}]})
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo: "github.com/acme/search")
+    db.conn.execute("UPDATE agents SET created_at=? WHERE id='root'", (NOW - 100,))
+    chat_cache.set_person(db, "org_1", "on_since", NOW - (50 if how == "older" else 200))
+    if how == "switched":
+        session_log.set_private(db, "root", True)
+    offered = []
+
+    def launching(db, agent, ws, **kwargs):     # its supervisor runs before the work has moved
+        offered.append(session_log._context(db, "org_1", agent.id, {}))
+        launch(db, agent, ws)
+        if how == "during":
+            session_log.set_private(db, "root", True)
+
+    monkeypatch.setattr(agents, "_launch", launching)
+    if how == "refused":
+        move_rows = sessions._hand_over_rows
+
+        def moving(*args, **kwargs):
+            session_log.set_private(db, "root", True)
+            return move_rows(*args, **kwargs)
+
+        monkeypatch.setattr(sessions, "_hand_over_rows", moving)
+        with pytest.raises(agents.AgentError):
+            quota_move()
+        new = next(a for a in db.list_agents() if a.id != "root")
+    else:
+        new = quota_move()
+    if how == "after":
+        session_log.set_private(db, "root", True)
+    offered.append(session_log._context(db, "org_1", new.id, {}))
+    assert offered == [conv if how in ("shared", "during", "after", "refused") else None, conv if how == "shared" else None]
+
+
+def _accepted_request(db, root_id):
+    from brindle.pro import session_log
+
+    session_log.record_request(db, root_id, "req_1", "c" * 32, "org_1", "restricted", 4, "usr_me", "agent")
+
+
+@pytest.mark.parametrize("marked", [pytest.param(True, marks=pytest.mark.variant(
+    "The request's mark alone keeps it, with no limits set")), pytest.param(False, marks=pytest.mark.variant(
+    "It launches with its limits set, before the request's mark is written"))])
+def test_a_session_from_an_accepted_request_stays_with_its_supervisor(db, repo, quota_move, monkeypatch, marked):
+    """Its permission limits and the owner's Stop are held by the session that accepted it."""
+    from brindle import permissions
+    from brindle.service import sessions as service
+
+    if marked:
+        _accepted_request(db, "root")
+    else:
+        permissions.set_session_preset("root", permissions.RESTRICTED)
+    ws = db.get_workspace(db.get_agent("root").workspace_id)
+    monkeypatch.setattr(service, "session_root", lambda *args: "root")
+    checkouts = db.conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
+    for move in (quota_move, lambda: session_switch.switch(db, "root", "codex", NOW),
+                 lambda: session_switch.targets(db, "root", NOW), lambda: sessions.handover(db, "root", ws),
+                 lambda: service.handover(db, str(repo), "feature-x")):
+        with pytest.raises(agents.AgentError):
+            move()
+    assert [a.id for a in db.list_agents()] == ["root"] and _running(db) == ["claude"]
+    assert db.conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == checkouts       # refused before a checkout was made for it
+    db.conn.execute("DELETE FROM provider_switches")
+    assert provider_switch.maybe_offer(db, "root", NOW) is None      # and none is offered
+
+
+def test_a_session_from_an_accepted_request_takes_no_other_sessions_work(db, quota_move, monkeypatch):
+    db.add_agent(replace(db.get_agent("root"), id="request", provider="codex", tmux_window="@request"))
+    _accepted_request(db, "request")
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
+    assert quota_move().id not in ("root", "request")

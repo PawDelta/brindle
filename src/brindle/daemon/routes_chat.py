@@ -1499,14 +1499,20 @@ def _confirm_intent(db: DB, org: str, sub: str, request: str, intent: dict) -> N
         db.drop_chat_intent(org, sub, request)
 
 
+PROPOSAL_BYTES = 64 * 1024     # the server's limit on an accepted proposal's one file
+
+
 def _library_item(card: dict, proposal: str, made: dict) -> dict:
     """The Library document an accepted proposal becomes, as the outbox sends it (``title`` is also
-    what the person is told)."""
+    what the person is told). On the Team plan the server knows it as an accepted proposal by its file
+    name and by the whole request id in ``ref``, and takes at most ``PROPOSAL_BYTES``: a text that only
+    fits alone goes without the lines around it."""
     title = str(made.get("title") or card.get("title") or "Proposal")[:120]
-    lines = [f"# {title}", "", str(made.get("text") or ""), "",
-             f"Proposed by {card.get('proposed_by') or 'an outside agent'}; accepted in Team chat.", ""]
-    return {"title": title, "text": "\n".join(lines), "name": f"{made.get('what') or 'document'}.md",
-            "ref": f"proposal {proposal[:11]}"}
+    text = str(made.get("text") or "")
+    whole = "\n".join([f"# {title}", "", text, "",
+                       f"Proposed by {card.get('proposed_by') or 'an outside agent'}; accepted in Team chat.", ""])
+    return {"title": title, "text": whole if len(whole.encode()) <= PROPOSAL_BYTES else text, "name": "proposal.md",
+            "ref": f"request:{proposal}"}
 
 
 def _apply_intent(db: DB, org: str, sub: str, link: Any, request: str, intent: dict) -> tuple[str | None, str | None]:
