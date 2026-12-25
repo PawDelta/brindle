@@ -242,8 +242,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           />
         )}
       </div>
-      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue} renderDetail={(item, mode, onClose) =>
-        <ShelfDetail item={item} items={shelf} mode={mode} onClose={onClose} ctx={ctx} />} />}
+      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue} renderDetail={(item) =>
+        <ShelfDetail item={item} ctx={ctx} />} />}
     </section>
   );
   return <div className="flex min-h-0 min-w-0 flex-1">

@@ -2,13 +2,13 @@ import { Component, createRef, useId, useLayoutEffect, useRef, useState, type Re
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { formatAgo } from "../Session/GoalPanel";
 import { itemKey } from "./items";
-import type { ShelfDetailProps, ShelfItem } from "./ShelfDetail";
+import type { ShelfItem } from "./ShelfDetail";
 import "./InboxShelf.css";
 
 export interface InboxShelfProps {
   items: readonly ShelfItem[];
   queue?: RefObject<HTMLDivElement | null>;
-  renderDetail(item: ShelfItem, mode: ShelfDetailProps["mode"], onClose: () => void): ReactNode;
+  renderDetail(item: ShelfItem): ReactNode;
 }
 
 const versionKey = (item: ShelfItem) => `${itemKey(item)}:${item.waiting_approval.version}`;
@@ -173,7 +173,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     <div id={id} ref={body} data-shelf-body className={open ? "inbox-shelf-list" : "inbox-shelf-previews"}>
       {(open ? sorted : sorted.slice(0, 3)).map((item) => <div key={versionKey(item)} className="min-w-0">
         {row(item)}
-        {open && selectedKey === versionKey(item) && renderDetail(item, "details", closeSelection)}
+        {open && selectedKey === versionKey(item) && renderDetail(item)}
       </div>)}
       {!open && items.length > 3 && <button type="button" className="inbox-shelf-more" onClick={() => {
         heading.current?.focus({ preventScroll: true });

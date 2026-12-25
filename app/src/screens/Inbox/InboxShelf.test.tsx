@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
 import { teamNews, waitingCount } from "../../store/appUpdates";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { connectDaemon, inTestContext } from "../../test/harness";
+import { atPhase } from "../../test/planSteps";
 import { InboxScreen } from "./InboxScreen";
 import { InboxShelf } from "./InboxShelf";
 import type { ShelfItem } from "./ShelfDetail";
@@ -16,11 +17,11 @@ it("opens the selected approval from the waiting shelf", () => {
     kind: "waiting_approval", reason: "Approval requested", detail: "Audit log export",
     waiting_approval: { plan: "audit", version: 2, waiting_on: [{ sub: "ana" }], approved_by: [] },
   };
-  render(<InboxShelf items={[item]} renderDetail={(selected, mode) => <output data-testid="shelf-detail">{selected.waiting_approval.plan}:{mode}</output>} />);
+  render(<InboxShelf items={[item]} renderDetail={(selected) => <output data-testid="shelf-detail">{selected.waiting_approval.plan}</output>} />);
 
   fireEvent.click(screen.getByRole("button", { name: /Audit log export/ }));
 
-  expect(screen.getByTestId("shelf-detail").textContent).toBe("audit:details");
+  expect(screen.getByTestId("shelf-detail").textContent).toBe("audit");
 });
 
 it("shows three previews and restores the expanded shelf's scroll position", () => {
@@ -47,28 +48,42 @@ it("shows the withdrawal receipt when the last wait disappears before the action
     kind: "waiting_approval", reason: "Approval requested", detail: "Audit log export",
     waiting_approval: { plan: "audit", version: 2, waiting_on: [{ sub: "ana" }], approved_by: [] },
   };
-  let confirm!: () => void;
-  const action = new Promise<void>((resolve) => { confirm = resolve; });
-  function Detail({ item: shown, onClose }: { item: ShelfItem; onClose(): void }) {
-    const [confirmed, setConfirmed] = useState(false);
-    return confirmed ? <div role="status" data-plan={shown.waiting_approval.plan}>
-      <button type="button" onClick={onClose}>Close receipt</button>
-    </div> : <button type="button" onClick={async () => { await action; setConfirmed(true); }}>Withdraw</button>;
-  }
-  const draw = (items: ShelfItem[]) => <InboxShelf items={items}
-    renderDetail={(selected, _mode, onClose) => <Detail item={selected} onClose={onClose} />} />;
-  const { rerender } = render(draw([item]));
-  fireEvent.click(screen.getByRole("button", { name: /Audit log export/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Withdraw" }));
+  const plan = atPhase({
+    id: "audit", session: "session", title: "Audit log export", rev: 4, state: "open",
+    markdown: "", lede: "", queued: 0, created_at: 1, split: [], decisions: [], sections: [],
+    gate: { state: "waiting", required: 1, signed: 0, reviewers: [{ sub: "ana", required: true, status: "waiting" }] },
+  }, "asking", 2);
+  const daemon = new FakeDaemon({ inbox: [item] });
+  const client = daemon.client();
+  const { store, sync } = connectDaemon(daemon, client);
+  onTestFinished(() => sync.stop());
+  store.dispatch({ type: "account", account: { signed_in: true, subject: "owner", org_id: "org" } });
+  vi.spyOn(client, "syncPlan").mockResolvedValue(plan);
+  type Withdrawal = Awaited<ReturnType<DaemonClient["withdrawPlanAsk"]>>;
+  let confirm!: (result: Withdrawal) => void;
+  const response = new Promise<Withdrawal>((resolve) => { confirm = resolve; });
+  let started!: () => void;
+  const dispatched = new Promise<void>((resolve) => { started = resolve; });
+  vi.spyOn(client, "withdrawPlanAsk").mockImplementation(() => {
+    started();
+    return response;
+  });
+  render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} />, { store, client }, { daemon: true, sessions: true }));
+  const shelf = await screen.findByRole("region", { name: "You're waiting on" });
+  fireEvent.click(within(shelf).getByRole("button", { name: /Audit log export/ }));
+  await act(async () => {
+    fireEvent.click(within(shelf).getByRole("button", { name: "Withdraw" }));
+    await dispatched;
+  });
 
-  rerender(draw([]));
-  await act(async () => confirm());
-
-  const receipt = screen.getByRole("status");
-  expect(receipt.dataset.plan).toBe("audit");
-  const shelf = screen.getByRole("region", { name: "You're waiting on" });
+  daemon.data.inbox = [];
+  await act(() => sync.refresh());
   expect(shelf.querySelector(".inbox-shelf-count")?.textContent).toBe("0");
-  fireEvent.click(within(receipt).getByRole("button"));
+  expect(within(shelf).queryByRole("status")).toBeNull();
+  await act(async () => confirm({ plan_id: plan.id, version: 2, phase: "draft", changed: true, plan: atPhase(plan, "draft") }));
+  expect(within(shelf).getByRole("status")).toBeTruthy();
+  expect(within(shelf).queryByRole("button", { name: "Withdraw" })).toBeNull();
+  fireEvent.click(within(shelf).getByRole("button", { name: /Audit log export/ }));
   expect(screen.queryByRole("region", { name: "You're waiting on" })).toBeNull();
 });
 
