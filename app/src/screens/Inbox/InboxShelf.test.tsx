@@ -80,7 +80,7 @@ it("shows the withdrawal receipt when the last wait disappears before the action
   await act(() => sync.refresh());
   expect(shelf.querySelector(".inbox-shelf-count")?.textContent).toBe("0");
   expect(within(shelf).queryByRole("status")).toBeNull();
-  await act(async () => confirm({ plan_id: plan.id, version: 2, phase: "draft", changed: true, plan: atPhase(plan, "draft") }));
+  await act(async () => confirm({ plan_id: plan.id, rev: plan.rev, version: 2, phase: "draft", changed: true, plan: atPhase(plan, "draft") }));
   expect(within(shelf).getByRole("status")).toBeTruthy();
   expect(within(shelf).queryByRole("button", { name: "Withdraw" })).toBeNull();
   fireEvent.click(within(shelf).getByRole("button", { name: /Audit log export/ }));
