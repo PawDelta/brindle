@@ -69,10 +69,12 @@ describe("chat marks", () => {
     expect(side("c_general").dataset.mark).toBe("mention");
     expect(side("c_general").querySelector("[data-testid=conv-count]")?.textContent).toBe("1");
 
-    // An ordinary message: the name goes bold, no number, no notification, the Inbox number stays.
+    // An ordinary message: the name goes bold with a dot, no number, no notification, the Inbox number stays.
     await arrive("c_dev", { head: 4, unread: true });
     expect(side("c_dev").dataset.mark).toBe("unread");
     expect(side("c_dev").querySelector("[data-testid=conv-count]")).toBeNull();
+    expect(side("c_dev").querySelector("[data-testid=conv-dot]")).toBeTruthy();
+    expect(side("c_general").querySelector("[data-testid=conv-dot]")).toBeNull();     // its number says it
     expect(notify).toHaveBeenCalledTimes(1);
     expect(count).toHaveBeenLastCalledWith(1);
 
