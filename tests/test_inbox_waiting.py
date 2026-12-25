@@ -210,11 +210,52 @@ def test_revision_wait_keeps_offline_state_and_clears_after_not_found(db, revisi
     inbox_waiting.refresh(db, (client, "me", "token"), changed=True, now=100)
     assert len(inbox._waiting_approval_items(db, None, "me")) == 1
 
-    client.call = lambda *_args, **_kw: (404, {})
-    inbox_waiting.refresh(db, (client, "me", "token"), changed=False, now=101)
+    client.call = lambda *_args, **_kw: (403, {})
+    inbox_waiting.refresh(db, (client, "me", "token"), changed=True, now=101)
     assert len(inbox._waiting_approval_items(db, None, "me")) == 1
-    inbox_waiting.refresh(db, (client, "me", "token"), changed=False, now=401)
+
+    client.call = lambda *_args, **_kw: (404, {})
+    inbox_waiting.refresh(db, (client, "me", "token"), changed=False, now=102)
+    assert len(inbox._waiting_approval_items(db, None, "me")) == 1
+    inbox_waiting.refresh(db, (client, "me", "token"), changed=False, now=402)
     assert inbox._waiting_approval_items(db, None, "me") == []
+
+
+@pytest.mark.parametrize("source", ["refresh", "signoff"])
+def test_revision_wait_falls_back_to_my_older_open_request(db, revision_wait, source):
+    doc, view = revision_wait
+    [older] = view["threads"]
+    newer = {**older, "id": 13, "at": 31, "text": "Add a second example."}
+    teammate = {**older, "id": 14, "at": 32, "text": "Update the diagrams.", "author": "another-reviewer"}
+    both = {**view, "threads": [older, newer], "active_change_requests": [12, 13]}
+    plan_outbox.deliver(db, "me", doc, lambda *_: both, lambda: view,
+                        item=("another-comment", "/comments",
+                              {"rev": 7, "anchor": newer["anchor"], "text": newer["text"], "request_changes": True}, None))
+
+    def shelf():
+        return inbox._waiting_approval_items(db, None, "me")
+
+    assert shelf()[0].waiting_approval.requested == newer["text"]
+    remaining = {**view, "threads": [older, {**newer, "status": "resolved"}, teammate],
+                 "active_change_requests": [12, 14]}
+    client = SimpleNamespace(call=lambda *_args, **_kw: (200, remaining))
+    if source == "refresh":
+        inbox_waiting.refresh(db, (client, "me", "token"), changed=True, now=100)
+    else:
+        plan_outbox.deliver(db, "me", doc, lambda *_: remaining, lambda: both,
+                            item=("sign-off", "/sign-offs", {"rev": 7}, None))
+    [item] = shelf()
+    assert (item.waiting_approval.asked_at, item.waiting_approval.requested) == (30, older["text"])
+
+    incomplete = {**remaining, "threads": None, "active_change_requests": [14]}
+    client.call = lambda *_args, **_kw: (200, incomplete)
+    inbox_waiting.refresh(db, (client, "me", "token"), changed=True, now=101)
+    assert len(shelf()) == 1
+
+    teammate_only = {**remaining, "active_change_requests": [14]}
+    client.call = lambda *_args, **_kw: (200, teammate_only)
+    inbox_waiting.refresh(db, (client, "me", "token"), changed=True, now=102)
+    assert shelf() == []
 
 
 @pytest.mark.variant("a different account cannot read or display the sender's remembered document")

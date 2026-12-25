@@ -31,51 +31,65 @@ class WaitingPlan:
     root_id: str
 
 
-def _request_state(view: dict, rev: int) -> list[int] | None:
-    """Active requests on the reviewed version, including while a new draft is being edited."""
+def _remaining_requests(view: dict, sub: str, rev: int) -> dict[int, dict] | None:
+    """This account's active requests on the reviewed version, even during an unasked draft."""
     if (view.get(review_policies.REFUSED) or view.get("archived") is True or view.get("archived_at") is not None
             or view.get("state") in ("archived", "withdrawn")):
-        return []
+        return {}
     versions = view.get("versions")
     reviewed = shared_docs.library_version(versions, rev)
     if reviewed and reviewed.get("state") == shared_docs.WITHDRAWN:
-        return []
+        return {}
     if isinstance(versions, list) and any(isinstance(v, dict) and type(v.get("rev")) is int and v["rev"] > rev
                                           for v in versions):
-        return []
+        return {}
     head = view.get("rev")
     if type(head) is not int:
         return None
     if head != rev:
         draft = view.get("draft")
         if isinstance(draft, dict) and type(draft.get("frozen")) is int and draft["frozen"] > rev:
-            return []
+            return {}
         if head < rev:
             return None
         if not isinstance(draft, dict) and reviewed is None:
-            return []
+            return {}
         # The canonical active list follows the head. For an unasked draft,
         # apply the Library compatibility check to the reviewed version instead.
         view = {k: v for k, v in view.items() if k != "active_change_requests"}
         view["rev"] = rev
-    if not isinstance(view.get("active_change_requests"), list) and not isinstance(view.get("threads"), list):
+    threads = view.get("threads")
+    if not isinstance(threads, list):
         return None
-    return shared_docs.active_change_requests(view, plans._signed(view))
+    active = set(shared_docs.active_change_requests(view, plans._signed(view)))
+    identified = {t["id"]: t for t in threads if isinstance(t, dict) and type(t.get("id")) is int
+                  and t["id"] in active and isinstance(t.get("author"), str) and type(t.get("rev")) is int}
+    if active != identified.keys():
+        return None
+    remaining = {id_: t for id_, t in identified.items() if t["author"] == sub and t["rev"] == rev}
+    return remaining if all(type(t.get("at")) in (int, float) for t in remaining.values()) else None
+
+
+def _newest_request(requests: dict[int, dict]) -> dict:
+    return max(requests.values(), key=lambda t: (t["at"], t["id"]))
+
+
+def _requested_text(thread: dict) -> str | None:
+    note = thread.get("text")
+    return mask(note) if isinstance(note, str) and note.strip() else None
 
 
 def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *,
                       thread_id: int | None, feed: dict, now: float) -> bool:
     """Record the review while committing its confirmed outbox receipt."""
-    active = _request_state(view, rev)
-    if not active:
+    remaining = _remaining_requests(view, sub, rev)
+    if not remaining:
         return False
-    thread = max((t for t in (view.get("threads") or []) if isinstance(t, dict) and t.get("id") in active
-                  and t.get("author") == sub and t.get("rev") == rev and type(t.get("at")) in (int, float)),
-                 key=lambda t: (t["at"], t["id"]), default=None)
+    thread = _newest_request(remaining)
     queued = next((q for q in review_queue.waiting(sub) if q["doc_id"] == doc), {})
     history = shared_reader._history(view)
     author = inbox_team.person(history[0].get("author") if history else view.get("author") or queued.get("author"))
-    if thread is None or (thread_id is not None and thread_id != thread["id"]) or author is None or author.sub == sub:
+    if (thread_id is not None and thread_id != thread["id"]) or author is None or author.sub == sub:
         return False
     version = shared_docs.library_version(view.get("versions"), rev) or {}
     number = version.get("version")
@@ -84,7 +98,6 @@ def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *
     name = author.name or shared_docs.written_name(view.get("author_name"))
     if not name and sender and sender.sub == author.sub:
         name = sender.name
-    note = thread.get("text")
     return bool(c.execute(
         "INSERT INTO inbox_revision_waits (owner, doc_id, title, author, author_name, rev, version, thread_id,"
         " sent_at, requested, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -94,18 +107,30 @@ def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *
         " WHERE (excluded.rev, excluded.sent_at, excluded.thread_id) > (rev, sent_at, thread_id)",
         (sub, doc, mask(title) if isinstance(title, str) else "Plan", author.sub,
          name, rev, number if type(number) is int else rev,
-         thread["id"], thread["at"], mask(note) if isinstance(note, str) and note.strip() else None, now),
+         thread["id"], thread["at"], _requested_text(thread), now),
+    ).rowcount)
+
+
+def _reconcile(c: Connection, row: Row, remaining: dict[int, dict] | None, now: float) -> bool:
+    # A response for an older request must never touch its replacement.
+    where = " WHERE owner=? AND doc_id=? AND thread_id=? AND checked_at=?"
+    key = (row["owner"], row["doc_id"], row["thread_id"], row["checked_at"])
+    if remaining is None or row["thread_id"] in remaining:
+        c.execute("UPDATE inbox_revision_waits SET checked_at=?" + where, (now, *key))
+        return False
+    if not remaining:
+        return bool(c.execute("DELETE FROM inbox_revision_waits" + where, key).rowcount)
+    thread = _newest_request(remaining)
+    return bool(c.execute(
+        "UPDATE inbox_revision_waits SET thread_id=?, sent_at=?, requested=?, checked_at=?" + where,
+        (thread["id"], thread["at"], _requested_text(thread), now, *key),
     ).rowcount)
 
 
 def confirm_signoff(c: Connection, sub: str, doc: str, rev: int, view: dict) -> bool:
-    active = _request_state(view, rev)
-    if active is None:
-        return False
-    row = c.execute("SELECT thread_id FROM inbox_revision_waits WHERE owner=? AND doc_id=? AND rev=?",
+    row = c.execute("SELECT * FROM inbox_revision_waits WHERE owner=? AND doc_id=? AND rev=?",
                     (sub, doc, rev)).fetchone()
-    return bool(row and row["thread_id"] not in active and c.execute(
-        "DELETE FROM inbox_revision_waits WHERE owner=? AND doc_id=? AND rev=?", (sub, doc, rev)).rowcount)
+    return row is not None and _reconcile(c, row, _remaining_requests(view, sub, rev), time.time())
 
 
 def refresh(db: DB, signed, *, changed: bool, now: float | None = None) -> None:
@@ -117,24 +142,21 @@ def refresh(db: DB, signed, *, changed: bool, now: float | None = None) -> None:
         " ORDER BY checked_at, doc_id LIMIT ?",
         (sub, changed, now - REVISION_CHECK_INTERVAL, REVISION_CHECK_LIMIT),
     ).fetchall()
-    removed = False
+    shelf_changed = False
     for row in rows:
         try:
             status, view = shared_reader.read_captured(row["doc_id"], client, token)
         except (auth.AuthError, OSError):
             status, view = 0, {}
-        active = _request_state(view, row["rev"]) if status == 200 else None
-        lost = status in (403, 404) and view.get("error") != "key_unavailable"
-        key = (sub, row["doc_id"], row["thread_id"], row["checked_at"])
-        # A response for an older request must never touch its replacement.
-        if lost or (active is not None and row["thread_id"] not in active):
-            removed |= bool(db.conn.execute(
-                "DELETE FROM inbox_revision_waits WHERE owner=? AND doc_id=? AND thread_id=? AND checked_at=?", key,
-            ).rowcount)
-        else:
-            db.conn.execute("UPDATE inbox_revision_waits SET checked_at=?"
-                            " WHERE owner=? AND doc_id=? AND thread_id=? AND checked_at=?", (now, *key))
-    if removed:
+        code = view.get("error")
+        lost = code != "key_unavailable" and (status == 404 or (status == 403 and code))
+        remaining = None
+        if status == 200:
+            remaining = _remaining_requests(view, sub, row["rev"])
+        elif lost:
+            remaining = {}
+        shelf_changed |= _reconcile(db.conn, row, remaining, now)
+    if shelf_changed:
         bus.publish(db, inbox_team.CHANGED)
 
 
