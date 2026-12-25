@@ -2672,6 +2672,8 @@ def handover(to: str, note: str | None = None) -> str:
     the new supervisor needs) move across, and the new supervisor's first
     message carries the note. Afterwards you have nothing left to supervise:
     tell the user and stop."""
+    from brindle import session_switch
+
     db = DB()
     caller, _ = _caller(db)
     if not caller:
@@ -2682,6 +2684,7 @@ def handover(to: str, note: str | None = None) -> str:
     if not ws:
         return "No session to hand over."
     try:
+        session_switch.check_may_move(db, root_id)
         dest = workspaces.checkout_for_target(db, ws.path, to)
         h = sessions.handover_to(db, root_id, dest, note, pause_old=False)
     except (git.GitError, workspaces.WorkspaceError, agents.AgentError, ValueError) as e:

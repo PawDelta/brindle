@@ -593,10 +593,12 @@ def check_ready_to_resume(db: DB, root_id: str) -> None:
 
 def stays(db: DB, root_id: str) -> bool:
     """Whether the session was started from an accepted work request: its permission limits and the owner's
-    Stop are held by the session they were given to, so its work never moves to another supervisor."""
+    Stop are held by the session they were given to, so its work never moves to another supervisor, nor
+    another session's to it. Its limits are set before it launches, the request's mark just after."""
+    from brindle import agents
     from brindle.pro import session_log
 
-    return db.mark(root_id, session_log.REQUEST_MARK) is not None
+    return db.mark(root_id, session_log.REQUEST_MARK) is not None or agents.under_session_preset(db, root_id)
 
 
 def check_may_move(db: DB, root_id: str) -> None:
@@ -676,6 +678,8 @@ def check_transfer_target(db: DB, old_id: str, new: Agent) -> None:
     from brindle import agents, identity_lock, provider_switch
 
     claim = check_transfer_source(db, old_id, successor=new.id)
+    if stays(db, new.id):
+        raise agents.AgentError(f"{new.id} works on a request accepted in Team chat and takes no other session's work")
     if claim:
         _ensure_source_owner(claim)
     outgoing = db.conn.execute("SELECT 1 FROM session_switches WHERE root_id=? UNION ALL "
