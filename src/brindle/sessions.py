@@ -559,13 +559,20 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
             db.add_autopilot(new.id)
     if took_over and own and own.goals_file:
         pilot._adopt_legacy(db, new.id)
+    def follow_privacy() -> None:
+        """A supervisor started here is as private as the session is now: it holds the handoff, moved or not."""
+        if not took_over and session_log.private_here(db, old_root_id) and not session_log.private_here(db, new.id):
+            session_log.set_private(db, new.id, True)
+
     pages: list[tuple[Path, Path]] = []
     try:
+        follow_privacy()
         with landing_owner_lock(old_root_id):
             moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
+        follow_privacy()
         raise
     _finish_goal_transfer(db, old_root_id, new.id)
     if not moved and plans_clash(db, old_root_id, new.id):

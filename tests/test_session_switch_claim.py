@@ -632,6 +632,8 @@ def _running(db):
     pytest.param("switched", marks=pytest.mark.variant("The person made the session private")),
     pytest.param("older", marks=pytest.mark.variant("It started before chat came on; its successor starts after")),
     pytest.param("shared", marks=pytest.mark.variant("A session that may be shown stays shown")),
+    pytest.param("during", marks=pytest.mark.variant("Made private while its successor starts")),
+    pytest.param("refused", marks=pytest.mark.variant("Made private as the work moves: the move is refused")),
 ])
 def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move, monkeypatch, how):
     from brindle import chat_cache
@@ -650,11 +652,25 @@ def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move,
     def launching(db, agent, ws, **kwargs):     # its supervisor runs before the work has moved
         offered.append(session_log._context(db, "org_1", agent.id, {}))
         launch(db, agent, ws)
+        if how == "during":
+            session_log.set_private(db, "root", True)
 
     monkeypatch.setattr(agents, "_launch", launching)
-    new = quota_move()
+    if how == "refused":
+        move_rows = sessions._hand_over_rows
+
+        def moving(*args, **kwargs):
+            session_log.set_private(db, "root", True)
+            return move_rows(*args, **kwargs)
+
+        monkeypatch.setattr(sessions, "_hand_over_rows", moving)
+        with pytest.raises(agents.AgentError):
+            quota_move()
+        new = next(a for a in db.list_agents() if a.id != "root")
+    else:
+        new = quota_move()
     offered.append(session_log._context(db, "org_1", new.id, {}))
-    assert offered == [conv if how == "shared" else None] * 2
+    assert offered == [conv if how in ("shared", "during", "refused") else None, conv if how == "shared" else None]
 
 
 def _accepted_request(db, root_id):
