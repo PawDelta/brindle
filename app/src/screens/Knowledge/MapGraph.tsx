@@ -1,6 +1,7 @@
 import type { DecisionDTO } from "../../api/schema";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { DocScope, KbSource, KnowledgeMap, MapEdge, MapNode } from "../../api/client";
+import { useWho, type Who } from "../Library/people";
 import { bounds, createSim, docGraph, heatAt, moveTo, pointOf, settle, step, type DocEdge, type Group, type Point, type Sim } from "./graphLayout";
 
 export type LocalNode = ({ id: string; kind: "decision"; title: string; decision: DecisionDTO } | { id: string; kind: "imported"; title: string; source: KbSource; path: string }) & { paths?: string[]; topics?: string[] };
@@ -178,7 +179,7 @@ export function joinLocal(
 
 /* Where a node came from. With `unrecorded` false (the details panel), a
    missing field is left out instead of named. */
-function provenance(node: GraphNode, unrecorded = true): string[] {
+function provenance(node: GraphNode, who: Who, unrecorded = true): string[] {
   const missing = (text: string) => (unrecorded ? text : "");
   const line = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(" · ");
   const date = (seconds?: number) => {
@@ -193,7 +194,7 @@ function provenance(node: GraphNode, unrecorded = true): string[] {
   const source = node.source;
   return [
     line(source?.ref, source?.session && `Session ${source.session}`) || missing("Session/branch unrecorded"),
-    node.created_by || missing("Author/agent unrecorded"),
+    node.created_by ? who(node.created_by) : missing("Author/agent unrecorded"),
     line(`${scope(node.scope?.kind)}${node.scope && node.scope.kind !== "user" ? ` ${node.scope.name || node.scope.id}` : ""}`, date(node.created_at)),
   ].filter(Boolean);
 }
@@ -252,6 +253,7 @@ function fitView(s: Sim, w: number, h: number): View {
    where clicking one narrows the map to it. */
 export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, preview, onDoc }: { nodes: GraphNode[]; edges: MapEdge[]; onOpen(node: GraphNode): void; onDeselect?(): void; preview?: { node: string; summary: string } | null; onDoc?(): void }) {
   const { nodes, edges, paths } = useMemo(() => docGraph(given, givenEdges), [given, givenEdges]);
+  const who = useWho();
   const frame = useRef<HTMLDivElement>(null);
   /* The frame's width, and its height above the legend. */
   const [size, setSize] = useState({ w: 800, h: 420, frameH: 480 });
@@ -510,7 +512,7 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
           })}
         </svg>
         {nodes.map((node, i) => {
-          const kind = KINDS[node.kind], p = pointOf(sim, i), { full, label } = sim.labels[i], about = provenance(node);
+          const kind = KINDS[node.kind], p = pointOf(sim, i), { full, label } = sim.labels[i], about = provenance(node, who);
           const dim = lit !== null && node.id !== active && !lit.has(node.id), on = node.id === active;
           /* Zoomed out, labels give way to the dots, except around the node in focus. */
           const labelled = view.k >= LABEL_ZOOM || on || node.id === selected || (lit !== null && lit.has(node.id));
@@ -579,13 +581,14 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
 /* The selected node's details, beside the graph like an inspector. */
 function Details({ node, full, group, summary, onDoc, paths, onPath, neighbours, onClose }: { node: GraphNode; full: string; group: Group; summary: string; onDoc?(): void; paths: string[]; onPath(path: string): void; neighbours: { node: GraphNode; full: string; group: Group }[]; onClose(): void }) {
   const kind = KINDS[node.kind];
+  const who = useWho();
   return <aside aria-label="Node details" className="absolute inset-y-0 right-0 flex max-w-[85%] cursor-auto select-text flex-col gap-2 overflow-auto border-l border-line bg-surface p-3 text-xs" style={{ width: PANEL_W }}>
     <div className="flex items-center justify-between gap-2">
       <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-ink-3"><Mark kind={node.kind} size={10} colour={toneOf(group)} />{kind.label}</span>
       <button type="button" aria-label="Close details" title="Close details" className="rounded-md px-1.5 text-sm leading-none text-ink-3 hover:bg-surface-2 hover:text-ink" onClick={onClose}>×</button>
     </div>
     <p className="break-words text-sm font-medium text-ink">{full}</p>
-    {provenance(node, false).map((line, i) => <p key={i} data-provenance className="break-words text-ink-3">{line}</p>)}
+    {provenance(node, who, false).map((line, i) => <p key={i} data-provenance className="break-words text-ink-3">{line}</p>)}
     {summary && <p data-summary className="break-words text-ink-2">{summary}</p>}
     {onDoc && <button type="button" className="self-start rounded-md border border-line px-2 py-1 text-ink hover:bg-surface-2" onClick={onDoc}>Open document</button>}
     <p className="flex min-w-0 items-center gap-1.5 text-ink-3">

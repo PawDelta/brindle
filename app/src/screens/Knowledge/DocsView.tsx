@@ -29,6 +29,7 @@ import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecord
 import { LibraryList, type LibraryListClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 import { useOwnership } from "../Library/PlanOwnership";
+import { detailPeople, peopleOptions, usePeople, useWho, WhoContext, type PlanPeople } from "../Library/people";
 
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient
   & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>;
@@ -51,7 +52,8 @@ function profileReader(id: string, label: "plan-render" | "design-render", reade
 }
 
 function RecordAuthor({ author }: { author: string }) {
-  if (author !== "supervisor") return <>{author}</>;
+  const who = useWho();
+  if (author !== "supervisor") return <>{author && who(author)}</>;
   return <span className="inline-flex items-center gap-1 align-middle" data-author="brindle"><BrindleAvatar small />brindle</span>;
 }
 
@@ -200,10 +202,13 @@ interface ReaderProps {
   onScopes(scopes: DocScope[]): void;
   /* A locally indexed document, shown from its own text rather than fetched as an analysis doc; it can't be shared, exported or deleted. */
   local?: { title: string; markdown: string };
+  /* The people the doc turned out to show, for the view's lookup (Library/people). */
+  onRead?(people: PlanPeople): void;
 }
 
 /* The doc as written, and beside it what the server read from it. */
-export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, onDeleted, onOpen, onScopes, local }: ReaderProps) {
+export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, onDeleted, onOpen, onScopes, local, onRead }: ReaderProps) {
+  const who = useWho();
   const [doc, setDoc] = useState<AnalysisDocDetail | null>(
     local ? ({ id, title: local.title, files: [{ name: "", md: local.markdown }], shared_with: [] } as unknown as AnalysisDocDetail) : null,
   );
@@ -224,6 +229,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
       if (!live) return;
       setDoc(d);
       setError(null);
+      onRead?.(detailPeople(id, d));
       if (!shown) {
         shown = true;
         onScopes([...(d.scope ? [d.scope] : []), ...d.shared_with]);
@@ -234,7 +240,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
       (e: unknown) => live && setError(message(e)),
     );
     return () => { live = false; };
-  }, [client, id, repo, onScopes, local, readVersion]);
+  }, [client, id, repo, onScopes, onRead, local, readVersion]);
 
   /* `what` answers what to say, or null to keep its menu open for a further step. */
   const act = async (what: () => Promise<string | null>) => {
@@ -373,7 +379,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             </section>}
             {signOffRows(doc.design).length > 0 && <section className={`${card} flex flex-col gap-1 px-s2 py-s1`} aria-label="Approvals">
               <h3 className={label}>Approvals</h3>
-              {signOffRows(doc.design).map((r) => <div key={`${r.sub}@${r.rev ?? "waiting"}`} data-signoff={r.sub} data-signed={r.signed ? "yes" : "no"} data-rev={r.rev ?? ""}><b>{r.sub}</b><span className="text-ink-3"> · {r.role}{r.rev !== undefined ? ` · approved rev ${r.rev}${r.signed ? "" : " (earlier)"}` : " · waiting"}</span></div>)}
+              {signOffRows(doc.design).map((r) => <div key={`${r.sub}@${r.rev ?? "waiting"}`} data-signoff={r.sub} data-signed={r.signed ? "yes" : "no"} data-rev={r.rev ?? ""}><b>{who(r.sub)}</b><span className="text-ink-3"> · {r.role}{r.rev !== undefined ? ` · approved rev ${r.rev}${r.signed ? "" : " (earlier)"}` : " · waiting"}</span></div>)}
             </section>}
             {!!doc.threads?.length && <section className={`${card} flex flex-col gap-1 px-s2 py-s1`} aria-label="Comments">
               <h3 className={label}>Comments</h3>
@@ -642,6 +648,17 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   // Only a re-list of the same listing keeps it: a new scope, session or repo (or a failed read) goes through "loading" and drops it.
   if (listing.state !== "loaded") lastScoped.current = null;
   else if (boardScope && !reloadingBoardScope) lastScoped.current = { scope: boardScope, docs: scopedDocs };
+  // Everyone the list, the board and the open reader name; asked about once the records are in.
+  const [readPeople, setReadPeople] = useState<PlanPeople | null>(null);
+  const who = usePeople(client, repo, listing.state !== "loading" && recordedDocs === docs ? docs : null, [
+    ...(open && readPeople?.id === open ? [readPeople] : []),
+    ...docs.map((d): PlanPeople => {
+      const record = records.get(d.id);
+      const design = record?.design;
+      return { id: d.id, design, canEdit: record?.can_edit ?? d.can_edit, ask: !d.draft && isDesign(d, record),
+        ids: [d.created_by, ...(design?.reviewers ?? []).map((r) => r.sub), ...(design?.sign_offs ?? []).map((s) => s.sub)] };
+    }),
+  ]);
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set(scopedDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
@@ -701,7 +718,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   }
   if (open) {
     return scroll(
-      profileReader(JSON.stringify([open, repo]), "plan-render", <Reader
+      <WhoContext.Provider value={who}>{profileReader(JSON.stringify([open, repo]), "plan-render", <Reader
         key={JSON.stringify([open, repo])}
         client={client}
         repo={repo}
@@ -711,16 +728,18 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         pickFolder={pickFolder}
         onOpen={setOpen}
         onScopes={learn}
+        onRead={setReadPeople}
         onBack={() => setOpen(null)}
         onDeleted={() => {
           setOpen(null);
           reload();
         }}
-      />),
+      />)}</WhoContext.Provider>,
     );
   }
 
   return (
+    <WhoContext.Provider value={who}>
     <section className={`flex min-h-0 flex-1 flex-col ${layout === "board" && shown.length > 0 ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
       {(session || onBack) && (
         <div className="flex flex-wrap items-center gap-s1 px-8 pt-s2" data-testid="session-filter">
@@ -755,8 +774,8 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       </label>
       <div className="flex flex-wrap items-center gap-1.5 px-8 pb-3.5 pt-3" role="group" aria-label="Library filters">
         <Seg name="Scope" value={scope} options={chips} onChange={setScope} />
-        {authors.length > 0 && <ChipSelect name="Author" value={author} options={authors.map((a) => [a, a === "supervisor" ? "brindle" : a])} onChange={setAuthor} />}
-        {reviewers.length > 0 && <ChipSelect name="Reviewer" value={reviewer} options={reviewers.map((r) => [r, r])} onChange={setReviewer} />}
+        {authors.length > 0 && <ChipSelect name="Author" value={author} options={peopleOptions(authors, who)} onChange={setAuthor} />}
+        {reviewers.length > 0 && <ChipSelect name="Reviewer" value={reviewer} options={peopleOptions(reviewers, who)} onChange={setReviewer} />}
         <ChipSelect name="Changed" value={changed} options={[["1", "Last day"], ["7", "Last week"], ["30", "Last month"]]} onChange={setChanged} />
         {filtered && <button type="button" className={`${quiet} text-xs`} onClick={clear}>Clear</button>}
         <span className="flex-1" />
@@ -846,5 +865,6 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         </>
       )}
     </section>
+    </WhoContext.Provider>
   );
 }

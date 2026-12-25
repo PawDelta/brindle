@@ -11,6 +11,7 @@ import { CommentIcon, LockIcon } from "../../components/icons";
 import { BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
 import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
+import { useWho } from "./people";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -31,6 +32,7 @@ function TaskBar({ record }: { record?: DesignRecord | null }) {
 
 /* The card's middle line: what moves the design on from where it is. */
 function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; record?: DesignRecord | null }) {
+  const who = useWho();
   const threads = openItems(doc, record).threads;
   const comments = threads > 0 && (
     <>
@@ -65,7 +67,7 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
     return (
       <span className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-3">
         <Face sub={doc.created_by} />
-        <span className="truncate">by {doc.created_by.split("@")[0]}</span>
+        <span className="truncate">by {who(doc.created_by)}</span>
         {comments}
       </span>
     );

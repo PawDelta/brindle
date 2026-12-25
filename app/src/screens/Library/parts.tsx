@@ -8,6 +8,7 @@ import { pill, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
 import { signOffs, taskProgress } from "./libraryStages";
+import { useWho } from "./people";
 
 export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan">>;
 
@@ -109,17 +110,20 @@ export function WorkItem({ item }: { item?: WorkItemLink | null }) {
 const TONES = ["--group-1", "--group-2", "--group-4", "--group-7", "--group-8", "--group-6", "--group-5", "--group-9"];
 const tone = (sub: string) => TONES[[...sub].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % TONES.length];
 /* Two letters for a person: the first of each part of their name or address. */
-export function initials(sub: string): string {
-  const name = sub.split("@")[0].replace(/^u_/, "");
+export function initials(who: string): string {
+  const name = who.split("@")[0];
   const parts = name.split(/[._\-\s]+/).filter(Boolean);
   return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toUpperCase();
 }
 
-export function Face({ sub, ring }: { sub: string; ring?: "done" | "wait" }) {
+/* `sub` is their account id, which picks the colour; `name`, where the caller's record has it. */
+export function Face({ sub, ring, name }: { sub: string; ring?: "done" | "wait"; name?: string }) {
+  const who = useWho();
+  const shown = name ?? who(sub);
   const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : ring === "wait" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--sap)" : "0 0 0 1.5px var(--canvas)";
   return (
-    <span className="inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas" style={{ background: `var(${tone(sub)})`, boxShadow: shadow }} title={sub}>
-      {initials(sub)}
+    <span className="inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas" style={{ background: `var(${tone(sub)})`, boxShadow: shadow }} title={shown}>
+      {initials(shown)}
     </span>
   );
 }

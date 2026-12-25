@@ -48,6 +48,10 @@ export const sharedDoc = (client: Pick<DaemonClient, "doc">, id: string, repo: s
 export const sharedWorkItems = (client: Pick<DaemonClient, "libraryWorkItems">, ids: string[], repo: string | undefined, generation: string) =>
   shared(client, `work|${generation}|${ids.join(",")}`, () => client.libraryWorkItems(ids, repo));
 
+/* Who can read one design (screens/Library/people), shared. */
+export const sharedPeople = (client: Pick<DaemonClient, "designPeople">, id: string, repo: string | undefined, generation: string) =>
+  shared(client, `people|${generation}|${repo ?? ""}|${id}`, () => client.designPeople(id, {}, repo));
+
 /* The scopes the person reads: a view that mounts again at
    once (the Library opened on a stage, then its card) asks again while the first ask is out. */
 export const sharedScopes = (client: Pick<DaemonClient, "docScopes">, repo: string | undefined, signIn: string): Promise<{ scopes: DocScope[] }> =>

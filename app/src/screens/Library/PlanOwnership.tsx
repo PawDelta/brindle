@@ -20,6 +20,7 @@ import { StoreContext } from "../../store/useStore";
 import { CloudLoginStatus, useCloudLogin } from "../Inbox/CloudSignIn";
 import { stageOf } from "./libraryStages";
 import { Face } from "./parts";
+import { givenName } from "./people";
 
 /* A design's stage from its own detail, outside any person's queue. */
 const stageOfDetail = (docId: string, detail: AnalysisDocDetail) => stageOf(docId, new Map(), detail);
@@ -157,7 +158,8 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       // shows it at once (and its re-read confirms it); the request is not sent again.
       const latest = code === "conflict" ? daemonError?.ownership : undefined;
       if (latest) setApplied((had) => new Map(had).set(docId, { base: ownershipKey(recordedNow.current(docId)), ownership: latest }));
-      const holder = latest ? (latest.owner ? latest.owner.name || latest.owner.id : null) : daemonError?.holder?.name ?? null;
+      const held = latest ? latest.owner : daemonError?.holder;
+      const holder = held ? givenName(held.id, held.name) ?? "A teammate" : null;
       const signedOut = code === "signed_out" || (code === "not_entitled" && account?.signed_in === false);
       const takeOver = code === "release_running" ? daemonError?.takeOver : undefined;
       setRequest(docId, { busy: null, refused: { action, code, holder, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent, ...(latest ? { changedHands: true } : {}), ...(signedOut ? { signedOut } : {}), ...(takeOver ? { takeOver } : {}) } });
@@ -232,7 +234,7 @@ export function needsFooter(o: PlanOwnershipDTO, stage: string, request: CardReq
 }
 
 const nameOf = (p: { id: string; name?: string | null } | null | undefined, viewer?: Viewer) =>
-  !p ? "nobody" : viewer?.id && p.id === viewer.id ? "you" : p.name || "A teammate";
+  !p ? "nobody" : viewer?.id && p.id === viewer.id ? "you" : givenName(p.id, p.name) ?? "A teammate";
 
 const day = (at?: number | null) => (at ? new Date(at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null);
 
@@ -252,7 +254,7 @@ export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; 
   return (
     <span data-field="owner" data-state={state} data-owner={owner.id} data-mine={isMine(ownership, viewer) || undefined} data-member={owner.member === false ? "false" : undefined}
       className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-2">
-      <Face sub={owner.name || owner.id} />
+      <Face sub={owner.id} name={viewer.id === owner.id ? "You" : givenName(owner.id, owner.name)} />
       <span>Owner: <b className="font-semibold text-ink">{nameOf(owner, viewer)}</b></span>
       {owner.member === false && <span className="text-sap">(no longer in the organization)</span>}
       {ownership.assigned && <span>· assigned by {nameOf(ownership.assigned.by, viewer)}</span>}
@@ -371,7 +373,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   // A refused assign's choices go to the teammate it was refused for, named, whatever the picker shows since.
   const refusedTo = refused?.action === "assign" ? refused.sent.to : undefined;
   const refusedName = refusedTo && (viewer.id === refusedTo ? "me"
-    : (Array.isArray(people) && people.find((p) => p.id === refusedTo)?.display_name) || "a teammate");
+    : givenName(refusedTo, Array.isArray(people) ? people.find((p) => p.id === refusedTo)?.display_name : null) ?? "a teammate");
   const verb = refusedTo ? `assign to ${refusedName}` : "release";
   const without = `${refusedTo ? `Assign to ${refusedName}` : "Release"} without ${refused?.workers.length === 1 ? "it" : "them"}`;
   const adminRelease = () => { if (reason.trim()) run("admin_release", () => client.adminReleasePlan(docId, reason.trim(), shown)); };
@@ -478,7 +480,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
           ) : (
             <select aria-label="Teammate to assign this to" className={field} value={to} disabled={disabled || !Array.isArray(people)} onChange={(e) => setTo(e.target.value)}>
               <option value="">{Array.isArray(people) ? "Assign to…" : "Loading teammates…"}</option>
-              {others.map((p) => <option key={p.id} value={p.id}>{viewer.id && p.id === viewer.id ? "Me" : p.display_name || p.email}</option>)}
+              {others.map((p) => <option key={p.id} value={p.id}>{viewer.id && p.id === viewer.id ? "Me" : givenName(p.id, p.display_name, p.email) ?? "A teammate"}</option>)}
             </select>
           )}
           <button type="button" data-action="assign-confirm" data-busy={busy === "assign" || undefined} disabled={disabled || !to} className={button} onClick={assign}>Assign</button>
