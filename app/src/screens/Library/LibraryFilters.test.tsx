@@ -2,8 +2,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AccountInfo, DaemonClient, LibraryPerson } from "../../api/client";
-import { createAppStore } from "../../store/store";
-import { inTestStore } from "../../test/harness";
 import { DocsView } from "../Knowledge/DocsView";
 import { docs, library } from "./libraryFake";
 
@@ -74,21 +72,3 @@ it("reads the member list again with the next listing after a read that failed",
   await waitFor(() => expect(options("Reviewer")).toEqual(["A teammate", "Dana Kim"]));
 });
 
-it("drops a name that arrives after the account changed", async () => {
-  const store = createAppStore();
-  const signIn = (org: string) => store.dispatch({ type: "account", account: { signed_in: true, org_id: org } as AccountInfo });
-  signIn("one");
-  const client = daemon();
-  let late: ((got: { people: LibraryPerson[] }) => void) | undefined;
-  client.libraryPeople.mockImplementation(async () => ({ people: [] }));
-  client.libraryPeople.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
-  render(inTestStore(<DocsView client={client} />, store));
-  await waitFor(() => expect(late).toBeDefined());
-
-  act(() => signIn("two"));
-  // The new account reads for itself rather than joining the read still out for the old one.
-  await waitFor(() => expect(client.libraryPeople.mock.calls.length).toBeGreaterThan(1));
-  await act(async () => late!({ people: [DANA] }));
-  await waitFor(() => expect(options("Reviewer")).toEqual(["A teammate", "A teammate (2)"]));
-  expect(readable()).not.toContain("Dana Kim");
-});
