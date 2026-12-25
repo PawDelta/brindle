@@ -55,6 +55,11 @@ const csv: SharedDesignDTO = {
     ], votes: { long: [ana.sub] } },
   ],
 };
+const offeredPlan: SharedDesignDTO = {
+  ...csv, id: "d_ranking", title: "Improve search ranking",
+  lede: "Give exact title matches priority over descriptions. Measure the change against the existing search examples.",
+  decisions: [], sections: [],
+};
 
 export const inboxMain: InboxItemDTO[] = [invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady,
   ...retries, billing, rateLimits];
@@ -67,7 +72,7 @@ const shelfItems: InboxItemDTO[] = ["Audit log export", "Pricing page", "Webhook
   },
 }));
 
-export function prepareInboxDesign(daemon: FakeDaemon): void {
+export function prepareInboxDesign(daemon: FakeDaemon, atRest: boolean): void {
   const { chat, inbox } = teamChatScene();
   const from = { kind: "person" as const, ...sam };
   const direct = { id: "dm-sam:1", seq: 1, at: Date.now() / 1000 - 900, by: from,
@@ -78,13 +83,13 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
     { request: "wr_flag", kind: "work", state: "submitted", conv: "c_general", from, to: { sub: "u_david" },
       mine: "assignee", title: "Rename the export flag", actions: ["accept", "reject"] },
     { request: "wr_plan", kind: "work", state: "submitted", offer: "plan", conv: "c_general", from, to: { sub: "u_david" },
-      mine: "assignee", title: csv.title, about: { plan: csv.id } },
+      mine: "assignee", title: offeredPlan.title, about: { plan: offeredPlan.id } },
   ];
   daemon.data.chat = chat;
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
-  daemon.data.libraryDocs = [{ doc_id: csv.id, title: csv.title, kind: "design" }];
+  daemon.data.libraryDocs = [csv, offeredPlan].map((plan) => ({ doc_id: plan.id, title: plan.title, kind: "design" }));
   daemon.data.inbox = [
-    invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady,
+    invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, ...(atRest ? [] : [prReady]),
     ...inbox,
     { kind: "chat_direct", reason: "Messaged you", excerpt: direct.text, item_key: direct.id, read: false,
       inbox_group: "from_team", from_person: sam,
@@ -106,8 +111,8 @@ const row = (kind: string) => `[data-testid="inbox-row"][data-kind="${kind}"]`;
 const openRow = (kind: string) => {
   const item = need(document.querySelector(row(kind)), kind);
   if (!item.hasAttribute("data-open")) need(item.querySelector<HTMLElement>('[data-testid="row-summary"]'), "row summary").click();
-  item.scrollIntoView({ block: "start" });
 };
+const positionRow = (kind: string) => need(document.querySelector(row(kind)), kind).scrollIntoView({ block: "start" });
 const shelfHeading = '.inbox-shelf-heading';
 const offerRow = '[data-request="wr_plan"][data-testid="chat-row"]';
 export const inboxDesignSteps: Record<string, Step> = {
@@ -124,11 +129,17 @@ export const inboxDesignSteps: Record<string, Step> = {
   },
   "inbox-plan": {
     then: () => openRow("review_requested"),
-    shows: () => { need(document.querySelector('.iq-plan-options input'), "inline plan decisions"); },
+    shows: () => {
+      need(document.querySelector('.iq-plan-options input'), "inline plan decisions");
+      positionRow("review_requested");
+    },
   },
   "inbox-related": {
     then: () => openRow("question"),
-    shows: () => { need(document.querySelector('.iq-related li'), "related result"); },
+    shows: () => {
+      need(document.querySelector('.iq-related li'), "related result");
+      positionRow("question");
+    },
   },
   "inbox-shelf": {
     open: `css:${shelfHeading}`,
@@ -202,5 +213,5 @@ export function installThreads(client: DaemonClient): void {
         ] },
     ],
   } as unknown as SharedDesignDTO;
-  Object.assign(client, { sharedDesign: async (id: string) => id === csv.id ? csv : design });
+  Object.assign(client, { sharedDesign: async (id: string) => [csv, offeredPlan].find((plan) => plan.id === id) ?? design });
 }

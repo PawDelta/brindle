@@ -105,11 +105,13 @@ it("advances to the next question when setting one aside and reopens the origina
   fireEvent.click(within(first).getByTestId("row-later"));
   fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
   expect(second.dataset.open).toBe("true");
+  expect(screen.getByTestId("inbox-later").querySelector("[data-key]")?.getAttribute("data-key")).toBe(first.dataset.key);
 
   fireEvent.keyDown(window, { key: "u" });
 
   const restored = screen.getAllByTestId("inbox-row").find((row) => row.dataset.key === first.dataset.key);
   expect(restored?.dataset.open).toBe("true");
+  expect(screen.queryByTestId("inbox-later")).toBeNull();
   const box = within(restored!).getByTestId<HTMLTextAreaElement>("answer-box");
   expect(box.value).toBe("Wednesday morning");
   expect([box.selectionStart, box.selectionEnd]).toEqual([3, 8]);

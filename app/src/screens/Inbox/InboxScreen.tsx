@@ -295,7 +295,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </button>
         </div>
       )}
-      <div ref={queue} className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto pb-s3" aria-label="Queue"
+      <div ref={queue} className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto" aria-label="Queue"
         onFocusCapture={(event) => {
           if (event.target instanceof HTMLTextAreaElement) editor.current = event.target;
           else if (!permissionArea.current?.contains(event.target)) editor.current = null;
@@ -329,7 +329,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         <ShelfDetail item={item} ctx={ctx} />} />}
     </section>
   );
-  return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1" data-testid="inbox-layout">
+  return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1 gap-s2" data-testid="inbox-layout">
     {content}
     {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
       onClose={() => setOpenedPlan(undefined)} onOpen={() => onNavigate?.(requestPlan)} />}

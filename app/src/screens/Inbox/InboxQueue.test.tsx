@@ -840,6 +840,11 @@ describe("the Inbox queue", () => {
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
     // Each kind is its own row; what someone is stopped on waits, under Waiting on you, the person's first.
     for (const item of items) expect(chatRow(item.kind), item.kind).toBeTruthy();
+    const team = within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i });
+    fireEvent.click(team);
+    expect(chatRow("chat_mention").closest("[hidden]")).toBeTruthy();
+    fireEvent.click(team);
+    expect(chatRow("chat_mention").closest("[hidden]")).toBeNull();
     const waiting = within(screen.getByTestId("inbox-waiting")).getAllByTestId("chat-row");
     expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
       ["chat_question", "waiting"], ["chat_work_request", "waiting"], ["permission", "waiting"]]);
@@ -1213,7 +1218,7 @@ describe("the Inbox queue", () => {
     await act(async () => finish());
     const team = within(await screen.findByTestId("inbox-team"));
     await waitFor(() => expect(team.getByTestId("work-request").dataset.state).toBe("completed"));
-    fireEvent.click(team.getByRole("button", { expanded: true }));
+    fireEvent.click(within(team.getByTestId("chat-row")).getByRole("button", { expanded: true }));
     expect(screen.queryByTestId("work-request")).toBeNull();
   });
 

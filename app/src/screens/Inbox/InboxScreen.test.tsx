@@ -327,7 +327,8 @@ describe("inbox", () => {
     const { onOpen } = mount(daemon, daemon.client(), { openUrl });
     await waitFor(() => expect(card("pr_ready")).toBeTruthy());
     // Waits first (what's stopped leads), the notice under From the team.
-    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "waiting", "pr_ready"]);
+    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "waiting"]);
+    expect(screen.getByTestId("inbox-own").contains(card("pr_ready"))).toBe(true);
     expect(screen.getByTestId("inbox-team").contains(card("org_notice"))).toBe(true);
     // The PR brindle prepared (its checks passed, nothing pushed): one press of Open PR opens it, no review sheet.
     expect(card("pr_ready").textContent).toContain("PR ready");

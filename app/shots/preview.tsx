@@ -566,7 +566,7 @@ if (libraryScene) {
 const inboxScene = scene.startsWith("inbox");
 if (inboxScene) {
   if (scene === "inbox-empty" || scene === "inbox-clear") daemon.data.inbox = [];
-  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon);
+  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon, scene === "inbox-rest");
   else daemon.data.inbox = scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
   if (scene === "inbox-empty" && daemon.data.account?.signed_in) {
     daemon.data.account = { ...daemon.data.account, orgs: [] };

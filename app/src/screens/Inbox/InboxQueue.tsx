@@ -33,7 +33,7 @@ import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  TABS, TABS_FROM, activeRows, ageOf, clearRow, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
+  TABS, TABS_FROM, activeRows, ageOf, clearRow, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
@@ -117,13 +117,16 @@ interface Line {
   place: string;
   /* The row as it read when acted on (queue.ts rowSig): the line stands for that, not for whatever comes next under the key. */
   sig: string;
-  part: Part;
+  part: Section;
   entry: DoneEntry;
   meta: string | null;
   after: string | null;
   partial?: boolean;
   feedCleared?: boolean;
 }
+
+type Section = Part | "own";
+const sectionOf = (row: Row): Section => row.kind === "pr_ready" || row.kind === "plan_approved" ? "own" : row.part;
 
 // The first pending comment can change while the same document is still open.
 const rowPlace = (row: Row) => row.kind === "shared_doc_comment" ? `thread:${row.items[0].doc ?? ""}` : row.key;
@@ -390,6 +393,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const [lines, setLines] = useState<Line[]>([]);
   const [menu, setMenu] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
+  const [teamExpanded, setTeamExpanded] = useState(true);
   const container = useRef<HTMLDivElement>(null);
   const [stacked, setStacked] = useState(true);
   useLayoutEffect(() => {
@@ -489,7 +493,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     setPicked({ person, from: next });
     saveInboxFilter(next, person);
   };
-  const order = [...waitRows, ...teamRows];
+  const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait");
+  const newsRows = teamRows.filter((row) => sectionOf(row) === "team");
+  const ownRows = [...waitRows, ...teamRows].filter((row) => sectionOf(row) === "own");
+  const order = [...waitingRows, ...ownRows, ...(teamExpanded ? newsRows : [])];
   const visibleOrder = useRef(order);
   useLayoutEffect(() => { visibleOrder.current = order; }, [order]);
   const extraHere = showPermissions || !kinds || kinds.includes("permission");
@@ -503,10 +510,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const request = waitRows.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request);
     const remembered = order.find((row) => rowPlace(row) === place.row);
     const following = place.after.find((key) => order.some((row) => rowPlace(row) === key));
-    const row = returning || remembered || order.find((row) => rowPlace(row) === following) || request || waitRows[0];
+    const row = returning || remembered || order.find((row) => rowPlace(row) === following) || request || waitingRows[0] || ownRows.find((row) => row.part === "wait");
     const first = row ? rowPlace(row) : null;
     setOpenKey((current) => current === undefined ? first : current);
-  }, [synced, waitingForChatInbox, openKey, order, waitRows, workRequest, place]);
+  }, [synced, waitingForChatInbox, openKey, order, waitRows, waitingRows, ownRows, workRequest, place]);
 
   const restoring = useRef(true);
   useLayoutEffect(() => {
@@ -566,7 +573,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     recordDone(done);
     const reviewVerdict = row.kind === "review_requested" && (entry.what === "Approved" || entry.what === "Requested changes");
     setLines((ls) => [...ls.filter((l) => l.key !== key), {
-      key, place, sig: rowSig(row), part: row.part, entry: done, meta, after, partial,
+      key, place, sig: rowSig(row), part: sectionOf(row), entry: done, meta, after, partial,
       feedCleared: reviewVerdict ? false : undefined,
     }]);
     if (!replaced) setOpenKey((k) => (k === place ? next : k));
@@ -697,7 +704,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   );
 
   /* Rows and the grey lines of rows acted on, each line where its row stood. */
-  const withLines = (rows: Row[], part: Part) => {
+  const withLines = (rows: Row[], part: Section) => {
     const out: ({ row: Row } | { line: Line })[] = rows.map((row) => ({ row }));
     for (const l of [...drawnLines].reverse().filter((x) => x.part === part)) {
       const at = l.after ? out.findIndex((x) => ("row" in x ? rowPlace(x.row) : x.line.place) === l.after) : -1;
@@ -736,12 +743,14 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
   };
 
-  const waitCount = waitRows.length - (missingPlan ? 1 : 0) + (extraHere ? waitingExtraCount : 0);
-  const newTeam = teamRows.filter(isNew);
-  const unreadTeam = teamRows.filter(unread);
+  const waitCount = waitingRows.length - (missingPlan ? 1 : 0) + (extraHere ? waitingExtraCount : 0);
+  const newTeam = newsRows.filter(isNew);
+  const unreadTeam = newsRows.filter(unread);
+  const ownLines = drawnLines.some((l) => l.part === "own");
   const teamLines = drawnLines.some((l) => l.part === "team");
+  const deferred = laterRows(queueItems, prefs).filter(({ row }) => byKind(row) && shown(row));
   const doneToday = triageState().done.filter((d) => !drawnLines.some((l) => l.key === d.key && l.entry.what === d.what));
-  const clear = synced && !missingPlan && waitCount === 0 && teamRows.length === 0 && drawnLines.length === 0;
+  const clear = synced && !missingPlan && waitCount === 0 && teamRows.length === 0 && ownRows.length === 0 && drawnLines.length === 0;
 
   if (!synced) {
     return (
@@ -814,27 +823,41 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
               {waitCount === 0 && !drawnLines.some((l) => l.part === "wait") && (
                 <div className="iq-calm" data-testid="inbox-calm"><CheckIcon />Nothing is waiting on you.{ctx.working.agents > 0 && <span>{ctx.working.agents} agent{ctx.working.agents === 1 ? " is" : "s are"} working.</span>}</div>
               )}
-              {withLines(waitRows, "wait")}
+              {withLines(waitingRows, "wait")}
             </section>
-            {(teamRows.length > 0 || teamLines) && (
-              <section aria-label="From the team" data-testid="inbox-team">
-                <h2 className="iq-sec-h">From the team {newTeam.length > 0 && <span className="n" data-testid="team-count">{newTeam.length} new</span>}
-                  {unreadTeam.length > 0 && waitCount === 0 &&
-                    <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>}</h2>
-                {withLines(teamRows.filter((r) => r.kind !== "chat_thread_reply"), "team")}
-                {/* Replies in threads the person posted in or was mentioned in (c2, UC-14), each with Unfollow. */}
-                {teamRows.some((r) => r.kind === "chat_thread_reply") && (
-                  <div role="group" aria-label="Threads you follow" data-testid="inbox-threads">
-                    <h3 className="iq-sec-h text-[12.5px]">Threads you follow</h3>
-                    {teamRows.filter((r) => r.kind === "chat_thread_reply").map(chatRow)}
-                  </div>
-                )}
+            {(ownRows.length > 0 || ownLines) && (
+              <section aria-label="Your own next steps" data-testid="inbox-own">
+                <h2 className="iq-sec-h text-[13px]">Your own next steps {ownRows.length > 0 && <span className="text-ink-3">{ownRows.length}</span>}</h2>
+                {withLines(ownRows, "own")}
               </section>
             )}
           </>
         )}
+        <LaterRows entries={deferred} onBack={back} />
+        {(newsRows.length > 0 || teamLines) && (
+          <section aria-label="From the team" data-testid="inbox-team">
+            <h2 className="iq-sec-h">
+              <button type="button" className="iq-team-toggle" aria-expanded={teamExpanded}
+                onClick={() => setTeamExpanded((previous) => !previous)}>
+                <ChevronRightIcon />From the team
+              </button>
+              {newTeam.length > 0 && <span className="n" data-testid="team-count">{newTeam.length} new</span>}
+              {unreadTeam.length > 0 && waitCount === 0 &&
+                <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>}</h2>
+            <div hidden={!teamExpanded}>
+              {withLines(newsRows.filter((r) => r.kind !== "chat_thread_reply"), "team")}
+              {/* Replies in threads the person posted in or was mentioned in (c2, UC-14), each with Unfollow. */}
+              {newsRows.some((r) => r.kind === "chat_thread_reply") && (
+                <div role="group" aria-label="Threads you follow" data-testid="inbox-threads">
+                  <h3 className="iq-sec-h text-[12.5px]">Threads you follow</h3>
+                  {newsRows.filter((r) => r.kind === "chat_thread_reply").map(chatRow)}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
         {account && from === "all" && !kinds && (
-          <QuietThreads key={JSON.stringify(account)} client={client} account={account} stacked={stacked} heading={!teamRows.some((r) => r.kind === "chat_thread_reply")}
+          <QuietThreads key={JSON.stringify(account)} client={client} account={account} stacked={stacked} heading={!teamExpanded || !teamRows.some((r) => r.kind === "chat_thread_reply")}
             shown={teamRows.filter((r) => r.kind === "chat_thread_reply").flatMap((r) => r.items.map((i) => `${i.chat?.conv}:${i.chat?.root}`)).join(" ")}
             open={(conv, root) => ctx.onNavigate?.({ screen: "chat", conv, thread: root })} />
         )}
@@ -857,6 +880,23 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       {reviewRoot !== null && <InboxReviewSheet key={reviewRoot} root={reviewRoot} openUrl={ctx.openUrl} onClose={() => setReviewRoot(null)} />}
     </>
   );
+}
+
+function LaterRows({ entries, onBack }: { entries: ReturnType<typeof laterRows>; onBack(key: string): void }) {
+  if (!entries.length) return null;
+  return <details className="iq-fold" data-testid="inbox-later">
+    <summary><ChevronRightIcon /><b>Later</b> {entries.length}</summary>
+    {entries.map(({ row, key, until }) => {
+      const date = until === undefined ? null : new Date(until);
+      return <div className="iq-later-row" key={key} data-key={key}>
+        <div>
+          <div>{titleOf(row)}</div>
+          <small>{date ? `Back ${date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "When the last approval arrives"}</small>
+        </div>
+        <button type="button" className="btn btn-quiet text-xs" onClick={() => onBack(key)}>Bring back</button>
+      </div>;
+    })}
+  </details>;
 }
 
 /* An offer is answered with Allow or Keep asking, either of which dismisses it: no Done of its own. */
