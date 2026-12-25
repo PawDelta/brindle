@@ -2125,7 +2125,9 @@ def test_many_channels_all_come_back_after_a_busy_server_refuses_most_of_them(si
                         kind = "subscribe_error" if refused else "subscribe_success"
                         self.frames.append(json.dumps({"type": kind, "id": sub}))
                 if silent:
-                    self.frames.append(json.dumps({"type": "ka"}))
+                    self.frames += [json.dumps({"type": "ka"})] * 2
+            elif silent and len(self.frames) == 1:
+                assert not self.asked, "one keepalive must not add to what the server has yet to answer"
             return self.frames.pop(0)
 
     async def wait(seconds: float) -> None:

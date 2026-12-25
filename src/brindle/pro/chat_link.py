@@ -953,7 +953,7 @@ class ChatLink:
         self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
         self._refused: dict[str, int] = {}          # conversation -> times this connection's server refused it
         self._to_subscribe: dict[str, str] = {}     # conversation -> channel, waiting for a place, in order
-        self._asked: set[str] = set()               # conversations' subscriptions the server has yet to answer
+        self._asked: dict[str, bool] = {}           # conversations' unanswered subscriptions -> a keepalive came since
         self._rechecks: dict[str, asyncio.Task] = {}    # the one settings read for a burst of refusals
         self._rechecks_again: set[str] = set()      # another refusal came while that read was in flight
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
@@ -1501,12 +1501,12 @@ class ChatLink:
         sub = f"s{self._numbered}"
         self._subs[sub] = conv
         if conv:
-            self._asked.add(sub)
+            self._asked[sub] = False
         try:
             await self._conn.send(json.dumps({"type": "subscribe", "id": sub, "channel": path}))
         except BaseException:
             self._subs.pop(sub, None)
-            self._asked.discard(sub)
+            self._asked.pop(sub, None)
             raise
 
     def _detach(self, conv: str) -> list[str]:
@@ -1516,7 +1516,7 @@ class ChatLink:
         detached = [s for s, c in self._subs.items() if c == conv]
         for sub in detached:
             del self._subs[sub]
-            self._asked.discard(sub)
+            self._asked.pop(sub, None)
         return detached
 
     async def _unsubscribe(self, conn: live_docs.Connection | None, detached: list[str]) -> None:
@@ -1540,9 +1540,10 @@ class ChatLink:
         if kind in ("data", "subscribe_success", "ka"):
             self._connected = True      # the server took the set-up: a later drop starts the backoff again
         if kind == "ka":
-            self._asked.clear()         # an answer that never comes holds no place past the next keepalive
+            # An answer that never comes holds its place for one whole interval between keepalives.
+            self._asked = {s: True for s, waited in self._asked.items() if not waited}
         if kind == "ka" or sub in self._asked:
-            self._asked.discard(sub)
+            self._asked.pop(sub, None)
             await self._subscribe_next()
         if kind == "subscribe_error" and self._subs.get(sub) == "":
             # The person's own subscription refused: this connection ends (``_subscription_ended``), and
