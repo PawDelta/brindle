@@ -1982,7 +1982,7 @@ class FakeWriter:
         self.closed = True
 
 
-def test_appsync_link_authenticates_refreshes_and_delivers_a_batch(monkeypatch):
+def test_appsync_link_authenticates_refreshes_and_delivers_events(monkeypatch):
     host = "example.appsync-realtime-api.us-east-1.amazonaws.com"
     auth_host = "example.appsync-api.us-east-1.amazonaws.com"
     conv = "c_general"
@@ -2023,19 +2023,21 @@ def test_appsync_link_authenticates_refreshes_and_delivers_a_batch(monkeypatch):
                         frame = json.loads(event.data)
                         if frame["type"] == "connection_init":
                             assert frame == {"type": "connection_init"}
-                            self.frame({"type": "connection_ack", "connectionTimeoutMs": 4000})
+                            self.frame({"type": "connection_ack", "connectionTimeoutMs": 300_000})
+                            self.frame({"type": "ka"})
                             continue
                         assert frame["type"] == "subscribe"
-                        subscriptions.append(frame["channel"])
+                        subscriptions.append((frame["channel"], frame["id"]))
                         assert frame["authorization"] == {"host": auth_host, "Authorization": f"Bearer {token}"}
-                        self.frame({"type": "subscribe_success", "id": frame["id"]})
                         if frame["channel"] == chat_link.person_channel(ORG, api.sub):
                             token = "renewed-token"
                             continue
+                        self.frame({"type": "subscribe_success", "id": frame["id"]})
                         api.log[conv] = [message(conv, seq, str(seq)) for seq in (1, 2, 3)]
                         events = [json.dumps({"org": ORG, "conv": conv, "seq": seq}) for seq in (1, 2, 3)]
-                        self.frame({"type": "data", "id": frame["id"], "event": events[:2]})
-                        self.frame({"type": "data", "id": frame["id"], "event": events[2]})
+                        self.frame({"type": "data", "id": frame["id"], "event": events[0]})
+                        self.frame({"type": "subscribe_success", "id": subscriptions[0][1]})
+                        self.frame({"type": "data", "id": frame["id"], "event": events[1:]})
                         reader.feed_eof()
                     elif isinstance(event, CloseConnection):
                         reader.feed_eof()
@@ -2058,7 +2060,9 @@ def test_appsync_link_authenticates_refreshes_and_delivers_a_batch(monkeypatch):
             await link.resume()
             assert link.stats["thin"] == 3
             assert await link._db(cached, conv) == [1, 2, 3]
-            assert subscriptions == [chat_link.person_channel(ORG, api.sub), channel(ORG, conv)]
+            assert [path for path, _ in subscriptions] == [
+                chat_link.person_channel(ORG, api.sub), channel(ORG, conv),
+            ]
             assert writer.closed
         finally:
             await link.stop()
