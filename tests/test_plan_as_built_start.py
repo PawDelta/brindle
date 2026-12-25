@@ -227,6 +227,7 @@ def test_inbox_has_no_row_for_a_plan_somebody_took_and_it_cant_be_compared(db, p
     assert refused.value.code == "taken"
 
 
+@pytest.mark.variant("a dismissal kept by the row's words comes back on a rename, and one kept by plan alone hides later turns")
 def test_inbox_row_dismissed_stays_away_until_the_next_turn(db, pid, session):  # noqa: F811
     build_version_1(db, pid)
     compared(db, pid, "review", [("a", "open")])
