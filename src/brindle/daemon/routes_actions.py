@@ -483,6 +483,7 @@ def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
 
 def handover_session(db: DB, params: dict, body: Body) -> Any:
     root, ws = _root(db, params["root"])
+    session_switch.check_may_move(db, root.id)
     dest = workspaces.checkout_for_target(db, ws.path, _get(body, "to", required=True))
     with active_ping.app_session_launch():
         h = sessions_mod.handover_to(db, root.id, dest, _get(body, "note"))
