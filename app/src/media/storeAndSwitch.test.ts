@@ -387,7 +387,8 @@ it("shows the switch of a team connected while an old engine's sign-in was carry
 
   const { session, switchState } = await signInToMediaServer(client, new AbortController().signal);
   expect(session).toMatchObject({ store: "team-c", enabled: true });
-  expect([switchState, heldMediaStore(client), mediaEnabled()]).toEqual(["on", "team-c", true]);
+  expect(switchState).toBeUndefined();      // an account isn't connected to a team nobody here signed in to
+  expect([heldMediaStore(client), mediaEnabled()]).toEqual(["team-c", true]);
   expect(daemon.writes).toEqual([]);
 });
 
