@@ -57,6 +57,32 @@ def test_a_shared_plans_version_follows_the_librarys_shipped_mark(db, building):
     assert plans.phase(db, building) == "building"
 
 
+@pytest.mark.parametrize("draft,back", [
+    pytest.param("open", "paused", marks=pytest.mark.variant(
+        "A build paused by a draft must come back paused, or nothing says why its queued work waits.")),
+    pytest.param("discarded", "building", marks=pytest.mark.variant(
+        "The draft was discarded while the plan was shipped: coming back paused would have no way out.")),
+    pytest.param("approved", "approved", marks=pytest.mark.variant(
+        "A newer version nobody built must not read as building on the strength of the earlier one's work.")),
+])
+def test_undoing_shipped_puts_the_version_back_where_it_was(db, building, assign_card, monkeypatch, draft, back):
+    assign_card("one", "one")
+    db.update_task(db.list_tasks()[0].id, state="started")
+    if draft != "approved":
+        _shared(db, building, {})
+    monkeypatch.setattr(plans, "_library_draft", lambda *a, **k: None)
+    monkeypatch.setattr(plans, "_library_discard", lambda *a, **k: None)
+    rev = plans.start_draft(db, building, author=plan_docs.PERSON)["draft_rev"]
+    if draft == "approved":
+        plans.decide(db, building, rev, True, approval=PERSON_IN_APP, then_build=False)
+        _shared(db, building, {})       # after: approving a shared plan asks the Library
+    po.apply_ownership(db, building, moved("shipped", 100))
+    if draft == "discarded":
+        plans.discard_draft(db, building, approval=PERSON_IN_APP)
+    po.apply_ownership(db, building, moved("approved", 200))
+    assert db.latest_plan_version(building)["state"] == back
+
+
 @pytest.mark.parametrize("read", [
     pytest.param({}, id="earlier", marks=pytest.mark.variant(
         "A sync's read made before the ship lands after it: it must not take the mark back.")),

@@ -46,7 +46,7 @@ SERVER_METHOD = {TAKE: "POST", ASSIGN: "POST", BUILD: "POST", RELEASE: "POST", A
 # local plan). Progress and sync have none: only brindle sends them.
 LOCAL_PATH = "/v1/library/designs/{doc_id}/ownership/{action}"
 LOCAL_ACTIONS = (TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE, MOVE)
-# The columns a move names: marked shipped by hand, or moved back.
+# What a move names: marked shipped by hand, or that undone (a built plan goes back to Building).
 COLUMN_APPROVED, COLUMN_SHIPPED = "approved", "shipped"
 SESSION_HAS_PLAN = "session_has_plan"         # local only, 409: link into a session that holds another plan
 # Added to a link's refusal made after the Library accepted its build claim, which stays.
@@ -111,7 +111,7 @@ REFUSALS: dict[str, tuple[str, ...]] = {
     ADMIN_RELEASE: (FORBIDDEN, NOT_APPROVED, INVALID_REQUEST),
     PROGRESS: (FORBIDDEN, INVALID_WORKER),
     SYNC: (FORBIDDEN,),
-    MOVE: (FORBIDDEN, NOT_APPROVED, CLAIMED, CONFLICT, INVALID_REQUEST),
+    MOVE: (FORBIDDEN, NOT_APPROVED, CONFLICT, INVALID_REQUEST),
 }
 # Refusals the daemon gives before it calls the server, by local route.
 LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,),
@@ -2413,12 +2413,15 @@ def _moved_back(review: dict) -> bool:
 
 
 def _unshipped(db, plan_id: str, v: dict) -> str:
-    """The state a shipped version ``v`` goes back to."""
+    """The state a shipped version ``v`` goes back to: approved when it wasn't the one built (the
+    plan's work may be an earlier version's), else building, or paused while a draft is open."""
     from brindle import plans
 
-    if v["as_built_commit"] is not None and v["built_at"] is None:      # as built, never built: work started is no build
+    if v["built_at"] is None and (v["as_built_commit"] is not None      # as built, never built: work started is no build
+                                  or any(e["built_at"] is not None for e in db.plan_versions(plan_id))
+                                  or not _started(db, plan_id)):
         return plans.V_APPROVED
-    return plans.V_BUILDING if v["built_at"] is not None or _started(db, plan_id) else plans.V_APPROVED
+    return plans.V_PAUSED if plans._draft_open(plans._row(db, plan_id), v) else plans.V_BUILDING
 
 
 def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> None:
@@ -2470,11 +2473,14 @@ def ship(db, ref: str, to: str, *, client=None, store=None) -> dict:
 
 def _mark_version(c, plan_id: str, version: int, state: str, at: float) -> None:
     """The one writer of a version's shipped mark, on or off: ``state``, with shipped_at set to
-    ``at`` when that is shipped, else cleared."""
+    ``at`` when that is shipped, else cleared. ``paused_at`` holds only while it is paused, or
+    was when shipped."""
     from brindle import plans
 
-    c.execute("UPDATE plan_versions SET state=?, shipped_at=? WHERE plan_id=? AND version=?",
-              (state, at if state == plans.V_SHIPPED else None, plan_id, version))
+    c.execute("UPDATE plan_versions SET state=?, shipped_at=?, paused_at=CASE ? WHEN ? THEN COALESCE(paused_at, ?)"
+              " WHEN ? THEN paused_at END WHERE plan_id=? AND version=?",
+              (state, at if state == plans.V_SHIPPED else None, state, plans.V_PAUSED, at, plans.V_SHIPPED,
+               plan_id, version))
 
 
 def _ship_here(db, plan_id: str, to: str) -> None:

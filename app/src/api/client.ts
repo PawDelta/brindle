@@ -3286,14 +3286,14 @@ export class DaemonClient {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/admin-release`, { reason, ...(expectedOwner ? { expected_owner: expectedOwner } : {}) });
   }
 
-  /* Mark a shared plan shipped, or move it back to Approved. `expected`: the column the card showed;
+  /* Mark a shared plan shipped, or undo that. `expected`: the column the card showed;
      the Library refuses 409 "conflict", with the block now, when the card is elsewhere by then. */
   movePlan(docId: string, to: "approved" | "shipped", expected?: string) {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/move`, { to, ...(expected ? { expected } : {}) });
   }
 
   /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's
-     "Ready to ship?", and Move back in the reader of a never-shared one. */
+     "Ready to ship?", and Undo shipped in the reader of a never-shared one. */
   shipPlan(planId: string, to: "approved" | "shipped") {
     return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to });
   }

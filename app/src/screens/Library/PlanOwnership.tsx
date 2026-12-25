@@ -507,7 +507,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
       {can.take && btn("take", "Take it", take, true)}
       {can.build && buildRev != null && btn("build", "Build", build, mine || !can.take)}
       {movable.includes("shipped") && btn("move", "Mark shipped", () => move("shipped"), false, "move-shipped")}
-      {movable.includes("approved") && btn("move", "Move back to Approved", () => move("approved"), false, "move-approved")}
+      {movable.includes("approved") && btn("move", "Undo shipped", () => move("approved"), false, "move-approved")}
       {panelAsk}
       {can.release && btn("release", "Release", () => release())}
       {panelAsk === undefined && can.assign && form !== "assign" && btn("assign", "Assign…", openAssign)}
