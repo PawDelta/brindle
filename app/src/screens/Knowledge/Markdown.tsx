@@ -6,7 +6,7 @@
    click into the app's own window. Headings, paragraphs, lists, quotes,
    fenced code, tables and rules are understood; anything else is a paragraph. */
 
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { mono } from "../../components/ui";
 
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
@@ -71,9 +71,15 @@ export const TABLE_SEP =/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
 const headingClass = ["text-lg font-semibold text-ink", "text-base font-semibold text-ink", "text-sm font-semibold text-ink"];
 
-export function Markdown({ text }: { text: string }) {
+export function Markdown({ text, section }: { text: string; section?: string }) {
+  const target = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (section) target.current?.scrollIntoView?.({ block: "start" });
+  }, [section, text]);
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
+  const path: { level: number; title: string }[] = [];
+  let found = false;
   let i = 0;
   const key = () => `b${blocks.length}`;
   while (i < lines.length) {
@@ -98,8 +104,15 @@ export function Markdown({ text }: { text: string }) {
     if (heading) {
       const level = heading[1].length;
       const Tag = `h${Math.min(level + 2, 6)}` as "h3";
+      let match = false;
+      if (section && !found) {
+        while (path.length && path[path.length - 1].level >= level) path.pop();
+        path.push({ level, title: line.slice(level).trim() });
+        match = path.map(({ title }) => title).join(" > ") === section;
+        found = match;
+      }
       blocks.push(
-        <Tag key={key()} className={headingClass[Math.min(level, 3) - 1]}>
+        <Tag key={key()} ref={match ? target : undefined} className={headingClass[Math.min(level, 3) - 1]}>
           {inline(heading[2], key())}
         </Tag>,
       );

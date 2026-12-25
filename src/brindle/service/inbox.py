@@ -19,8 +19,9 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, permission_routing,
-                     permissions, prompt_answer, provider_switch, session_sync, sessions, tmux, view, worker_prompts)
+from brindle import (agents, autopilot, bus, git, identity_lock, inbox_related, inbox_team, jobs, knowledge,
+                     permission_routing, permissions, prompt_answer, provider_switch, session_sync, sessions, tmux,
+                     view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
@@ -30,6 +31,7 @@ from brindle.service.dto import (
     InboxActionDTO,
     InboxChoiceDTO,
     InboxItemDTO,
+    InboxRelatedDTO,
     MediaDraftDTO,
     MediaOfferDTO,
     MediaStoryDTO,
@@ -577,8 +579,57 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                 if i.kind == "visual" and i.visual_id in visual_questions}
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
-    # Related results: enrich visible question and comment rows here, after permission and dismissal filtering.
+    if not scoped or me is not None:
+        enriched = _related_items(db, visible, me)
+        if enriched is not visible:
+            current = _my_sub(expected_org, expected_sub) if scoped else _my_sub()
+            if current == me:
+                visible = enriched
     return visible + _media_items(hidden)
+
+
+def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None) -> list[InboxItemDTO]:
+    """Enrich visible questions within the search engine's per-Inbox budget."""
+    enriched = visible
+    deadline = inbox_related.inbox_deadline()
+    repo_keys: dict[str, str] = {}
+    for index, item in enumerate(visible):
+        if time.monotonic() >= deadline:
+            break
+        try:
+            if item.kind == "question" and item.detail and item.workspace_id:
+                ws = db.get_workspace(item.workspace_id)
+                if ws is None:
+                    continue
+                repo, question = ws.repo_root, item.detail
+                source = ("session", item.root_id) if item.root_id else None
+            elif item.kind == inbox_team.COMMENT and me and item.doc and item.excerpt:
+                # Team comments carry a Library ID. Resolve its project from this account's local copy.
+                repos = db.conn.execute(
+                    "SELECT DISTINCT v.repo_root FROM plans p JOIN visuals v ON v.id=p.id"
+                    " LEFT JOIN plan_shares s ON s.plan_id=p.id"
+                    " WHERE COALESCE(NULLIF(p.owner,''), s.owner)=? AND NOT COALESCE(s.access_refused,0)"
+                    " AND (s.doc_id=? OR p.library_doc_id=?)", (me, item.doc, item.doc),
+                ).fetchall()
+                if len(repos) != 1:
+                    continue
+                repo, question = repos[0]["repo_root"], item.excerpt
+                source = ("plan", item.doc)
+            else:
+                continue
+            if repo not in repo_keys:
+                repo_keys[repo] = knowledge.repo_key(repo, budget=deadline - time.monotonic())
+            results = inbox_related.related(db, question, repo_root=repo, repo_key=repo_keys[repo], person=me,
+                                            source=source, deadline=deadline)
+            if results:
+                if enriched is visible:
+                    enriched = visible.copy()
+                enriched[index] = item.model_copy(update={
+                    "related": [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in results],
+                })
+        except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
+            continue
+    return enriched
 
 
 def _media_items(hidden: set[str]) -> list[InboxItemDTO]:
