@@ -3,6 +3,7 @@ import type { DaemonClient } from "../api/client";
 import { ProductSwitch } from "../components/ProductSwitch";
 import { ProfileAvatar, ProfilePhotoSheet } from "../components/ProfilePhoto";
 import type { MediaView } from "../routes";
+import { useMediaStoreChanging } from "./enabled";
 import { ACCOUNTS, NAV_COUNTS, SOURCES, TODAY } from "./fixtures";
 import { AtIcon, CalendarIcon, LayersIcon, PenIcon, RepliesIcon, SearchGlyph, SettingsIcon, SparkleIcon, TodayNavIcon } from "./icons";
 import { LAUNCH } from "./launch/fixtures";
@@ -156,23 +157,25 @@ export function MediaSidebar({ client, view, draftCount, onView, onDev }: {
   onView(view: MediaView, item?: string): void; onDev(): void;
 }) {
   const [editing, setEditing] = useState(false);
+  const changing = useMediaStoreChanging(client);
   const [owner, setOwner] = useState<string>();
   const profile = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    if (changing) return;
     let live = true;
     client?.mediaTeam().then((team) => { if (live) setOwner(team.people.find((p) => p.role === "Owner")?.name); }, () => {});
     return () => { live = false; };
-  }, [client]);
-  const person = client ? (owner ?? "You") : PERSON;
+  }, [client, changing]);
+  const person = client ? ((!changing && owner) || "You") : PERSON;
   const nav: typeof NAV = view === "setup" ? [SETUP_NAV, ...NAV] : NAV;
   const current = view === "pause" ? "accounts" : view === "sent" ? "insights" : view;
   return (
     <aside data-media-root className="flex min-h-0 w-[232px] shrink-0 flex-col border-r border-line bg-canvas-2 px-s1 pb-s1 pt-s2 text-[13px] text-ink" aria-label="Media sidebar">
       <div className="px-2"><ProductSwitch current="encore" onSwitch={onDev} /></div>
-      <MediaSearch client={client} onView={onView} />
+      {!changing && <MediaSearch client={client} onView={onView} />}
       <nav aria-label="Media" className="mt-s2 flex flex-col gap-0.5 px-1">
         {nav.map(({ id, label, icon: Icon, count: fixed }) => {
-          const count = id === "drafts" ? draftCount : client ? undefined : fixed;
+          const count = id === "drafts" ? (changing ? undefined : draftCount) : client ? undefined : fixed;
           return (
           <button
             key={id}

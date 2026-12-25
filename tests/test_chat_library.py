@@ -761,6 +761,7 @@ def test_proposal_recovery_a_lost_settlement_reply_is_finished_from_the_kept_int
     assert db.chat_intent(ORG, api.sub, key) is None
 
 
+@pytest.mark.variant("an owed rule must follow a checkout that moved, not be written at its old path")
 def test_proposal_recovery_a_moved_checkout_is_found_again_and_the_old_path_is_left_alone(
         db, recovering, monkeypatch, tmp_path):
     from brindle import learned_rules
@@ -911,6 +912,7 @@ def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_it
     assert _learned_text(root).count("Pin the parser.") == 1 and db.chat_intent(ORG, api.sub, "sg_1") is None
 
 
+@pytest.mark.variant("a busy answer taken as a settled card would write this machine's guess of the rule")
 def test_a_busy_server_writes_nothing_and_a_repeated_add_writes_the_servers_text(db, recovering):
     """A 409 on a suggestion's add is a busy server, not a settled card: nothing is written from what this
     machine guessed, and adding again writes the rule text the server answers (which is not the text the
