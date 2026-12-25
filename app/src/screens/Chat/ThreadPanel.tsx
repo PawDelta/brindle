@@ -16,7 +16,7 @@ import { LinkNotice, useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
-import { threadTitle, useConvTitle } from "./sidebarPeople";
+import { useConvTitle } from "./sidebarPeople";
 import { useChatWindow, useScrollTarget } from "./useChat";
 
 export interface ThreadPanelProps {
@@ -42,7 +42,6 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
   const { requireAccount } = useAccountGuard(conv);
   const w = hold.window;
   const count = first?.replies;
-  const title = (!first?.deleted && threadTitle(first?.text)) || "Thread";
   const row = useAppState((s) => s.chat.convs[conv]);
   const titleOf = useConvTitle();
   // The thread's own marker (the root goes with it), kept apart from the channel's.
@@ -53,7 +52,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
         {folded && <button type="button" className="flex shrink-0 items-center gap-1.5 rounded-sm text-xs text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink"
           aria-label="Back to conversation" onClick={onClose}><ArrowLeftIcon size={16} />
           {row && <span data-testid="thread-back">{row.type === "channel" ? "# " : ""}{titleOf(row)}</span>}</button>}
-        <h2 className="min-w-0 truncate text-sm font-semibold text-ink" data-testid="thread-title" title={title}>{title}</h2>
+        <h2 className="text-sm font-semibold text-ink" data-testid="thread-title">Thread</h2>
         {!folded && <button type="button" className={`ml-auto shrink-0 ${railIconButton}`} aria-label="Close thread" onClick={onClose}>
           <CloseIcon size={13} />
         </button>}
@@ -88,7 +87,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
             onDelete={() => client.chatDelete(conv, m.seq, root, requireAccount())} />
         )}
         renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
-        empty={w?.loaded && !w.stale && <p className="mt-3.5 text-xs text-ink-3" data-state="empty">No replies yet. Your reply starts the thread; it is titled from the first words of the message.</p>}
+        empty={w?.loaded && !w.stale && <p className="mt-3.5 text-xs text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-6 pb-5 pt-2">
         <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer"
