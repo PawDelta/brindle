@@ -6,6 +6,7 @@ import { ReleaseTile } from "../review/cards";
 import { demoAsk } from "../review/fixtures";
 import { pendingVersions, planOf, textOf, versionKey, type ReviewAction, type ReviewDispatch, type ReviewState } from "../review/state";
 import type { ReviewStory, ReviewVersion } from "../review/types";
+import { formatTime } from "../timeFormat";
 import type { Platform } from "../types";
 import { normalizeLink } from "../calendar/compose";
 import { DEFAULT_RULES,linkFor, rulesOf, type Attached } from "./rules";
@@ -124,7 +125,7 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
     return <Byline story={story.title} from={from} detail={provenance} checked={notes.some((n) => n.kind === "check")} place={total > 1 ? `${index + 1} of ${total}` : ""} />;
   };
   // the engine gives no times until it has queued a post
-  const times = story.versions.map((v) => v.time).filter(Boolean);
+  const times = story.versions.map((v) => v.time).filter(Boolean).map(formatTime);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Composer

@@ -158,10 +158,14 @@ it("keeps words typed while a decision was on its way", async () => {
   const asked: ((d: EmailDraft) => void)[] = [];
   setup(DRAFT, () => new Promise<EmailDraft>((answer) => { asked.push(answer); }));
   fireEvent.click(screen.getByRole("button", { name: "Change" }));
-  fireEvent.change(screen.getByLabelText("Send time"), { target: { value: "2026-12-20T09:00" } });
+  fireEvent.change(screen.getByLabelText("Send date"), { target: { value: "2026-12-20" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send time" }));
+  const time = within(screen.getByRole("dialog", { name: "Send time" })).getByRole("textbox");
+  fireEvent.change(time, { target: { value: "905" } });
+  fireEvent.keyDown(time, { key: "Enter" });
   await waitFor(() => expect(asked.length).toBe(1));
   fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Typed meanwhile" } });
-  await act(async () => asked[0]({ ...DRAFT, revision: 2, at: "2026-12-20T09:00:00+00:00" }));
+  await act(async () => asked[0]({ ...DRAFT, revision: 2, at: new Date("2026-12-20T09:05").toISOString() }));
   expect((screen.getByLabelText("Subject") as HTMLInputElement).value).toBe("Typed meanwhile");
 });
 
