@@ -39,14 +39,19 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [pendingFor, setPendingFor] = useState<string | null>(null);
+  const [unsharedFor, setUnsharedFor] = useState<string | null>(null);
+  const [unsharedEdit, setUnsharedEdit] = useState(false);
+  const unshared = unsharedEdit || (accountKey !== null && unsharedFor === accountKey);
   const changes = useRef(0);
 
   useEffect(() => {
     if (!accountKey || !org || !sub) return;
     const began = changes.current;
     let current = true;
-    void client.profilePhoto({ org, sub }).then(({ team_pending }) => {
-      if (current && !sending.current && began === changes.current) setPendingFor(team_pending ? accountKey : null);
+    void client.profilePhoto({ org, sub }).then(({ team_pending, team_unshared }) => {
+      if (!current || sending.current || began !== changes.current) return;
+      setPendingFor(team_pending ? accountKey : null);
+      setUnsharedFor(team_unshared ? accountKey : null);
     }, () => undefined);
     return () => { current = false; };
   }, [client, org, sub, accountKey, chat.avatarRevision]);
@@ -72,18 +77,20 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
     }
   };
 
-  const send = async (action: () => Promise<{ photo: string | null; team_pending?: boolean }>) => {
+  const send = async (action: () => ReturnType<DaemonClient["saveProfilePhoto"]>) => {
     if (sending.current) return;
     sending.current = true;
     changes.current += 1;
     setBusy(true);
     setProblem(null);
     try {
-      const { photo, team_pending } = await action();
+      const { photo, team_pending, team_unshared } = await action();
       photoStoreOf(client).set(photo);
-      if (team_pending) {
+      if (team_pending || team_unshared) {
         setPicked(null);
-        setPendingFor(accountKey);
+        setPendingFor(team_pending ? accountKey : null);
+        setUnsharedFor(null);
+        setUnsharedEdit(!!team_unshared);
       } else onClose();
     } catch (e) {
       setProblem(plain(e instanceof Error ? e.message : String(e)));
@@ -216,9 +223,11 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
           {picked ? "Choose another" : "Choose image"}
         </button>
         {teamOn && <p className="text-center text-xs text-ink-2">Your team sees this in Team chat, the Inbox and plans.</p>}
-        {accountKey && pendingFor === accountKey && (
+        {(unshared || (accountKey && pendingFor === accountKey)) && (
           <p role="status" className={notice}>
-            {kept ? "Saved on this Mac. Your team can’t see the new photo yet." : "Removed from this Mac. Your team may still see the old photo."}
+            {kept
+              ? unshared ? "Saved on this Mac. The new photo wasn’t shared with your team." : "Saved on this Mac. Your team can’t see the new photo yet."
+              : "Removed from this Mac. Your team may still see the old photo."}
           </p>
         )}
         {problem && (

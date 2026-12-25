@@ -859,8 +859,9 @@ class ChatLink:
         with self._directory_lock:
             self._directory.clear()
 
-    def flush_photo(self, db: DB) -> bool:
-        """Send only a photo explicitly queued for this link's account. True while delivery is owed."""
+    def flush_photo(self, db: DB) -> str | None:
+        """Send an explicitly queued edit and return its delivery warning, if any."""
+        from brindle import profile_photo
         from brindle.pro import auth
 
         def owner() -> dict:
@@ -875,29 +876,40 @@ class ChatLink:
                 generation = self._gen
                 me = owner()
                 queued = chat_cache.person(db, self.org, "photo_pending")
-                if not me or not queued or queued["sub"] != me.get("sub"):
-                    return False
+                if not me:
+                    return "team_unshared"
+                if not queued or queued["sub"] != me.get("sub"):
+                    return None
+                # A process can stop after the local write but before the queue
+                # update. The file can veto a send, never authorize one.
+                if queued["image"] != profile_photo.load():
+                    chat_cache.finish_photo(db, self.org)
+                    return "team_unshared"
+            status = None
             try:
                 got = self.api.set_photo(queued["image"])
             except ChatError as e:
                 # Servers without the photo routes keep the existing local-only experience.
-                if e.status not in (404, 405, 501):
-                    return True
+                if e.status in (400, 413, 415, 422):
+                    status = "team_unshared"
+                elif e.status not in (404, 405, 501):
+                    return "team_pending"
                 got = None
             except (auth.AuthError, OSError):
-                return True
+                return "team_pending"
             if got is not None and "photo" not in got:
-                return True
+                return "team_pending"
             with cache_lock:
                 me = owner()
                 if not me:
-                    return False
+                    return "team_unshared"
                 pending = chat_cache.person(db, self.org, "photo_pending")
                 if pending != queued:
-                    return bool(pending)
-                chat_cache.finish_photo(db, self.org, {**me, "photo": got["photo"]} if got is not None else None)
+                    return "team_pending" if pending else None
+                chat_cache.finish_photo(db, self.org, {**me, "photo": got["photo"]} if got is not None else None,
+                                        refused_sub=me["sub"] if status == "team_unshared" else None)
                 self._publish(db, "state")
-            return False
+            return status
 
     def _flush_photo(self) -> None:
         db = self._db_factory()

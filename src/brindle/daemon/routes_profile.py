@@ -22,6 +22,9 @@ from brindle.service.errors import ServiceError
 
 
 def _photo_account(db: DB, params: dict) -> tuple[tuple[str, str, chat_link.ChatLink] | None, bool]:
+    org, sub = params.get("expected_org"), params.get("expected_sub")
+    if org is None and sub is None:
+        return None, False
     try:
         return _expected_account(db, params), True
     except ServiceError as e:
@@ -31,7 +34,6 @@ def _photo_account(db: DB, params: dict) -> tuple[tuple[str, str, chat_link.Chat
             return None, False
     # An explicitly addressed edit can wait for entitlement confirmation if
     # this is still the link and cache the editor was shown. Send nothing yet.
-    org, sub = params.get("expected_org"), params.get("expected_sub")
     link = chat_link.active()
     if not org or not sub or link is None or link.off or (org, sub) != (link.org, link.expected_sub):
         return None, False
@@ -47,7 +49,11 @@ def get_photo(db: DB, params: dict, body: dict) -> Any:
             return {"photo": photo}
         org, sub, _ = account
         pending = chat_cache.person(db, org, "photo_pending") or {}
-        return {"photo": photo, **({"team_pending": True} if pending.get("sub") == sub else {})}
+        if pending.get("sub") == sub:
+            return {"photo": photo, "team_pending": True}
+        if chat_cache.person(db, org, "photo_unshared") == sub:
+            return {"photo": photo, "team_unshared": True}
+        return {"photo": photo}
 
 
 def put_photo(db: DB, params: dict, body: dict) -> Any:
@@ -59,16 +65,17 @@ def delete_photo(db: DB, params: dict, body: dict) -> Any:
 
 
 def _change_photo(db: DB, params: dict, change: Callable[[], str | None]) -> dict:
-    # The local file and the pending edit are ordered together. Reconnect never
-    # reads the file to decide what the person consented to share.
+    # Only an addressed edit may be shared. Any successful change supersedes
+    # the previous queued photo, including a change made by a local-only editor.
     with chat_link.cache_lock:
-        account, verified = (None, False) if params.get("local_only") == "1" else _photo_account(db, params)
+        account, verified = _photo_account(db, params)
         photo = change()
-        if account is not None:
-            org, sub, _ = account
-            chat_cache.set_person(db, org, "photo_pending", {"sub": sub, "image": photo})
-    pending = account is not None and (not verified or account[2].flush_photo(db))
-    return {"photo": photo, **({"team_pending": True} if pending else {})}
+        chat_cache.replace_pending_photo(db, photo, account[:2] if account else None)
+    if account is None:
+        status = "team_unshared" if params.get("expected_org") is not None else None
+    else:
+        status = account[2].flush_photo(db) if verified else "team_pending"
+    return {"photo": photo, **({status: True} if status else {})}
 
 
 ROUTES = [

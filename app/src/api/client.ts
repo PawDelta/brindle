@@ -4163,17 +4163,15 @@ export class DaemonClient {
 
   /* The person's profile photo, as a data URL (null: none), and keeping or removing it. */
   profilePhoto(account?: ChatAccount) {
-    return this.get<{ photo: string | null; team_pending?: boolean }>("/profile/photo", expectedAccount(account));
+    return this.get<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", expectedAccount(account));
   }
 
   saveProfilePhoto(image: string, account?: ChatAccount) {
-    return this.put<{ photo: string | null; team_pending?: boolean }>("/profile/photo", { image },
-      account ? expectedAccount(account) : { local_only: "1" });
+    return this.put<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", { image }, expectedAccount(account));
   }
 
   removeProfilePhoto(account?: ChatAccount) {
-    return this.delete<{ photo: string | null; team_pending?: boolean }>("/profile/photo", {},
-      account ? expectedAccount(account) : { local_only: "1" });
+    return this.delete<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", {}, expectedAccount(account));
   }
 
   doctor(repo?: string) {

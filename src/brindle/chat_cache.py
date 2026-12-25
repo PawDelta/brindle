@@ -957,12 +957,23 @@ def set_person(db: DB, org: str, name: str, value: Any) -> None:
             _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
 
 
-def finish_photo(db: DB, org: str, me: dict | None = None) -> None:
+def replace_pending_photo(db: DB, photo: str | None, account: tuple[str, str] | None) -> None:
+    """A local edit supersedes any queued edit of the machine's single profile photo."""
+    with db.tx() as c:
+        c.execute("DELETE FROM chat_person WHERE name IN ('photo_pending', 'photo_unshared')")
+        if account is not None:
+            org, sub = account
+            _set(c, org, "photo_pending", {"sub": sub, "image": photo})
+
+
+def finish_photo(db: DB, org: str, me: dict | None = None, *, refused_sub: str | None = None) -> None:
     with db.tx() as c:
         if me is not None:
             _set(c, org, "me", me)
             _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
         c.execute("DELETE FROM chat_person WHERE org=? AND name='photo_pending'", (org,))
+        if refused_sub is not None:
+            _set(c, org, "photo_unshared", refused_sub)
 
 
 def advance_local_read(db: DB, org: str, conv: str, seq: int) -> int | None:
