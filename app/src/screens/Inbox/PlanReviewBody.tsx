@@ -1,6 +1,7 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient, SharedDesign } from "../../api/client";
 import { DaemonError } from "../../api/errors";
+import { liveReviewGate } from "../../api/liveReview";
 import type { InboxItemDTO } from "../../api/schema";
 import { Diagram } from "../Session/Visuals/DocDiagram";
 import type { LiveCapability, LiveReviewState } from "../Session/Visuals/DocPresence";
@@ -8,7 +9,7 @@ import { DocText } from "../Session/Visuals/DocText";
 import { LibraryNetworkNote, libraryNetwork } from "../Session/Visuals/LibraryNetwork";
 import { useDoc } from "../Session/Visuals/PlanReader";
 import { planAfterWrite, sharedPlanUnavailable, sharedSource } from "../Session/Visuals/docSource";
-import { authorChoice, decisionDelivery, hasRequestedChanges, ownRequestState, reviewDecisions, reviewMoved, reviewRefusal, sharedReviewRights, validOption } from "../Session/Visuals/planReview";
+import { authorChoice, decisionDelivery, hasRequestedChanges, ownRequestState, reviewDecisions, reviewMoved, reviewRefusal, sharedReviewRights, useAcknowledgeDesignReceipts, validOption } from "../Session/Visuals/planReview";
 import { useInboxDraft } from "./inboxDrafts";
 import { itemKey } from "./items";
 import { useInboxDesignRepo } from "./useInboxDesignRepo";
@@ -27,7 +28,7 @@ export interface PlanReviewBodyProps {
   repoOf?(item: InboxItemDTO): string | null;
   sessionRootOf?(item: InboxItemDTO): string | null;
   onOpen?(item: InboxItemDTO): void;
-  onSelect?(item: string): void;
+  onSelect?(item: string | undefined): void;
   onReviewed(verdict: Verdict): void;
   triage: ReactNode;
   inactive?: boolean;
@@ -42,7 +43,7 @@ export function PlanReviewBody({ items, repoOf, sessionRootOf, onSelect, ...prop
   const item = items.length === 1 ? items[0] : items.find(i => itemKey(i) === selected);
   const current = item && itemKey(item);
   useEffect(() => {
-    if (current) onSelect?.(current);
+    onSelect?.(current);
     if (items.length === 1) setSelected(current);
   }, [current, items.length, onSelect]);
   return <>
@@ -158,9 +159,11 @@ function InlinePlanReview({ item, client, repo, senderName, onOpen, onReviewed, 
   const needsFrozen = connectLive && liveCapability !== "unsupported";
   const frozen = live?.state.lock === "sign_off" && live.frozenTexts ? live.state.version : null;
   const reviewRev = frozen?.id ?? doc?.rev;
+  const reviewPlan = doc && needsFrozen ? { ...doc, gate: liveReviewGate(doc.gate, live?.state ?? null) } : doc;
+  // The relay owns sign-off totals, while the HTTP view carries explicit feedback threads.
   const request = doc && reviewRev != null ? ownRequestState(doc, reviewRev) : undefined;
   const signed = needsFrozen ? !!doc && !!frozen?.signOffs.includes(doc.me) : doc?.signed_off === true;
-  const requestedChanges = !!doc && hasRequestedChanges(doc, doc.me, request);
+  const requestedChanges = !!reviewPlan && hasRequestedChanges(reviewPlan, reviewPlan.me, request);
   const approved = signed && !requestedChanges;
   const receipt = pending && doc?.me === pending.me && doc.outbox?.find(entry => entry.client_id === pending.id);
   const queuedApproval = doc?.outbox?.some(entry => entry.body.rev === reviewRev && entry.tail === "/sign-offs" &&
@@ -186,10 +189,7 @@ function InlinePlanReview({ item, client, repo, senderName, onOpen, onReviewed, 
     settled.current = confirmed.id;
     onReviewed(confirmed.verdict);
   }, [confirmed, doc?.me, onReviewed, reviewRev]);
-  useEffect(() => {
-    const sent = doc?.outbox?.filter(entry => entry.state === "sent").map(entry => entry.client_id);
-    if (doc?.me && sent?.length) void client.acknowledgeDesignReceipts?.(id, doc.me, sent, repo).catch(() => {});
-  }, [client, doc, id, repo]);
+  useAcknowledgeDesignReceipts(client, doc, id, repo);
 
   async function write(send: () => Promise<SharedDesign>, submission?: Submission) {
     if (!doc || readError || checking || !writes.begin()) return;
@@ -225,11 +225,12 @@ function InlinePlanReview({ item, client, repo, senderName, onOpen, onReviewed, 
   const done = confirmed?.rev === reviewRev && confirmed?.me === doc?.me &&
     (confirmed?.verdict !== "approved" || !requestedChanges) ? confirmed?.verdict : null;
   const state = doc?.state === "cancelled" || doc?.state === "superseded" ? "Review withdrawn"
-    : doc && (doc.state !== "open" || doc.gate?.state === "closed") ? "Review closed"
-    : doc && needsFrozen && !frozen ? "Waiting for a version to review"
+    : doc && (doc.state !== "open" || reviewPlan?.gate?.state === "closed") ? "Review closed"
     : approved || done === "approved" ? "Approved"
+    : inactive ? "This review is no longer waiting on you."
+    : doc && needsFrozen && !frozen ? "Waiting for a version to review"
     : stillPending || queuedApproval ? "Waiting for the Library to confirm your review"
-    : inactive ? "This review is no longer waiting on you." : null;
+    : null;
   const writable = !!doc && !readError && !state && !checking;
   const content = doc ?? lastDoc.current;
 
@@ -246,6 +247,7 @@ function InlinePlanReview({ item, client, repo, senderName, onOpen, onReviewed, 
     {failedDelivery && <p role="alert">{receipt.code === "forbidden" ? "The Library refused this for your account." : "The Library refused this review."} Your draft is kept.</p>}
     {state && <p role="status" data-state={inactive ? "inactive" : undefined}>{state}</p>}
     {request === "changes_requested" && !approved && <p role="status">Changes requested</p>}
+    {queuedRequest && !inactive && !stillPending && <p role="status" data-state="request-pending">Waiting for the Library to confirm your change request</p>}
     {(stillPending || queuedApproval || queuedRequest) &&
       <button type="button" className={quiet} onClick={writes.readAgain}>Check delivery</button>}
     {busy && <p role="status">Sending…</p>}
@@ -281,7 +283,7 @@ function ReviewContent({ visible, plan, reviewRev, frozenTexts, senderName, item
   const [warning, setWarning] = useState(false);
   const messageBox = useRef<HTMLDivElement>(null);
   const draftRevision = useRef(reviewRev);
-  const noteKey = JSON.stringify([itemKey(item), plan.me, draftRevision.current]);
+  const noteKey = JSON.stringify([itemKey(item), plan.me]);
   const sharedNotes = useContext(ReviewNotesContext);
   const comments = sharedNotes ? sharedNotes.drafts[noteKey] ?? EMPTY_NOTES : localNotes;
   const setComments = (edit: EditNotes) => sharedNotes ? sharedNotes.update(noteKey, edit) : setLocalNotes(edit);

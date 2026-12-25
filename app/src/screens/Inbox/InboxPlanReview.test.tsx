@@ -160,3 +160,17 @@ it("shows a waiting vote and carries that choice into the request draft", async 
   fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
   expect(screen.getByText("Your vote: Visible rows")).toBeTruthy();
 });
+
+it("shows an outstanding change request when the review opens again", async () => {
+  const design: SharedDesignDTO = {
+    id: "ad_csv", title: "CSV export", rev: 2, can_comment: true,
+    created_at: 0, decisions: [], lede: "", markdown: "", me: "reviewer",
+    queued: 0, sections: [], session: "csv", split: [], state: "open",
+    outbox: [{ client_id: "change-request", tail: "/comments", state: "unconfirmed", body: { rev: 2, request_changes: true } }],
+  };
+  render(<PlanReviewBody items={[{ kind: "review_requested", reason: "Review requested", doc: design.id }]}
+    client={{ sharedDesign: async () => design, writeSharedDesign: async () => design }}
+    senderName="Ana" triage={null} onReviewed={() => {}} />);
+  expect((await screen.findByRole("button", { name: "Request changes" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("status").dataset.state).toBe("request-pending");
+});

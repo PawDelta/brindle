@@ -1,8 +1,19 @@
-import type { Plan, SharedDesign } from "../../../api/client";
+import { useEffect } from "react";
+import type { DaemonClient, Plan, SharedDesign } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import type { PlanDecisionDTO } from "../../../api/schema";
 import { planReviewMessage } from "../../../api/wording";
 import { message } from "./chrome";
+
+export function useAcknowledgeDesignReceipts(
+  client: Partial<Pick<DaemonClient, "acknowledgeDesignReceipts">>, doc: SharedDesign | null, id: string, repo?: string,
+) {
+  useEffect(() => {
+    if (doc?.id !== id || !doc.me) return;
+    const sent = doc.outbox?.filter(entry => entry.state === "sent").map(entry => entry.client_id);
+    if (sent?.length) void client.acknowledgeDesignReceipts?.(id, doc.me, sent, repo).catch(() => {});
+  }, [client, doc, id, repo]);
+}
 
 export function reviewMoved(error: unknown): boolean {
   return error instanceof DaemonError && error.status === 409 &&

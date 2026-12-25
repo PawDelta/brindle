@@ -447,12 +447,17 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const selectedReview = useRef<{ mountKey: string; item: string } | null>(null);
   const last = lastOpenPlan.current;
   const previous = last && last.client === client && last.account === reviewAccount && last.row.key === openKey ? last : null;
-  const selected = previous && (selectedReview.current?.mountKey === previous.mountKey ? selectedReview.current.item : itemKey(previous.row.items[0]));
-  const openPlan = waitRows.find(row => row.kind === "review_requested" && row.key === openKey)
-    // A sender's single row gains or loses its group key as other plans arrive or leave.
-    ?? (selected ? waitRows.find(row => row.kind === "review_requested" && row.items.some(item => itemKey(item) === selected)) : undefined);
-  const missingPlan = !openPlan && previous && byKind(previous.row) && shown(previous.row)
-    && previous.row.items.every(item => !items.some(current => itemKey(current) === itemKey(item))) ? previous.row : null;
+  const selected = previous && (selectedReview.current?.mountKey === previous.mountKey
+    ? previous.row.items.find(item => itemKey(item) === selectedReview.current?.item)
+    : previous.row.items.length === 1 ? previous.row.items[0] : undefined);
+  const selectedKey = selected && itemKey(selected);
+  const heldPlan = selected && previous && !items.some(item => itemKey(item) === selectedKey)
+    ? { ...previous.row, key: itemKey(selected), items: [selected] } : null;
+  const missingPlan = heldPlan && byKind(heldPlan) && shown(heldPlan) ? heldPlan : null;
+  // Follow the selected plan across group-key changes. A sibling that remains in the
+  // feed gets its own row while the selected plan's inactive review stays mounted.
+  const openPlan = missingPlan ?? waitRows.find(row => row.kind === "review_requested" &&
+    (selectedKey ? row.items.some(item => itemKey(item) === selectedKey) : row.key === openKey));
   const reviewMountKey = previous?.mountKey ?? openPlan?.key;
   const shownOpenKey = openPlan?.key ?? openKey;
   useLayoutEffect(() => {
@@ -460,7 +465,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       lastOpenPlan.current = { client, account: reviewAccount, row: openPlan, mountKey: reviewMountKey };
       if (openKey !== openPlan.key) setOpenKey(openPlan.key);
     }
-    else if (!missingPlan) lastOpenPlan.current = null;
+    else lastOpenPlan.current = null;
   });
   if (missingPlan) waitRows.push(missingPlan);
   const pickFrom = (next: InboxFilter) => {
@@ -651,11 +656,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           }} />
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
-        : <QueueRow key={x.row === openPlan || x.row === missingPlan ? reviewMountKey : x.row.key}
+        : <QueueRow key={x.row === openPlan ? reviewMountKey : x.row.key === reviewMountKey ? `closed-review:${x.row.key}` : x.row.key}
           row={x.row} stacked={stacked} open={shownOpenKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           inactiveReview={x.row === missingPlan} reviewAccount={reviewAccount}
-          onReviewSelect={item => { if (reviewMountKey) selectedReview.current = { item, mountKey: reviewMountKey }; }}
+          onReviewSelect={item => { if (reviewMountKey) selectedReview.current = item ? { item, mountKey: reviewMountKey } : null; }}
           onLater={() => setMenu((m) => (m === x.row.key ? null : x.row.key))} onLaterAt={(at, sig) => later(x.row, at, sig)} settle={(entry, meta) => settle(x.row, entry, meta)} markRead={() => markRead(x.row)} onReviewRoot={setReviewRoot} />
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
   };
@@ -818,7 +823,7 @@ interface RowProps {
   onReviewRoot(root: string): void;
   inactiveReview?: boolean;
   reviewAccount: string | null;
-  onReviewSelect(item: string): void;
+  onReviewSelect(item: string | undefined): void;
   onDone?(): void;
   /* Its Done is out, waiting for the Library: Done waits too. */
   doing?: boolean;

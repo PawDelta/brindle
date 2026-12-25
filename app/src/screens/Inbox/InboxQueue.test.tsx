@@ -259,7 +259,7 @@ describe("the Inbox queue", () => {
   });
 
   it("keeps the open review draft when the same account's feed clears the request", async () => {
-    const design: SharedDesignDTO = {
+    let design: SharedDesignDTO = {
       id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
       created_at: 0, decisions: [], lede: "Export a report.", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
     };
@@ -273,6 +273,7 @@ describe("the Inbox queue", () => {
     fireEvent.change(reviewRow.getByRole("textbox", { name: "Your comment" }), { target: { value: "Document the limits." } });
     fireEvent.click(reviewRow.getByRole("button", { name: "Add comment" }));
     fireEvent.click(reviewRow.getByTestId("row-summary"));
+    design = { ...design, rev: 3 };
     await opened("review_requested");
     expect(await reviewRow.findByText("Document the limits.")).toBeTruthy();
     fireEvent.click(await reviewRow.findByRole("button", { name: "Request changes" }));
@@ -332,6 +333,37 @@ describe("the Inbox queue", () => {
     expect(second.getByText("Updated exports")).toBeTruthy();
     expect(second.queryByText("Old change")).toBeNull();
     expect((second.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+    sync.stop();
+  });
+
+  it.each([1, 2])("keeps a withdrawn review draft with %i sibling requests still in the feed", async (siblings) => {
+    const others = Array.from({ length: siblings }, (_, i) => ({
+      ...review, doc: `ad_next_${i}`, item_key: `review:ad_next_${i}`, detail: `Another plan ${i}`,
+    }));
+    const design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "Export a report.", markdown: "", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, store, sync } = mount([...others, review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
+    const grouped = within(await opened("review_requested"));
+    const plan = within(grouped.getByTestId("row-body")).getByText("CSV export");
+    fireEvent.click(within(plan).getByRole("button", { name: "Review" }));
+    fireEvent.click(await grouped.findByRole("button", { name: "Request changes" }));
+    const message = grouped.getByRole<HTMLTextAreaElement>("textbox", { name: "Review message" });
+    fireEvent.change(message, { target: { value: "Specify the size limit." } });
+
+    daemon.data.inbox = others;
+    await act(async () => sync.refresh());
+
+    expect(screen.getByRole("textbox", { name: "Review message" })).toBe(message);
+    expect(message.value).toBe("Specify the size limit.");
+    expect(document.querySelector('[data-state="inactive"]')).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByTestId("inbox-row")).toHaveLength(2);
     sync.stop();
   });
 

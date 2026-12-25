@@ -13,7 +13,7 @@ import { designLinkTarget } from "./ShareLink";
 import { ReaderClientContext, reviewChannel, type DesignReaderClient } from "./readerClient";
 import { BackButton, useEscBack } from "./chrome";
 import { sharedPlanUnavailable, sharedSource } from "./docSource";
-import { reviewDecisions, sharedReviewRights } from "./planReview";
+import { reviewDecisions, sharedReviewRights, useAcknowledgeDesignReceipts } from "./planReview";
 import { ReaderBar } from "./DocBar";
 import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
@@ -107,11 +107,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
     setFailure(e instanceof DaemonError ? { source, error: e } : null);
   }, observeVisibleReads);
   account.current = doc?.me;
-  useEffect(() => {
-    if (doc?.id !== docId || !doc.me) return;
-    const ids = doc.outbox?.filter(item => item.state === "sent").map(item => item.client_id);
-    if (ids?.length) void client.acknowledgeDesignReceipts?.(docId, doc.me, ids, repo).catch(() => {});
-  }, [client, doc, docId, repo]);
+  useAcknowledgeDesignReceipts(client, doc, docId, repo);
   const shown = useMemo(() => {
     if (!doc) return null;
     const current = sending?.docId === doc.id && sending.me === doc.me
