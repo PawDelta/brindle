@@ -25891,6 +25891,25 @@
       "title": "QueuedChatMessageDTO",
       "type": "object"
     },
+    "QuotaWaitDTO": {
+      "description": "A session at its provider's limit that no other provider can take.",
+      "properties": {
+        "reset": {
+          "title": "Reset",
+          "type": "number"
+        },
+        "stays": {
+          "default": false,
+          "title": "Stays",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reset"
+      ],
+      "title": "QuotaWaitDTO",
+      "type": "object"
+    },
     "RepoDTO": {
       "description": "A repo brindle has worked in. ``demo``: brindle's practice repo (under the\ndemo folder), which the app does not offer as a project to start in.\n``last_used``: when brindle last worked there (epoch seconds), for the\npickers' recent-first order; the list itself keeps first-opened order.",
       "properties": {
@@ -28471,6 +28490,27 @@
       "type": "object"
     },
     "SessionDTO": {
+      "$defs": {
+        "QuotaWaitDTO": {
+          "description": "A session at its provider's limit that no other provider can take.",
+          "properties": {
+            "reset": {
+              "title": "Reset",
+              "type": "number"
+            },
+            "stays": {
+              "default": false,
+              "title": "Stays",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "reset"
+          ],
+          "title": "QuotaWaitDTO",
+          "type": "object"
+        }
+      },
       "properties": {
         "created_at": {
           "title": "Created At",
@@ -28511,6 +28551,17 @@
         "profile": {
           "title": "Profile",
           "type": "string"
+        },
+        "quota_wait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotaWaitDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "request": {
           "anyOf": [

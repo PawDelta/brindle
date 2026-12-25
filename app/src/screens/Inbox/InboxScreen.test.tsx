@@ -163,30 +163,18 @@ describe("inbox", () => {
     vi.restoreAllMocks();
   });
 
-  it("says a session is waiting for quota until it works again", async () => {
-    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker] });
-    const publishWait = (id: string) =>
-      daemon.publish("provider_switch.waiting", { root_id: id, agent_id: id, payload: { reset: Date.now() / 1000 + 3600 } });
-    const publishStatus = (status: string) =>
-      daemon.publish("agent.status", { root_id: "sup1", agent_id: "sup1", payload: { status } });
+  it("says a session is waiting for quota, with or without a known reset, but not while it works", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root, worker],
+      sessions: [{ ...session, quota_wait: { reset: 0, stays: false } }, { ...session, id: "sup2", quota_wait: { reset: Date.now() / 1000 + 3600, stays: false } }] });
     const waitOf = (id: string) => document.querySelector<HTMLElement>(`[data-testid="quota-wait"][data-session="${id}"]`);
-    const { sync, store } = mount(daemon);
-    await waitFor(() => expect(store.getState().synced).toBe(true));
-    act(() => { publishWait("sup1"); });
-    await waitFor(() => expect(waitOf("sup1")?.dataset.state).toBe("waiting"));
+    const { sync } = mount(daemon);
+    /* Known from the session list alone: no event says so to an app opened after the wait began. */
+    await waitFor(() => expect([waitOf("sup1"), waitOf("sup2")].map((w) => w?.dataset.state)).toEqual(["waiting", "waiting"]));
     act(() => {
-      daemon.data.sessions = [{ ...session, status: "processing" }];
-      publishStatus("processing");
+      daemon.data.sessions = [{ ...daemon.data.sessions[0], status: "processing" }, session];
+      daemon.publish("agent.status", { root_id: "sup1", agent_id: "sup1", payload: { status: "processing" } });
     });
     await waitFor(() => expect(waitOf("sup1")).toBeNull());
-    act(() => {
-      // A second session's wait shows that the list with sup1 idle again has been read.
-      daemon.data.sessions = [session, { ...session, id: "sup2" }];
-      publishStatus("idle");
-      publishWait("sup2");
-    });
-    await waitFor(() => expect(waitOf("sup2")).toBeTruthy());
-    expect(waitOf("sup1")).toBeNull();
     sync.stop();
   });
 

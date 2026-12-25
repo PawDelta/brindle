@@ -291,7 +291,8 @@ CREATE TABLE IF NOT EXISTS provider_switches (
     new_root_id TEXT,            -- the supervisor on to_provider (done), or one launched and still to stop (failed)
     back_of TEXT,                -- a back offer: the switch it undoes
     pause_pending TEXT,          -- the pane of the supervisor whose stop is owed (provider_switch.settle): done, the
-                                 -- old one's; before that, the one new_root_id was launched in
+                                 -- old one's; before that, the one new_root_id was launched in. '' when a switch
+                                 -- that launched nothing still owes the session its held queue
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -5575,7 +5576,7 @@ class DB:
             return True
         return self.conn.execute(
             "SELECT 1 FROM provider_switches s JOIN agents a ON a.id=s.new_root_id WHERE a.id=? "
-            f"AND s.state IN ('switching', 'failed') AND (COALESCE(a.tmux_window, '')='' OR s.pause_pending={self.PANE})",
+            f"AND s.state IN ('switching', 'failed', 'dismissed') AND (COALESCE(a.tmux_window, '')='' OR s.pause_pending={self.PANE})",
             (agent_id,)).fetchone() is not None
 
     def manual_switch_open(self, agent_id: str) -> bool:

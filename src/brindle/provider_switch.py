@@ -73,6 +73,7 @@ HANDOFF_PROMPT_BYTES = 64 * 1024
 ORIGINAL_REQUEST = "provider-switch-original-request"
 HANDOFF_ARCHIVE = "provider-switch-handoff:"
 HANDOFF_STARTUP = "provider-switch-handoff-startup"
+QUOTA_WAIT = "quota-wait"    # agent_marks: the session waits for quota (``quota_wait``)
 
 
 @dataclass
@@ -230,13 +231,12 @@ def target_model_allowed(profile, model: str | None, repo_root: str | None, cfg,
 
 def backups(current: str, repo_root: str | None) -> list[str]:
     """The providers the supervisor's own order on the Agents page moves it to
-    from ``current``, in that order. None while that order is one model with no backup."""
+    from ``current``, in that order: those of the models after its first. The
+    first is no backup, so a session on a backup's provider isn't moved to it."""
     from brindle import agents
 
-    order = [profile.provider for profile in agents.supervisor_order(repo_root)] if repo_root else []
-    if len(order) < 2:
-        return []
-    return [p for p in dict.fromkeys(order) if p != current and p in SUPERVISOR_PROVIDERS]
+    own = [profile.provider for profile in agents.supervisor_backups(repo_root)] if repo_root else []
+    return [p for p in dict.fromkeys(own) if p != current and p in SUPERVISOR_PROVIDERS]
 
 
 def _automatic_target(targets: dict[str, bool], current: str, repo_root: str | None) -> str | None:
@@ -426,8 +426,9 @@ def open_offer(db: DB, root_id: str) -> Offer | None:
 
 
 def _record_wait(db: DB, root: Agent, repo_root: str, until: float, now: float) -> None:
-    """Publish, once per limit, that no provider can take the session. One
-    whose provider is only close to its limit is still working, not waiting."""
+    """Record that no provider can take the session (``quota_wait``), and
+    publish it when that is new. One whose provider is only close to its limit
+    is still working, not waiting."""
     from brindle import bus
 
     sweep = _current_sweep.get()
@@ -435,19 +436,42 @@ def _record_wait(db: DB, root: Agent, repo_root: str, until: float, now: float) 
     limit = _account_limit(root.provider, now, repo_root, env, auth)
     if limit is None or limit.state != provider_health.LIMITED:
         return
+    if sweep:
+        sweep.waiting.add(root.id)
+    stays = session_switch.stays(db, root.id)
+    wait = json.dumps({"reset": until, "stays": stays})
     with db.tx() as c:
-        # A session that has worked since is waiting anew: clients drop the old one.
-        if not c.execute("SELECT 1 FROM events w WHERE w.root_id=? AND w.kind='provider_switch.waiting' "
-                         "AND json_extract(w.payload, '$.reset')=? "
-                         "AND NOT EXISTS (SELECT 1 FROM events s WHERE s.id>w.id AND s.agent_id=w.root_id "
-                         "AND s.kind='agent.status' AND json_extract(s.payload, '$.status')='processing') LIMIT 1",
-                         (root.id, until)).fetchone():
-            if session_switch.stays(db, root.id):
-                bus.publish_agent(db, "provider_switch.waiting", root.id, reset=until, stays=True,
-                                  reason="Waiting for quota: a session from an accepted request stays on its provider.")
-            else:
-                bus.publish_agent(db, "provider_switch.waiting", root.id, reset=until,
-                                  reason="Waiting for quota or an eligible replacement provider.")
+        if db.mark(root.id, QUOTA_WAIT) == wait:
+            return
+        db.set_mark_tx(c, root.id, QUOTA_WAIT, wait)
+        if stays:
+            bus.publish_agent(db, "provider_switch.waiting", root.id, reset=until, stays=True,
+                              reason="Waiting for quota: a session from an accepted request stays on its provider.")
+        else:
+            bus.publish_agent(db, "provider_switch.waiting", root.id, reset=until,
+                              reason="Waiting for quota or an eligible replacement provider.")
+
+
+def _end_waits(db: DB, waits: list, waiting: set[str]) -> None:
+    """End those of ``waits`` (the marks as the sweep began) that it didn't
+    find still ``waiting``: the limit is gone, the session has an offer or
+    moved on, or it is paused or pinned. One recorded since is kept."""
+    from brindle import bus
+
+    for root_id, wait in waits:
+        if root_id in waiting:
+            continue
+        with db.tx() as c:
+            if c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?",
+                         (root_id, QUOTA_WAIT, wait)).rowcount:
+                bus.publish_agent(db, "provider_switch.wait_over", root_id)
+
+
+def quota_wait(db: DB, root_id: str) -> dict | None:
+    """What the session waits for, with no provider able to take it: ``reset``
+    (0: not known) and ``stays`` (it must stay on its provider). None when it doesn't."""
+    wait = db.mark(root_id, QUOTA_WAIT)
+    return json.loads(wait) if wait else None
 
 
 def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
@@ -599,6 +623,8 @@ class _Sweep:
         self.backups = cache(backups)
         self._limits: dict[tuple[str, str | None, str], float | None] = {}
         self.changed_offers: set[str] = set()
+        self.waits: list[tuple[str, str]] = []    # the waits recorded as it began
+        self.waiting: set[str] = set()    # the sessions this sweep found no provider for
 
     def confirmed(self, provider: str, repo_root: str | None, profile: str) -> float | None:
         route = (provider, repo_root, profile)
@@ -693,6 +719,9 @@ def sweep(db: DB, now: float) -> list[Offer]:
     _recover(db, now)
     sessions.recover_handovers(db)
 
+    # Before the roots: a wait another process records for a root this sweep
+    # doesn't know of yet is then not among those it may end.
+    waits = [tuple(row) for row in db.marks_of_kind(QUOTA_WAIT)]
     # Read only the fields that affect route selection, without hydrating
     # Agent rows for workers or sessions that cannot switch.
     roots = tuple(tuple(row) for row in db.conn.execute(
@@ -715,6 +744,7 @@ def sweep(db: DB, now: float) -> list[Offer]:
             return []
 
     current = _Sweep(now)
+    current.waits = waits
     token = _current_sweep.set(current)
     try:
         automatic = bool(roots) and quota_switch() == "auto"
@@ -797,6 +827,7 @@ def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[O
                 # The failed row consumes this limit and exposes the failure.
                 pass
             current.changed_offers.add(offer.id)
+    _end_waits(db, current.waits, current.waiting)
     check_cards(db, now)
     return offers
 
@@ -1132,7 +1163,7 @@ def settle(db: DB, offer_id: str) -> None:
     if row is None:
         return
     try:
-        if row["state"] == "failed" and (unused := row["new_root_id"]):
+        if row["state"] in ("failed", "dismissed") and (unused := row["new_root_id"]):
             with agents.resume_lock(unused, wait=False):
                 if db.unused_launch(unused):
                     if len(agents.tree(db, unused)) > 1:
@@ -1141,7 +1172,7 @@ def settle(db: DB, offer_id: str) -> None:
                         agents.kill(db, unused)
                 with db.tx() as c:
                     c.execute("UPDATE provider_switches SET new_root_id=NULL, pause_pending=NULL "
-                              "WHERE id=? AND state='failed'", (offer_id,))
+                              "WHERE id=? AND state IN ('failed', 'dismissed')", (offer_id,))
         elif row["state"] == "done" and row["pause_pending"] is not None:
             with agents.resume_lock(row["root_id"], wait=False):
                 if db.conn.execute(
@@ -1150,20 +1181,25 @@ def settle(db: DB, offer_id: str) -> None:
                     agents.pause(db, row["root_id"], stop_local_models=False)
                 with db.tx() as c:
                     c.execute("UPDATE provider_switches SET pause_pending=NULL WHERE id=?", (offer_id,))
+        elif row["state"] in ("failed", "dismissed", "withdrawn") and row["pause_pending"] is not None:
+            with db.tx() as c:      # it launched nothing: only the held queue was owed
+                c.execute("UPDATE provider_switches SET pause_pending=NULL WHERE id=?", (offer_id,))
     except Exception:  # noqa: BLE001 - the switch's own outcome stands, and the next sweep tries again
         log.exception("brindle: couldn't stop the supervisor left over by provider switch %s", offer_id)
 
 
-def _fail(db: DB, offer: Offer, now: float) -> None:
+def _fail(db: DB, offer: Offer, now: float, state: str = "failed") -> None:
     """End a switch that didn't move the work, with its lock held: one still
-    'switching' is failed, the session's held mail and chat go to the
-    supervisor that keeps it, and what the switch launched stops."""
+    'switching' is failed (or withdrawn), the session's held mail and chat go
+    to the supervisor that keeps it, and what the switch launched stops.
+    ``pause_pending`` is set until all that is done, even with nothing to stop,
+    so the next sweep finishes it if this process dies first."""
     from brindle import bus
 
     with db.tx() as c:
-        failed = c.execute("UPDATE provider_switches SET state='failed', updated_at=? WHERE id=? AND state='switching'",
-                           (now, offer.id)).rowcount
-    if failed:
+        ended = c.execute("UPDATE provider_switches SET state=?, pause_pending=COALESCE(pause_pending, ''), updated_at=? "
+                          "WHERE id=? AND state='switching'", (state, now, offer.id)).rowcount
+    if ended and state == "failed":
         bus.publish_agent(db, "provider_switch.failed", offer.root_id, offer_id=offer.id)
     release_held(db, offer.root_id)
     settle(db, offer.id)
@@ -1189,14 +1225,14 @@ def _recover(db: DB, now: float) -> None:
     """Finish the switches a failure or a dead process left half done."""
     for row in db.conn.execute(
             "SELECT id, root_id FROM provider_switches WHERE state='switching' OR pause_pending IS NOT NULL "
-            "OR (state='failed' AND new_root_id IS NOT NULL)").fetchall():
+            "OR (state IN ('failed', 'dismissed') AND new_root_id IS NOT NULL)").fetchall():
         try:
             with switch_lock(db, row["root_id"], wait=False):
                 offer = get(db, row["id"])
                 if offer is not None and offer.state == "done":
                     release_held(db, offer.root_id)
                     settle(db, offer.id)
-                elif offer is not None and offer.state in ("switching", "failed"):
+                elif offer is not None and offer.state in ("switching", "failed", "dismissed", "withdrawn"):
                     _fail(db, offer, now)   # its holder is gone: the lock was free
         except BlockingIOError:
             continue    # under way: it settles itself
@@ -1242,14 +1278,14 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
                                 "WHERE id=? AND state='open'", (now, offer_id)).rowcount
         if not claimed:
             raise agents.AgentError(f"provider switch offer is {offer.state}")
+        ends_as = "failed"
         try:
             root, ws = switch_source(db, offer.root_id)
             if root.provider != offer.from_provider:
                 raise agents.AgentError("the session can no longer switch providers")
             # An offer can outlive its limit until the next sweep: a press then moves nothing.
             if offer.kind == "switch" and not automatic and out_of_quota(db, root.id, now, recheck=True) is None:
-                with db.tx() as c:
-                    c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? WHERE id=?", (now, offer.id))
+                ends_as = "withdrawn"
                 raise agents.AgentError(f"{quota.NAMES.get(root.provider, root.provider)} is no longer at its limit, "
                                         "so the session stays on it")
             session_switch.check_transfer_source(db, root.id)
@@ -1259,8 +1295,7 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
             if automatic and offer.kind == "switch":
                 target = _automatic_target(targets, root.provider, ws.repo_root)
                 if target is None:
-                    with db.tx() as c:
-                        c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? WHERE id=?", (now, offer.id))
+                    ends_as = "withdrawn"
                     until = out_of_quota(db, root.id, now, recheck=True)
                     if until is not None and not targets:
                         _record_wait(db, root, ws.repo_root, until, now)
@@ -1270,13 +1305,12 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
                 raise agents.AgentError("the target provider is no longer available for this session")
             if automatic and offer.kind == "switch" and (
                     quota_switch() != "auto" or out_of_quota(db, root.id, now, recheck=True) != offer.limited_until):
-                with db.tx() as c:
-                    c.execute("UPDATE provider_switches SET state='withdrawn', updated_at=? WHERE id=?", (now, offer.id))
+                ends_as = "withdrawn"
                 raise agents.AgentError("the automatic quota handoff is no longer current")
             new = handover_supervisor(db, root, ws, offer.to_provider, now, automatic=automatic, note=note,
                                       pause_old=False, offer_id=offer_id)
         except BaseException:
-            _fail(db, offer, now)
+            _fail(db, offer, now, ends_as)
             raise
         release_held(db, offer.root_id)
         settle(db, offer_id)

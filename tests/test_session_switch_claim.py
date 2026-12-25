@@ -846,6 +846,44 @@ def test_chat_during_a_quota_switch_reaches_the_live_supervisor(db, quota_move, 
     assert [item["text"] for item in items] == ["Use the new port", "Then ship it"]
 
 
+@pytest.mark.parametrize("ends", [pytest.param("failed", marks=pytest.mark.variant(
+    "A switch that ended before it launched anything has no supervisor to stop, only a queue to release")),
+    pytest.param("dismissed", marks=pytest.mark.variant("The person can answer the failed card before the sweep runs")),
+    pytest.param("withdrawn", marks=pytest.mark.variant("An offer whose limit has gone holds the queue while it is read"))])
+def test_sweep_releases_chat_a_dead_process_left_held(db, quota_move, world, monkeypatch, ends):
+    class Died(BaseException):
+        pass
+
+    def die(*args):
+        raise Died
+
+    def read_source(*args, **kwargs):
+        reply = routes_actions.chat_send(db, {"id": "root"}, {"text": "Use the new port", "attachments": []})
+        assert reply["status"] == "queued"
+        return source(*args, **kwargs)
+
+    source, typed = provider_switch.switch_source, []
+    monkeypatch.setattr(tmux, "paste", lambda target, text, **kwargs: typed.append((target, text)))
+    monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
+    db.set_status("root", "idle")
+    if ends == "withdrawn":
+        world["quotas"].clear()
+    else:
+        world["installed"] = {"claude"}
+    with monkeypatch.context() as m:
+        m.setattr(provider_switch, "switch_source", read_source)
+        m.setattr(provider_switch, "release_held", die)
+        with pytest.raises(Died):
+            quota_move()
+    if ends == "dismissed":
+        provider_switch.dismiss(db, "o1", NOW)
+    assert provider_switch.get(db, "o1").state == ends and typed == []
+    provider_switch.sweep(db, NOW + 1)
+    provider_switch.sweep(db, NOW + 2)
+    assert [(pane, text.strip()) for pane, text in typed] == [(db.get_agent("root").tmux_window, "Use the new port")]
+
+
 @pytest.mark.variant("A message part way into the old supervisor's pane must not also move to the new one")
 @pytest.mark.parametrize("switch", ["quota", pytest.param("manual", marks=pytest.mark.variant(
     "The manual switch claims the session for itself"))])
