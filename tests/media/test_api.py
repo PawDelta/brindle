@@ -25,6 +25,7 @@ from .media_fixtures import add_account, add_delivery
 TOKEN = "t" * 43
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
 SESSION = "/v1/media/server/session"
+server_request = server_client._request        # what the `stores` fixture replaces
 
 
 @pytest.fixture
@@ -668,15 +669,26 @@ def test_switch_and_store_sign_in_ends_when_the_server_stalls(api, monkeypatch, 
         assert sent == []       # turning on, once nobody waits for it, could undo an Off pressed since
 
 
-@pytest.mark.parametrize("status", [
-    401,
-    pytest.param(403, marks=pytest.mark.variant(
+@pytest.mark.parametrize(("status", "stalls"), [
+    pytest.param(401, False, marks=pytest.mark.variant("A refused session must leave the one before it in use.")),
+    pytest.param(403, False, marks=pytest.mark.variant(
         "Its code is the server's own, so going by the code instead of the status would save a refused session.")),
+    pytest.param(401, True, marks=pytest.mark.variant(
+        "A refusal whose words never arrive must not pass for a switch that can't be read, which saves the session.")),
 ])
-def test_switch_and_store_stay_when_the_server_refuses_the_new_session(api, monkeypatch, signing_in, status):
+def test_switch_and_store_stay_when_the_server_refuses_the_new_session(api, monkeypatch, signing_in, status, stalls):
     signing_in("team-a")
-    monkeypatch.setattr(server_client, "_request", lambda method, path, headers, body, output, **kwargs: _reply(
-        output, {"error": {"code": "private_code", "message": "the server's own words"}}, status))
+    body = BytesIO(json.dumps({"error": {"code": "private_code", "message": "the server's own words"}}).encode())
+
+    def read(*args):
+        if stalls:
+            raise TimeoutError
+        return body.read(*args)
+
+    response = SimpleNamespace(status=status, getheader=lambda name, default: default, read=read, close=lambda: None)
+    monkeypatch.setattr(server_client, "_request", server_request)
+    monkeypatch.setattr(server_client.http.client, "HTTPSConnection", lambda *args, **options: SimpleNamespace(
+        request=lambda *args, **options: None, getresponse=lambda: closing(response), close=lambda: None))
     refused = api("POST", SESSION, json={"code": "code", "code_verifier": "v" * 43, "enable": True})
     assert refused.status_code == 403
     assert "own words" not in refused.text and "private_code" not in refused.text

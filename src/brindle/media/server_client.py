@@ -289,7 +289,8 @@ class MediaServerClient:
     def switch(self) -> bool:
         """This team's own switch, as its server has it."""
         with _ShortReply() as output:
-            http_status, _ = self.request("GET", "/media/switch", "", None, "", output)
+            # A refusal counts as soon as its status is in: its words aren't used, and could stall.
+            http_status, _ = self.request("GET", "/media/switch", "", None, "", output, error_body=False)
             if http_status >= 400:
                 raise self.response_error(http_status, output)
             try:
@@ -340,13 +341,13 @@ class MediaServerClient:
 
     def request(
         self, method: str, path: str, query: str, body: BinaryIO | None, content_type: str, output: BinaryIO,
-        *, model_backed: bool = False,
+        *, model_backed: bool = False, error_body: bool = True,
     ) -> tuple[int, str]:
         if any(segment in (".", "..") for segment in path.split("/")):
             raise ServiceError("invalid", "Invalid Media resource path.")
 
         return self._authenticated_request(method, "/api" + quote(path, safe="/"), query, body, content_type,
-                                           output, model_backed=model_backed)
+                                           output, model_backed=model_backed, error_body=error_body)
 
     def posting_request(self, method: str, path: str, body: dict | None) -> tuple[int, dict]:
         with ExitStack() as stack, BytesIO() as output:
@@ -360,7 +361,7 @@ class MediaServerClient:
 
     def _authenticated_request(
         self, method: str, target: str, query: str, body: BinaryIO | None, content_type: str, output: BinaryIO,
-        *, model_backed: bool = False,
+        *, model_backed: bool = False, error_body: bool = True,
     ) -> tuple[int, str]:
         if query:
             target += "?" + query
@@ -368,7 +369,7 @@ class MediaServerClient:
         if body is not None:
             headers["Content-Type"] = content_type
         return _request(method, target, headers, body, output,
-                        io_seconds=_MODEL_IO_SECONDS if model_backed else _IO_SECONDS)
+                        io_seconds=_MODEL_IO_SECONDS if model_backed else _IO_SECONDS, error_body=error_body)
 
     def response_error(self, status: int, output: BinaryIO) -> ServiceError:
         default_code = {401: "signed_out", 404: "not_found", 409: "conflict"}.get(status, "media_server")
@@ -397,7 +398,7 @@ class MediaServerClient:
 
 def _request(
     method: str, target: str, headers: dict[str, str], body: BinaryIO | None, output: BinaryIO,
-    *, io_seconds: int = _IO_SECONDS,
+    *, io_seconds: int = _IO_SECONDS, error_body: bool = True,
 ) -> tuple[int, str]:
     if airgap.enabled():
         raise ServiceError("unavailable", "The Media server is unavailable in air-gap mode.", 503)
@@ -410,7 +411,7 @@ def _request(
                     raise ServiceError("media_server", "The Media server redirected the request.", 502)
                 if response.status < 400:
                     copyfileobj(response, output)
-                else:
+                elif error_body:
                     output.write(response.read(_ERROR_LIMIT + 1))
                 output.seek(0)
                 return response.status, response.getheader("Content-Type", "application/json")
