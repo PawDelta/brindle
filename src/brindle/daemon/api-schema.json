@@ -2919,6 +2919,84 @@
       "title": "ChatByDTO",
       "type": "object"
     },
+    "ChatChannelOpenPlanDTO": {
+      "properties": {
+        "can_open": {
+          "const": true,
+          "title": "Can Open",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "drafting",
+            "in_review",
+            "approved",
+            "building",
+            "shipped"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "can_open",
+        "stage"
+      ],
+      "title": "ChatChannelOpenPlanDTO",
+      "type": "object"
+    },
+    "ChatChannelPlanTitleDTO": {
+      "properties": {
+        "can_open": {
+          "const": false,
+          "title": "Can Open",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "can_open"
+      ],
+      "title": "ChatChannelPlanTitleDTO",
+      "type": "object"
+    },
+    "ChatChannelTeamDTO": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "ChatChannelTeamDTO",
+      "type": "object"
+    },
     "ChatConvDTO": {
       "$defs": {
         "ChatConvLinkDTO": {
@@ -30253,6 +30331,10 @@
     {
       "method": "PUT",
       "path": "/v1/chat/conversations/{conv}/order"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/conversations/{conv}/plans"
     },
     {
       "method": "PUT",

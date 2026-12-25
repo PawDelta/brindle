@@ -31,6 +31,9 @@ from brindle.service.dto import (
     ChatAddMembersDTO,
     ChatAgentDTO,
     ChatAgentsDTO,
+    ChatChannelOpenPlanDTO,
+    ChatChannelPlanTitleDTO,
+    ChatChannelTeamDTO,
     ChatConvDTO,
     ChatCreateAgentDTO,
     ChatCreateConvDTO,
@@ -601,11 +604,15 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
         return _conv_dto(chat_cache.conv_row(db, org, conv), got, db=db)
 
 
-def _members(link: Any, sub: str, conv: str) -> dict:
-    rows = _server(link.directory, sub, conv, "members").get("members") or []
-    return {"members": [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
-                                      photo=m.get("photo"), member=not m.get("former"), ai=bool(m.get("ai"))).to_json()
-                        for m in rows if isinstance(m, dict)]}
+def _members(link: Any, sub: str, conv: str, *, include_teams: bool = False) -> dict:
+    roster = _server(link.directory, sub, conv, "members")
+    members = [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
+                             photo=m.get("photo"), member=not m.get("former"), ai=bool(m.get("ai"))).to_json()
+               for m in roster.get("members") or [] if isinstance(m, dict)]
+    teams = roster.get("teams") if include_teams else None
+    if teams is None:
+        return {"members": members}
+    return {"members": members, "teams": [ChatChannelTeamDTO.model_validate(t).to_json() for t in teams]}
 
 
 def _is_member(link: Any, conv: str, person: str) -> bool:
@@ -620,7 +627,26 @@ def _is_member(link: Any, conv: str, person: str) -> bool:
 
 def chat_members(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
-    return _members(link, sub, _conv(db, org, params)["conv"])
+    with _cache_read(db, sub, link):
+        return _members(link, sub, _conv(db, org, params)["conv"], include_teams=True)
+
+
+def chat_channel_plans(db: DB, params: Params, body: Body) -> dict:
+    org, sub, link = _expected_account(db, params)
+    # On startup the cache may know this channel before the link's first bootstrap.
+    # The server checks membership. The epoch catches a local leave during paging.
+    unchanged = link.unchanged_epoch()
+    conv = _conv(db, org, params)["conv"]
+    rows = _server(link.api.plans, conv)
+    with _cache_read(db, sub, link):
+        if not unchanged(conv):
+            raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
+        _conv(db, org, params)
+        plans = []
+        for row in rows:
+            model = ChatChannelOpenPlanDTO if row.get("can_open") is True else ChatChannelPlanTitleDTO
+            plans.append(model.model_validate(row).to_json())
+        return {"plans": plans}
 
 
 def chat_add_member(db: DB, params: Params, body: Body) -> dict:
@@ -2307,6 +2333,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/join", chat_join_channel, "POST", body_limit=lambda: 8192),
     _r(CONV, chat_patch_conv, "PATCH"),
     _r(f"{CONV}/members", chat_members, "GET"),
+    _r(f"{CONV}/plans", chat_channel_plans, "GET"),
     _r(f"{CONV}/members", chat_add_member, "POST"),
     _r(f"{CONV}/members/{{sub}}", chat_remove_member, "DELETE"),
     _r(f"{CONV}/links", chat_links, "PUT"),

@@ -36,6 +36,9 @@ import type {
   AskDTO,
   AskGroupDTO,
   AskResultDTO,
+  ChatChannelOpenPlanDTO,
+  ChatChannelPlanTitleDTO,
+  ChatChannelTeamDTO,
   DecisionDTO,
   OrgControlViewDTO,
   PermissionPolicyDTO,
@@ -242,6 +245,8 @@ export interface FakeChat {
   threads: Record<string, ChatPostDTO[]>;       // by `${conv}:${root}`, ascending by thread_seq
   pending: ChatPendingDTO[];                    // the outbox's rows not yet in the cache
   members: Record<string, ChatMemberDTO[]>;     // by conv
+  channelTeams?: Record<string, ChatChannelTeamDTO[]>;
+  channelPlans?: Record<string, (ChatChannelOpenPlanDTO | ChatChannelPlanTitleDTO)[]>;
   people: ChatPrincipalDTO[];                   // the picker's rows
   /* s3: the person's own session logs, by `${owner}/${device}/${session}`. */
   logs?: Record<string, Record<string, unknown>[]>;
@@ -2991,6 +2996,7 @@ export class FakeDaemon {
   mediaSetup: SavedSetup = { done: false, accounts: [], sources: [], samples: [], neverSay: [], voice: "", approve: true };
   mediaSetupWrites: unknown[] = [];
   mediaOfficial: OfficialAccount[] | null = null;
+  mediaServerIds: Record<string, string> = {};
   mediaOfficialUnavailable = false;
   mediaConnectRoute?: (method: string, path: string, body: Record<string, unknown>) => Response;
   mediaPauses: Record<string, PauseInfo> = {};
@@ -3020,7 +3026,15 @@ export class FakeDaemon {
           settings: [{ label: "Posts", value: this.mediaSetup.approve ? "After your OK" : "Straight away" }],
         }))
       : this.mediaNoAccounts ? [] : MEDIA_ACCOUNTS;
-    return accounts.map((a) => (this.mediaPauses[a.id] ? { ...a, state: "paused" as const } : a));
+    // The server links a row to the account that logged in with its handle, and keeps that link once it's made.
+    for (const o of this.mediaOfficial ?? []) {
+      if (Object.values(this.mediaServerIds).includes(o.account_id)) continue;
+      const row = accounts.find((a) => !this.mediaServerIds[a.id] && a.platform === o.platform
+        && a.handle.replace(/^@/, "").toLowerCase() === o.handle.replace(/^@/, "").toLowerCase());
+      if (row) this.mediaServerIds[row.id] = o.account_id;
+    }
+    return accounts.map((a) => ({ ...a, serverId: this.mediaServerIds[a.id] ?? a.serverId,
+      state: this.mediaPauses[a.id] ? "paused" as const : a.state }));
   }
   private mediaPauseState(id: string): PauseState {
     const pause = this.mediaPauses[id];
@@ -3218,7 +3232,7 @@ export class FakeDaemon {
       return json(method === "PUT" ? { enabled: this.mediaOn } : { enabled: this.mediaOn, available: true });
     }
     if (method === "GET" && path === "/media/release-link") {
-      return json({ available: true, connected: false, baseUrl: "https://media.getbrindle.io",
+      return json({ available: true, connected: false, baseUrl: "https://encore.getbrindle.io",
         repos: [], failure: null, failureKind: null, keychainFailed: false });
     }
     if (path === "/media/settings") {
@@ -4547,11 +4561,12 @@ export class FakeDaemon {
         return json({ disconnected: true });
       }
     }
-    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links|read|prefs|files|ask-teammate|order|slack)(?:\/([^/]+))?)?$/);
+    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|plans|links|read|prefs|files|ask-teammate|order|slack)(?:\/([^/]+))?)?$/);
     if (!m) return error("not_found", `no route ${path}`, 404);
     const [, conv, part, item] = m;
     const row = inConv(conv);
     if (!row) return notMember();
+    if (part === "plans" && !item && method === "GET") return json({ plans: chat.channelPlans?.[conv] ?? [] });
     // l2: a file staged for a message, which names it by the answered key; uploaded before that message.
     if (part === "files" && !item && method === "POST") {
       const name = typeof body.name === "string" ? body.name.replace(/^.*[\\/]/, "") : typeof body.path === "string" ? body.path.replace(/^.*[\\/]/, "") : "";
@@ -4657,7 +4672,7 @@ export class FakeDaemon {
         const known = chat.people.find((x) => x.sub === p.sub);
         return chatPrincipalOut({ ...p, handle: p.handle ?? known?.handle, name: p.name ?? known?.name, member: p.member ?? true });
       }) });
-      if (method === "GET" && !item) return json(out(list));
+      if (method === "GET" && !item) return json({ ...out(list), teams: chat.channelTeams?.[conv] });
       if (method === "POST" && !item) {
         if (row.type !== "channel") return error("invalid_request", "a direct conversation has a fixed set of people", 422);
         // A team is added as its people (the server's require_named_teams), each a member of their own.

@@ -463,7 +463,7 @@ step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the m
 
   await openConv("member", made.conv!);
   const theirs = request("member", shared.title).getByTestId("work-request");
-  await expect(theirs).toContainText("asks you to take a plan");
+  await expect(theirs.getByRole("button", { name: `Take the plan: ${shared.title}`, exact: true })).toBeVisible();
   await expect(theirs).toHaveAttribute("data-state", "submitted");
   await theirs.getByRole("button", { name: "Accept" }).click();
   await expect(theirs).not.toHaveAttribute("data-state", "submitted");

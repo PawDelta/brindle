@@ -62,14 +62,14 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
             self.status = None
             if path == "/auth/signin/brindle/exchange":
                 self.data = None
-                if self.host == "media.getbrindle.io" and method == "POST" and "Authorization" not in headers:
+                if self.host == "encore.getbrindle.io" and method == "POST" and "Authorization" not in headers:
                     payload = json.load(body)
                     if payload == {"code": code, "code_verifier": verifier}:
                         self.data = {"session_token": token}
                     elif payload == {"code": expired_code, "code_verifier": verifier}:
                         self.data = {"session_token": "expired-session"}
                 return
-            authorized = self.host == "media.getbrindle.io" and headers["Authorization"] == f"Bearer {token}"
+            authorized = self.host == "encore.getbrindle.io" and headers["Authorization"] == f"Bearer {token}"
             if not authorized or rejected:
                 self.data = None
             elif method == "POST" and path == "/api/media/email/versions" and json.load(body) == version_request:

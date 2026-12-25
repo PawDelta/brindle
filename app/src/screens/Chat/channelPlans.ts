@@ -41,7 +41,7 @@ export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefi
   if (doc.archived || doc.local_only || doc.draft || (doc.kind !== "plan" && !isPlanDoc(doc, record))) return false;
   const scopes = [doc.scope, ...(doc.scopes ?? []), ...(record?.shared_with ?? [])];
   const linkedRepo = !!doc.plan_repo && channel.links?.some((link) => doc.plan_repo === link.address || doc.plan_repo === link.repo_root);
-  return scopes.some((scope) => scope?.kind === "team" && teamIds.has(scope.id))
+  return scopes.some((scope) => scope?.kind === "group" && teamIds.has(scope.id))
     || (scopes.some((scope) => scope?.kind === "org" && scope.id === org) && (linkedDocIds.has(doc.id) || !!linkedRepo));
 }
 
