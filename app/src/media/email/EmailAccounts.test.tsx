@@ -111,11 +111,15 @@ it("saves the sender on Enter, without leaving the field", async () => {
 /** Mailchimp connected and its sender form open; each save waits for `finish`. */
 async function openSender() {
   let saved = ACCOUNT;
-  const waiting: (() => void)[] = [];
+  const waiting: ((fails: boolean) => void)[] = [];
   const client = open() as ReturnType<typeof open> & { updateMediaEmailAccount: ReturnType<typeof vi.fn> };
   client.mediaEmail.mockImplementation(async () => ({ ...DATA, accounts: [saved] }));
-  client.updateMediaEmailAccount = vi.fn((_id: string, changes: Partial<EmailAccount>) => new Promise((resolve) => {
-    waiting.push(() => { saved = { ...saved, ...changes }; resolve(saved); });
+  client.updateMediaEmailAccount = vi.fn((_id: string, changes: Partial<EmailAccount>) => new Promise((resolve, reject) => {
+    waiting.push((fails) => {
+      if (fails) return reject(new Error("The save failed."));
+      saved = { ...saved, ...changes };
+      resolve(saved);
+    });
   }));
   fireEvent.click(await screen.findByRole("button", { name: /Connect an email tool/ }));
   fireEvent.click(screen.getByRole("button", { name: /Mailchimp/ }));
@@ -124,7 +128,7 @@ async function openSender() {
   const name = await screen.findByLabelText<HTMLInputElement>("Sender name");
   return {
     client, name, replyTo: screen.getByLabelText<HTMLInputElement>("Reply-to address"),
-    finish: () => act(async () => { waiting.shift()!(); }),
+    finish: (fails = false) => act(async () => { waiting.shift()!(fails); }),
     saved: () => saved, elsewhere: (changes: Partial<EmailAccount>) => { saved = { ...saved, ...changes }; },
   };
 }
@@ -149,6 +153,35 @@ it("saves a name put back while the change to it was still saving", async () => 
   expect(client.updateMediaEmailAccount).toHaveBeenCalledTimes(2);
   await finish();
   expect([name.value, saved().senderName]).toEqual([before, before]);
+});
+
+it("keeps the first name typed again while two saves are still on their way", async () => {
+  const { name, finish, saved } = await openSender();
+  for (const value of ["Fernhill", "Oakhill"]) {
+    fireEvent.change(name, { target: { value } });
+    fireEvent.keyDown(name, { key: "Enter" });
+  }
+  fireEvent.change(name, { target: { value: "Fernhill" } });
+  await finish();
+  await finish();
+  expect(name.value).toBe("Fernhill");
+  fireEvent.blur(name);
+  await finish();
+  expect([name.value, saved().senderName]).toEqual(["Fernhill", "Fernhill"]);
+});
+
+it("shows a saved name changed elsewhere, though a newer save of another field failed", async () => {
+  const { name, replyTo, finish, elsewhere } = await openSender();
+  fireEvent.change(name, { target: { value: "Fernhill" } });
+  fireEvent.keyDown(name, { key: "Enter" });
+  fireEvent.change(replyTo, { target: { value: "hello@acme.test" } });
+  fireEvent.keyDown(replyTo, { key: "Enter" });
+  await finish();
+  await finish(true);
+  elsewhere({ senderName: "Renamed" });
+  fireEvent.click(screen.getByRole("switch", { name: "Pause emails" }));
+  await finish();
+  expect([name.value, replyTo.value]).toEqual(["Renamed", "hello@acme.test"]);
 });
 
 it("shows a name changed elsewhere after one typed here was undone", async () => {
