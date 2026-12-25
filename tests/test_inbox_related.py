@@ -48,14 +48,20 @@ def test_explicit_references_precede_repo_text_matches(db, repo, tmp_path):
     options = dict(repo_root=repo, repo_key=repo_key, person="reader", source=("plan", "own"))
     results = inbox_related.related(db, "Does the Rollback Checklist from PR #61 cover this?",
                                     quote="Certificate rotation", **options)
-    assert [(result.kind, result.source_id) for result in results[:2]] == [("plan", "plan"), ("session", "past")]
+    assert [(result.kind, result.target) for result in results[:2]] == [
+        ("plan", inbox_related.RelatedTarget("shared_plan", "plan", repo=repo, revision=1)),
+        ("session", inbox_related.RelatedTarget("session", "past", repo=repo)),
+    ]
     assert len(results) == 3
     doc = results[2]
-    assert (doc.kind, doc.section) == ("document", "Runbook > Certificates")
+    doc_id = db.conn.execute("SELECT id FROM kb_docs WHERE external_id='runbook.md'").fetchone()["id"]
+    assert doc.kind == "document"
+    assert doc.target == inbox_related.RelatedTarget("document", doc_id, section="Runbook > Certificates", repo=repo)
     assert doc.snippet.startswith("Certificate rotation uses token=")
     assert secret not in doc.snippet
 
-    assert inbox_related.related(db, "Can you show me runbook.md?", **options)[0].source_id == doc.source_id
+    assert inbox_related.related(db, "Can you show me runbook.md?", **options)[0].target.id == doc_id
+    assert inbox_related.related(db, "Can you show me runbook.md?", **(options | {"source": ("document", doc_id)})) == []
     assert inbox_related.related(db, "Can you show me hidden.md?", **options) == []
     assert inbox_related.related(db, "Can you show me that?", **options) == []
     (tmp_path / "runbook.md").write_text("<div hidden>Certificate rotation uses the issuer.</div>\n")

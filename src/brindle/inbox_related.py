@@ -19,7 +19,16 @@ from brindle.pro.orgkey import normalize_remote
 from brindle.redact import mask
 
 Kind = Literal["document", "plan", "session"]
-Source = tuple[Kind, str]
+Source = tuple[Kind, int | str]
+
+
+@dataclass(frozen=True)
+class RelatedTarget:
+    kind: Literal["document", "shared_plan", "session"]
+    id: int | str
+    section: str | None = None
+    repo: str | None = None
+    revision: int | None = None
 
 
 @dataclass(frozen=True)
@@ -27,8 +36,7 @@ class RelatedResult:
     kind: Kind
     title: str
     snippet: str
-    source_id: str
-    section: str | None = None
+    target: RelatedTarget
 
 
 @dataclass(frozen=True)
@@ -68,7 +76,7 @@ def related(db: DB, question: str, *, repo_root: str, person: str | None,
     ``person`` is the verified Brindle account ID, or None when signed out.
     Supply the caller's resolved KB repo key for repos indexed by remote;
     otherwise the checkout path is the key. ``source`` is the item's own
-    (kind, ID), with document IDs written as decimal strings.
+    (kind, ID). A ``shared_plan`` target carries the local plan ID and revision.
     """
     if not repo_root or not (question.strip() or (quote or "").strip()):
         return []
@@ -131,8 +139,8 @@ def _safe(value: str) -> str:
     return mask(kb.redact(value)) if not kb.quarantine_reason(value) else ""
 
 
-def _match(kind: Kind, source_id: str, title: str, body: str, terms: set[str], explicit: str,
-           version: str, *, section: str | None = None, chunk_id: str | None = None) -> _Match | None:
+def _match(kind: Kind, target: RelatedTarget, title: str, body: str, terms: set[str], explicit: str,
+           version: str, *, chunk_id: str | None = None) -> _Match | None:
     if not title:
         return None
     title_hits = _terms(title) & terms
@@ -146,7 +154,7 @@ def _match(kind: Kind, source_id: str, title: str, body: str, terms: set[str], e
     line_hits = len(_terms(line) & terms)
     if (not reference or reference not in line.casefold()) and (not line_hits or line_hits < len(title_hits)):
         line = explicit or title
-    return _Match(RelatedResult(kind, title, line[:240], source_id, section),
+    return _Match(RelatedResult(kind, title, line[:240], target),
                   (bool(explicit), len(hits), len(title_hits)), version, chunk_id)
 
 
@@ -161,7 +169,7 @@ def _plans(db: DB, repo: str, person: str | None, target: str | None = None):
         return []
     # The local plan reader's ownership rules, with shared copies and sessions
     # requiring a provider probe omitted when offline access can't be established.
-    sql = ("SELECT p.id, p.root_id, v.title, p.markdown AS body FROM plans p JOIN visuals v ON v.id=p.id"
+    sql = ("SELECT p.id, p.root_id, v.title, p.markdown AS body, p.rev FROM plans p JOIN visuals v ON v.id=p.id"
            " LEFT JOIN agents a ON a.id=p.root_id LEFT JOIN plan_shares s ON s.plan_id=p.id"
            f" WHERE {paths.sql_same('v.repo_root')} AND v.kind='plan'"
            " AND s.doc_id IS NULL AND s.access_refused IS NULL"
@@ -220,8 +228,9 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, text: str, dea
             section = _safe(row["heading_path"])
             if row["heading_path"] and not section:
                 continue
-            hit = _match("document", str(row["id"]), _safe(row["title"] or name), body,
-                         terms, explicit, row["content_hash"], section=section or None, chunk_id=row["chunk_id"])
+            target = RelatedTarget("document", row["id"], section=section or None, repo=repo)
+            hit = _match("document", target, _safe(row["title"] or name), body,
+                         terms, explicit, row["content_hash"], chunk_id=row["chunk_id"])
             if hit:
                 matches.append(hit)
 
@@ -249,12 +258,14 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, text: str, dea
                     if title in body and title not in safe_body:
                         continue
                     explicit = explicit or _file_reference(safe_body, files)
-                    hit = _match(kind, row["id"], title, safe_body, terms, explicit, _version(row))
+                    target = (RelatedTarget("shared_plan", row["id"], repo=repo, revision=row["rev"])
+                              if kind == "plan" else RelatedTarget("session", row["id"], repo=repo))
+                    hit = _match(kind, target, title, safe_body, terms, explicit, _version(row))
                     if hit:
                         matches.append(hit)
     unique = {}
     for match in sorted(matches, key=lambda match: match.score, reverse=True):
-        unique.setdefault((match.result.kind, match.result.source_id), match)
+        unique.setdefault((match.result.kind, match.result.target.id), match)
     return list(unique.values())[:_MAX_MATCHES]
 
 
@@ -265,13 +276,13 @@ def _file_reference(body: str, files: set[str]) -> str:
 def _readable(db: DB, repo: str, repo_key: str, person: str | None, matches: list[_Match],
               source: Source | None, deadline: float) -> list[RelatedResult]:
     results = []
-    seen = {source}
+    seen = {(source[0], str(source[1]))} if source is not None else set()
     identities = _identities()
     for match in matches:
         if monotonic() >= deadline:
             return []
         result = match.result
-        key = (result.kind, result.source_id)
+        key = (result.kind, str(result.target.id))
         if key in seen:
             continue
         if result.kind == "document":
@@ -294,15 +305,15 @@ def _local_open(db: DB, repo: str, person: str | None, match: _Match, identities
     if identities is None:
         return False
     result = match.result
-    rows = (_plans(db, repo, person, result.source_id) if result.kind == "plan"
-            else _sessions(db, repo, result.source_id))
+    target = str(result.target.id)
+    rows = _plans(db, repo, person, target) if result.kind == "plan" else _sessions(db, repo, target)
     return bool(rows and rows[0]["root_id"] not in identities and _version(rows[0]) == match.version)
 
 
 def _document_open(db: DB, repo_key: str, match: _Match) -> bool:
     result = match.result
     row = next(_documents(db, repo_key, set(), [match.chunk_id]), None)
-    if row is None or str(row["id"]) != result.source_id or row["content_hash"] != match.version:
+    if row is None or row["id"] != result.target.id or row["content_hash"] != match.version:
         return False
     doc = kb.document(db, repo_key, row["id"])
     if doc is None or _safe(doc["title"] or PurePosixPath(row["external_id"]).name) != result.title:
@@ -312,7 +323,7 @@ def _document_open(db: DB, repo_key: str, match: _Match) -> bool:
             heading.group(2) == result.title for heading in map(kb._HEADING.match, doc["text"].splitlines()) if heading):
         return False
     labels = {result.title[:240], _safe(name.name)[:240]}
-    return any((chunk.heading_path or None) == result.section
+    return any((chunk.heading_path or None) == result.target.section
                and (result.snippet in labels or any(line.strip().startswith(result.snippet)
                                                    for line in chunk.text.splitlines()))
                for chunk in kb.chunk_markdown(doc["text"]))
