@@ -279,15 +279,6 @@ def test_sources_accounts_and_rule_update(api):
     assert api("GET", "/v1/media/today").json()["posts"] == []
 
 
-def test_add_source_saved_and_listed(api):
-    address = "example.com/news"
-    saved = api("POST", "/v1/media/sources", json={"address": address})
-
-    assert saved.status_code == 200
-    assert saved.json()["name"] == address
-    assert api("GET", "/v1/media/sources").json()["sources"] == [saved.json()]
-
-
 @pytest.mark.variant("Previously stored fragments must match a new address for the same fetched page.")
 def test_add_source_matches_a_stored_address_with_another_fragment(api):
     with closing(MediaStore()) as store:
@@ -299,10 +290,12 @@ def test_add_source_matches_a_stored_address_with_another_fragment(api):
     saved = api("POST", "/v1/media/sources", json={"address": "https://example.com/news#b"})
     assert saved.status_code == 200
     assert saved.json()["id"] == "news"
-    distinct = api("POST", "/v1/media/sources", json={"address": "https://example.com/News#b"})
+    distinct = api("POST", "/v1/media/sources", json={"address": "example.com/News"})
     assert distinct.status_code == 200
     assert distinct.json()["id"] != "news"
-    assert len(api("GET", "/v1/media/sources").json()["sources"]) == 2
+    assert distinct.json()["name"] == "example.com/News"
+    listed = api("GET", "/v1/media/sources").json()["sources"]
+    assert len(listed) == 2 and distinct.json() in listed
 
 
 def test_add_source_duplicate_from_onboarding_at_limit(api):
@@ -325,7 +318,8 @@ def test_add_source_duplicate_from_onboarding_at_limit(api):
 
 
 @pytest.mark.parametrize("address", [
-    "http://127.0.0.1/news",
+    pytest.param("http://127.0.0.1/news", id="private-address", marks=pytest.mark.variant(
+        "An address on the machine itself must be refused, so Encore never reads private pages.")),
     pytest.param("https://example.com/news/%2e%2e/archive", id="ambiguous-path", marks=pytest.mark.variant(
         "Public website URLs with ambiguous paths must also be refused before saving.")),
 ])
@@ -368,7 +362,8 @@ def stores(monkeypatch):
 
 
 STORE_CHANGES = [
-    pytest.param("team-a", "team-b", id="team-to-team"),
+    pytest.param("team-a", "team-b", id="team-to-team", marks=pytest.mark.variant(
+        "A write meant for one team must not be forwarded to another connected team.")),
     pytest.param("team-a", None, id="team-to-local", marks=pytest.mark.variant(
         "A disconnected session must not fall through to the local store.")),
     pytest.param(None, "team-a", id="local-to-team", marks=pytest.mark.variant(
@@ -444,6 +439,7 @@ def test_a_store_read_waits_for_a_session_change_still_running(monkeypatch, stor
         assert read.result().json()["store"] == "team-b"
 
 
+@pytest.mark.variant("A connected team's new source must be saved on its server, not in the local store.")
 def test_add_source_forwarded_when_hosted(api, monkeypatch):
     address = "example.com/news"
     source = {"id": "team-source", "name": address, "kind": "site", "detail": "0 items read",
