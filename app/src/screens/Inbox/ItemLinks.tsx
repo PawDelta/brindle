@@ -4,7 +4,7 @@ import { isPlan, opensVisual, PLAN_CARD_KINDS } from "./items";
 
 export interface ItemLinksProps {
   item: InboxItemDTO;
-  ctx: Pick<QueueContext, "goTo" | "repo" | "sessionTitle" | "onNavigate" | "openUrl"> & Partial<Pick<QueueContext, "review">>;
+  ctx: Pick<QueueContext, "goTo" | "repo" | "sessionTitle" | "onNavigate" | "openUrl"> & Partial<Pick<QueueContext, "review" | "sessionRoot">>;
 }
 
 /** Context links at the start of an open row, using the screen's navigation. */
@@ -13,6 +13,7 @@ export function ItemLinks({ item, ctx }: ItemLinksProps) {
   const navigate = ctx.onNavigate;
   const openUrl = ctx.openUrl;
   const go = item.root_id || item.agent_id ? ctx.goTo(item) : undefined;
+  const root = ctx.sessionRoot ? ctx.sessionRoot(item) : item.root_id;
   const localPlan = item.visual_id && (isPlan(item) || PLAN_CARD_KINDS.includes(item.kind));
 
   if (go && localPlan && !item.section) {
@@ -25,7 +26,7 @@ export function ItemLinks({ item, ctx }: ItemLinksProps) {
       label: section ? `${section}, in the plan` : item.kind === "doc" ? "Open document" : "Open plan",
       open: () => navigate(section || item.kind === "doc" || item.kind === "signed_off" || item.kind === "changes_requested"
         ? { screen: "knowledge", view: "docs", doc, section }
-        : { screen: "shared-design", doc: String(doc), sessionRoot: item.root_id ?? undefined }),
+        : { screen: "shared-design", doc: String(doc), title: item.detail ?? undefined, sessionRoot: root ?? undefined }),
     });
   }
 
@@ -34,9 +35,8 @@ export function ItemLinks({ item, ctx }: ItemLinksProps) {
     links.push({ target: "pr", label: "PR on GitHub", open: () => { void openUrl(url); } });
   }
 
-  const repo = go && item.root_id && navigate && (item.file_count ?? 0) > 0 ? ctx.repo(item) : null;
-  if (repo && item.root_id && navigate) {
-    const root = item.root_id;
+  const repo = go && root && navigate && (item.file_count ?? 0) > 0 ? ctx.repo(item) : null;
+  if (repo && root && navigate) {
     links.push({ target: "changes", label: "Session changes", open: () => navigate({ screen: "session", root, repo, sheet: { kind: "changes" } }) });
   }
 

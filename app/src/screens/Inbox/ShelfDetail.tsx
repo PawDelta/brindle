@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { Plan, PlanReviewerChoice } from "../../api/client";
 import { useDaemon } from "../../api/context";
 import type { InboxItemDTO, PersonDTO, SharePersonDTO, WaitingApprovalDTO } from "../../api/schema";
+import { useAppState, useStore } from "../../store/useStore";
 import type { QueueContext } from "./InboxQueue";
 import { ItemLinks } from "./ItemLinks";
 
@@ -12,7 +13,7 @@ export interface ShelfDetailProps {
   items?: readonly ShelfItem[];
   mode?: "details" | "follow-up";
   onClose?(): void;
-  ctx: Pick<QueueContext, "goTo" | "repo" | "sessionTitle" | "onNavigate" | "openUrl">;
+  ctx: Pick<QueueContext, "goTo" | "repo" | "sessionTitle" | "onNavigate" | "openUrl"> & Partial<Pick<QueueContext, "sessionRoot">>;
 }
 
 function peopleKey(subs: string[]): string {
@@ -31,11 +32,13 @@ interface ApproverPicker {
 
 export function ShelfDetail(props: ShelfDetailProps) {
   const approval = props.item.waiting_approval;
-  return <OpenShelfDetail key={JSON.stringify([approval.plan, approval.version])} {...props} />;
+  const accountGeneration = useAppState((state) => state.chatAccount.generation);
+  return <OpenShelfDetail key={JSON.stringify([approval.plan, approval.version, accountGeneration])} {...props} />;
 }
 
 function OpenShelfDetail({ item, ctx }: ShelfDetailProps) {
   const client = useDaemon();
+  const store = useStore();
   const approval = item.waiting_approval;
   const { version, waiting_on, approved_by } = approval;
   const id = String(approval.plan);
@@ -52,8 +55,8 @@ function OpenShelfDetail({ item, ctx }: ShelfDetailProps) {
   const [notice, setNotice] = useState<{ text: string; failed: boolean }>();
   const [confirmed, setConfirmed] = useState<string>();
 
-  const eligible = (plan: Plan, people: SharePersonDTO[]) => {
-    const named = new Set([...roster(plan).map(({ sub }) => sub), ...approved_by.map(({ sub }) => sub)]);
+  const eligible = (plan: Plan, people: SharePersonDTO[], viewer: string | undefined) => {
+    const named = new Set([viewer, ...roster(plan).map(({ sub }) => sub), ...approved_by.map(({ sub }) => sub)]);
     return people.filter((person) => person.id && person.on_plan_role !== "author" && !named.has(person.id));
   };
 
@@ -62,11 +65,18 @@ function OpenShelfDetail({ item, ctx }: ShelfDetailProps) {
     running.current = true;
     setBusy(true);
     setNotice(undefined);
-    const active = () => current.current?.client === client;
+    const { account, chatAccount } = store.getState();
+    const viewer = account?.signed_in ? account.subject : undefined;
+    const active = () => {
+      const now = store.getState();
+      return current.current?.client === client && now.chatAccount.generation === chatAccount.generation
+        && now.account?.subject === account?.subject;
+    };
     try {
+      if (action !== "withdraw" && !viewer) throw new Error("Sign in to change the approver.");
       // Pull the Library's current review before comparing it to the request on screen.
       // The replacement list preserves the other reviewers and their required flags.
-      const people = action === "withdraw" ? [] : (await client.planPeople(id)).people;
+      const people = action === "withdraw" ? [] : (await client.planPeople(id, { include_unshared: "true" })).people;
       if (!active()) return;
       const plan = await client.syncPlan(id);
       if (!active()) return;
@@ -95,13 +105,13 @@ function OpenShelfDetail({ item, ctx }: ShelfDetailProps) {
       }
 
       if (action === "choose") {
-        setPicker({ plan, people: eligible(plan, people), waiting: waiting_on });
+        setPicker({ plan, people: eligible(plan, people, viewer), waiting: waiting_on });
         setReplacing(waiting_on[0]?.sub ?? "");
         return;
       }
       if (action === "replace") {
         if (!picker || !replacement || !waiting.some(({ sub }) => sub === replacing)
-          || !eligible(plan, people).some(({ id }) => id === replacement)) {
+          || !eligible(plan, people, viewer).some(({ id }) => id === replacement)) {
           throw new Error("That person is no longer available for this approval request.");
         }
         const requested = reviewers.map(({ sub, required }) => ({ sub: sub === replacing ? replacement : sub, required }));

@@ -3,6 +3,8 @@ import { afterEach, expect, it } from "vitest";
 import { DaemonClient, type PlanReviewerChoice } from "../../api/client";
 import { DaemonContext } from "../../api/context";
 import type { PlanGateRowDTO, SharePersonDTO } from "../../api/schema";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { atPhase } from "../../test/planSteps";
 import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 
@@ -32,10 +34,16 @@ function openShelf() {
   }, "asking", 2);
   const library = { plan, writes: 0, denied: false };
   const client = new DaemonClient({ baseUrl: "http://daemon.test", token: "test", fetch: async (url, init) => {
-    switch (new URL(String(url)).pathname) {
-      case "/v1/plans/audit/people":
-        return Response.json({ people: [person("ana", "Ana", "required"), person("chen", "Chen", "required"),
-          person("bo", "Bo", "optional"), person("author", "Author", "author"), person("sam", "Sam")] });
+    const request = new URL(String(url));
+    switch (request.pathname) {
+      case "/v1/plans/audit/people": {
+        const shared = [person("ana", "Ana", "required"), person("chen", "Chen", "required"), person("bo", "Bo", "optional"),
+          person("author", "Original author", "author")];
+        // For an org member, the directory fallback marks everyone as off-plan.
+        const members = [...shared.slice(0, 3).map(({ id, display_name }) => person(id, display_name)),
+          person("owner", "Current owner"), person("sam", "Sam")];
+        return Response.json({ people: request.searchParams.get("include_unshared") === "true" ? members : shared });
+      }
       case "/v1/plans/audit/sync":
         return library.denied
           ? Response.json({ error: { code: "policy_denied", message: "The team policy refused this plan." } }, { status: 403 })
@@ -58,9 +66,13 @@ function openShelf() {
         throw new Error(`Unexpected route ${String(url)}`);
     }
   } });
-  render(<DaemonContext.Provider value={client}>
-    <ShelfDetail item={item} ctx={{ goTo: () => undefined, repo: () => null, sessionTitle: () => null }} />
-  </DaemonContext.Provider>);
+  const store = createAppStore();
+  store.dispatch({ type: "account", account: { signed_in: true, subject: "owner", org_id: "org" } });
+  render(<StoreContext.Provider value={store}>
+    <DaemonContext.Provider value={client}>
+      <ShelfDetail item={item} ctx={{ goTo: () => undefined, repo: () => null, sessionTitle: () => null }} />
+    </DaemonContext.Provider>
+  </StoreContext.Provider>);
   return library;
 }
 
@@ -69,7 +81,7 @@ it("replaces a waiting approver and preserves the other reviewers and their appr
   expect(screen.getByText(item.waiting_approval.holding_up!)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Change approver" }));
   const sam = await screen.findByRole("button", { name: "Sam" });
-  expect(screen.queryByRole("button", { name: /^(Ana|Chen|Bo|Author)$/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^(Ana|Chen|Bo|Current owner)$/ })).toBeNull();
   await act(async () => fireEvent.click(sam));
 
   expect(screen.getByRole("status")).toBeTruthy();

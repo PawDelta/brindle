@@ -41,8 +41,8 @@ it("links to the PR and session changes ahead of the session when all three exis
   const routes: Route[] = [];
   const urls: string[] = [];
   const url = "https://github.com/o/r/pull/9";
-  render(<ItemLinks item={{ kind: "pr_opened", reason: "PR opened", root_id: "root", file_count: 4, url }} ctx={{
-    goTo: () => () => undefined, repo: () => "/repo", sessionTitle: () => "Invites",
+  render(<ItemLinks item={{ kind: "pr_opened", reason: "PR opened", agent_id: "worker", file_count: 4, url }} ctx={{
+    goTo: () => () => undefined, repo: () => "/repo", sessionRoot: () => "root", sessionTitle: () => "Invites",
     onNavigate: (route) => routes.push(route), openUrl: async (url) => { urls.push(url); },
   }} />);
 
