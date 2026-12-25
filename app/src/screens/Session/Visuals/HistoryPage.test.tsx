@@ -73,6 +73,7 @@ it("opens full history below the reader bar, compares the selected revision, and
   expect(list.querySelector('[data-revision="2"]')?.textContent).toContain(plan.revisions![0].title);
   expect(list.querySelector('[data-revision="2"] svg')).toBeNull();
 
+  expect(list.querySelector('[aria-pressed="true"]')?.closest("li")?.dataset.revision).toBe("3");
   const preview = await selectOlder(history);
   const changed = within(preview).getByRole("region", { name: "Revision comparison" });
   expect(changed.dataset.revision).toBe("2");
@@ -116,4 +117,27 @@ it("keeps View active and associates disabled Restore with the freeze reason", a
   const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
   expect(preview.contains(reason)).toBe(true);
   expect(reason?.textContent?.trim()).toBeTruthy();
+});
+
+it("opens on the newest revision that wasn't discarded, and still opens a discarded one when picked", async () => {
+  const discarded: DocHistoryEntry = { id: "r4", kind: "revision", actor: "person", at: 200_002, rev: 4, version: null, discarded: true };
+  const asked: number[] = [];
+  const reader = {
+    ...client(true),
+    sharedDesignHistory: async () => ({ events: [...events, discarded] }),
+    sharedDesignRevisionChanges: async (_id: string, rev: number): Promise<DocRevisionComparison> => {
+      asked.push(rev);
+      return { revision: { ...plan, rev }, previous: { ...plan, rev: rev - 1 }, changes: [] };
+    },
+  };
+  render(<SharedDesignReader client={reader} docId={plan.id} onBack={() => {}} />);
+  const history = await openHistory();
+  const row = (rev: number) => history.querySelector<HTMLButtonElement>(`[data-revision="${rev}"] button`)!;
+  expect(row(3).getAttribute("aria-pressed")).toBe("true");
+  expect(asked).toEqual([3]);
+
+  await act(async () => fireEvent.click(row(4)));
+  expect(row(4).getAttribute("aria-pressed")).toBe("true");
+  expect(asked).toEqual([3, 4]);
+  expect(within(history).getByRole("region", { name: "Revision comparison" }).dataset.revision).toBe("4");
 });

@@ -1557,6 +1557,9 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         else:
             if revised_from is not None:
                 _refuse_overwrite(c, current, replaced, revised_from, any_author=keep)
+            # The revision this one replaces, read under the write lock: a draft may have been started since
+            # ``replaced`` was read. Its title is from that read, as the publication has set the new one.
+            plan_docs.keep(c, {**plan_docs.revision(db, vid), "title": replaced["title"]})
             # Only a plan still waiting on the person takes a revision: one
             # approved since the check above stays approved.
             changed = c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?,"
@@ -1565,7 +1568,6 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
             if not changed:
                 raise ServiceError("approved", "that plan is approved; propose a new plan instead", 409)
             inbox_team.remember_handled_changes(c, vid)
-            plan_docs.keep(c, replaced)
         plan_docs.insert_revision(c, vid, rev, plan_docs.SUPERVISOR, "proposal", lede, parts, markdown, decisions,
                                   split, ask, [s["id"] for s in parts if previous.get(s["id"]) != s], now,
                                   title=title)
@@ -3256,6 +3258,7 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
         plan_docs.keep(c, plan_docs.revision(db, p["id"]))     # the draft's newest text stays as history
         kept = plan_docs.revision(db, p["id"], latest["rev"])
         discarded = plan_docs.discard_draft_revisions(c, p["id"], latest["rev"], at)
+        plan_docs.record_discard(c, p["id"], db.next_plan_rev(c, p["id"]), latest["rev"], at)
         resumed = latest["state"] == V_PAUSED
         built = latest["state"] in (V_PAUSED, V_BUILDING, V_SHIPPED)
         if resumed:

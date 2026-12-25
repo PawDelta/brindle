@@ -461,6 +461,199 @@ def test_a_held_approval_whose_build_failed_builds_on_the_next_pass(db, plan, cl
     assert db.conn.execute("SELECT approve_wanted FROM plan_shares WHERE plan_id=?", (plan,)).fetchone()[0] is None
 
 
+@pytest.mark.variant("a draft started after a discard was compared with the discarded text, showing changes nobody made")
+def test_a_discarded_draft_stays_in_history_but_is_no_default_baseline(db, plan, clock):
+    from brindle import plan_docs
+
+    def compared(rev: int) -> tuple[int, int]:
+        got = plan_docs.comparison(db, plan, str(rev))
+        return got["revision"]["rev"], got["previous"]["rev"]
+
+    def listed() -> tuple[list[int], list[int]]:
+        events = plan_docs.timeline(db, plan)["events"]
+        return ([e["rev"] for e in events if e["kind"] == "revision"],
+                [r["rev"] for r in plan_docs.fields(db, plans.get(db, plan))["revisions"]])
+
+    building(db, clock)
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    revise(db, clock, 2, "Presets per team.")
+    revise(db, clock, 3, "Presets per org.")
+    assert compared(3) == (3, 2)
+    assert not any("discarded" in e for e in plan_docs.timeline(db, plan)["events"])
+
+    assert listed() == ([3, 2, 1], [1, 2, 3])
+    plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=clock.tick())
+    assert listed() == ([3, 2, 1], [1, 2, 3])       # back on revision 1, still listed once
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+
+    assert listed() == ([4, 3, 2, 1], [1, 2, 3, 4])
+    assert compared(4) == (4, 1)        # the new draft, not edited yet
+    revise(db, clock, 4, "Presets per repo.")
+    revise(db, clock, 5, "Presets per branch.")
+    assert compared(4) == (4, 1) and compared(5) == (5, 4)
+    assert compared(2) == (2, 1) and compared(3) == (3, 2)      # a discarded revision opens as it did
+    for rev, word in ((2, "team."), (3, "org.")):       # asked for by number, each is still a baseline
+        chosen = plan_docs.comparison(db, plan, "4", against=rev)
+        assert (chosen["revision"]["rev"], chosen["previous"]["rev"]) == (4, rev)
+        goal, = chosen["changes"]
+        assert (goal["section"], goal["before"]["markdown"], goal["after"]["markdown"]) == (
+            "goal", f"Presets per {word}", "Presets per repo.")
+    assert {e["rev"]: e.get("discarded", False) for e in plan_docs.timeline(db, plan)["events"]
+            if e["kind"] == "revision"} == {1: False, 2: True, 3: True, 4: False, 5: False}
+
+    # A second discard, recorded at the very time of the first: the two drafts still aren't one.
+    first = db.conn.execute("SELECT discarded_at FROM plan_revisions WHERE plan_id=? AND rev=3", (plan,)).fetchone()[0]
+    assert plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=first)["discarded"] == [4, 5]
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    baselines = {2: 1, 3: 2, 4: 1, 5: 4, 6: 1}
+    assert {rev: compared(rev)[1] for rev in baselines} == baselines
+    revise(db, clock, 6, "Presets per person.")
+    assert {rev: compared(rev)[1] for rev in baselines} == baselines
+
+
+def withdrawn_there(db) -> None:
+    """The shared plan's version withdrawn in the Library, as a sync records it: no new revision here."""
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, review) VALUES (?, 'doc1', 'me', ?)",
+                  (PID, json.dumps({"draft": {"frozen": None}})))
+        c.execute("UPDATE plan_versions SET library_rev=7 WHERE plan_id=? AND state='asking'", (PID,))
+        c.execute("INSERT INTO plan_history_events (plan_id, event_key, kind, actor, at)"
+                  " VALUES (?, 'reopen:7', 'reopen', 'person', 1)", (PID,))
+    assert plans.record_library_freeze(db, PID, "person") == "withdrawn"
+    with db.tx() as c:      # the discards after it are local: no Library to ask
+        c.execute("DELETE FROM plan_shares WHERE plan_id=?", (PID,))
+
+
+def walk(db, clock, steps: str, tick: float = 60.0) -> None:
+    """Take plan PID through ``steps``, its clock moving ``tick`` seconds at each."""
+    from brindle import visual_offers
+
+    for step in steps.split():
+        rev, latest = plans.get(db, PID)["rev"], db.latest_plan_version(PID)
+        now = clock.tick(tick)
+        if step == "build":
+            building(db, clock, rev)
+        elif step == "ask":
+            plans.ask_for_approval(db, PID, rev, approval=PERSON_IN_APP, now=now)
+        elif step == "start":
+            plans.start_draft(db, PID, author="person", now=now)
+            revise(db, clock, rev := plans.get(db, PID)["rev"], f"Text {rev}.")
+        elif step == "propose":     # the supervisor's revision, which starts a draft with no start_draft
+            with db.tx() as c:
+                visual_offers._grant(c, ROOT, "plan")
+            plans.propose(db, db.get_agent(ROOT), "", plan_id=PID, base=f"r{rev}",
+                          sections=[{"id": "goal", "title": "Goal", "markdown": f"Proposed after {rev}."}])
+        elif step == "discard":
+            plans.discard_draft(db, PID, approval=PERSON_IN_APP, now=now)
+        elif step == "withdraw":
+            plans.withdraw_ask(db, PID, latest["version"], by="person")
+        else:
+            assert step == "withdrawn-there"
+            withdrawn_there(db)
+
+
+def baselines(db) -> dict[int, int]:
+    from brindle import plan_docs
+
+    return {n: plan_docs.comparison(db, PID, str(n))["previous"]["rev"] for n in range(2, plans.get(db, PID)["rev"] + 1)}
+
+
+def discards(db) -> dict[str, int]:
+    return {r["event_key"]: r["rev"] for r in db.conn.execute(
+        "SELECT event_key, rev FROM plan_history_events WHERE plan_id=? AND event_key LIKE 'discard:%'", (PID,))}
+
+
+@pytest.mark.parametrize("tick", [pytest.param(0.0, id="one-time"), pytest.param(-60.0, id="clock-goes-back")])
+@pytest.mark.parametrize("steps,recorded,expected", [
+    pytest.param("ask propose discard propose discard start", {"discard:3": 1, "discard:4": 1},
+                 {2: 1, 3: 1, 4: 1}, id="supervisor-revisions",
+                 marks=pytest.mark.variant("a draft the supervisor began has no start event to name its version")),
+    pytest.param("build start ask start discard start discard start withdraw", {"discard:4": 2, "discard:5": 2},
+                 {2: 1, 3: 2, 4: 2, 5: 2, 6: 5}, id="withdrawn-after-discards",
+                 marks=pytest.mark.variant("the version a discarded draft was opened on is gone")),
+    pytest.param("build start ask start discard withdraw discard start", {"discard:4": 2, "discard:5": 1},
+                 {2: 1, 3: 2, 4: 2, 5: 1}, id="withdrawn-between-discards",
+                 marks=pytest.mark.variant("a withdrawal's own revision follows a discard, then is discarded")),
+    pytest.param("build start ask start discard withdrawn-there discard start discard start",
+                 {"discard:4": 1, "discard:5": 1}, {2: 1, 3: 2, 4: 1, 5: 1}, id="two-discards-one-next-revision",
+                 marks=pytest.mark.variant("the second discard's record must replace the first's")),
+])
+def test_each_revision_compares_with_the_one_it_was_written_from(db, plan, clock, tmp_path, monkeypatch, steps,
+                                                                 recorded, expected, tick):
+    from brindle import plan_docs, visuals
+
+    monkeypatch.setattr(visuals, "store_root", lambda repo_root: tmp_path / "visuals")     # propose writes its page
+    walk(db, clock, steps, tick)
+    assert discards(db) == recorded
+    assert baselines(db) == expected
+    assert {e["kind"] for e in plan_docs.timeline(db, plan)["events"]} <= {"revision", "sign_off", "reopen"}
+
+
+@pytest.mark.variant("a draft started while the supervisor's revision was being made is the one it replaces")
+def test_a_revision_replaces_the_draft_started_while_it_was_being_made(db, plan, clock, tmp_path, monkeypatch):
+    from brindle import plan_docs, visual_offers, visuals
+
+    monkeypatch.setattr(visuals, "store_root", lambda repo_root: tmp_path / "visuals")
+    walk(db, clock, "ask start discard")        # revision 2 is discarded, revision 1 current again
+    read = plans._revised_from
+
+    def start_meanwhile(*args, **kwargs):       # propose has read revision 1 and hasn't taken the write lock
+        got = read(*args, **kwargs)
+        assert plans.start_draft(db, PID, author="person", now=clock.tick())["draft_rev"] == 3
+        return got
+
+    with db.tx() as c:
+        visual_offers._grant(c, ROOT, "plan")
+    with monkeypatch.context() as patched:
+        patched.setattr(plans, "_revised_from", start_meanwhile)
+        plans.propose(db, db.get_agent(ROOT), "", title="A new name", plan_id=PID, base="r1",
+                      sections=[{"id": "goal", "title": "Goal", "markdown": "The supervisor's text."}])
+
+    assert plans.get(db, PID)["rev"] == 4
+    started = plan_docs.revision(db, PID, 3)        # stored, as the person opened it: the version's text and name
+    assert (started["author"], started["source"], started["markdown"], started["title"]) == (
+        "person", "draft", plan_docs.revision(db, PID, 1)["markdown"], "Org presets")
+    assert plan_docs.revision(db, PID, 4)["title"] == "A new name"
+    assert baselines(db) == {2: 1, 3: 1, 4: 3}
+    walk(db, clock, "discard start")
+    assert discards(db) == {"discard:3": 1, "discard:5": 1}
+    assert baselines(db) == {2: 1, 3: 1, 4: 3, 5: 1}        # never the other discarded draft, revision 2
+
+
+@pytest.mark.variant("discards made before their records were kept")
+def test_a_discard_with_no_record_keeps_the_baselines_it_had(db, plan, clock):
+    walk(db, clock, "build start discard start discard start")
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_history_events WHERE event_key LIKE 'discard:%'")
+    assert baselines(db) == {2: 1, 3: 1, 4: 1}      # from the version each draft was opened on
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_history_events WHERE kind='draft'")
+    assert baselines(db) == {2: 1, 3: 2, 4: 1}      # the revision before, never a discarded one for a kept one
+
+
+@pytest.mark.parametrize("fails", [
+    pytest.param("brindle.plan_docs.record_discard", id="the-record"),
+    pytest.param("brindle.plans._link_queued_milestones", id="after-the-record",
+                 marks=pytest.mark.variant("a failure once both are written undoes both")),
+])
+def test_a_discard_and_its_record_are_kept_or_undone_together(db, plan, clock, monkeypatch, fails):
+    def state():
+        return [[tuple(r) for r in db.conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                for table in ("plans", "plan_revisions", "plan_versions", "plan_history_events")]
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("stopped")
+
+    walk(db, clock, "build start")
+    before = state()
+    with monkeypatch.context() as patched, pytest.raises(RuntimeError, match="stopped"):
+        patched.setattr(fails, fail)
+        plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=clock.tick())
+    assert state() == before and not discards(db)
+    walk(db, clock, "discard")
+    assert discards(db) == {"discard:3": 1}
+
+
 def test_discard_draft_is_the_persons_alone(db, plan, clock):
     building(db, clock)
     plans.start_draft(db, plan, author="person", now=clock.tick())

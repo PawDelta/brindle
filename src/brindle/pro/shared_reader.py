@@ -526,18 +526,26 @@ def timeline(doc_id: str, *, client=None, store=None) -> dict:
     return {"events": sorted(events, key=lambda e: (e["at"], e["id"]), reverse=True)}
 
 
-def comparison(doc_id: str, rev: int, *, client=None, store=None) -> dict:
-    """Fetch immutable Library revisions under this account's current access checks."""
+def comparison(doc_id: str, rev: int, against: int | None = None, *, client=None, store=None) -> dict:
+    """Fetch immutable Library revisions under this account's current access checks.
+
+    ``against`` names the baseline; without it, the revision retained before ``rev``."""
     client, store = ad._session(client, store)
     ad.require_entitlement(store)
     view = ad.api("GET", sd._path(doc_id), client=client, store=store)
-    retained = [r["rev"] for r in view.get("revisions") or [] if isinstance(r, dict)
-                and isinstance(r.get("rev"), int) and r["rev"] < rev]
+    listed = [r["rev"] for r in view.get("revisions") or [] if isinstance(r, dict) and isinstance(r.get("rev"), int)]
+    retained = [n for n in listed if n < rev]
 
     def revision(n: int) -> dict:
         content = ad.api("GET", sd._path(doc_id, f"/revisions/{n}"), client=client, store=store)
         return {"rev": n, **sd._readable(content)}
 
+    if against is not None:
+        current = revision(rev)
+        if against not in listed:
+            raise ServiceError("not_found", "no such revision", 404)
+        plan_docs.require_earlier(rev, against)
+        return plan_docs.compare_revisions(current, revision(against))
     return plan_docs.compare_revisions(revision(rev), revision(max(retained)) if retained else None)
 
 

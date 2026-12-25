@@ -18,6 +18,29 @@ import releaseUnpushed from "../../../tests/fixtures/plan_ownership/local/releas
 import assignConflict from "../../../tests/fixtures/plan_ownership/local/assign.conflict.json";
 
 describe("DaemonClient", () => {
+  it("asks for a comparison baseline only when one is named", async () => {
+    const asked: string[] = [];
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: "t", fetch: async (input) => {
+      const url = new URL(String(input));
+      asked.push(url.pathname + url.search);
+      return new Response("{}");
+    } });
+    await client.planRevisionChanges("p1", 4);
+    await client.planRevisionChanges("p1", 4, 1);
+    await client.sharedDesignRevisionChanges("d1", 4, "/r");
+    await client.sharedDesignRevisionChanges("d1", 4, undefined, 1);
+    expect(asked).toEqual([
+      "/v1/plans/p1/revisions/4/changes", "/v1/plans/p1/revisions/4/changes?against=1",
+      "/v1/shared-designs/d1/revisions/4/changes?repo=%2Fr", "/v1/shared-designs/d1/revisions/4/changes?against=1",
+    ]);
+    // Refused here, not sent: a null would be left out of the query and compare with the default.
+    for (const against of [null, 0, -1, NaN, 2 ** 53] as number[]) {
+      await expect(client.planRevisionChanges("p1", 4, against), String(against)).rejects.toMatchObject({ code: "invalid", status: 400 });
+      await expect(client.sharedDesignRevisionChanges("d1", 4, undefined, against), String(against)).rejects.toMatchObject({ code: "invalid", status: 400 });
+    }
+    expect(asked).toHaveLength(4);
+  });
+
   it("sends app debug logs after a late staff grant and stops when switched off", async () => {
     const daemon = new FakeDaemon({ debug: { staff: false, enabled: false } });
     let finishPut!: () => void;

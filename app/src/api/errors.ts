@@ -58,3 +58,11 @@ export class DaemonError extends Error {
     this.reasons = reasons;
   }
 }
+
+/* Refuses a comparison baseline that isn't a revision number, as the daemon does (routes_visuals._against).
+   Only `undefined` means none was named: a null is refused, not read as the default comparison. */
+export function checkBaseline(against: unknown): void {
+  if (against !== undefined && !(Number.isSafeInteger(against) && (against as number) > 0)) {
+    throw new DaemonError("invalid", "Choose an earlier revision to compare with.", 400);
+  }
+}

@@ -71,6 +71,21 @@ def test_timeline_and_revision_changes_through_daemon(db, session):
         assert changed["decision:d1"]["spans"]
         assert "removed" not in {s["id"] for s in structural["document"]}
 
+        changes = f"/v1/plans/{pid}/revisions/3/changes"
+        assert structural["previous"]["rev"] == 2
+        chosen = client.get(changes, params={"against": 1}).json()
+        assert (chosen["revision"]["rev"], chosen["previous"]["rev"]) == (3, 1)
+        summary = next(c for c in chosen["changes"] if c["section"] == "summary")
+        assert (summary["before"]["markdown"], summary["after"]["markdown"]) == ("The old text.", "The new text.")
+        assert client.get(changes, params={"against": 2}).json() == structural
+        refused = {raw: client.get(changes, params={"against": raw}).status_code
+                   for raw in ("", "x", "0", "-1", "1.5", "\u00b2", "9" * 5000, "3", "999",
+                               str(2**53 - 1), str(2**53))}
+        assert refused == {**dict.fromkeys(refused, 400), "999": 404, str(2**53 - 1): 404}
+        # A revision that exists but is later than the one compared.
+        assert client.get(f"/v1/plans/{pid}/revisions/2/changes", params={"against": 3}).status_code == 400
+        assert client.get(f"/v1/plans/{pid}/revisions/999/changes", params={"against": 1}).status_code == 404
+
 
 def test_relay_records_confirmed_actions_and_not_refusals(db, session, monkeypatch):
     import asyncio

@@ -27,6 +27,7 @@ export interface HistoryEvent {
   detail?: string;
   /* A revision's number: picking it shows what it changed in the doc. */
   rev?: number;
+  discarded?: boolean;
 }
 
 export interface WorkItem {
@@ -110,7 +111,7 @@ export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: 
       : e.kind === "pick" ? `picked ${(e.decision && e.option && choiceOf?.(e.decision, e.option)) || "an option"}${e.after_approval ? " after approving" : ""}`
       : "requested changes",
     at: e.at, when: `${e.observed ? "Observed " : ""}${new Date(e.at * 1000).toLocaleString()}`, detail: e.changed?.join(", "),
-    rev: e.kind === "revision" ? e.rev ?? undefined : undefined,
+    rev: e.kind === "revision" ? e.rev ?? undefined : undefined, discarded: e.discarded,
   }));
 }
 
@@ -189,7 +190,7 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
     }
   }, [client, planId, close]);
   const selected = page ? events?.find((e) => e.rev != null && e.rev === selection)
-    ?? events?.find((e) => e.rev != null) : undefined;
+    ?? events?.find((e) => e.rev != null && !e.discarded) : undefined;
   const selectedRev = selected?.rev;
   useEffect(() => {
     if (selectedRev != null) void pick(selectedRev);
