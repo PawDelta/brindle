@@ -862,12 +862,16 @@ def _live_supervisor(db: DB, ws: Workspace, other_than: str, provider: str) -> A
     """The newest live session chat (an interactive root) running in ``ws``,
     on ``provider``, other than ``other_than``: its pane is up and still its own.
     Not one another session's provider switch launched and hasn't given its
-    work yet: that switch stops it if it fails."""
+    work yet: that switch stops it if it fails. Nor one from an accepted work
+    request, which keeps to that request."""
+    from brindle import session_switch
+
     panes = tmux.list_panes()
     owners = agents.pane_owners(db, panes)
     for a in reversed(db.list_agents(ws.id)):
         if (a.id != other_than and a.provider == provider and a.mode == "interactive" and a.parent_id is None
                 and a.status not in ("paused", "done") and not db.unused_launch(a.id)
+                and not session_switch.stays(db, a.id)
                 and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)):
             return a
     return None

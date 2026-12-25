@@ -1289,17 +1289,41 @@ def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move,
     assert offered == [conv if how == "shared" else None] * 2
 
 
-def test_a_session_from_an_accepted_request_stays_with_its_supervisor(db, quota_move):
-    """Its permission limits and the owner's Stop are held by the session that accepted it."""
+def _accepted_request(db, root_id):
     from brindle.pro import session_log
 
-    session_log.record_request(db, "root", "req_1", "c" * 32, "org_1", "restricted", 4, "usr_me", "agent")
+    session_log.record_request(db, root_id, "req_1", "c" * 32, "org_1", "restricted", 4, "usr_me", "agent")
+
+
+@pytest.mark.parametrize("marked", [True, pytest.param(False, marks=pytest.mark.variant(
+    "It launches with its limits set, before the request's mark is written"))])
+def test_a_session_from_an_accepted_request_stays_with_its_supervisor(db, repo, quota_move, monkeypatch, marked):
+    """Its permission limits and the owner's Stop are held by the session that accepted it."""
+    from brindle import permissions
+    from brindle.service import sessions as service
+
+    if marked:
+        _accepted_request(db, "root")
+    else:
+        permissions.set_session_preset("root", permissions.RESTRICTED)
     ws = db.get_workspace(db.get_agent("root").workspace_id)
+    monkeypatch.setattr(service, "session_root", lambda *args: "root")
+    checkouts = db.conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
     for move in (quota_move, lambda: session_switch.switch(db, "root", "codex", NOW),
-                 lambda: session_switch.targets(db, "root", NOW), lambda: sessions.handover(db, "root", ws)):
+                 lambda: session_switch.targets(db, "root", NOW), lambda: sessions.handover(db, "root", ws),
+                 lambda: service.handover(db, str(repo), "feature-x")):
         with pytest.raises(agents.AgentError):
             move()
     assert [a.id for a in db.list_agents()] == ["root"] and _running(db) == ["claude"]
+    assert db.conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == checkouts       # refused before a checkout was made for it
     db.conn.execute("DELETE FROM provider_switches")
     assert provider_switch.maybe_offer(db, "root", NOW) is None      # and none is offered: it waits
     assert db.conn.execute("SELECT 1 FROM events WHERE kind='provider_switch.waiting' AND root_id='root'").fetchone()
+
+
+def test_a_session_from_an_accepted_request_takes_no_other_sessions_work(db, quota_move, monkeypatch):
+    db.add_agent(replace(db.get_agent("root"), id="request", provider="codex", tmux_window="@request"))
+    _accepted_request(db, "request")
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
+    assert quota_move().id not in ("root", "request")
