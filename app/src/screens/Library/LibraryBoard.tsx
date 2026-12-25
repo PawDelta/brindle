@@ -17,6 +17,8 @@ import { StateMark, stateAppearance } from "../../components/StateMark";
 import type { LibraryDocs } from "../../components/useLibraryDocs";
 import { useChatFeature } from "../Chat/people";
 import { planQuestions } from "../Chat/channelPlans";
+import { useOpenRequests, type RequestsClient } from "../Chat/useOpenRequests";
+import { PlanRequest, planRequests, type PlanRequestClient } from "./PlanRequest";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
@@ -175,12 +177,12 @@ async function flushOrder(u: Unsaved, put: BoardOrderProps["client"]) {
         if (!fresh()) return;
         if (theirs) u.saved = theirs;
         if (theirs && beaten++ < BEATEN_AT_MOST) {
-          u.board?.tell("Someone moved a card first; your move was made on their order.");
+          u.board?.tell("Someone moved a plan first; your move was made on their order.");
           continue;
         }
         u.moves = [];
         u.board?.show(u.saved);
-        u.board?.tell(lost ? "Someone moved a card first; their order is shown. Move it again if you still want to."
+        u.board?.tell(lost ? "Someone moved a plan first; their order is shown. Move it again if you still want to."
           : e instanceof Error ? e.message : String(e));
         return;
       }
@@ -334,6 +336,8 @@ type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<strin
   ownership?: Ownership | null;
   /* l2: Ask a teammate in the footer, beside the ownership controls: absent while Team chat is off. */
   ask?: Omit<AskTeammateProps, "docId" | "title"> | null;
+  /* The open requests to take a plan, answered or withdrawn on its card (absent while Team chat is off). */
+  takes?: (RequestsClient & PlanRequestClient) | null;
   /* r2: the channel's stored order (absent without a channel: newest first); a card to bring into view and
      light (a plan @brindle named). */
   order?: BoardOrderProps | null; card?: string };
@@ -352,10 +356,12 @@ export function LibraryBoard(props: LibraryBoardProps) {
 
 const NO_INBOX: InboxItemDTO[] = [];
 const noStore = () => () => undefined;
+const BOTH = ["assignee", "sender"] as const;
 
-function Board({ docs, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, order: ordering, channel, card: focus, proposals: proposing, chat,
+function Board({ docs, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, proposals: proposing, chat,
   taskClient, taskRepo, taskDraftState, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
+  const taking = useOpenRequests(takes, BOTH);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
   const brindle = useChatFeature("brindle");
@@ -445,10 +451,16 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
     : null;
   return (
     <div ref={boardElement} className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="library-board">
+      {(channel?.conv || takes) && <p className="border-t border-line px-3 py-1.5 text-xs text-ink-3" data-testid="board-intro">
+        The plans, with the backlog built in: the backlog is every column before Building. A plan’s column is the stage it has reached, and nobody sets that by hand.
+        {board.order && channel?.conv && ` Inside Drafting, In review and Approved, the top plan is the most important: drag a plan up or down, or use its arrows, and every member of # ${channel.name} sees the same order and who changed it.`}
+        {means && ` Take an approved plan yourself${ask ? ", or ask a teammate to take one" : ""}. A plan in Building names its owner.`}
+        {channel?.conv && brindle && <span data-testid="board-ask-brindle"> To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</span>}
+        {takes && " A request waits until it is answered or withdrawn."}
+      </p>}
       {(channel || board.note || orderNote) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5 text-xs text-ink-3">
           {channel && <BoardChannelPick channel={channel} />}
-          {channel?.conv && brindle && <p data-testid="board-ask-brindle">To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</p>}
           {(board.note || orderNote) && (
             <p role={board.note ? "alert" : undefined} data-testid="board-order-note">
               {board.note ?? orderNote}
@@ -476,7 +488,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
             setDragging(null);
             if (!from) return;
             if (!key || from.column !== column.id) {
-              board.setNote("A card moves to another column only when its stage changes; drag it up or down within its column.");
+              board.setNote("A plan moves to another column only when its stage changes; drag it up or down within its column.");
               return;
             }
             move(key, ids, from.id, index);
@@ -500,7 +512,9 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
                 const index = positions[i];
                 const arrows = key && board.order && !local.has(d.id)
                   ? <OrderArrows key="order" title={d.title || d.id} first={index === 0} last={index === ids.length - 1} onMove={(by) => move(key, ids, d.id, index + by)} /> : null;
-                const shown = withFooter(parts(d), column.id === "building" ? builtBy(d) : null, arrows);
+                const asked = takes ? planRequests(taking.requests, d.id).map((r) =>
+                  <PlanRequest key={r.request} request={r} client={takes} onDone={taking.reload} />) : [];
+                const shown = withFooter(parts(d), column.id === "building" ? builtBy(d) : null, ...asked, arrows);
                 return (
                   <div key={d.id} draggable={!!arrows} data-card={d.id} data-focused={focus === d.id || undefined}
                     className="rounded-md data-[focused]:outline data-[focused]:outline-2 data-[focused]:outline-offset-2 data-[focused]:outline-ink"

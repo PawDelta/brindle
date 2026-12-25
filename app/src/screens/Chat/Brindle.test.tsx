@@ -72,7 +72,8 @@ it("inline sources open what the reader may see and link nothing else", () => {
   expect(sources.queryByText(unlinked.detail)).toBeNull();
   fireEvent.click(sources.getByRole("button", { name: doc.title }));
   expect(navigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: doc.id, title: doc.title });
-  expect(sources.getByText("Keep stable IDs").closest("button, a")).toBeNull();
+  fireEvent.click(sources.getByRole("button", { name: "Keep stable IDs" }));
+  expect(navigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "rules" });
   expect(sources.getByText("Index migration notes").closest("button, a")).toBeNull();
   expect(sources.getByText("Cut-over runbook").closest("button, a")).toBeNull();
   expect(sources.queryByText("Unknown")).toBeNull();

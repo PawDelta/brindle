@@ -4,16 +4,33 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, onAction, registerActionTypes, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
+import { CHAT_PREFIX, chatLink } from "../../lib/deeplink";
 import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
+import type { ChatHere, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
 import { OWNERSHIP_KINDS, describeItem, isWaitingApproval, itemKey, kindLabel, prDecision } from "./items";
-import { activeRows, chatNotifies, chatPaused, partOf } from "./queue";
+import { activeRows, chatNotifies, chatPaused, partOf, type ChatPrefs } from "./queue";
+
+/* The reads an @here notification makes of its message. */
+export type ChatReader = Pick<DaemonClient, "chatMessages" | "chatThread" | "chatPeople">;
+
+/* The Inbox rows that are one message, which an @here may also be: they open it, and notify once. */
+const MESSAGE_KINDS = new Set(["chat_mention", "chat_direct", "chat_thread_reply"]);
+
+/* One message of one membership: after leaving and rejoining, it may be said again. */
+const toldKey = (org: string, conv: string, membership: number | undefined, seq: number) => `${org}/${conv}/${membership ?? 0}/${seq}`;
+
+/* Whether chat's level and mute let `item` notify (the pause is the caller's). */
+const allowed = (item: InboxItemDTO, prefs: ChatPrefs) =>
+  (prefs.notify === "all" || prefs.notify === "mentions") && chatNotifies(item, prefs);
 
 export interface InboxSink {
-  /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action.
+  /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action,
+     or the chat message (a brindle://chat link) a click on it opens.
      `session`: the session (root id) whose item it is, for a sink whose click shows it. */
   notify(title: string, body: string, link?: string, session?: string, current?: () => boolean): void;
   /* The tray / menu-bar badge (src-tauri set_inbox_count). */
@@ -61,7 +78,14 @@ function savePrHistory(storageKey: string, history: string[]): void {
   }
 }
 
-export function watchInbox(store: AppStore, sink: InboxSink): () => void {
+export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader | null): () => void {
+  // @here messages already looked at, those a pause kept waiting, and the messages (org/conv/seq) a
+  // notification was raised for.
+  const heard = new WeakSet<ChatHere>();
+  const waited = new WeakSet<ChatHere>();
+  const told = new Set<string>();
+  // Seconds: an @here sent before the app started is history.
+  const startedAt = Math.floor(Date.now() / 1000);
   let seen: Set<string> | null = null;
   let seenChat = false;
   const seenPrs = loadPrHistory(PR_OPENED_HISTORY_KEY);
@@ -86,11 +110,19 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     // Permission and a failed native toast can each outlive this account or membership.
     const { chat } = store.getState();
     const account = verifiedChatAccount(chat);
-    const { conv, org, root, seq } = item.chat;
+    const { conv, org, root, seq, thread_seq } = item.chat;
     if (!account || account.org !== org) return;
     const membership = chat.rejoins.get(conv);
     const key = itemKey(item);
-    sink.notify(title, body, undefined, item.root_id ?? undefined, () => {
+    let link: string | undefined;
+    if (MESSAGE_KINDS.has(item.kind) && seq) {
+      const message = toldKey(org, conv, membership, seq);
+      if (told.has(message)) return;
+      told.add(message);
+      // A thread's link numbers the reply (thread_seq), not the channel; a row without it opens the thread.
+      link = chatLink({ org, conv, ...(root ? { root, seq: thread_seq ?? undefined } : { seq }) });
+    }
+    sink.notify(title, body, link, item.root_id ?? undefined, () => {
       const state = store.getState();
       const now = state.chat;
       if (stopped || !state.chatInboxSynced || !chatAccountFresh(now, account)
@@ -104,7 +136,69 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     });
   };
 
+  /* A new @here message has no Inbox row: it notifies like a mention, under the same level, mute, pause
+     and account guard. One that arrives during a pause stays unheard until it ends, and is raised then if
+     it is still unread. */
+  const announce = async (event: ChatHere) => {
+    const { chat } = store.getState();
+    const account = verifiedChatAccount(chat);
+    if (!account || !client) return;
+    const { conv, seq, root, reply } = event;
+    const org = account.org;
+    const membership = chat.rejoins.get(conv);
+    const item: InboxItemDTO = { kind: "chat_here", reason: "", chat: { key: "", org, conv, seq } };
+    const current = () => {
+      const state = store.getState();
+      const now = state.chat;
+      const row = now.convs[conv];
+      const prefs = chatPrefs(state);
+      return !stopped && !!row && chatAccountFresh(now, account) && !now.removed.get(org)?.has(conv)
+        && now.rejoins.get(conv) === membership && event.at >= Math.max(startedAt, row.joined_at ?? 0)
+        // Held through a pause: dropped if read since. A thread reply has no read marker here (the channel's
+        // says nothing of it), so it is raised.
+        && (!waited.has(event) || !!root || seq > (row.read_seq ?? 0)) && !chatPaused(prefs) && allowed(item, prefs);
+    };
+    const key = toldKey(org, conv, membership, seq);
+    if (told.has(key) || !current()) return;
+    const at = root ? reply : seq;
+    if (!at) return;
+    let message: ChatPostDTO | undefined;
+    let handle: string | undefined;
+    try {
+      const range = { after: at - 1, limit: 1 };
+      const page = root ? await client.chatThread(conv, root, range, account) : await client.chatMessages(conv, range, account);
+      message = page.messages?.find((m) => m.seq === at);
+      const sub = message?.by?.sub;
+      handle = message?.by?.handle
+        ?? (sub ? (await client.chatPeople("", conv, account)).people.find((p) => p.sub === sub)?.handle : undefined);
+    } catch {
+      // Without the message, or its sender's name, the notification still says where it is.
+    }
+    // A pause that began during the read keeps it waiting too.
+    if (!stopped && chatPaused(chatPrefs(store.getState()))) {
+      heard.delete(event);
+      check();
+      return;
+    }
+    // Its Inbox row, or a second hearing, may have said it during the read.
+    if (told.has(key) || message?.deleted || !current()) return;
+    told.add(key);
+    const said: InboxItemDTO = { ...item, kind: "chat_mention", reason: "@here", excerpt: message?.text?.slice(0, 200),
+      chat: { ...item.chat!, conv_name: store.getState().chat.convs[conv].name, sender: { kind: message?.by?.kind, handle } } };
+    sink.notify(kindLabel(said), describe(said), chatLink({ org, conv, root, seq: at }), undefined, current);
+  };
+
   const check = () => {
+    const quiet = chatPaused(chatPrefs(store.getState()));
+    for (const event of store.getState().chat.here) {
+      if (heard.has(event)) continue;
+      if (quiet) {
+        waited.add(event);
+        continue;
+      }
+      heard.add(event);
+      void announce(event);
+    }
     const state = store.getState();
     const { inbox, synced, chat } = state;
     if (!synced) return;
@@ -112,13 +206,14 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     if (state.chat.gen !== heldGen) {
       heldGen = state.chat.gen;
       held.clear();
+      told.clear();
     }
     const prefs = chatPrefs(state);
     const canNotify = (item: InboxItemDTO) => {
       if (isWaitingApproval(item)) return false;
       if (!item.chat) return true;
       if (!seenChat || !chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;
-      return (prefs.notify === "all" || prefs.notify === "mentions") && chatNotifies(item, prefs);
+      return allowed(item, prefs);
     };
     const paused = chatPaused(prefs);
     if (inbox !== last) {
@@ -175,7 +270,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
       for (const item of inbox) if (held.has(itemKey(item)) && shown.has(item) && item.read !== true && canNotify(item)) raise(item);
       held.clear();
     }
-    const until = held.size && paused ? (prefs.pauseUntil ?? 0) * 1000 : 0;
+    const until = paused && (held.size || chat.here.some((e) => !heard.has(e))) ? (prefs.pauseUntil ?? 0) * 1000 : 0;
     if (until !== wakeFor) {
       clearTimeout(wake);
       wakeFor = until;
@@ -242,17 +337,23 @@ const windowsToast: ShellToast | null =
    a `link` (an opened PR) carries an "Open on GitHub" action, and a click on it
    opens the link in the system browser (the desktop plugin reports clicks and
    actions only for notifications shown while a listener exists, so it is set up first). */
-export function tauriSink(api: NotificationApi = { isPermissionGranted, requestPermission, sendNotification, registerActionTypes, onAction } as NotificationApi, open: OpenUrl = openExternal, toast: ShellToast | null = windowsToast): InboxSink {
-  let allowed: Promise<boolean> | null = null;
+export function tauriSink(api: NotificationApi = { isPermissionGranted, requestPermission, sendNotification, registerActionTypes, onAction } as NotificationApi, open: OpenUrl = openExternal, toast: ShellToast | null = windowsToast,
+  inApp: (link: string) => void = () => {},
+  reveal: () => void = () => void invoke("show_window")?.catch(() => {})): InboxSink {
+  let granted: Promise<boolean> | null = null;
   let listening: Promise<unknown> | null = null;
   const permitted = () =>
-    (allowed ??= api.isPermissionGranted().then(async (ok) => ok || (await api.requestPermission()) === "granted"));
+    (granted ??= api.isPermissionGranted().then(async (ok) => ok || (await api.requestPermission()) === "granted"));
   const listen = () =>
     (listening ??= Promise.all([
       api.registerActionTypes([{ id: PR_ACTIONS, actions: [{ id: OPEN_ON_GITHUB, title: "Open on GitHub" }] }]),
       api.onAction((event) => {
         const url = event.notification?.extra?.url;
-        if ((event.actionId === OPEN_ON_GITHUB || event.actionId === "tap") && typeof url === "string") void open(url);
+        if (event.actionId !== OPEN_ON_GITHUB && event.actionId !== "tap") return;
+        reveal();
+        if (typeof url !== "string") return;
+        if (url.startsWith(CHAT_PREFIX)) inApp(url);
+        else void open(url);
       }),
     ]).catch(() => {
       // Without actions the notification still shows, as text.
@@ -273,7 +374,7 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
         if (link) await listen();
         if (!current()) return;
         if (link) {
-          api.sendNotification({ title, body, actionTypeId: PR_ACTIONS, extra: { url: link } });
+          api.sendNotification({ title, body, ...(link.startsWith(CHAT_PREFIX) ? {} : { actionTypeId: PR_ACTIONS }), extra: { url: link } });
         } else api.sendNotification({ title, body });
       });
     },

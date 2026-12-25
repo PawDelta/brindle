@@ -69,7 +69,7 @@ export function MessagePerson({ client, sub, onOpen, label = "Message" }: { clie
   if (!active || account.sub === sub) return null;
   return <>
     <button type="button" className={`${button} px-2 text-xs`} disabled={busy} onClick={message}>{label}</button>
-    {error && <p role="alert" className="basis-full break-words text-xs text-sap">{error}</p>}
+    {error && <p role="alert" className="basis-full break-words text-xs text-fail">{error}</p>}
   </>;
 }
 

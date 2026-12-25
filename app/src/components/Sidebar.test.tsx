@@ -94,6 +94,50 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("suggested-channel").dataset.address).toBe(address);
   });
 
+  it.each([["read", 1], ["refused", 0], ["this one unread", 0]])("tags a session no channel holds, the company channel aside (addresses: %s)", async (answer, tagged) => {
+    const address = "github.com/team/proj";
+    const company = { conv: "c_all", type: "channel", name: "everyone", company: true, links: [{ address }] };
+    const state = { on: true, org: "team", me: { sub: "me" }, conversations: [company] };
+    let asked = 0;
+    const { store } = mount({ chat: { state, addresses: { [REPO]: address }, messages: {}, threads: {}, pending: [], members: {}, people: [] } },
+      undefined, (daemon) => async (input, init) => {
+        if (String(input).includes("/chat/repos")) {
+          asked++;
+          if (answer === "refused") return new Response("{}", { status: 500 });
+          if (answer === "this one unread") return new Response(JSON.stringify({ repos: [] }), { headers: { "Content-Type": "application/json" } });
+        }
+        return daemon.fetch(input, init);
+      });
+    const tags = () => screen.queryAllByTestId("no-channel");
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    await waitFor(() => expect(sessionRow("sup1")).not.toBeNull());
+    await waitFor(() => expect(tags()).toHaveLength(tagged));
+    await act(async () => store.dispatch({ type: "chat_state", state: { ...state, conversations: [company, { conv: "c_s", type: "channel", name: "search", links: [{ address }] }] } }));
+    expect(tags()).toHaveLength(0);
+  });
+
+  it.each([["held here before", true, 1], ["never used here", false, 0]] as const)("says where channels would be that Team chat is off: %s", async (_case, was_on, shown) => {
+    const state = { on: false, why_off: "chat_off", org: "team", was_on, conversations: [] };
+    const { store, navigate } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    const off = screen.queryAllByTestId("chat-off");
+    expect(off).toHaveLength(shown);
+    if (!shown) return;
+    fireEvent.click(within(off[0]).getByRole("button"));
+    expect(navigate).toHaveBeenCalledWith({ screen: "settings", tab: "organization" });
+  });
+
+  it("lists the company channel first among channels, whatever its name", async () => {
+    const state = { on: true, org: "team", me: { sub: "me" }, conversations: [
+      { conv: "c_alpha", type: "channel", name: "alpha" },
+      { conv: "c_all", type: "channel", name: "zeta", company: true },
+    ] };
+    const { store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    expect(store.getState().chat.order).toEqual(["c_all", "c_alpha"]);
+  });
+
   it("uses the open session supervisor's provider even before its model is known", async () => {
     const { sync } = mount({
       workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: null }] }, worker],

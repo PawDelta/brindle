@@ -26,6 +26,7 @@ import type {
   ChatActedDTO,
   ChatAgentDTO,
   ChatConvDTO,
+  ChatFollowedThread,
   ChatGrantsDTO,
   ChatHitDTO,
   ChatMeDTO,
@@ -54,6 +55,9 @@ export interface ChatChannelPlansResponse {
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
 export type TeamRuleScopeKind = "repo" | "channel" | "org";
 export interface TeamRuleDTO { name: string; text: string; scope: TeamRuleScope }
+/* The channel's decision on a rule suggestion ("add:repo" | "add:channel" | "add:org" | "not_now"), the team
+   rule it wrote, and, on this machine, the file a repository add was written to. */
+export interface ChatSuggestion { decision: string | null; rule: TeamRuleDTO | null; waiting?: boolean; committed?: string | null }
 export interface TeamRulesDTO {
   rules: TeamRuleDTO[]; version: number; updated_by?: string | null; updated_at?: number | null;
   stale?: boolean;    // the Library couldn't be reached: this is the machine's copy
@@ -2465,9 +2469,14 @@ export class DaemonClient {
     return this.put<ChatOrderDTO>(`${chatConvPath(conv)}/order`, order, expectedAccount(account));
   }
 
+  /* What was decided on a rule suggestion's card. */
+  chatSuggestion(suggestion: string, conv: string, account?: ChatAccount) {
+    return this.get<ChatSuggestion>(`/chat/suggestions/${encodeURIComponent(suggestion)}`, { conv, ...expectedAccount(account) });
+  }
+
   /* `suggestion` may also be an outside agent's proposal id (UC-84, UC-85): Add accepts it, Not now rejects it
      (`text`: the reason); `library` is the title of the Library item an accepted proposal queued. */
-  chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string }, account?: ChatAccount) {
+  chatDecide(suggestion: string, body: { action: "add" | "not_now" | "undo"; scope?: TeamRuleScopeKind; text?: string; conv: string; expect_undecided?: boolean; expect?: string }, account?: ChatAccount) {
     return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null; library?: string | null; publication?: "queued" | "published" | null }>(
       `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body, expectedAccount(account));
   }
@@ -2505,8 +2514,13 @@ export class DaemonClient {
     return this.post<ChatConvDTO>("/chat/conversations", body, expectedAccount(account));
   }
 
+  /* The open channels the person is not in, and joining one. */
   chatOpenChannels(account: ChatAccount) {
     return this.get<{ conversations: ChatOpenChannelDTO[] }>("/chat/conversations/open", expectedAccount(account));
+  }
+
+  chatThreads(account?: ChatAccount) {
+    return this.get<{ threads: ChatFollowedThread[] }>("/chat/threads", expectedAccount(account));
   }
 
   chatJoin(conv: string, account: ChatAccount) {
@@ -2593,7 +2607,7 @@ export class DaemonClient {
     return this.get<ChatRequestDTO>(`/chat/requests/${encodeURIComponent(request)}`, expectedAccount(account));
   }
 
-  chatAct(request: string, act: { action: "accept" | "reject" | "delete"; expect?: "submitted"; reason?: string; repo?: string }, account?: ChatAccount) {
+  chatAct(request: string, act: { action: "accept" | "reject" | "delete" | "stop"; expect?: "submitted" | "working"; reason?: string; repo?: string }, account?: ChatAccount) {
     return this.post<ChatActedDTO>(`/chat/requests/${encodeURIComponent(request)}/act`, { expect: "submitted", ...act }, expectedAccount(account));
   }
 

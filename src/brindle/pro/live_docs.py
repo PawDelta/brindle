@@ -1216,13 +1216,17 @@ class WsConnection:
         self.closed_code: int | None = None
 
     @classmethod
-    async def open(cls, reader, writer, host: str, target: str, token: str) -> WsConnection:
+    async def open(cls, reader, writer, host: str, target: str, token: str, *,
+                   subprotocols: list[str] | None = None,
+                   extra_headers: tuple[tuple[bytes, bytes], ...] = ()) -> WsConnection:
         from wsproto import ConnectionType, WSConnection
         from wsproto.events import AcceptConnection, RejectConnection, RejectData, Request
 
         ws = WSConnection(ConnectionType.CLIENT)
         headers = [(b"authorization", f"Bearer {token}".encode())] if token else []
-        writer.write(ws.send(Request(host=host, target=target, extra_headers=headers)))
+        headers.extend(extra_headers)
+        writer.write(ws.send(Request(host=host, target=target, extra_headers=headers,
+                                     subprotocols=subprotocols or [])))
         await writer.drain()
         self = cls(reader, writer, ws)
         while True:

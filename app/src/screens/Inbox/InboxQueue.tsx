@@ -50,6 +50,7 @@ import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAcco
 import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
+import { QuietThreads } from "./QuietThreads";
 import { WorkRequestRow } from "./WorkRequestRow";
 
 /* Who an item is from, for the filter row (Team chat card c2, UC-26): a person; one of the person's own
@@ -781,6 +782,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             )}
           </>
         )}
+        {account && from === "all" && !kinds && (
+          <QuietThreads key={JSON.stringify(account)} client={client} account={account} heading={!teamRows.some((r) => r.kind === "chat_thread_reply")}
+            shown={teamRows.filter((r) => r.kind === "chat_thread_reply").flatMap((r) => r.items.map((i) => `${i.chat?.conv}:${i.chat?.root}`)).join(" ")}
+            open={(conv, root) => ctx.onNavigate?.({ screen: "chat", conv, thread: root })} />
+        )}
         {doneToday.length > 0 && (
           <details className="iq-fold" open={clear || allDone} onToggle={(e) => setAllDone((e.target as HTMLDetailsElement).open)} data-testid="done-today">
             <summary><ChevronRightIcon /><b>Done today</b> {doneToday.length}<span className="aside">{summaryOf(doneToday)}</span></summary>
@@ -1026,9 +1032,7 @@ function RowBody(props: RowProps & { title: string }) {
   return (
     <div className="iq-body" data-testid="row-body">
       <ItemLinks item={row.items[0]} ctx={ctx} />
-      {(row.kind === "question" || row.kind === "shared_doc_comment") && <RelatedInfo
-        results={row.items.some((item) => item.related != null) ? row.items.flatMap((item) => item.related ?? []) : undefined}
-        onNavigate={ctx.onNavigate} />}
+      {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
     </div>
   );
@@ -1218,7 +1222,10 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
     return (
       <>
         <div className="iq-thread" data-testid="thread">
-          {row.items.map((i) => <Msg key={itemKey(i)} who={personName(i.from_person)} sub={i.from_person?.sub} at={null} text={i.excerpt ?? i.reason} />)}
+          {row.items.map((i) => <div key={itemKey(i)}>
+            <Msg who={personName(i.from_person)} sub={i.from_person?.sub} at={null} text={i.excerpt ?? i.reason} />
+            <RelatedInfo results={i.related ?? undefined} onNavigate={nav} />
+          </div>)}
           {failed && <p className="text-fail" role="alert">{failed}</p>}
         </div>
         <div className="iq-acts">{rest}</div>
@@ -1230,10 +1237,11 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
       {threads.map((t, i) => {
         const source = row.items.find((item) => item.thread_id === t.id)!;
         return <Thread key={t.id} thread={t} item={source} doc={doc} rev={design!.rev} repo={repo} client={client} actions={actions} after={i === threads.length - 1 ? rest : null}
-        onSent={(text) => {
-          markRead(source);
-          settle({ what: "Replied", text, where: titleOf(row), back: false }, null, source);
-        }} />;
+          related={<RelatedInfo results={source.related ?? undefined} onNavigate={nav} />}
+          onSent={(text) => {
+            markRead(source);
+            settle({ what: "Replied", text, where: titleOf(row), back: false }, null, source);
+          }} />;
       })}
     </>
   );
@@ -1248,7 +1256,7 @@ function Msg({ who, sub, you, at, text, brindle = false }: { who: string; sub?: 
   );
 }
 
-function Thread({ thread, item, doc, rev, repo, client, actions, after, onSent }: { thread: PlanThreadDTO; item: InboxItemDTO; doc: string; rev: number; repo?: string; client: DaemonClient; actions: InboxActions; after: ReactNode; onSent(text: string): void }) {
+function Thread({ thread, item, doc, rev, repo, client, actions, after, related, onSent }: { thread: PlanThreadDTO; item: InboxItemDTO; doc: string; rev: number; repo?: string; client: DaemonClient; actions: InboxActions; after: ReactNode; related: ReactNode; onSent(text: string): void }) {
   const draft = useInboxDraft({ item: JSON.stringify(["comment", doc, thread.id]), revision: rev, owner: actions.draftOwner });
   const sending = actions.busy.has(itemKey(item));
   const send = (e?: FormEvent) => {
@@ -1269,6 +1277,7 @@ function Thread({ thread, item, doc, rev, repo, client, actions, after, onSent }
         <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} sub={teammateSub(thread.author)} you={thread.author === "person"} at={thread.at} text={thread.text} brindle={isBrindleAuthor(thread)} />
         {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} sub={teammateSub(r.author)} you={r.author === "person"} at={r.at} text={r.text} brindle={isBrindleAuthor(r)} />)}
       </div>
+      {related}
       <div className="iq-box"><textarea rows={2} placeholder="Reply in this thread…" aria-label="Your reply" data-testid="reply-box" readOnly={sending} {...draft.textarea}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} /></div>
       {sending && <span role="status">Sending…</span>}

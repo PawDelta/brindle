@@ -10,7 +10,7 @@ import person from "../../../tests/fixtures/team_brindle/person_ai.json";
 import member from "../../../tests/fixtures/team_brindle/person_ai_member.json";
 import request from "../../../tests/fixtures/team_brindle/request_via.json";
 import type { ChatOrgSettings } from "../api/client";
-import type { ChatMemberDTO, ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatSourceDTO, ChatStateDTO } from "../store/chat";
+import type { ChatConvDTO, ChatMemberDTO,ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatSourceDTO, ChatStateDTO } from "../store/chat";
 
 /* A JSON import types "work" as any string, so the app's unions of strings are widened to match. */
 type Widened<T> = T extends string ? string : T extends boolean ? boolean : T extends number ? number
@@ -18,6 +18,7 @@ type Widened<T> = T extends string ? string : T extends boolean ? boolean : T ex
 type Sent<T, K extends keyof T> = Widened<Required<Pick<T, K>>>;
 
 bootstrap satisfies Sent<ChatStateDTO, "features">;
+bootstrap.conversations satisfies Widened<Pick<ChatConvDTO, "conv" | "type" | "company">>[];    // absent: an ordinary channel
 bootstrap.settings satisfies Sent<ChatOrgSettings["settings"], "brindle_in_channels" | "git_locations">;
 answer satisfies Sent<ChatPostDTO, "sources" | "kind" | "by">;
 answer.sources satisfies Sent<ChatSourceDTO, "kind" | "id" | "title" | "detail" | "linked">[];

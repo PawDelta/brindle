@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from brindle import bus, identity_lock, workspaces
+from brindle import bus, identity_lock, inbox_related, inbox_team, kb, knowledge, workspaces
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import status as org_status
 from brindle.service import inbox
@@ -14,12 +14,58 @@ from brindle.service.dto import InboxItemDTO, PersonDTO, WaitingApprovalDTO
 from test_plans import asked
 
 
+@pytest.mark.parametrize("kind", ["question", inbox_team.COMMENT])
+def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
+    repo = str(tmp_path)
+    owner = "reader"
+    question = "Does runbook.md cover certificate rotation?"
+    monkeypatch.setattr(inbox, "_my_sub", lambda: owner)
+    monkeypatch.setattr(inbox_related, "_BUDGET", 1)
+    monkeypatch.setattr(knowledge, "repo_key", lambda repo, **kwargs: "example.com/team/project")
+    (tmp_path / "runbook.md").write_text("# Runbook\n\n## Certificates\n\nCertificate rotation uses the issuer.\n")
+    source = kb.add_source(db, knowledge.repo_key(repo), "folder", repo)
+    kb.sync(db, source)
+    if kind == "question":
+        db.add_workspace(Workspace("ws", repo, "Project", "main", "main", None, repo, None, "root", 1))
+        db.add_agent(Agent("root", "ws", "supervisor", "claude", None, "interactive", "idle", "", None, 1))
+        db.add_autopilot("root")
+        db.update_autopilot("root", state="blocked", question=question)
+        rows = [{"id": "ws", "branch": "main", "agents": [{"id": "root", "status": "idle"}]}]
+    else:
+        rows = []
+        with db.tx() as c:
+            c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, created_at, updated_at)"
+                      " VALUES ('plan','root',?,'root','plan','Certificate rotation',1,1,1)", (repo,))
+            c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at,"
+                      " owner, library_doc_id) VALUES ('plan','root',1,'Certificate rotation','[]','[]','open',1,1,?,"
+                      " 'ad_plan')", (owner,))
+        monkeypatch.setitem(inbox_team._seen, owner, inbox_team._rows({"items": [
+            {"kind": kind, "doc_id": "ad_plan", "item_key": "comment", "title": "Certificate rotation",
+             "thread_id": 5, "excerpt": question},
+        ]}))
+
+    def read():
+        return [i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == kind]
+
+    item, = read()
+    result, = item.to_json()["related"]
+    assert result["target"]["repo"] == repo
+    assert result["target"]["section"] == "Runbook > Certificates"
+    assert result["snippet"] == "Certificate rotation uses the issuer."
+    with patch.object(knowledge, "repo_key", side_effect=OSError("checkout unavailable")):
+        assert read() == [item.model_copy(update={"related": None})]
+    with patch.object(inbox, "_my_sub", side_effect=[owner, "other-reader"]):
+        assert read() == [item.model_copy(update={"related": None})]
+    inbox.dismiss_item(db, item.to_json())
+    assert read() == []
+
+
 def test_inbox_actor_keeps_local_rows_after_same_org_sign_in_change(db, monkeypatch):
     from types import SimpleNamespace
 
     from starlette.requests import Request
 
-    from brindle import codex_hook, inbox_team
+    from brindle import codex_hook
     from brindle.daemon import routes_read
     from brindle.pro import license, review_queue
 

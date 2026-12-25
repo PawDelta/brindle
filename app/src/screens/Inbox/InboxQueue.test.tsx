@@ -5,15 +5,18 @@ import { DaemonClient, DaemonError } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
 import { Sidebar } from "../../components/Sidebar";
-import type { AppStore } from "../../store/store";
+import { createAppStore, type AppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, question, root, worker } from "../../test/fixtures";
 import { WorkRequestCard } from "../Chat/WorkRequest";
 import { useChatSync } from "../Chat/useChat";
+import { routeOf } from "./ChatRows";
 import { InboxScreen } from "./InboxScreen";
 import { itemKey } from "./items";
 import { watchInbox } from "./notify";
+import { QuietThreads } from "./QuietThreads";
 import { resetTriage } from "./queue";
 
 afterEach(() => {
@@ -360,7 +363,10 @@ describe("the Inbox queue", () => {
   });
 
   it("opens a thread row inline with the Library's thread and posts a reply to that thread", async () => {
-    const item = comment(11, "u_chen", "c:11");
+    const item: InboxItemDTO = { ...comment(11, "u_chen", "c:11"), related: [{
+      kind: "plan", title: "Webhook delivery limits", snippet: "Per-project caps",
+      target: { kind: "local_plan", id: "v_limits", repo: REPO },
+    }] };
     const { client, daemon, store, sync } = mount([item]);
     mountSidebar(client, store);
     const design = {
@@ -375,6 +381,7 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));
     const body = await within(row("shared_doc_comment")).findByTestId("thread-form");
     expect(within(body).getAllByTestId("thread-msg")).toHaveLength(2);
+    expect(within(body).getByText(item.related![0].snippet)).toBeTruthy();
     fireEvent.change(within(body).getByTestId("reply-box"), { target: { value: "A separate cap." } });
     fireEvent.click(within(body).getByTestId("reply-send"));
     await waitFor(() => expect(write).toHaveBeenCalledWith("ad_7", "comments", { rev: 3, parent: 11, text: "A separate cap.", repo: REPO }));
@@ -677,7 +684,7 @@ describe("the Inbox queue", () => {
     const items = [
       { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" },
       chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null }),
-      chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2 }),
+      chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2, thread_seq: 3 }),
       chat("chat_answer", "chat:c_general:6", { seq: 6 }),
       chat("chat_told", "chat:c_general:7", { seq: 7 }),
       chat("chat_question", "chat:c_general:8", { seq: 8, waiting: true }, "needs_you"),
@@ -706,7 +713,9 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("chat-row-show"));
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
     expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
-      { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2 }]);
+      { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2, at: 3 }]);
+    // `at` in a thread counts replies: an older server's row, with no reply number, opens the thread alone.
+    expect(routeOf(chat("chat_mention", "k", { root: 2 }))).toEqual({ screen: "chat", conv: "c_general", thread: 2 });
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"], expected_sub: "u_me" }));
 
     expect(chatRow("chat_answer").querySelector("[data-field=title]")?.textContent).toBe(items[3].excerpt);
@@ -757,6 +766,72 @@ describe("the Inbox queue", () => {
     expect(clipboard).toBe("kept words");
     fireEvent.click(await within(unsent).findByRole("button", { name: "Discard" }));
     await waitFor(() => expect(daemon.data.chat!.pending).toHaveLength(0));
+  });
+
+  it("decides a rule suggestion on its row, leaving the server to keep the card's full text", async () => {
+    const key = "chat-rule:sg_1:c_general";
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
+    const item: InboxItemDTO = {
+      kind: "chat_rule_suggestion", reason: "Suggests a rule", inbox_group: "needs_you", item_key: key, read: false, excerpt: "run the segment tests…",
+      chat: { key, org: state.org, conv: "c_general", seq: 7, suggestion: "sg_1", waiting: true, sender_kind: "brindle" },
+    };
+    const { client, daemon, sync, onNavigate, store } = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    let answer!: (got: Awaited<ReturnType<typeof client.chatDecide>>) => void;
+    const decide = vi.spyOn(client, "chatDecide").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    act(() => store.dispatch({ type: "chat_state", state }));
+    const found = await screen.findByTestId("chat-row");
+    expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
+    const card = within(found).getByTestId("rule-suggestion");
+    await waitFor(() => expect(card.dataset.state).toBe("open"));
+    fireEvent.change(within(found).getByRole("combobox"), { target: { value: "org" } });
+    await act(async () => { fireEvent.click(within(found).getByRole("button", { name: "Add as a team rule" })); });
+    expect(decide).toHaveBeenCalledWith("sg_1", { action: "add", scope: "org", conv: "c_general", expect_undecided: true }, expect.anything());
+    fireEvent.click(within(found).getByTestId("row-go"));
+    expect(onNavigate).toHaveBeenCalledWith({ screen: "chat", conv: "c_general", at: 7 });
+
+    // Decided, it moves to From the team, here before the answer to the press is back: the card there reads
+    // what was decided, with its Undo.
+    daemon.data.chat!.rules = { rules: [{ name: "team/sg_1-org", text: "Run the segment tests.", scope: { kind: "org" } }], version: 2 };
+    daemon.chatRuled.set("sg_1 c_general", { decision: "add:org", rule: "team/sg_1-org", committed: null });
+    daemon.data.inbox = [{ ...item, inbox_group: "from_team", read: true, chat: { ...item.chat!, waiting: false } }];
+    await act(async () => { daemon.publish("inbox.changed"); await sync.idle(); });
+    const moved = screen.getByTestId("chat-row");
+    await waitFor(() => expect(within(moved).getByTestId("rule-suggestion").dataset.state).toBe("added"));
+    await act(async () => answer({ decided: "add", rule: { name: "team/sg_1-org" } }));
+    expect([moved.dataset.part, within(moved).getByTestId("rule-suggestion").dataset.state]).toEqual(["team", "added"]);
+    expect(moved.querySelector("[data-action=undo]")).toBeTruthy();
+  });
+
+  it("lists a followed thread with no reply waiting, to open or unfollow", async () => {
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
+    const account = { org: "o_acme", sub: "u_me", gen: 0 };
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state });
+    let followed = [2, 9];
+    let late: (() => void) | null = null;       // a list the server read before the unfollow, still on its way
+    let hold = false;
+    const chatPrefs = vi.fn(async () => { followed = [2]; return { conv: "c_general" }; });
+    const chatThreads = async () => {
+      const threads = followed.map((root) => ({ conv: "c_general", conv_name: "general", root, excerpt: "quiet", replies: 0 }));
+      if (hold) { hold = false; await new Promise<void>((done) => { late = done; }); }
+      return { threads };
+    };
+    const client = { chatPrefs, chatThreads };
+    const open = vi.fn();
+    render(<StoreContext.Provider value={store}>
+      <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" heading open={open} />
+    </StoreContext.Provider>);
+    const group = await screen.findByTestId("inbox-quiet-threads");
+    expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
+    fireEvent.click(within(group).getByRole("button", { name: "Open" }));
+    expect(open).toHaveBeenCalledWith("c_general", 9);
+    hold = true;
+    act(() => store.dispatch({ type: "chat_state", state: { ...state, link: "connecting" } as typeof state }));
+    await act(async () => { fireEvent.click(within(group).getByRole("button", { name: "Unfollow" })); });
+    expect(chatPrefs).toHaveBeenCalledWith("c_general", { follow: { root: 9, on: false } }, expect.anything());
+    expect(late).not.toBeNull();
+    await act(async () => late!());
+    expect(screen.queryByTestId("inbox-quiet-threads")).toBeNull();
   });
 
   async function mountThread() {
@@ -986,6 +1061,22 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(team.getByTestId("work-request").dataset.state).toBe("completed"));
     fireEvent.click(team.getByRole("button", { expanded: true }));
     expect(screen.queryByTestId("work-request")).toBeNull();
+  });
+
+  it("shows what became of a request the person sent as news from the team, which asks nothing of them", async () => {
+    const settled: InboxItemDTO = {
+      kind: "chat_work_request", reason: "a work request", inbox_group: "from_team", item_key: "chat-req:wr_2", read: false, excerpt: "Add a changelog entry",
+      chat: { key: "chat-req:wr_2", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, request: "wr_2", waiting: false, request_role: "sender",
+        sender: { kind: "person", sub: "u_maya", handle: "maya" }, sender_kind: "person" },
+    };
+    const { store } = mount([settled]);
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [] } }));
+    const news = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-testid="chat-row"][data-request="wr_2"]');
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    expect([news.dataset.part, news.dataset.state, news.dataset.asks]).toEqual(["team", "unread", undefined]);
   });
 
   it.each(["accept", "reject", "failed", "withdrawn"] as const)("a3 handles a work request in both surfaces (%s)", async (answer) => {

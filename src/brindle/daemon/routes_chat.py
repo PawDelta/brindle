@@ -62,10 +62,12 @@ from brindle.service.dto import (  # s2
     ChatLogDTO,
     ChatPrivateDTO,
     ChatSessionDTO,
+    ChatThreadsDTO,
 )
 from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO, ChatLibraryLinksDTO, ChatLibraryReviewDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
 from brindle.service.dto import ChatDecidedDTO, ChatDecideDTO, ChatOrderDTO, ChatTeamRuleDTO, ChatTeamRulesDTO  # r2
+from brindle.service.dto import ChatSuggestionDTO  # r2
 from brindle.service.dto import ChatProposalDTO, ChatProposalsDTO  # UC-84
 from brindle.service.errors import ServiceError
 
@@ -298,6 +300,13 @@ def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 
     else:
         head, have = int(conv["head"]), int(conv["have"])
     messages = [_post(r, sub) for r in rows]
+    if thread:
+        # A reply's ``@here`` stands only where its pointer says the server announced it (the note under
+        # it, and its notification, go by that).
+        announced = chat_cache.here_replies(db, org, conv["conv"], thread)
+        for m in messages:
+            if m["seq"] not in announced:
+                m["to"] = [to for to in m.get("to") or [] if to.get("here") is not True]
     # A message this account sent that mentioned someone outside the conversation carries the server's
     # notices, so the sender is offered to add them (c2, UC-22).
     keys = [m["client_id"] for m in messages if m.get("mine") and m.get("client_id")]
@@ -355,12 +364,15 @@ def _me_json(me: dict) -> dict:
 
 
 def chat_state(db: DB, params: Params, body: Body) -> dict:
+    from brindle.pro import chat_link
+
     link, me = _link(db)
     if link is None:
-        return ChatStateDTO(on=False, why_off="signed_out").to_json()
+        return ChatStateDTO(on=False, why_off=None if chat_link.unchecked() else "signed_out").to_json()
     org = link.org
     if link.off:
-        return ChatStateDTO(on=False, why_off=link.off, org=org).to_json()
+        return ChatStateDTO(on=False, why_off=link.off, org=org,
+                            was_on=chat_cache.person(db, org, chat_cache.WAS_ON) is not None).to_json()
     if not me:
         return ChatStateDTO(on=True, org=org, link="unavailable" if link.unavailable else "connecting").to_json()
     try:
@@ -546,8 +558,16 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
     return _remember_membership(db, org, sub, link, conv, read_at, unchanged)
 
 
+def chat_threads(db: DB, params: Params, body: Body) -> dict:
+    """Every thread the person follows, quiet ones too. A server without the list answers 404."""
+    _org, _sub, link = _expected_account(db, params)
+    return ChatThreadsDTO.model_validate(_server(link.api.threads)).to_json()
+
+
 def _remember_membership(db: DB, org: str, sub: str, link: Any, conv: dict, read_at: int,
                          unchanged: Callable[[str], bool]) -> dict:
+    """A conversation the person is now in: cached at once, unless they were taken out of it while the
+    server was answering."""
     ident = conv.get("conv") or ""
     with _cache_write(db, sub, link):
         with db.tx():
@@ -612,7 +632,8 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
 def _members(link: Any, sub: str, conv: str, *, include_teams: bool = False) -> dict:
     roster = _server(link.directory, sub, conv, "members")
     members = [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
-                             photo=m.get("photo"), member=not m.get("former"), ai=bool(m.get("ai"))).to_json()
+                             photo=m.get("photo"), member=not m.get("former"), ai=bool(m.get("ai")),
+                             added_by=m.get("added_by")).to_json()
                for m in roster.get("members") or [] if isinstance(m, dict)]
     teams = roster.get("teams") if include_teams else None
     if teams is None:
@@ -746,22 +767,26 @@ def chat_person_photo(db: DB, params: Params, body: Body) -> dict:
                 row = chat_cache.person(db, org, "me") or {}
             else:
                 people = _server(link.directory, sub, None, "people").get("people") or []
-                row = next((p for p in people if isinstance(p, dict) and p.get("sub") == target), {})
-        version = row.get("photo")
-        if row.get("ai") or type(version) not in (str, int):
-            return {"photo": None}
-        key = (target, version)
-        with _cache_write(db, sub, link):
-            cached = link.photos.pop(key, None)
-            if cached is not None:
-                link.photos[key] = cached
-                return {"photo": cached}
+                row = next((p for p in people if isinstance(p, dict) and p.get("sub") == target), None)
+        # The directory is capped. Someone it leaves out is asked for directly (the server checks they're a
+        # member); their version is unknown, so that answer isn't kept here. The app keeps it per session.
+        key = None
+        if row is not None:
+            version = row.get("photo")
+            if row.get("ai") or type(version) not in (str, int):
+                return {"photo": None}
+            key = (target, version)
+            with _cache_write(db, sub, link):
+                cached = link.photos.pop(key, None)
+                if cached is not None:
+                    link.photos[key] = cached
+                    return {"photo": cached}
         data = _server(link.api.photo, target)
         photo = profile_photo.from_bytes(data) if data is not None else None
     except auth.AuthError:
         photo = None
     with _cache_write(db, sub, link):
-        if photo is not None:
+        if photo is not None and key is not None:
             link.photos[key] = photo
             while len(link.photos) > 32:
                 del link.photos[next(iter(link.photos))]
@@ -769,11 +794,13 @@ def chat_person_photo(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_repos(db: DB, params: Params, body: Body) -> dict:
-    """This machine's checkouts that have a chat address, each with it (UC-70): asked by the sidebar
-    while chat is on, never by the project list, so no git runs on that path."""
+    """This machine's checkouts, each with its chat address, None where it has none (UC-70): asked by the
+    sidebar while chat is on, never by the project list, so no git runs on that path. One git can't read
+    is left out: nothing is known of it."""
     _expected_account(db, params)
-    rows = [(root, chat_cache.repo_address(root)) for root in db.repo_activity()]
-    return {"repos": [ChatRepoDTO(repo_root=root, address=address).to_json() for root, address in rows if address]}
+    rows = [(root, chat_cache.read_address(root)) for root in db.repo_activity()]
+    return {"repos": [ChatRepoDTO(repo_root=root, address=address or None).to_json()
+                      for root, address in rows if address is not None]}
 
 
 def chat_search(db: DB, params: Params, body: Body) -> dict:
@@ -1110,7 +1137,8 @@ def chat_upload(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
-    """Offer a Library plan to a teammate in this conversation."""
+    """Offer a Library plan to a teammate in this conversation (UC-48, server.md's ``CreateRequest``,
+    ``about.plan``). Their Accept, or Reject with a reason, comes back on the request's card."""
     from brindle.pro.chat_link import ChatError
 
     org, sub, link = _expected_account(db, params)
@@ -1577,8 +1605,26 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
     return ChatProposalsDTO(proposals=found, next_cursor=next_cursor).to_json()
 
 
+def chat_suggestion(db: DB, params: Params, body: Body) -> dict:
+    """What was decided on a rule suggestion's card in a channel: the server's answer, which every card
+    shows, with ``committed`` where this machine's checkout holds the rule of a repository add."""
+    from brindle import learned_rules
+
+    org, sub, link = _expected_account(db, params)
+    conv = _conv(db, org, {"conv": params.get("conv", "")})["conv"]
+    suggestion = params.get("suggestion", "")
+    got = _server(link.api.suggestion, suggestion, conv)
+    written = None
+    if got.get("decision") == "add:repo":
+        address = _suggestion_rule(db, org, conv, suggestion).get("repo")
+        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+        written = learned_rules.written_team_rule(root, suggestion) if root else None
+    return ChatSuggestionDTO(decision=got.get("decision"), rule=got.get("rule"), waiting=bool(got.get("waiting")),
+                             committed=str(written) if written else None).to_json()
+
+
 def chat_decide(db: DB, params: Params, body: Body) -> dict:
-    """Add as a team rule (scope repo, channel or org) or Not now. Scope ``repo`` is answered with the
+    """Add as a team rule (scope repo, channel or org), Not now, or undo. Scope ``repo`` is answered with the
     rule's text, which the daemon writes as a learned rule in the person's checkout of the repository
     for them to commit (spec.md 5.17); it never commits or pushes. An outside agent's proposal card is
     decided the same way (Add accepts it, Not now rejects it): :func:`_decide_proposal`."""
@@ -1600,41 +1646,29 @@ def _decision_lock(key: tuple[str, str, str]) -> threading.Lock:
 
 
 def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, suggestion: str) -> dict:
-    from brindle.pro.chat_link import ChatError
+    from brindle import learned_rules
 
     card = _suggestion_rule(db, org, conv, suggestion, "proposal")
     if card:
+        if want.action == "undo":
+            raise ServiceError("invalid", "an outside agent's proposal has no undo")
         return _decide_proposal(db, org, sub, link, suggestion, card, want)
     if want.action == "add" and want.scope is None:
         raise ServiceError("invalid", "adding a rule names its scope")
-    if not (want.action == "add" and want.scope == "repo"):
-        got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
-        db.drop_unconfirmed_chat_intent(org, sub, suggestion)    # decided another way: the mark of a repo add goes
-        if got.get("rule"):
-            _refetch_library(org)
-        return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
-    address = _suggestion_rule(db, org, conv, suggestion).get("repo")
-    if not isinstance(address, str) or _repo_roots(db, [address]).get(address) is None:
-        raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
-                                          "or choose the channel or org scope", 409)
-    # As for a proposal (_decide_proposal): that a repo add was tried is written down before the server is
-    # asked, and kept when the answer is unknown (a lost reply, a server error, or a 409, which is a busy
-    # server and settles nothing). The server's add can be repeated and answers each time with the rule's
-    # text, so the work is finished by adding again, from that answer: what was written down before it is
-    # only a mark, never what is written in the checkout.
-    reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
-    shape = {"repo": address, "text": want.text or "", "reviews": reviews if isinstance(reviews, int) else 0}
-    attempt = _begin_intent(db, org, sub, suggestion, {"rule": shape})
-    try:
-        got = link.api.decide(suggestion, want.model_dump(exclude_none=True))
-    except ChatError as e:
-        if e.status != 409:
-            _abandon_intent(db, org, sub, suggestion, attempt, e)
-        raise _refusal(e) from None
+    rule = _suggestion_rule(db, org, conv, suggestion)
+    address, root = rule.get("repo"), None
+    if want.action == "add" and want.scope == "repo":
+        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+        if root is None:
+            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
+                                              "or choose the channel or org scope", 409)
+    got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
+    committed = None
     apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
-    intent = {"rule": {**shape, "text": str(apply.get("text") or want.text or "")}} if apply else {}
-    _confirm_intent(db, org, sub, suggestion, intent)
-    committed, _library = _apply_intent(db, org, sub, link, suggestion, intent)
+    if apply and root:
+        reviews = rule.get("branches")
+        committed = str(learned_rules.write_team_rule(db, root, suggestion, str(apply.get("text") or want.text or ""),
+                                                      reviews if isinstance(reviews, int) else 0))
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=committed).to_json()
@@ -1798,16 +1832,22 @@ def _request_dto(db: DB, org: str, sub: str, view: dict) -> ChatRequestDTO:
     # The server's Who may do what: the assignee accepts or rejects a waiting request, its sender deletes it.
     actions: list[str] = []
     decision = _pending_decision(db, org, sub, view) if assignee else None
-    if assignee and waiting and session is None and not decision:
-        actions = ["accept", "reject"]
-    elif mine == "sender" and waiting:
-        actions = ["delete"]
     refused = plan_outbox.refused_act(db, sub, f"{org}/{view.get('conv') or ''}", view.get("request"))
     if not waiting and plan_outbox.stopped_plan_offer(refused):
         plan_outbox.clear_stopped_plan_offer(db, sub, refused)
         refused = None
     if refused and refused["body"].get("expect") not in (None, view.get("state")):
         refused = None      # the request has moved on since: that refusal says nothing about it now
+    # A queued stop (``fail``) the server then refused didn't happen: Stop is offered again.
+    stopped = (session is not None and (session_log.request_of(db, session) or {}).get("stopped")
+               and not (refused and refused["body"].get("action") == "fail"))
+    if assignee and waiting and session is None and not decision:
+        actions = ["accept", "reject"]
+    elif mine == "sender" and waiting:
+        actions = ["delete"]
+    elif (assignee and view.get("state") == "working" and (view.get("from") or {}).get("kind") == "agent"
+          and session is not None and not stopped):
+        actions = ["stop"]      # the session is on this machine, to stop it here
     return ChatRequestDTO.model_validate({**view, "mine": mine, "actions": actions, "session": session,
                                          "pending_decision": decision,
                                          "refused_action": str(refused["body"].get("action")) if refused else None,
@@ -2077,7 +2117,8 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
         with db.tx():
             seq = view.get("seq")
             session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset,
-                                       seq if isinstance(seq, int) and not isinstance(seq, bool) else None, sub)
+                                       seq if isinstance(seq, int) and not isinstance(seq, bool) else None, sub,
+                                       (view.get("from") or {}).get("kind"))
             db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
                                                     repo=launch["workspace"], branch=branch), None)
             title, text = str(view.get("title") or ""), str(view.get("text") or "")
@@ -2191,19 +2232,36 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
 
 def chat_act(db: DB, params: Params, body: Body) -> Any:
     from brindle.pro import session_log
+    from brindle.pro.auth import TransportError
 
     org, sub, link = _expected_account(db, params)
     memberships = link.write_memberships()
     request = params["request"]
     act = ChatActDTO.model_validate(body)
     with _request_lock(request):
-        view = _server(link.api.request, request).get("request") or {}
+        try:
+            view = _server(link.api.request, request).get("request") or {}
+        except (TransportError, ServiceError) as e:
+            # Stop works with no connection, never past a refusal (another sign-in is one): this machine's own
+            # mark says the person's session works on an outside agent's request, so it is paused and the
+            # ``fail`` queued.
+            if act.action != "stop" or (isinstance(e, ServiceError)
+                                        and (e.http_status < 500 or e.code == "account_changed")):
+                raise
+            root = session_log.session_for_request(db, org, sub, request)
+            made = session_log.request_of(db, root) if root else None
+            if not made or made.get("from") != "agent":
+                raise
+            view = {"request": request, "conv": made.get("conv"), "state": "working", "from": {"kind": "agent"},
+                    "to": {"sub": sub}}
         conv = str(view.get("conv") or "")
         offer = _takes_plan(view)
         legacy_plan = view.get("offer") is None and not view.get("via") and bool((view.get("about") or {}).get("plan"))
 
         def live() -> bool:
-            return memberships(conv)
+            # Stop needs no membership learned in this run (after a restart there is none until the server is
+            # reached): the server refuses its ``fail`` if the person has left.
+            return act.action == "stop" or memberships(conv)
 
         party = view.get("from") if act.action == "delete" else view.get("to")
         if (party or {}).get("sub") != sub:
@@ -2231,13 +2289,27 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         recovering = act.action == "accept" and view.get("state") == "working" and (sent or {}).get("state") == "sent"
         if view.get("state") != act.expect and not recovering:
             raise ServiceError("request_settled", f"the request is {view.get('state')}", 409, state=view.get("state"))
+        if act.action == "stop":
+            root = session_log.session_for_request(db, org, sub, request)
+            if root is None or (view.get("from") or {}).get("kind") != "agent":
+                raise ServiceError("conflict", "no session on this machine works on this outside request", 409)
+            with conversation_write(db, sub, link, conv, live):
+                pass       # nothing is paused unless its ``fail`` can then be written
+            session_log.pause_for_owner(db, root)
+            # The server has no stop of its own: the assignee's ``fail``, which tells the sender.
+            after = _send_act(db, org, sub, link, view, client_id,
+                              {"action": "fail", "expect": "working", "reason": session_log.STOPPED_BY_OWNER}, live=live)
+            session_log.mark_stopped(db, root)
+            _publish(db, org, "request", request=request)
+            return _acted(db, org, sub, after or view, root, None, pending=after is None)
         if act.action in ("reject", "delete"):
             after = _send_act(db, org, sub, link, view, client_id,
                               {"action": act.action, "expect": act.expect, "reason": act.reason}, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if offer or legacy_plan:
-            # An old ask records an answer. Only the marked offer transfers ownership.
+            # Accepting starts no session or build and needs no checkout. An old ask records an answer;
+            # only the marked offer transfers ownership.
             accept = {"action": "accept", "expect": act.expect}
             if offer:
                 accept["offer"] = "plan"
@@ -2410,6 +2482,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/messages/{{seq}}", chat_delete, "DELETE"),
     _r("/conversations", chat_create_conv, "POST"),
     _r("/conversations/open", chat_open_channels, "GET", body_limit=lambda: 8192),
+    _r("/threads", chat_threads, "GET"),
     _r(f"{CONV}/join", chat_join_channel, "POST", body_limit=lambda: 8192),
     _r(CONV, chat_patch_conv, "PATCH"),
     _r(f"{CONV}/members", chat_members, "GET"),
@@ -2440,6 +2513,7 @@ CHAT_ROUTES = [
     # r2
     _r(f"{CONV}/order", chat_order, "GET"),
     _r(f"{CONV}/order", chat_put_order, "PUT"),
+    _r("/suggestions/{suggestion}", chat_suggestion, "GET"),
     _r("/suggestions/{suggestion}/decide", chat_decide, "POST"),
     _r("/proposals", chat_proposals, "GET"),
     _r("/rules", chat_rules, "GET"),

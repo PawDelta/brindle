@@ -64,6 +64,8 @@ import { Preflight } from "./Preflight";
 import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
 import { convTitle, useDirectPeople } from "../screens/Chat/sidebarPeople";
 import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
+import { OutsideRow, OutsideSessions } from "../screens/Chat/OutsideSessions";
+import { NoChannelTag, useRepoChannels } from "../screens/Chat/useRepoChannels";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
@@ -549,7 +551,7 @@ function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | nu
 }
 
 /* The session row is its supervisor; workers branch directly from it. */
-function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, folded, toggle, onClose, list, openUrl }: { session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; folded: boolean; toggle(): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
+function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, folded, toggle, onClose, list, openUrl, noChannel }: { noChannel: boolean; session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; folded: boolean; toggle(): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
@@ -594,12 +596,14 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
           title={`${root} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
           onOpen={openSession}
         >
+          {noChannel && <NoChannelTag />}
           <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
           <span className="shrink-0 text-[11px] text-ink-2" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
           <SessionStatus word={word} />
         </SessionGoal>
         {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
       </div>
+      <OutsideRow root={root} />
       <PrLine goal={goal} working={working} openUrl={openUrl} onOpen={openSession} />
       {folded ? null : tree ? (
         <ul className="session-tree mb-1">
@@ -654,7 +658,7 @@ function ResumeButton({ client, root, repo, navigate, refresh }: { client: Daemo
 }
 
 /* A paused or failed session, dimmed at the foot of its repo's group: its goal, and how long ago it stopped; Resume; a close on hover or focus, "Done · Close" once its goal is Done. */
-function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor, onClose, list, openUrl }: { session: SessionDTO; repo: string; refresh: () => Promise<void>; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
+function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor, onClose, list, openUrl, noChannel }: { noChannel: boolean; session: SessionDTO; repo: string; refresh: () => Promise<void>; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
@@ -690,7 +694,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
         <span className="min-w-0 flex-1">
           <span title={session.name || session.goal || undefined} className="block truncate text-[13px] leading-[1.35] text-ink-2">{session.name || session.goal || <span className="italic">No goal set</span>}</span>
           <span className="block truncate text-[11.5px] text-ink-2">
-            <span className="font-mono text-[11px]">{root}</span> · {session.status}
+            {noChannel && <><NoChannelTag />{" "}</>}<span className="font-mono text-[11px]">{root}</span> · {session.status}
             {age !== "just now" && ` ${age}`}
           </span>
         </span>
@@ -698,6 +702,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
       </button>
       {client && <ResumeButton client={client} root={root} repo={repo} navigate={navigate} refresh={refresh} />}
       <RowClose root={root} done={done} onClose={onClose} list={list} />
+      <OutsideRow root={root} />
       <div className="basis-full"><PrLine goal={goal} working={sessionWorking(session, mine, alive)} openUrl={openUrl} onOpen={openSession} /></div>
     </li>
   );
@@ -762,14 +767,13 @@ function readDismissed(): string[] {
    opening its conversation, with a create control, and a card suggesting a channel for a project of this
    machine's that no channel links yet. Nothing shows while chat is off. Each row carries its unread mark
    (c2, store/chat.ts convMark). */
-function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "navigate"> & {
-  repos: { name: string; repo_root: string; demo?: boolean }[] | null;
-}) {
+function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "route" | "navigate"> & { repos: { name: string; repo_root: string; demo?: boolean }[] | null; addresses: Record<string, string> }) {
   const peopleFor = useDirectPeople();
   const client = useContext(DaemonContext);
   const store = useStore();
   const on = useAppState((s) => s.chat.on);
   const unavailable = useAppState((s) => s.chat.link === "unavailable");
+  const offForOrg = useAppState((s) => !s.chat.on && s.chat.whyOff === "chat_off" && !!s.chat.wasOn);
   const gen = useAppState((s) => s.chat.gen);
   const org = useAppState((s) => s.chat.org);
   const sub = useAppState((s) => s.chat.me?.sub);
@@ -787,19 +791,15 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
     return () => { activeSheet.current = null; };
   }, [creating]);
   const [dismissed, setDismissed] = useState(readDismissed);
-  // Each checkout's chat address (UC-70 suggests per root Git address): asked while chat is on, and again
-  // when the projects change; an answer for an earlier list is dropped.
-  const [addresses, setAddresses] = useState<Record<string, string>>({});
-  const roots = (repos ?? []).map((r) => r.repo_root).join("\n");
-  useEffect(() => {
-    if (!on || !client || !org || !sub || !currentAccount()) return;
-    let current = true;
-    client.chatRepos({ org, sub }).then(
-      (got) => { if (current && currentAccount()) setAddresses(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))); },
-      () => { if (current && currentAccount()) setAddresses({}); });
-    return () => { current = false; };
-  }, [client, on, roots, org, sub, currentAccount]);
   const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
+  // Turned off for the organization: said where the channels would be.
+  if (offForOrg) return (
+    <div className="shrink-0" data-testid="chat-off">
+      <p className="px-2 pb-2.5 text-xs text-ink-3">Team chat is off. Channels and direct messages are hidden for everyone.{" "}
+        <button type="button" className="text-ink underline underline-offset-2" onClick={() => navigate({ screen: "settings", tab: "organization" })}>Settings</button></p>
+      <div className="mx-2 h-px bg-line" role="separator" />
+    </div>
+  );
   // A server with no Team chat: only what this machine already holds is listed, and nothing can be made.
   if (!on || (unavailable && rows.length === 0)) return null;
   const channels = rows.filter((r) => r.type === "channel");
@@ -826,6 +826,7 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
     return (
       <li key={r.conv}>
         <button type="button" data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
+          title={r.muted ? "Muted" : mark.state !== "none" ? "Unread messages" : undefined}
           className={`mx-1 flex min-h-[30px] w-[calc(100%-8px)] items-center gap-2 rounded-[var(--r)] px-2 py-1 text-left text-sm leading-[22px] ${current ? "bg-here font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}>
           {r.type === "channel" ? <span className="w-5 shrink-0 text-center font-mono text-ink-3" aria-hidden="true">#</span> : people?.length ? (
             <span className="flex shrink-0 gap-0.5">
@@ -834,7 +835,7 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
           ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
           <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
           {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
-          {r.muted && r.type === "channel" && <span className="shrink-0 text-xs text-ink-3">Muted</span>}
+          {r.muted && <span role="img" aria-label="Muted" className="flex shrink-0 text-ink-3"><BellOffIcon size={12} /></span>}
         </button>
       </li>
     );
@@ -961,6 +962,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const inbox = useAppState((s) => s.inbox);
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
   const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
+  const repoChannels = useRepoChannels(folderClient, (repos ?? []).map((r) => r.repo_root));
   const [cursor, setCursor] = useState<string | null>(null);
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [split, setSplit] = useState(readSplit);
@@ -1142,7 +1144,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
-      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} />
+      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} addresses={repoChannels.addresses} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />
       <div className="side-h shrink-0">
@@ -1158,6 +1160,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           </span>
         )}
       </div>
+      <OutsideSessions client={folderClient}>
       <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-ink" tabIndex={0} onKeyDown={keys}>
         {/* A close the engine refused: the session is back in its place, and this says why. */}
         {closeError && (
@@ -1194,6 +1197,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                 <ul className="flex flex-col gap-px">
                   {here.map(({ session }) => (
                     <SessionRows
+                      noChannel={!repo.demo && repoChannels.linkOf(repo.repo_root) === "none"}
                       key={session.id}
                       session={session}
                       repo={repo.repo_root}
@@ -1229,7 +1233,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                   {rested
                     .filter(({ session }) => pausedOpen.has(repo.repo_root) || session.id === selected?.root)
                     .map(({ session }) => (
-                      <PausedRow key={session.id} session={session} repo={repo.repo_root} route={route} navigate={navigate} refresh={refresh ?? noRefresh} cursor={cursor} setCursor={setCursor} onClose={closeRow} list={list} openUrl={openUrl ?? openExternal} />
+                      <PausedRow noChannel={!repo.demo && repoChannels.linkOf(repo.repo_root) === "none"} key={session.id} session={session} repo={repo.repo_root} route={route} navigate={navigate} refresh={refresh ?? noRefresh} cursor={cursor} setCursor={setCursor} onClose={closeRow} list={list} openUrl={openUrl ?? openExternal} />
                     ))}
                 </ul>
               </div>
@@ -1238,6 +1242,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         )}
         {repos && repos.length > 0 && live.length === 0 && <p className="px-s1 text-xs text-ink-3">Nothing running. Start a session, or continue a recent one.</p>}
       </nav>
+      </OutsideSessions>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
         <div className="@container/foot relative flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">

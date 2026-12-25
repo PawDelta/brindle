@@ -16,6 +16,7 @@ import { ageOf } from "../Inbox/queue";
 import { Prose } from "../Session/Native/Prose";
 import { MessageAttachments } from "./MessageAttachments";   // l2
 import { clockTime, datedTime } from "./messageTime";
+import { hereCount } from "./Pending";
 import { AiBadge, byName, sessionHandle, useChatFeature, useChatPeople, usePerson } from "./people";
 import { PersonCard } from "./PersonCard";
 import { SourcesLink } from "./Sources";
@@ -50,9 +51,15 @@ const avatarKind = (kind?: string): PersonAvatarProps["kind"] =>
 
 export const when = (at?: number) => (at ? ageOf(Date.now() - at * 1000) : "");
 
-function mentionText(mentions: ChatMention[] | undefined, me: string) {
+/* A name that addresses you (your own, or @here) is filled in; the rest are coloured. */
+const AT = "font-medium text-pass [.underline_&]:text-ink";
+const AT_YOU = "rounded-sm bg-sap-soft px-[3px] font-semibold text-sap [.underline_&]:text-ink";
+
+function mentionText(mentions: ChatMention[] | undefined, me: string, here: boolean) {
   const people = new Map(mentions?.filter((m) => m.handle && !m.session).map((m) => [m.handle.toLowerCase(), m.sub]));
-  if (!people.size) return;
+  // @here and @brindle name no person of the message's mentions.
+  if (here) people.set("here", "");
+  if (!people.has("brindle")) people.set("brindle", "");
   const handles = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@])@([\p{L}\p{N}_.-]+)(?![\p{L}\p{N}_.@-])/giu;
   return (text: string, key: string): ReactNode => {
     const parts: ReactNode[] = [];
@@ -64,11 +71,12 @@ function mentionText(mentions: ChatMention[] | undefined, me: string) {
       while (handle.endsWith(".") && !people.has(handle.toLowerCase())) handle = handle.slice(0, -1);
       const sub = people.get(handle.toLowerCase());
       if (sub === undefined) continue;
-      const you = !!me && sub === me;
+      const name = handle.toLowerCase();
+      const who = !!me && sub === me ? "you" : here && name === "here" ? "here" : name === "brindle" ? "brindle" : "person";
       parts.push(text.slice(last, match.index));
       const end = match.index + 1 + handle.length;
-      parts.push(<span key={match.index} data-mention={you ? "you" : "person"}
-        className="font-medium text-pass [.underline_&]:text-ink">{text.slice(match.index, end)}</span>);
+      parts.push(<span key={match.index} data-mention={who}
+        className={who === "you" || who === "here" ? AT_YOU : AT}>{text.slice(match.index, end)}</span>);
       last = end;
     }
     return last ? <Fragment key={key}>{parts}{text.slice(last)}</Fragment> : text;
@@ -130,7 +138,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const [error, setError] = useState<string | null>(null);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const at = message.at ? new Date(message.at * 1000) : undefined;
-  const renderText = mentionText(message.mentions, me);
+  const renderText = mentionText(message.mentions, me, !!message.to?.some((t) => t.here));
 
   const act = (work: () => unknown, done: () => void) => {
     setBusy(true);
@@ -240,6 +248,14 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
     </ul>
   );
 
+  // Under your own @here: who it reached, with the count where this window knew it when sending.
+  const count = hereCount(message.client_id);
+  const announced = mine && !message.deleted && people?.channel && message.to?.some((t) => t.here) && (
+    <p data-note="here" data-count={count} className="text-[12.5px] text-ink-2">
+      @here · notified {count === undefined ? "everyone" : count === 1 ? "1 person" : `all ${count} people`} in # {people.channel}
+    </p>
+  );
+
   return (
     <div className={`group/message relative grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 ${threadOpen ? "isolate before:pointer-events-none before:absolute before:-inset-x-3 before:-inset-y-0.5 before:-z-10 before:rounded-md before:bg-[var(--here-block,var(--surface-2))]" : ""}`}
       data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
@@ -254,6 +270,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
         {!message.deleted && editing === null && <MessageAttachments message={message} client={client} navigate={navigate} />}
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
         {passed}
+        {announced}
         {notices}
         {footer}
       </div>

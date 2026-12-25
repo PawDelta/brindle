@@ -4,6 +4,7 @@ docs/design/team-chat/spec.md, sections 5.6, 5.12 and 5.19)."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import sqlite3
@@ -20,7 +21,7 @@ from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
 from brindle.pro import chat_link, session_log
 from brindle.service import sessions
-from test_chat_link import ORG, FakeApi
+from test_chat_link import ORG, FakeApi, FakeTransport
 from test_routes_chat import link_repo, signed_in
 from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
 
@@ -142,6 +143,10 @@ def test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting
     assert rejected.json()["request"]["state"] == "rejected" and launched == [root]   # nothing started
     assert not inbox_team.items("usr_me", db)
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'sent'").fetchone()[0] == 2
+    for row in feed:
+        row["waiting"] = False
+    inbox_team.poll(db)   # once the Library says they are settled, they read as news
+    assert {row.inbox_group for row in inbox_team.items("usr_me", db)} == {inbox_team.FROM_TEAM}
 
 
 @pytest.mark.variant("Withdrawal can strand either the initial act or the failure report after launch")
@@ -994,6 +999,78 @@ def _accepted(client, repo):
     return db, root, db.get_workspace(db.get_agent(root).workspace_id)
 
 
+@pytest.mark.usefixtures("existing_checkout")
+@pytest.mark.variant("The online Stop: the fail is sent at once, where the offline cases only queue it")
+def test_a3_the_owner_stops_an_outside_requests_session_which_keeps_its_work_and_tells_the_sender(accepting):
+    api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    assert client.get("/v1/chat/requests/req_1").json()["actions"] == ["stop"]
+
+    stopped = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
+
+    assert stopped.status_code == 200, stopped.text
+    assert db.get_agent(root).status == "paused" and db.get_workspace(ws.id)     # the work is kept
+    assert api.acts[-1] == ("req_1", {"action": "fail", "expect": "working", "reason": session_log.STOPPED_BY_OWNER})
+    assert (stopped.json()["request"]["state"], stopped.json()["request"]["actions"]) == ("failed", [])
+    assert session_log.request_of(db, root)["stopped"]      # the preset sweep leaves it alone
+
+
+@pytest.mark.usefixtures("existing_checkout")
+@pytest.mark.parametrize("case", [
+    "same_run",
+    pytest.param("restarted", marks=pytest.mark.variant(
+        "After a restart with no connection the link knows no memberships: the fail must still be queued")),
+    pytest.param("teammate", marks=pytest.mark.variant(
+        "A teammate's request is restricted too, but Stop is not offered on it, offline or not")),
+])
+def test_stop_with_no_connection_pauses_the_outside_session_and_queues_the_fail(accepting, monkeypatch, case):
+    from brindle.pro import auth
+
+    api, _launched, client, repo = accepting
+    if case == "teammate":
+        api.requests["req_1"]["from"] = {"kind": "person", "sub": "usr_maya"}
+    db, root, _ws = _accepted(client, repo)
+    if case == "restarted":
+        monkeypatch.setattr(chat_link, "_active", chat_link.ChatLink(api, FakeTransport()))
+
+    def offline(*args, **kwargs):
+        raise auth.TransportError("this Mac looks offline", network="offline")
+
+    def switched(*args, **kwargs):
+        raise chat_link.ChatError(503, "account_changed")
+
+    if case == "same_run":
+        with monkeypatch.context() as patch:      # another sign-in is a refusal, not a lost connection
+            patch.setattr(api, "request", switched)
+            other = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
+        assert other.status_code == 503 and db.get_agent(root).status != "paused"
+
+    if case == "teammate":
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "request", offline)
+            refusal = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
+        assert refusal.status_code >= 400 and db.get_agent(root).status != "paused"
+        return
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "request", offline)
+        patch.setattr(api, "outbox_send", offline)
+        stopped = client.post("/v1/chat/requests/req_1/act", json={"action": "stop", "expect": "working"})
+
+    assert stopped.status_code == 202, stopped.text
+    assert db.get_agent(root).status == "paused" and session_log.request_of(db, root)["stopped"]
+    queued = plan_outbox.chat_row(db, api.sub, f"{api.org}/", "act-stop-req_1")
+    assert queued["state"] == "waiting"
+
+    def refused(*args, **kwargs):
+        raise chat_link.ChatError(403, "forbidden")
+
+    monkeypatch.setattr(api, "act", refused)      # refused when it is sent: it didn't happen, so it is offered again
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    shown = client.get("/v1/chat/requests/req_1").json()
+    assert (shown["refused_action"], shown["actions"]) == ("fail", ["stop"])
+
+
 @pytest.mark.parametrize("tool,args", [
     pytest.param("Bash", {"command": "git push origin main"}, marks=pytest.mark.variant(
         "A native lead with the repo policy off must be denied a push its preset forbids")),
@@ -1524,6 +1601,8 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     assert "request_settled" in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
     chat_verbs.run(db, root, "team_request_status", complete)
     assert "request_settled" not in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
+    with pytest.raises(chat_verbs.VerbError, match="280"):     # the server's limit for a reason
+        chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1", "action": "fail", "reason": "x" * 281})
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert api.requests["req_1"]["state"] == "completed"
     assert api.acts[-1][1]["summary"] == "done" and "as" not in api.acts[-1][1]     # the owner acts, not the session
@@ -1754,6 +1833,9 @@ def test_r2_an_outside_agents_proposal_changes_nothing_until_a_person_accepts_it
     board = client.get("/v1/chat/proposals", params={"conv": CONV}).json()["proposals"]
     assert [(p["proposal"], p["proposed_by"], p["title"]) for p in board] == [("wr_doc", "planner-bot", "Nightly fuzzing")]
 
+    # A proposal has no undo: asked for one, nothing is accepted.
+    undone = client.post("/v1/chat/suggestions/wr_doc/decide", json={"action": "undo", "expect": "add:org", "conv": CONV})
+    assert undone.status_code == 400 and api.acts == []
     refused = client.post("/v1/chat/suggestions/wr_learn/decide", json={"action": "add", "conv": CONV})
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "no_checkout"
     assert api.acts == []                                                   # the server decided nothing
@@ -1790,3 +1872,73 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     committed = Path(added.json()["committed"])
     assert committed.resolve().is_relative_to(checkout.resolve())
     assert "Pin the parser." in committed.read_text()
+
+
+def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monkeypatch):
+    """A card shows what the server says was decided. A first decision never replaces a colleague's, this
+    machine's file is named once the rule is in it, a repo add whose answer was lost is finished by undoing
+    it and adding again, and adding again with other text leaves one entry, the new one."""
+    from brindle import chat_cache, learned_rules
+
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    server = {"decided": None, "lose": False}
+
+    def call(method, tail, body=None):
+        if method == "GET":
+            return {"decision": server["decided"], "rule": None, "waiting": not server["decided"]}
+        if body["action"] == "undo":
+            if server["decided"] not in (None, body["expect"]):
+                raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
+            server["decided"] = None
+            return {"decided": None}
+        if "expect_undecided" in body and server["decided"]:
+            raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
+        server["decided"] = "not_now" if body["action"] == "not_now" else f"add:{body['scope']}"
+        if server["lose"]:
+            server["lose"] = False
+            raise chat_link.ChatError(503, "unavailable")
+        return {"decided": body["action"], **({"apply_in_repo": {"text": body["text"]}} if body.get("text") else {})}
+
+    monkeypatch.setattr(api, "_call", call, raising=False)
+    monkeypatch.setattr(api, "decide", functools.partial(chat_link.ChatApi.decide, api))
+    monkeypatch.setattr(api, "suggestion", functools.partial(chat_link.ChatApi.suggestion, api), raising=False)
+    chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",
+                                             "text": "Pin the parser.", "by": {"kind": "brindle"},
+                                             "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
+    checkout = _checkout(db, tmp_path)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    def read() -> tuple:
+        got = client.get("/v1/chat/suggestions/sg_1", params={"conv": CONV})
+        assert got.status_code == 200, got.text
+        return got.json()["decision"], got.json()["committed"]
+
+    def press(**body):
+        return client.post("/v1/chat/suggestions/sg_1/decide", json={"conv": CONV, **body})
+
+    add = {"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True}
+    learned_rules.write_team_rule(db, str(checkout), "sg_0", "Keep this one.")
+    declined = press(action="not_now", expect_undecided=True)
+    assert declined.status_code == 200, declined.text
+    assert read() == ("not_now", None)
+
+    theirs = press(**add)
+    assert (theirs.status_code, theirs.json()["error"]["code"]) == (409, "already_decided")
+    assert press(action="undo", expect="add:org").status_code == 409       # decided otherwise since
+    assert press(action="undo", expect="not_now").status_code == 200
+    assert read() == (None, None)
+
+    server["lose"] = True
+    assert press(**add).status_code == 503
+    assert read() == ("add:repo", None)                                    # decided, and not written here
+    assert press(action="undo", expect="add:repo").status_code == 200
+    added = press(**add)
+    assert added.status_code == 200, added.text
+    assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
+    assert read() == ("add:repo", added.json()["committed"])
+    assert press(action="undo", expect="add:repo").status_code == 200
+    assert press(**{**add, "text": "Pin the parser version."}).status_code == 200
+    pack = Path(added.json()["committed"]).read_text()
+    assert (pack.count("; rule sg_1)"), "Pin the parser version." in pack, "Pin the parser. " in pack,
+            "Keep this one." in pack) == (1, True, False, True)

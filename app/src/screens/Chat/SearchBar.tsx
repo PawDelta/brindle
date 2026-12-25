@@ -13,8 +13,19 @@ import { useAppState } from "../../store/useStore";
 import { AiBadge, byName, useDirectoryAccount, usePerson } from "./people";
 import { useConvTitle } from "./sidebarPeople";
 
+/* Words as the device's index splits and compares them: letters and digits, without case or accents. */
+const WORD = /([\p{L}\p{M}\p{N}]+)/u;
+const plain = (word: string) => word.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/* The snippet with the searched words marked, as text: nothing of either is read as HTML or as a pattern. */
+const marked = (text: string, words: Set<string>) => text.split(WORD).map((part, i) =>
+  i % 2 && words.has(plain(part)) ? <mark key={i} className="rounded-sm bg-sap-soft text-inherit">{part}</mark> : part);
+
+/* One answer's most (the daemon's own default). */
+const MOST = 20;
+
 /* A hit's sender: their avatar and, after it, the line that names them. */
-function Hit({ hit, where }: { hit: ChatHitDTO; where?: string }): ReactElement {
+function Hit({ hit, words, where }: { hit: ChatHitDTO; words: Set<string>; where?: string }): ReactElement {
   const name = byName(hit, usePerson(hit.by?.sub));
   const ai = hit.by?.kind === "brindle";
   const you = useAppState((s) => !!hit.by?.sub && s.chat.me?.sub === hit.by.sub);
@@ -30,7 +41,7 @@ function Hit({ hit, where }: { hit: ChatHitDTO; where?: string }): ReactElement 
           {hit.root ? <span data-in="thread">in a thread</span> : null}
           {date && <time title={date.toLocaleString()} className="font-mono text-[11px]">{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>}
         </span>
-        <span className="block truncate text-sm leading-[21px] text-ink">{hit.snippet}</span>
+        <span className="block truncate text-sm leading-[21px] text-ink" data-testid="search-snippet">{marked(hit.snippet ?? "", words)}</span>
       </span>
     </>
   );
@@ -106,6 +117,9 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
     return () => { live = false; };
   }, [request, currentAccount]);
 
+  const words = new Set(query.split(WORD).filter((_, i) => i % 2).map(plain));
+  const cut = (current?.hits?.length ?? 0) >= MOST;
+
   // The channel filter and the scope choice say the same thing two ways: this conversation is "here".
   const pickChannel = (value: string) => {
     if (conv && value === conv) { setScope("here"); return; }
@@ -147,6 +161,8 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
       </div>
       <p className="mt-1 text-xs text-ink-3">Searches the copy of your messages kept on this device.</p>
       {failed && <p role="alert" data-state="failed" className="mt-1 text-xs text-sap">Couldn't search just now.</p>}
+      {!!hits?.length && <p className="mt-1 text-xs text-ink-3" data-testid="search-count" data-count={hits.length}>
+        {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
       {hits && (
         <ul className="mt-2 grid max-h-[260px] max-w-[760px] gap-0.5 overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
           {hits.length === 0 && <li className="text-xs text-ink-3">Nothing found on this device.</li>}
@@ -155,7 +171,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
             return (
               <li key={`${h.conv}:${h.root ?? 0}:${h.seq}`}>
                 <button type="button" className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-surface-2" onClick={(e) => onOpen(h, e.currentTarget)}>
-                  <Hit hit={h} where={scope === "all" && row ? label(row) : undefined} />
+                  <Hit hit={h} words={words} where={scope === "all" && row ? label(row) : undefined} />
                 </button>
               </li>
             );

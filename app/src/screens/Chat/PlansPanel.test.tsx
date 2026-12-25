@@ -220,6 +220,21 @@ it("keeps a drafted Board answer while refreshed Library records are pending", a
   }
 });
 
+it("keeps an open plan and its typed answer through a failed re-read, and says when the plans can't be read at all", async () => {
+  const { client, view } = mount();
+  fireEvent.click(await screen.findByRole("button", { name: firstPlan.title }));
+  fireEvent.click(await screen.findByTestId("question-other"));
+  const answer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+  fireEvent.change(answer, { target: { value: "Keep both indexes during rollout." } });
+  vi.mocked(client.docs).mockRejectedValue(new DaemonError("unreachable", "Offline", 0));
+  await act(async () => libraryChanged());
+  expect(screen.getByRole("textbox", { name: "Your answer" })).toBe(answer);
+  expect(answer.value).toBe("Keep both indexes during rollout.");
+  view.unmount();
+  mount({ prepare: (client) => { vi.mocked(client.docs).mockRejectedValue(new DaemonError("unreachable", "Offline", 0)); } });
+  expect(await within(screen.getByTestId("plans-panel")).findByRole("alert")).toBeTruthy();
+});
+
 it("groups an unlinked team plan from the Library and puts the unavailable title last without an action", async () => {
   mount({ withTeam: true });
   const card = await screen.findByRole("button", { name: teamPlan.title });
