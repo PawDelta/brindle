@@ -1583,7 +1583,7 @@ def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
 
 
 def ownership_move(db: DB, params: dict, body: dict) -> Any:
-    """The card's "Mark shipped" / "Move back to Approved"."""
+    """The card's "Mark shipped" / "Undo shipped"."""
     from brindle import plan_ownership as po
 
     return _ownership_reply(po.move(db, params["id"], _get(body, "to", required=True), _get(body, "expected")))

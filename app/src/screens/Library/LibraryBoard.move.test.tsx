@@ -8,6 +8,7 @@ import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
 import { libraryChanged } from "../../store/libraryReader";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
 import { docQueue } from "./libraryStages";
+import buildReply from "../../../../tests/fixtures/plan_ownership/local/build.reply.json";
 import takeReply from "../../../../tests/fixtures/plan_ownership/local/take.reply.json";
 
 const DOC = "doc_plan1";
@@ -70,6 +71,18 @@ it("marks a card shipped, naming who did, and moves it back to Approved", async 
   await waitFor(() => expect(column()).toBe("approved"));
   expect(d.client.movePlan).toHaveBeenLastCalledWith(DOC, "approved", "shipped");
   expect(card().querySelector("[data-field=shipped-by]")).toBeNull();
+});
+
+it("puts a built plan back in Building when Shipped is undone", async () => {
+  const building = block({ build: (buildReply.body as unknown as PlanOwnershipReplyDTO).ownership.build, moved: null, can: { ...NOTHING, move: ["shipped"] } });
+  const d = daemon({ ...building, moved: SHIPPED.moved, can: SHIPPED.can });
+  d.client.movePlan.mockImplementation(async () => ({ ownership: (d.state.ownership = building) }));
+  await board(d);
+  expect(column()).toBe("shipped");
+
+  press("move-approved");
+  await waitFor(() => expect(column()).toBe("building"));
+  expect(d.client.movePlan).toHaveBeenLastCalledWith(DOC, "approved", "shipped");
 });
 
 it("shows a card moved back elsewhere where the Library has it, not where this card last moved it", async () => {

@@ -46,7 +46,7 @@ SERVER_METHOD = {TAKE: "POST", ASSIGN: "POST", BUILD: "POST", RELEASE: "POST", A
 # local plan). Progress and sync have none: only brindle sends them.
 LOCAL_PATH = "/v1/library/designs/{doc_id}/ownership/{action}"
 LOCAL_ACTIONS = (TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE, MOVE)
-# The columns a move names: marked shipped by hand, or moved back.
+# What a move names: marked shipped by hand, or that undone (a built plan goes back to Building).
 COLUMN_APPROVED, COLUMN_SHIPPED = "approved", "shipped"
 SESSION_HAS_PLAN = "session_has_plan"         # local only, 409: link into a session that holds another plan
 # Added to a link's refusal made after the Library accepted its build claim, which stays.
@@ -109,7 +109,7 @@ REFUSALS: dict[str, tuple[str, ...]] = {
     ADMIN_RELEASE: (FORBIDDEN, NOT_APPROVED, INVALID_REQUEST),
     PROGRESS: (FORBIDDEN, INVALID_WORKER),
     SYNC: (FORBIDDEN,),
-    MOVE: (FORBIDDEN, NOT_APPROVED, CLAIMED, CONFLICT, INVALID_REQUEST),
+    MOVE: (FORBIDDEN, NOT_APPROVED, CONFLICT, INVALID_REQUEST),
 }
 # Refusals the daemon gives before it calls the server, by local route.
 LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,),

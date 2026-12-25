@@ -1808,7 +1808,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <div className="flex flex-wrap items-center gap-2 font-sans text-[12.5px] text-ink-2">
       <span>Marked shipped.</span>
       <LoadingButton className={button} busy={sending === "move-back"} disabled={!!historical || busy} data-testid="plan-move-back"
-        data-again="move-back" onClick={() => void moveBack()}>Move back</LoadingButton>
+        data-again="move-back" onClick={() => void moveBack()}>Undo shipped</LoadingButton>
     </div>
   );
   // An earlier version, read-only: what it is, and the way back to the current revision.
