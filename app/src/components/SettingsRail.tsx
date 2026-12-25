@@ -1,5 +1,6 @@
 import { Fragment } from "react";
 import { SETTINGS_TABS, visibleSettingsTab, type RailPage, type SettingsTab } from "../routes";
+import { chatServed } from "../store/chatAccount";
 import { useAppState } from "../store/useStore";
 import { memberOrgId } from "../store/store";
 import { initials as personInitials } from "./PersonAvatar";
@@ -57,7 +58,7 @@ const AGENTS_ICON = "M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20v-1a5 5 0 0 1 5-5h4a5
 export function SettingsRail({ tab: requested, page = null, onTab, onPage, onBack }: { tab: SettingsTab | null; page?: RailPage | null; onTab(tab: SettingsTab): void; onPage?(page: RailPage): void; onBack(): void }) {
   const account = useAppState((s) => s.account);
   // Notifications are Team chat's (c2): shown while chat is on.
-  const chat = useAppState((s) => s.chat.on);
+  const chat = useAppState((s) => chatServed(s.chat));
   const media = useMediaEnabled();
   const visible = requested && visibleSettingsTab(requested, chat);
   // With Media off Automation is not offered, and the page falls back to General (SettingsScreen): so does the rail.
