@@ -25,7 +25,7 @@ export async function signInToMedia<T>(
     // The Media server preserves query parameters on the desktop redirect URI.
     const redirect = new URL(`http://127.0.0.1:${port}/callback`);
     redirect.searchParams.set("state", state);
-    const start = new URL("https://media.getbrindle.io/auth/signin/brindle");
+    const start = new URL("https://encore.getbrindle.io/auth/signin/brindle");
     start.search = new URLSearchParams({
       redirect_uri: redirect.href,
       code_challenge: challenge,
