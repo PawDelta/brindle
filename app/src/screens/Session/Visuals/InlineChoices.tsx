@@ -81,7 +81,7 @@ function resetOptionAppearance(button: HTMLButtonElement) {
 
 /* No page code runs in this frame. Only the parent app attaches listeners and owns picks.
    Never accept postMessage choices from the scripted native visual for these groups. */
-export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotRequest, onSnapshot, onLoaded, onBack }: {
+export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotRequest, onSnapshot, onLoaded, onBack, onSend }: {
   visual: VisualDTO;
   html: string;
   picks: Record<string, string>;
@@ -92,12 +92,14 @@ export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotReque
   /* The page is on screen. */
   onLoaded?(): void;
   onBack(): void;
+  /* Enter pressed in the page: the answer bar's Send, if the answer is complete. */
+  onSend(): void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [frameLoaded, setFrameLoaded] = useState(false);
   const appliedScheme = useRef<{ doc: Document; scheme: ColorScheme; undo: () => void } | null>(null);
-  const current = useRef({ visual, picks, onPick, zoom });
-  current.current = { visual, picks, onPick, zoom };
+  const current = useRef({ visual, picks, onPick, zoom, onSend });
+  current.current = { visual, picks, onPick, zoom, onSend };
   // The reader mounts one frame per revision. A fresh list row can update the controls
   // without replacing the document the person is reading.
   const [source] = useState(() => {
@@ -335,7 +337,17 @@ export function InlineChoices({ visual, html, picks, onPick, zoom, snapshotReque
       };
       doc.onsubmit = event => event.preventDefault();
       doc.onkeydown = event => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.defaultPrevented) return;
+        if (event.key === "Enter") {
+          if (event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+          // A focused control keeps its own Enter (an option not picked is picked); only a picked option sends.
+          const control = (event.target as Element | null)?.closest?.("button, summary, input, textarea, select, [contenteditable]");
+          if (control && control.getAttribute("aria-checked") !== "true") return;
+          event.preventDefault();
+          current.current.onSend();
+          return;
+        }
+        if (event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
         onBack();

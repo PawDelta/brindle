@@ -696,9 +696,12 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
   };
   const answerRef = useRef(answer);
   answerRef.current = answer;
+  const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      // Hidden behind an open doc or the changes (SessionScreen's chat area): the key is for what's on screen.
+      if (card.current?.closest(".hidden, [hidden]")) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(t.tagName))) return;
       if (e.key === "Enter") {
@@ -715,7 +718,7 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
   const diff = diffOf(step);
   const off = !port || busy;
   return (
-    <div className="rounded-card bg-sap-soft p-3" data-testid="permission" data-state="waiting">
+    <div ref={card} className="rounded-card bg-sap-soft p-3" data-testid="permission" data-state="waiting">
       <div className="flex items-center gap-2 px-1 text-[13px]">
         <span className="size-1.5 shrink-0 rounded-full bg-sap" />
         <span className="font-medium text-ink">{asking(step, agent)}</span>

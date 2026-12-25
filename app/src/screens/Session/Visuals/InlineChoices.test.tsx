@@ -44,9 +44,9 @@ const visual: VisualDTO = {
   ],
 };
 
-async function openChoices(html = pageHtml, theme = "--canvas: #fff; --ink: #263831;") {
+async function openChoices(html = pageHtml, theme = "--canvas: #fff; --ink: #263831;", answerVisual = vi.fn()) {
   const client = {
-    visuals: vi.fn(), answerVisual: vi.fn(), dismissVisual: vi.fn(),
+    visuals: vi.fn(), answerVisual, dismissVisual: vi.fn(),
     keepVisual: vi.fn(), unkeepVisual: vi.fn(), markVisualRead: vi.fn(),
     visualPage: async () => html,
   };
@@ -161,6 +161,23 @@ it("marks only the user's pick when the page highlights a different option", asy
   };
   expect(ring(empty)[0]).toBe("solid");
   expect(ring(empty)[1]).not.toBe(ring(filled)[1]);
+});
+
+it("sends the picks on Enter pressed inside the page, once every question has one", async () => {
+  const answer = vi.fn(async () => visual);
+  const doc = await openChoices(undefined, undefined, answer);
+  const option = (id: string) => doc.querySelector<HTMLElement>(`[data-option="${id}"]`)!;
+  const enter = (target: Element, init = {}) => act(async () => { fireEvent.keyDown(target, { key: "Enter", ...init }); });
+  fireEvent.click(option("A"));
+  await enter(doc.body);          // the second question has no pick yet
+  fireEvent.click(option("C"));
+  await enter(option("B"));       // an option not picked: Enter picks it, natively
+  await enter(doc.body, { shiftKey: true });
+  await enter(doc.body, { isComposing: true });
+  expect(answer).not.toHaveBeenCalled();
+  await enter(option("C"));       // where the click left the focus
+  expect(answer).toHaveBeenCalledOnce();
+  expect(answer).toHaveBeenCalledWith(visual.id, visual.rev, undefined, "", undefined, { first: "A", second: "C" });
 });
 
 it("clears each legend's needs-answer state as the remaining count drops", async () => {

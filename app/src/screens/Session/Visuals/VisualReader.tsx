@@ -8,7 +8,7 @@
    from the bar's Send, a real click on host chrome, with an option id or the person's own
    text. Messages from any other visual, or an older revision, are dropped. */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import { DaemonError, type DaemonClient, type VisualDTO } from "../../../api/client";
 import { isTauri } from "@tauri-apps/api/core";
 import { clipboardAttachments, listenForDrops, type Attachment } from "../../../api/attachments";
@@ -149,6 +149,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
   const [groupPicks, setGroupPicks] = useState<{ key: string; picks: Record<string, string> }>({ key: "", picks: {} });
   const picks = groupPicks.key === key ? groupPicks.picks : {};
   const options = visual?.options ?? [];
+  const sendAnswer = useRef<(() => void) | null>(null);
   const choose = (option: string) => {
     if (visual && !visual.answer && !visual.answered_in_chat && (option === "" || options.some((o) => o.id === option))) {
       setPicked((current) => current?.key === key && current.option === option ? null : { key, option });
@@ -198,7 +199,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
           <button type="button" className={button} onClick={() => setAttempt(current => current + 1)}>Try again</button>
         </div>;
         return <InlineChoices key={key} visual={choiceVisual} html={html} zoom={zoom} snapshotRequest={snapshotRequest}
-          onSnapshot={onSnapshot} onLoaded={() => setLoaded(pageRequest)} onBack={onBack} picks={choiceVisual.answer?.picks ?? picks}
+          onSnapshot={onSnapshot} onLoaded={() => setLoaded(pageRequest)} onBack={onBack} onSend={() => sendAnswer.current?.()} picks={choiceVisual.answer?.picks ?? picks}
           onPick={(group, option) => setGroupPicks(current => ({ key, picks: { ...(current.key === key ? current.picks : {}), [group]: option } }))} />;
       } : undefined}
       repo={repo}
@@ -206,7 +207,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
       actions={
         visual && <KeepButton client={client} visual={visual} onKept={onAnswered} />
       }
-      footer={visual && (options.length > 0 || !!visual.choices?.length) && <AnswerBar key={key} client={client} visual={visual} picks={picks} picked={picked?.key === key ? picked.option : null} onPick={choose} onAnswered={(answered) => {
+      footer={visual && (options.length > 0 || !!visual.choices?.length) && <AnswerBar key={key} sendRef={sendAnswer} client={client} visual={visual} picks={picks} picked={picked?.key === key ? picked.option : null} onPick={choose} onAnswered={(answered) => {
         onAnswered(answered);
         onBack();
       }} />}
@@ -215,7 +216,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
 }
 
 /* The question, the options as host buttons, a note, and Send. Answered: what was picked. */
-function AnswerBar({ client, visual, picked, picks, onPick, onAnswered }: { client: VisualsClient & Partial<Pick<DaemonClient, "attach">>; visual: VisualDTO; picked: string | null; picks: Record<string, string>; onPick(option: string): void; onAnswered(v: VisualDTO): void }) {
+function AnswerBar({ sendRef, client, visual, picked, picks, onPick, onAnswered }: { sendRef: RefObject<(() => void) | null>; client: VisualsClient & Partial<Pick<DaemonClient, "attach">>; visual: VisualDTO; picked: string | null; picks: Record<string, string>; onPick(option: string): void; onAnswered(v: VisualDTO): void }) {
   const [note, setNote] = useState("");
   // Insert text immediately so later edits and pastes keep their normal order.
   // Tag only the inserted characters: a native file result removes its filename,
@@ -331,6 +332,11 @@ function AnswerBar({ client, visual, picked, picks, onPick, onAnswered }: { clie
       if (active.current) setSending(false);
     }
   };
+  // For Enter pressed inside the page, whose keys never reach this window.
+  useLayoutEffect(() => {
+    sendRef.current = visual.answer || visual.answered_in_chat ? null : () => void send();
+    return () => { sendRef.current = null; };
+  });
   useEffect(() => {
     if (visual.answer || visual.answered_in_chat) return;
     const keydown = (event: KeyboardEvent) => {
