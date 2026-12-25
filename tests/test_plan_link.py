@@ -291,8 +291,8 @@ def test_linking_a_shared_plan_brings_the_copy_already_here(db, session, board, 
 
 
 @pytest.mark.parametrize("copy, design, reads", [
-    pytest.param("never-built", {"rev": 4, "as_built": True}, 0, id="never-built"),
-    pytest.param("built", {"rev": 4, "as_built": True}, 0, id="built"),
+    pytest.param("built", {"rev": 4, "as_built": True}, 0, id="known-here", marks=pytest.mark.variant(
+        "the version here says it is as built: refused before the Library is asked anything")),
     pytest.param("taken", {"rev": 4}, 1, id="unmarked", marks=pytest.mark.variant(
         "the Library may hold an as-built version with no mark: only the version here says what it is")),
     pytest.param(None, {"rev": 4, "as_built": True}, 1, id="no-copy-here", marks=pytest.mark.variant(
@@ -303,8 +303,6 @@ def test_a_shared_as_built_plan_is_never_linked(db, session, board, monkeypatch,
     supervisor(db, boss, "other")
     if copy:
         pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
-        if copy == "never-built":
-            db.conn.execute("UPDATE plan_versions SET state='approved', built_at=NULL WHERE plan_id=?", (pid,))
         as_built(db, pid, library_rev=4)
         if copy == "taken":
             db.conn.execute("UPDATE plans SET state='taken' WHERE id=?", (pid,))
