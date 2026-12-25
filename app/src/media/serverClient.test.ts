@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
 import { tauriClient } from "../api/tauri";
-import { withMediaSwitchWrite } from "./enabled";
+import { changeMediaStore } from "./enabled";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -43,11 +43,10 @@ it("saves a write in neither store when the session changes before the daemon ro
     const { method, path } = args as { method: string; path: string };
     const url = new URL(path, "http://daemon.test");
     const reply = (data: unknown, status = 200) => ({ status, body: JSON.stringify(data) });
-    if (url.pathname === "/v1/media/switch") return reply({ enabled: true, available: true });
     if (url.pathname === "/v1/media/server/session") {
       if (method === "POST") store = `team-${++exchanges}`;
       else storeReads++;
-      return reply({ available: true, connected: store !== "local", store });
+      return reply({ available: true, connected: store !== "local", store, enabled: true });
     }
     await transport;
     // The daemon's own rule: a write that names a store reaches only that store.
@@ -59,9 +58,7 @@ it("saves a write in neither store when the session changes before the daemon ro
     return reply({});
   });
   const client = tauriClient();
-  const connect = () => withMediaSwitchWrite(client, () => client.exchangeMediaSession("code", "verifier"), {
-    onConfirmed: () => undefined,
-  });
+  const connect = () => changeMediaStore(client, (enable) => client.exchangeMediaSession("code", "verifier", enable));
 
   await connect();
   const write = client.addMediaSource("example.com").catch((error: unknown) => error);

@@ -2,6 +2,7 @@ import { connectDaemon, renderApp } from "../test/harness";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../App";
+import { DaemonError } from "../api/errors";
 import type { SessionDTO } from "../api/schema";
 import { ONBOARDED_KEY } from "../api/providers";
 import { FakeDaemon } from "../test/fakeDaemon";
@@ -436,45 +437,47 @@ function held<T>() {
 it("shows the newest answer about the engine's switch whatever order the answers come in, and the person's own write over any read", async () => {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root] });
   const { client } = connectDaemon(daemon);
-  const { syncMediaEnabled, setMediaEnabled, mediaEnabled } = await import("./enabled");
+  const { syncMediaStore, setMediaEnabled, mediaEnabled } = await import("./enabled");
   localStorage.clear();
+  const says = (enabled: boolean) => ({ available: true, connected: false, store: "local", enabled });
 
   // the first read saw off; a later one, after a change from a terminal, saw on and answers first
-  const first = held<Awaited<ReturnType<typeof client.mediaSwitch>>>();
-  const second = held<Awaited<ReturnType<typeof client.mediaSwitch>>>();
+  const first = held<ReturnType<typeof says>>();
+  const second = held<ReturnType<typeof says>>();
   const answers = [first.promise, second.promise];
-  client.mediaSwitch = () => answers.shift()!;
-  const a = syncMediaEnabled(client);
-  const b = syncMediaEnabled(client);
-  second.release({ enabled: true, available: true });
+  client.mediaServerSession = () => answers.shift()!;
+  const a = syncMediaStore(client);
+  const b = syncMediaStore(client);
+  second.release(says(true));
   await b;
-  first.release({ enabled: false, available: true });
+  first.release(says(false));
   await a;
   expect(mediaEnabled()).toBe(true);
 
-  // A read begun before the write can return its old value after the write completes.
-  const oldRead = held<Awaited<ReturnType<typeof client.mediaSwitch>>>();
-  client.mediaSwitch = () => oldRead.promise;
-  const stale = syncMediaEnabled(client);
+  // A read begun before the write, or during it, can return the old value after the write completes.
+  for (const begun of ["before", "during"]) {
+    const oldRead = held<ReturnType<typeof says>>();
+    client.mediaServerSession = () => oldRead.promise;
+    const put = held<{ enabled: boolean }>();
+    client.setMediaSwitch = () => put.promise;
+    let stale = begun === "before" ? syncMediaStore(client) : undefined;
+    const write = setMediaEnabled(false, client);
+    await Promise.resolve();
+    stale ??= syncMediaStore(client);
+    put.release({ enabled: false });
+    await write;
+    expect(mediaEnabled()).toBe(false);
+    oldRead.release(says(true));
+    await stale;
+    expect(mediaEnabled()).toBe(false);
 
-  // A read begun while the write is pending is never sent.
-  const put = held<{ enabled: boolean }>();
-  let reads = 0;
-  client.mediaSwitch = async () => { reads++; return { enabled: true, available: true }; };
-  client.setMediaSwitch = () => put.promise;
-  const write = setMediaEnabled(false, client);
-  await syncMediaEnabled(client);
-  expect(reads).toBe(0);
-  put.release({ enabled: false });
-  await write;
-  expect(mediaEnabled()).toBe(false);
-  oldRead.release({ enabled: true, available: true });
-  await stale;
-  expect(mediaEnabled()).toBe(false);
+    client.mediaServerSession = async () => says(true);
+    await syncMediaStore(client);
+    expect(mediaEnabled()).toBe(true);
+  }
 
-  await setMediaEnabled(true);
-  client.mediaSwitch = async () => ({ enabled: true, available: false });
-  await syncMediaEnabled(client);
+  client.mediaServerSession = async () => { throw new DaemonError("forbidden", "Not offered", 403); };
+  await syncMediaStore(client);
   expect(mediaEnabled()).toBe(false);
 });
 
@@ -531,31 +534,20 @@ it("reads a screen again when the store is first named, as what it read before m
   const source = (name: string) => ({ id: name, name, detail: "", kind: "site" as const, visibility: "public" as const, rule: "" });
   daemon.mediaAddedSources = [source("team-a.example")];
   const answer = held<Response>();
-  const oldSwitch = held<Response>();
-  const newSwitch = held<Response>();
-  let holdSwitch = true;
-  const fetch = daemon.fetch;
-  daemon.fetch = async (url, init) => {
-    if (holdSwitch && new URL(String(url)).pathname === "/v1/media/switch" && !init?.method) {
-      return daemon.mediaOn ? oldSwitch.promise : newSwitch.promise;
-    }
-    return fetch(url, init);
-  };
-  const writes = withStore(daemon, () => answer.promise);
+  const teamB = () => Response.json({ available: true, connected: true, store: "team-b", enabled: daemon.mediaOn });
+  let named = false;
+  const writes = withStore(daemon, () => named ? teamB() : answer.promise);
   const client = daemon.client();
   show({ screen: "media", view: "sources" }, daemon, client);
   await screen.findAllByText("team-a.example");      // loaded behind the notice, while the store is unknown
+  await expect(client.addMediaSource("example.com")).rejects.toMatchObject({ code: "media_store_changing" });
+  expect(writes).toEqual([]);
 
   daemon.mediaOn = false;
   daemon.mediaAddedSources = [source("team-b.example")];
-  await act(async () => { answer.release(Response.json({ available: true, connected: true, store: "team-b" })); });
-  await expect(client.addMediaSource("example.com")).rejects.toMatchObject({ code: "media_store_changing" });
-  expect(writes).toEqual([]);
-  await act(async () => { newSwitch.release(Response.json({ enabled: false, available: true })); });
+  await act(async () => { answer.release(teamB()); });
   expect(document.querySelector("[data-media]")).toBeNull();
-  await act(async () => { oldSwitch.release(Response.json({ enabled: true, available: true })); });
-  expect(document.querySelector("[data-media]")).toBeNull();
-  holdSwitch = false;
+  named = true;
   daemon.mediaOn = true;
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   await screen.findByText("team-b.example");
@@ -566,7 +558,7 @@ it("names the new store after another caller moves from a team with Encore on to
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = mediaDaemon();
   let store = "team-a";
-  const writes = withStore(daemon, () => Response.json({ available: true, connected: true, store }));
+  const writes = withStore(daemon, () => Response.json({ available: true, connected: true, store, enabled: daemon.mediaOn }));
   show({ screen: "settings", tab: "general" }, daemon);
   const encore = () => screen.findByRole("switch", { name: "Encore" });
   await waitFor(async () => expect((await encore()).getAttribute("aria-checked")).toBe("true"));

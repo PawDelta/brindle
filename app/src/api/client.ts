@@ -1981,7 +1981,9 @@ export interface MediaReleaseLink {
 
 export type GithubConnect = { route: "gh" } | { route: "token"; token: string };
 
-export type MediaServerSession = { available: boolean; connected: boolean };
+/* `store` is the daemon's opaque name for the store Media uses now, and `enabled` that store's own switch: null when it
+   can't say. An older daemon sends neither, or only the store. */
+export type MediaServerSession = { available: boolean; connected: boolean; store?: string; enabled?: boolean | null };
 
 /* A server's refusal (api/errors.ts). */
 export { DaemonError };
@@ -3472,8 +3474,8 @@ export class DaemonClient {
     return this.get<MediaServerSession>("/media/server/session");
   }
 
-  exchangeMediaSession(code: string, verifier: string) {
-    return this.post<MediaServerSession>("/media/server/session", { code, code_verifier: verifier });
+  exchangeMediaSession(code: string, verifier: string, enable: boolean) {
+    return this.post<MediaServerSession>("/media/server/session", { code, code_verifier: verifier, enable });
   }
 
   disconnectMediaServer() {
@@ -4056,8 +4058,7 @@ export class DaemonClient {
   private async request<T>(url: string, init: RequestInit): Promise<T> {
     const routed = mediaServerUrl(url);
     // Store-bound actions can also come from an editor continuation or a browser callback.
-    if ((init.method ?? "GET") !== "GET" && routed !== url && mediaStoreChanging(this) &&
-        new URL(url).pathname !== "/v1/media/switch") {
+    if ((init.method ?? "GET") !== "GET" && routed !== url && mediaStoreChanging(this)) {
       throw new DaemonError("media_store_changing", "Encore is changing stores.", 409);
     }
     const label = libraryReadLabel(url, init.method);

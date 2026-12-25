@@ -1,7 +1,4 @@
-import type { DaemonClient, MediaServerSession } from "../api/client";
-
-/* `store` is the daemon's opaque name for the store Media uses now. An older daemon sends none. */
-export type StoreSession = MediaServerSession & { store?: string };
+import type { DaemonClient } from "../api/client";
 
 /* The store each daemon last confirmed to this app. Every Media request names it, so the daemon can refuse a write
    that was meant for a store it has since left. */

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import http.client
 import json
+import queue
 import re
+import time
 from base64 import urlsafe_b64decode
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
+from contextvars import copy_context
 from io import BytesIO
 from shutil import copyfileobj
+from threading import BoundedSemaphore, Thread
 from typing import BinaryIO
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
@@ -22,6 +26,9 @@ from brindle.service.errors import ServiceError
 
 _IO_SECONDS = 10
 _MODEL_IO_SECONDS = 60
+_SWITCH_SECONDS = 3     # how long current() waits in all for a team's switch before it answers without it
+_STORE_READS = 3        # how often current() starts again because the store moved under it
+_switch_reads = BoundedSemaphore(4)     # the switch reads that may be out at once, those nobody waits for any more included
 _ERROR_LIMIT = 8192
 _SERVER = urlsplit(DEFAULT_BASE)
 
@@ -54,6 +61,47 @@ def status() -> dict[str, bool | str]:
         "available": not airgap.enabled() and keystore.backend_name() in ("keychain", "secret-service"),
         "store": store,
     }
+
+
+def current() -> dict[str, bool | str | None]:
+    """``status()`` and, as ``enabled``, that same store's switch: None if it can't say, never another store's."""
+    until = time.monotonic() + _SWITCH_SECONDS
+    for _ in range(_STORE_READS):
+        session = status()
+        enabled = _switch_of(session["store"], until)
+        if store_identity() == session["store"]:
+            return {**session, "enabled": enabled}
+    return {**status(), "enabled": None}
+
+
+def _switch_of(store: str, until: float) -> bool | None:
+    if store == LOCAL_STORE:
+        return settings.is_enabled(MediaStore())
+    slots = _switch_reads
+    if until <= time.monotonic() or not slots.acquire(blocking=False):
+        return None
+    answer: queue.SimpleQueue[bool | None] = queue.SimpleQueue()
+
+    def read() -> None:
+        try:
+            client = MediaServerClient.connected()
+            answer.put(client.switch() if client is not None and client.revision == store else None)
+        except ServiceError:
+            answer.put(None)
+        finally:
+            slots.release()
+
+    # On a thread of its own: a socket's limit is per step, so a slow server could hold the store's name for far longer,
+    # and so could the keychain. The thread keeps its slot until its read ends, so stalled ones can't pile up.
+    try:
+        Thread(target=copy_context().run, args=(read,), name="media-switch", daemon=True).start()
+    except RuntimeError:        # no room for another thread
+        slots.release()
+        return None
+    try:
+        return answer.get(True, max(0, until - time.monotonic()))
+    except queue.Empty:
+        return None
 
 
 def _require_empty_local_queue(store: MediaStore) -> None:
@@ -93,28 +141,28 @@ def _local_runner() -> Iterator[MediaStore]:
         yield store
 
 
-def set_session(token: str, *, locked_store: MediaStore | None = None) -> None:
-    """Validate and store a session. If supplied, locked_store already owns the runner lock."""
+def set_session(token: str, *, locked_store: MediaStore | None = None, enable: bool | None = None) -> None:
+    """Validate and store a session. If supplied, locked_store already owns the runner lock.
+
+    ``enable``: whether to turn Media on for the session's team. False leaves the team's switch as it is. A caller that
+    doesn't say (None) carries this Mac's own switch over when it first connects."""
     if not token or not all(33 <= ord(char) <= 126 for char in token):
         raise ServiceError("invalid", "Enter a valid Media session token.")
     client = MediaServerClient(token)
-    with BytesIO() as output:
-        status, _ = client.request("GET", "/media/switch", "", None, "", output)
-        if status >= 400:
-            raise client.response_error(status, output)
-        if status != 200:
-            raise ServiceError("media_server", "The server returned an invalid Media response.", 502)
-        try:
-            data = json.load(output)
-        except ValueError:
-            data = None
-        if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
-            raise ServiceError("media_server", "The server returned an invalid Media response.", 502)
+    try:
+        hosted_on = client.switch()
+    except ServiceError as error:
+        # The code is spent, so only a refused session stops here. The status says so (403 is a 401 too): the code and
+        # the words may be the server's own, and stay out of the answer.
+        if error.http_status == 403:
+            raise ServiceError("signed_out", "Sign in to Media again.", 403) from None
+        hosted_on = None
     marker = settings.server_session_path()
     local = _local_runner() if locked_store is None else nullcontext(locked_store)
     with local as store, filelock.locked(marker.with_suffix(".lock")):
         enabled = store.switch_allows_media()
-        enable_hosted = enabled and not marker.exists() and not data["enabled"]
+        if enable is None:
+            enable = enabled and not marker.exists()
         with store.transaction() if store.exists() else nullcontext():
             _require_empty_local_queue(store)
             store.set_switch(False)
@@ -135,13 +183,13 @@ def set_session(token: str, *, locked_store: MediaStore | None = None) -> None:
                 if isinstance(exc, keystore.CredentialError):
                     raise ServiceError("unavailable", "Could not save the Media session in the OS keychain.", 503) from None
                 raise
-        if enable_hosted:
+        if enable and not hosted_on:
             # The saved session can still be used to enable hosted Media if this request fails.
             with BytesIO(b'{"enabled": true}') as body, BytesIO() as output, suppress(ServiceError):
                 client.request("PUT", "/media/switch", "", body, "application/json", output)
 
 
-def exchange_session(code: str, verifier: str) -> None:
+def exchange_session(code: str, verifier: str, enable: bool | None = None) -> None:
     """Redeem the browser's one-time code without returning the session to the app."""
     if not 0 < len(code) <= 128 or not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
         raise ServiceError("invalid", "The Media sign-in response is invalid.")
@@ -149,7 +197,7 @@ def exchange_session(code: str, verifier: str) -> None:
         raise ServiceError("unavailable", "Media sign-in is unavailable.", 503)
     with _local_runner() as store:
         _require_empty_local_queue(store)
-        set_session(_redeem_code(code, verifier), locked_store=store)
+        set_session(_redeem_code(code, verifier), locked_store=store, enable=enable)
 
 
 def _redeem_code(code: str, verifier: str) -> str:
@@ -189,6 +237,21 @@ class MediaServerClient:
     @property
     def revision(self) -> str:
         return self._revision
+
+    def switch(self) -> bool:
+        """This team's own switch, as its server has it."""
+        with BytesIO() as output:
+            http_status, _ = self.request("GET", "/media/switch", "", None, "", output)
+            if http_status >= 400:
+                raise self.response_error(http_status, output)
+            try:
+                data = json.load(output)
+            except (ValueError, RecursionError):
+                data = None
+        enabled = data.get("enabled") if http_status == 200 and isinstance(data, dict) else None
+        if not isinstance(enabled, bool):
+            raise ServiceError("media_server", "The server returned an invalid Media response.", 502)
+        return enabled
 
     def posting_identity(self) -> tuple[str, str]:
         # The claim only supplies the URL's team. The server verifies the signed token and membership.

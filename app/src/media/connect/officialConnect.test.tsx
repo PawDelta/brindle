@@ -120,6 +120,9 @@ it("finishes a network callback after a pending disconnect fails", async () => {
       await disconnectGate;
       return Response.json({ error: { code: "unavailable" } }, { status: 503 });
     }
+    if (new URL(String(url)).pathname.endsWith("/server/session")) {
+      return Response.json({ available: true, connected: true, enabled: true });
+    }
     if (new URL(String(url)).pathname.endsWith("/finish")) {
       finishes++;
       return Response.json({ account: { account_id: "third", platform: "bluesky", handle: "@third", status: "connected" } });
