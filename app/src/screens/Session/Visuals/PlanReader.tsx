@@ -70,7 +70,7 @@ import { Decision, Tasks, displayName, overlaps, personName, shortName, useAccou
 import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, ResolvedMarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
 import type { Work } from "./WorkPanel";
 import { planAfterWrite, planSource, type DocSource } from "./docSource";
-import { authorChoice, ownRequestState, reviewRefusal as refusal, validOption } from "./planReview";
+import { authorChoice, hasRequestedChanges, ownRequestState, reviewRefusal as refusal, validOption } from "./planReview";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
@@ -691,8 +691,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const ownRequestActive = !!requestState;
   const pendingSignOff = receivedPlan.outbox?.some(item => item.tail === "/sign-offs" &&
     item.state === "waiting" && item.body.rev === reviewVersion);
-  const requestedChanges = requestState === "changes_requested" || plan.gate?.reviewers?.some(row =>
-    row.sub === receivedTeammate?.me && row.status === "changes_requested");
+  const requestedChanges = hasRequestedChanges(plan, receivedTeammate?.me, requestState);
   const signedOff = useLiveReview
     ? !!receivedTeammate?.me && !!liveState?.version?.signOffs.includes(receivedTeammate.me)
     : receivedTeammate?.signedOff;

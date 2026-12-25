@@ -261,7 +261,7 @@ describe("the Inbox queue", () => {
   it("keeps the open review draft when the same account's feed clears the request", async () => {
     const design: SharedDesignDTO = {
       id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
-      created_at: 0, decisions: [], lede: "", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
+      created_at: 0, decisions: [], lede: "Export a report.", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
     };
     const { daemon, store, sync } = mount([review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
       client.sharedDesign = async () => design;
@@ -269,8 +269,22 @@ describe("the Inbox queue", () => {
     });
     act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
     const reviewRow = within(await opened("review_requested"));
+    fireEvent.click(await reviewRow.findByRole("button", { name: "Comment" }));
+    fireEvent.change(reviewRow.getByRole("textbox", { name: "Your comment" }), { target: { value: "Document the limits." } });
+    fireEvent.click(reviewRow.getByRole("button", { name: "Add comment" }));
+    fireEvent.click(reviewRow.getByTestId("row-summary"));
+    await opened("review_requested");
+    expect(await reviewRow.findByText("Document the limits.")).toBeTruthy();
     fireEvent.click(await reviewRow.findByRole("button", { name: "Request changes" }));
     fireEvent.change(reviewRow.getByRole("textbox", { name: "Review message" }), { target: { value: "Specify the size limit." } });
+    daemon.data.inbox = [review, { ...review, doc: "ad_next", item_key: "review:ad_next", detail: "Another plan" }];
+    await act(async () => sync.refresh());
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
+    daemon.data.inbox = [review];
+    await act(async () => sync.refresh());
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
     daemon.data.inbox = [];
     await act(async () => sync.refresh());
 
@@ -302,13 +316,21 @@ describe("the Inbox queue", () => {
     daemon.data.inbox = [];
     await act(async () => sync.refresh());
 
-    design = { ...design, rev: 3, signed_off: false,
+    design = { ...design, rev: 4, signed_off: false,
+      revisions: [
+        { rev: 2, at: 2, author: "ana", source: "edit", changed: ["Old change"] },
+        { rev: 3, at: 3, author: "ana", source: "edit", changed: ["Updated limits"] },
+        { rev: 4, at: 4, author: "ana", source: "edit", changed: ["Updated exports"] },
+      ],
       threads: [{ id: 1, kind: "comment", author: "person", at: 2, rev: 2, status: "resolved",
         text: "Specify the size limit.", anchor: { kind: "section", section: "lede" } }] };
     daemon.data.inbox = [review];
     await act(async () => sync.refresh());
     const second = within(await opened("review_requested"));
     expect(await second.findByText("Specify the size limit.")).toBeTruthy();
+    expect(second.getByText("Updated limits")).toBeTruthy();
+    expect(second.getByText("Updated exports")).toBeTruthy();
+    expect(second.queryByText("Old change")).toBeNull();
     expect((second.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
     sync.stop();
   });

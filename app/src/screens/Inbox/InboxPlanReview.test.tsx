@@ -31,6 +31,29 @@ it("approves a plan inline against the revision read and settles after it is sav
   expect(settled).toEqual([true]);
 });
 
+it("allows approval after a comment put the reviewer in the changes gate", async () => {
+  let design: SharedDesignDTO = {
+    id: "ad_csv", title: "CSV export", rev: 2, signed_off: true, can_sign_off: true, can_comment: true,
+    created_at: 0, decisions: [], lede: "", markdown: "", me: "reviewer",
+    queued: 0, sections: [], session: "csv", split: [], state: "open",
+    gate: { state: "changes_requested", signed: 0, required: 1, reviewers: [
+      { sub: "reviewer", required: true, status: "changes_requested" },
+    ] },
+  };
+  const settled: string[] = [];
+  render(<PlanReviewBody items={[{ kind: "review_requested", reason: "Review requested", doc: design.id }]}
+    client={{
+      sharedDesign: async () => design,
+      writeSharedDesign: async () => {
+        design = { ...design, gate: { state: "ready", signed: 1, required: 1 } };
+        return design;
+      },
+    }} senderName="Ana" triage={null} onReviewed={verdict => settled.push(verdict)} />);
+  const approve = await screen.findByRole("button", { name: "Approve" });
+  await act(async () => fireEvent.click(approve));
+  expect(settled).toEqual(["approved"]);
+});
+
 it("keeps a review message when the server refuses the revision shown", async () => {
   let design: SharedDesignDTO = {
     id: "ad_csv", title: "CSV export", rev: 2, signed_off: false, can_sign_off: true,
@@ -40,7 +63,10 @@ it("keeps a review message when the server refuses the revision shown", async ()
   const client = {
     sharedDesign: async () => design,
     writeSharedDesign: async (_doc: string, tail: string, body: Record<string, unknown>) => {
-      if (body.rev !== design.rev) throw new DaemonError("stale", "The plan changed", 409);
+      if (body.rev !== design.rev) {
+        design = { ...design, outbox: [{ tail: "/sign-offs", state: "refused", code: "stale", client_id: String(body.client_id), body }] };
+        return { id: design.id, me: design.me, outbox: design.outbox } as SharedDesignDTO;
+      }
       if (tail === "sign-offs") design = { ...design, signed_off: true };
       return design;
     },
@@ -110,4 +136,27 @@ it("collects votes and finished comments in a draft before sending a change requ
   expect(sent[0]).toContain("Visible rows");
   expect(sent[0]).toContain("Specify a size limit.");
   expect(settled).toEqual(["changes_requested"]);
+});
+
+it("shows a waiting vote and carries that choice into the request draft", async () => {
+  let design: SharedDesignDTO = {
+    id: "ad_csv", title: "CSV export", rev: 2, can_comment: true,
+    created_at: 0, decisions: [{ id: "rows", title: "Which rows?", confirmed: "all",
+      options: [{ id: "all", label: "All rows" }, { id: "visible", label: "Visible rows" }] }],
+    lede: "", markdown: "", me: "reviewer", queued: 0, sections: [], session: "csv", split: [], state: "open",
+  };
+  render(<PlanReviewBody items={[{ kind: "review_requested", reason: "Review requested", doc: design.id }]}
+    client={{
+      sharedDesign: async () => design,
+      writeSharedDesign: async (_doc, tail, body) => {
+        design = { ...design, outbox: [{ tail: `/${tail}`, state: "waiting", client_id: String(body.client_id), body }] };
+        return design;
+      },
+    }} senderName="Ana" triage={null} onReviewed={() => {}} />);
+  const vote = await screen.findByRole("radio", { name: "Visible rows" });
+  await act(async () => fireEvent.click(vote));
+  expect((vote as HTMLInputElement).checked).toBe(true);
+  expect(screen.getByRole("status").dataset.state).toBe("waiting");
+  fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
+  expect(screen.getByText("Your vote: Visible rows")).toBeTruthy();
 });

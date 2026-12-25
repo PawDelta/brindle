@@ -37,3 +37,20 @@ export function ownRequestState(plan: Plan, rev: number) {
   if (plan.outbox?.some(item => item.tail === "/comments" && item.body.request_changes && item.body.rev === rev &&
       (item.state === "waiting" || item.state === "sending" || item.state === "waiting_on_text"))) return "pending";
 }
+
+export function hasRequestedChanges(plan: Plan, viewer: string | undefined, request: ReturnType<typeof ownRequestState>) {
+  return request === "changes_requested" || !!viewer && !!plan.gate?.reviewers?.some(row =>
+    row.sub === viewer && row.status === "changes_requested");
+}
+
+export function decisionDelivery(doc: SharedDesign, id: string) {
+  return doc.outbox?.filter(item => item.tail === "/votes" && item.body.rev === doc.rev && item.body.decision === id).at(-1);
+}
+
+export function reviewDecisions(doc: SharedDesign) {
+  return doc.decisions.map(decision => {
+    const pick = decisionDelivery(doc, decision.id);
+    if (!pick || pick.state === "sent" || pick.state === "unconfirmed") return decision;
+    return { ...decision, confirmed: pick.state === "refused" ? null : pick.body.option };
+  });
+}

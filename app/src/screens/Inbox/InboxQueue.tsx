@@ -38,7 +38,7 @@ import {
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
 import { MediaOffer } from "./MediaOffer";
-import { decisionCount, PlanReviewBody } from "./PlanReviewBody";
+import { decisionCount, PlanReviewBody, ReviewNotesProvider } from "./PlanReviewBody";
 import { ItemActionLink, ItemLinks } from "./ItemLinks";
 import { RelatedInfo } from "./RelatedInfo";
 import { useInboxDraft } from "./inboxDrafts";
@@ -443,14 +443,23 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const reviewOwner = person ?? libraryAccount.sub;
   const reviewAccount = reviewOwner ? JSON.stringify([reviewOwner, org ?? libraryAccount.org, libraryAccount.generation, gen]) : null;
   // The feed can clear a review while its response or a refusal is on the way.
-  const openPlan = waitRows.find(row => row.key === openKey && row.kind === "review_requested");
-  const lastOpenPlan = useRef<{ client: DaemonClient; account: string; row: Row } | null>(null);
+  const lastOpenPlan = useRef<{ client: DaemonClient; account: string; row: Row; mountKey: string } | null>(null);
+  const selectedReview = useRef<{ mountKey: string; item: string } | null>(null);
   const last = lastOpenPlan.current;
-  const missingPlan = !openPlan && last && last.client === client && last.account === reviewAccount
-    && last.row.key === openKey && byKind(last.row) && shown(last.row)
-    && last.row.items.every(item => !items.some(current => itemKey(current) === itemKey(item))) ? last.row : null;
+  const previous = last && last.client === client && last.account === reviewAccount && last.row.key === openKey ? last : null;
+  const selected = previous && (selectedReview.current?.mountKey === previous.mountKey ? selectedReview.current.item : itemKey(previous.row.items[0]));
+  const openPlan = waitRows.find(row => row.kind === "review_requested" && row.key === openKey)
+    // A sender's single row gains or loses its group key as other plans arrive or leave.
+    ?? (selected ? waitRows.find(row => row.kind === "review_requested" && row.items.some(item => itemKey(item) === selected)) : undefined);
+  const missingPlan = !openPlan && previous && byKind(previous.row) && shown(previous.row)
+    && previous.row.items.every(item => !items.some(current => itemKey(current) === itemKey(item))) ? previous.row : null;
+  const reviewMountKey = previous?.mountKey ?? openPlan?.key;
+  const shownOpenKey = openPlan?.key ?? openKey;
   useLayoutEffect(() => {
-    if (openPlan && reviewAccount) lastOpenPlan.current = { client, account: reviewAccount, row: openPlan };
+    if (openPlan && reviewAccount && reviewMountKey) {
+      lastOpenPlan.current = { client, account: reviewAccount, row: openPlan, mountKey: reviewMountKey };
+      if (openKey !== openPlan.key) setOpenKey(openPlan.key);
+    }
     else if (!missingPlan) lastOpenPlan.current = null;
   });
   if (missingPlan) waitRows.push(missingPlan);
@@ -642,9 +651,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           }} />
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
-        : <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
+        : <QueueRow key={x.row === openPlan || x.row === missingPlan ? reviewMountKey : x.row.key}
+          row={x.row} stacked={stacked} open={shownOpenKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           inactiveReview={x.row === missingPlan} reviewAccount={reviewAccount}
+          onReviewSelect={item => { if (reviewMountKey) selectedReview.current = { item, mountKey: reviewMountKey }; }}
           onLater={() => setMenu((m) => (m === x.row.key ? null : x.row.key))} onLaterAt={(at, sig) => later(x.row, at, sig)} settle={(entry, meta) => settle(x.row, entry, meta)} markRead={() => markRead(x.row)} onReviewRoot={setReviewRoot} />
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
   };
@@ -674,7 +685,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   }
 
   return (
-    <>
+    <ReviewNotesProvider account={reviewAccount}>
       {tabs && (
         <div className="iq-tabs" role="tablist" aria-label="Kinds" data-testid="inbox-tabs">
           <button type="button" role="tab" aria-selected={activeTab === "all"} onClick={() => setTab("all")}>All <i>{total}</i></button>
@@ -760,7 +771,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         <span><kbd>J</kbd><kbd>K</kbd> move</span><span><kbd>⏎</kbd> send or open</span><span><kbd>E</kbd> done</span><span><kbd>H</kbd> later</span><span><kbd>U</kbd> put back</span>
       </div>
       {reviewRoot !== null && <InboxReviewSheet key={reviewRoot} root={reviewRoot} openUrl={ctx.openUrl} onClose={() => setReviewRoot(null)} />}
-    </>
+    </ReviewNotesProvider>
   );
 }
 
@@ -807,6 +818,7 @@ interface RowProps {
   onReviewRoot(root: string): void;
   inactiveReview?: boolean;
   reviewAccount: string | null;
+  onReviewSelect(item: string): void;
   onDone?(): void;
   /* Its Done is out, waiting for the Library: Done waits too. */
   doing?: boolean;
@@ -1034,7 +1046,8 @@ function RowContents(props: RowProps & { title: string }) {
   </>;
 
   if (row.kind === "review_requested") {
-    return <PlanReviewBody key={props.reviewAccount} items={row.items} senderName={personName(item.from_person)} client={props.client} sessionRootOf={ctx.sessionRoot} inactive={props.inactiveReview}
+    return <PlanReviewBody key={props.reviewAccount} items={row.items} senderName={personName(item.from_person)} client={props.client}
+      sessionRootOf={ctx.sessionRoot} inactive={props.inactiveReview} onSelect={props.onReviewSelect}
       triage={props.inactiveReview ? null : triage} onOpen={nav && ((i) => { markRead(); nav(sharedDesignRoute(i, ctx)); })}
       onReviewed={(verdict) => {
         if (row.items.length === 1) settle({ what: verdict === "approved" ? "Approved" : "Requested changes", text: title, where: "", back: false });

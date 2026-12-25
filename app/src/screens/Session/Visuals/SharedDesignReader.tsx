@@ -13,7 +13,7 @@ import { designLinkTarget } from "./ShareLink";
 import { ReaderClientContext, reviewChannel, type DesignReaderClient } from "./readerClient";
 import { BackButton, useEscBack } from "./chrome";
 import { sharedPlanUnavailable, sharedSource } from "./docSource";
-import { sharedReviewRights } from "./planReview";
+import { reviewDecisions, sharedReviewRights } from "./planReview";
 import { ReaderBar } from "./DocBar";
 import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
@@ -61,11 +61,7 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   return {
     ...doc,
     signed_off: doc.signed_off || doc.outbox?.some(item => item.state === "waiting" && item.tail === "/sign-offs" && item.body.rev === doc.rev),
-    decisions: doc.decisions.map(d => {
-      const pick = doc.outbox?.filter(item => item.tail === "/votes" && item.body.rev === doc.rev && item.body.decision === d.id).at(-1);
-      if (!pick || pick.state === "sent" || pick.state === "unconfirmed") return d;
-      return { ...d, confirmed: pick.state === "refused" ? null : pick.body.option };
-    }),
+    decisions: reviewDecisions(doc),
     teammate_names: names,
     threads: doc.threads?.map((t) => ({ ...t, author_name: name(t.author, t.author_name), replies: t.replies?.map((r) => ({ ...r, author_name: name(r.author, r.author_name) })) })),
   };
