@@ -10,7 +10,7 @@ import type { Mode } from "./PlanReader";
 export function MarkdownButton({ pressed, onToggle }: { pressed: boolean; onToggle(): void }) {
   return (
     <button type="button" aria-pressed={pressed} title="Show the plan as Markdown, or as the page" data-testid="doc-markdown-switch" onClick={onToggle}
-      className={`${button} text-xs ${pressed ? "!border-transparent bg-branch-soft text-branch" : ""}`}>
+      className={`${button} text-xs ${pressed ? "!border-transparent bg-here text-ink" : ""}`}>
       <svg viewBox="0 0 16 16" aria-hidden className="size-3.5 fill-none stroke-current stroke-[1.5]" strokeLinecap="round" strokeLinejoin="round"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" /></svg>
       Markdown
     </button>
@@ -90,12 +90,12 @@ export function CommentsButton({ count, requests, hidden, onToggle, planHeading 
         <svg viewBox="0 0 16 16" aria-hidden className="size-[15px] flex-none fill-none stroke-current stroke-[1.4]" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 3h10a1.25 1.25 0 0 1 1.25 1.25v5.5A1.25 1.25 0 0 1 13 11H8.25L5 13.6V11H3a1.25 1.25 0 0 1-1.25-1.25v-5.5A1.25 1.25 0 0 1 3 3z" />
         </svg>
-        {count > 0 && <span className={`min-w-2 text-center text-[12.5px] leading-none tabular-nums ${request ? "font-semibold text-sap" : "font-medium"}`}>{count}</span>}
+        {count > 0 && <span className={`min-w-2 text-center text-[12.5px] leading-none tabular-nums ${request ? "font-semibold text-ink" : "font-medium"}`}>{count}</span>}
       </button>
       <span ref={tip} role="tooltip" id={tipId} data-testid="plan-comments-tip" data-state={open ? "open" : "closed"}
         className={`pointer-events-none absolute left-0 top-[calc(100%+7px)] z-30 hidden w-max gap-[3px] rounded-[6px] border border-line-strong bg-canvas px-[11px] pb-[9px] pt-2 text-left font-sans text-[12.5px] leading-[1.45] text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)] data-[state=open]:grid ${hidden ? "max-w-[min(300px,calc(100vw-32px))]" : "max-w-[min(232px,calc(100vw-32px))]"}`}>
         <span className="font-medium text-ink">{count === 1 ? "1 unresolved comment" : `${count} unresolved comments`}</span>
-        {request && <span className="text-sap">{requests.count === 1 ? `1 is a change request from ${requests.from}` : `${requests.count} are change requests from ${requests.from}`}</span>}
+        {request && <span className="text-ink">{requests.count === 1 ? `1 is a change request from ${requests.from}` : `${requests.count} are change requests from ${requests.from}`}</span>}
         <span className="text-[12px] text-ink-3">{hidden ? "Comments are hidden. Press to show them." : "Press to hide comments."}</span>
       </span>
     </span>

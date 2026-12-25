@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Iterator
@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS review_cap_notices (
 );
 CREATE TABLE IF NOT EXISTS review_stall_notices (
     workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS memory_index_asks (
+    path TEXT PRIMARY KEY,
+    asked_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,
@@ -610,6 +614,16 @@ CREATE TABLE IF NOT EXISTS learned_rules (
 CREATE TABLE IF NOT EXISTS learned_rules_mark (
     repo_root TEXT PRIMARY KEY,
     last_id INTEGER NOT NULL
+);
+-- What this machine still owes for a Team chat decision it asked the server to settle (a repository
+-- rule written in a checkout, a Library item queued): written before the server is asked and removed
+-- once done, so a stop or failed write between the two is finished by the person's next accept.
+CREATE TABLE IF NOT EXISTS chat_decision_intents (
+    org TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    request TEXT NOT NULL,          -- the proposal's id
+    body TEXT NOT NULL,             -- JSON {"attempt", "confirmed", "rule": {"repo", "text", "reviews"}?, "library": {...}?}
+    PRIMARY KEY (org, owner, request)
 );
 -- Each agent's cumulative usage as of its latest history row, so the next row
 -- stores only the difference and summing rows never double counts. Separate
@@ -2132,6 +2146,138 @@ CREATE TABLE IF NOT EXISTS plan_task_work (
     handed_on TEXT,
     PRIMARY KEY (plan_id, worker_id)
 );
+-- team chat: f3
+-- The device cache of Team chat (docs/design/team-chat/spec.md, 5.4): brindle.chat_cache alone
+-- writes these. A conversation's type and an event's kind are free text with no check, so a new
+-- type needs no schema change (5.14). have: every event at or below it is applied; head: the
+-- highest heard of. The outbox's kind column is _migrate_team_chat_f3's.
+CREATE TABLE IF NOT EXISTS chat_convs (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT '',
+    row TEXT NOT NULL DEFAULT '{}',
+    have INTEGER NOT NULL DEFAULT 0,
+    head INTEGER NOT NULL DEFAULT 0,
+    floor INTEGER NOT NULL DEFAULT 0,
+    read_seq INTEGER NOT NULL DEFAULT 0,
+    mentions INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    follow TEXT NOT NULL DEFAULT '[]',
+    ended_at INTEGER,
+    read_revision INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org, conv)
+);
+-- thread (c1): 0 for a row of the conversation's own log, else the root's seq for a reply in that
+-- thread, whose seq is then its thread_seq (the server keeps replies in a log of their own and puts
+-- only a `thread` pointer event in the conversation's). _migrate_team_chat_c1 rebuilds f3's table.
+CREATE TABLE IF NOT EXISTS chat_messages (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    thread INTEGER NOT NULL DEFAULT 0,
+    seq INTEGER NOT NULL,
+    root INTEGER,
+    thread_seq INTEGER,
+    id TEXT NOT NULL DEFAULT '',
+    by_kind TEXT NOT NULL DEFAULT '',
+    by_sub TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org, conv, thread, seq)
+);
+CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (org, at);
+CREATE TABLE IF NOT EXISTS chat_person (
+    org TEXT NOT NULL,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (org, name)
+);
+-- An applied `edit` event names its message and carries no text: the message is read again. The row is
+-- written in the transaction that moves `have` and deleted once the read succeeded, so a read that
+-- failed (or a restart before it) is still owed after `have` has moved past the event. root: 0 for a
+-- message of the conversation's own log, else the thread's root.
+CREATE TABLE IF NOT EXISTS chat_rereads (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    root INTEGER NOT NULL DEFAULT 0,
+    target INTEGER NOT NULL,
+    PRIMARY KEY (org, conv, root, target)
+);
+-- Top-level session mentions and thread pointers are recorded with the advance of `have`, so a restart
+-- or failed thread read cannot lose mail. done lists sessions already given the message. Settled rows
+-- prevent duplicate delivery by a worker still in flight and expire with the cached event.
+CREATE TABLE IF NOT EXISTS chat_owed_mail (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    done TEXT NOT NULL DEFAULT '[]',
+    settled INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org, conv, seq)
+);
+CREATE TABLE IF NOT EXISTS chat_file_cleanup (
+    org TEXT NOT NULL,
+    path TEXT NOT NULL,
+    folder INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org, path)
+);
+CREATE TABLE IF NOT EXISTS chat_files (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    file TEXT NOT NULL,
+    thread INTEGER,
+    seq INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org, file)
+);
+CREATE INDEX IF NOT EXISTS chat_files_path ON chat_files(path COLLATE NOCASE);
+-- The invalidation and the obligation to remove its bytes survive a restart together.
+CREATE TRIGGER IF NOT EXISTS chat_files_cleanup AFTER DELETE ON chat_files WHEN OLD.path!='' BEGIN
+    INSERT OR IGNORE INTO chat_file_cleanup(org, path) VALUES (OLD.org, OLD.path);
+END;
+-- team chat: s2
+-- One row per local session ever offered to Team chat (spec.md 5.4, 5.11), keyed by its root agent;
+-- brindle.pro.session_log alone writes it. private: the person's switch (or a session started while
+-- chat was off). conv: the channel its repository is linked to; session_conv: the server's log
+-- conversation. uploaded_seq: last acknowledged server head; log_seq: the transcript seq read so
+-- far. sent: the last status sent ({"state", "milestone", "finished"}); status_at: when it was sent.
+-- pending: the permission requests published and not yet settled ([{"id", "agent"}]).
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    root_id TEXT PRIMARY KEY,
+    org TEXT NOT NULL DEFAULT '',
+    tag TEXT NOT NULL DEFAULT '',
+    private INTEGER NOT NULL DEFAULT 0,
+    conv TEXT NOT NULL DEFAULT '',
+    request TEXT,
+    session_conv TEXT,
+    uploaded_seq INTEGER NOT NULL DEFAULT 0,
+    log_seq INTEGER NOT NULL DEFAULT 0,
+    sent TEXT NOT NULL DEFAULT '{}',
+    status_at REAL,
+    pending TEXT NOT NULL DEFAULT '[]'
+);
+-- The remote sequence survives sign-out. Never use it as a local transcript position.
+CREATE TABLE IF NOT EXISTS chat_log_heads (
+    root_id TEXT NOT NULL,
+    org TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    device TEXT NOT NULL,
+    head INTEGER NOT NULL,
+    PRIMARY KEY (root_id, org, owner, device)
+);
+-- The first append can reach the server without an answer. Keep its identity across sign-out.
+CREATE TABLE IF NOT EXISTS chat_log_attempts (
+    root_id TEXT NOT NULL,
+    org TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    device TEXT NOT NULL,
+    PRIMARY KEY (root_id, org, owner, device)
+);
 -- A release or assign of a plan's build under way (plan_ownership._give_up), one per plan: the
 -- process running it (pid, and its birth as procs.birth_of reads it), the machine's boot it ran
 -- in (boot, as spawn.boot_id reads it; NULL in a record written before it was kept), the
@@ -2824,6 +2970,7 @@ _set_up: dict[str, int] = {}
 
 
 _BUSY_WAIT = 30.0     # seconds a statement waits for another connection's lock
+_NO_BUSY_WAIT = 0.0
 
 
 class _Connection(sqlite3.Connection):
@@ -3137,6 +3284,79 @@ class DB:
         for stmt in _AGENT_WAITS_TRIGGER_STATEMENTS:
             c.execute(stmt)
 
+    def _migrate_team_chat_f3(self) -> None:
+        """Team chat f3 (spec.md 5.5): the outbox carries every kind of write that leaves the machine
+        in order; each row is a plan's change ('plan', every row written before this) or a chat
+        kind's ('chat', 'session', 'request', 'file', 'decision')."""
+        if "kind" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_outbox)")}:
+            with self.tx() as c:
+                if "kind" not in {r["name"] for r in c.execute("PRAGMA table_info(plan_outbox)")}:
+                    c.execute("ALTER TABLE plan_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'")
+        # Older clients kept refused automatic updates even after the organization was forgotten.
+        # Probe first so opening a clean database does not require the writer lock.
+        stale = "kind='session' AND state='refused' AND tail IN ('/status','/log') AND payload!='{}'"
+        if self.conn.execute(f"SELECT 1 FROM plan_outbox WHERE {stale} LIMIT 1").fetchone():
+            self.conn.execute(f"UPDATE plan_outbox SET payload='{{}}' WHERE {stale}")
+        # Nothing from a conversation is delivered into a session: what an earlier version queued from one is
+        # dropped. Its header tells it from an accepted work request, which also has a ``remote:`` sender.
+        mail = ("delivered_at IS NULL AND substr(sender_id, 1, 7)='remote:'"
+                " AND substr(body, 1, 10)='[team chat'")
+        if self.conn.execute(f"SELECT 1 FROM inbox WHERE {mail} LIMIT 1").fetchone():
+            self.conn.execute(f"DELETE FROM inbox WHERE {mail}")
+
+    _CHAT_FTS_TRIGGERS = (
+        # The search index of the device cache (spec.md 5.4): a message's text, kept in step with its
+        # row in the same transaction, keyed by the row's rowid. A deleted (emptied) row has no entry.
+        "CREATE TRIGGER IF NOT EXISTS chat_messages_fts_in AFTER INSERT ON chat_messages "
+        "WHEN new.kind='message' AND new.message!='' BEGIN "
+        "INSERT INTO chat_fts (rowid, text, org, conv, thread, seq) VALUES "
+        "(new.rowid, coalesce(json_extract(new.message, '$.text'), ''), new.org, new.conv, new.thread, new.seq); END",
+        "CREATE TRIGGER IF NOT EXISTS chat_messages_fts_out AFTER DELETE ON chat_messages BEGIN "
+        "DELETE FROM chat_fts WHERE rowid=old.rowid; END",
+        "CREATE TRIGGER IF NOT EXISTS chat_messages_fts_up AFTER UPDATE OF message, kind ON chat_messages BEGIN "
+        "DELETE FROM chat_fts WHERE rowid=old.rowid; "
+        "INSERT INTO chat_fts (rowid, text, org, conv, thread, seq) "
+        "SELECT new.rowid, coalesce(json_extract(new.message, '$.text'), ''), new.org, new.conv, new.thread, new.seq "
+        "WHERE new.kind='message' AND new.message!=''; END",
+    )
+
+    def _migrate_team_chat_c1(self) -> None:
+        """Team chat c1 (spec.md 5.4): replies get a key of their own in ``chat_messages`` (the column
+        ``thread``), and ``chat_fts`` indexes the cached messages' text for search on the device."""
+        def keyed() -> bool:
+            return any(r["name"] == "thread" for r in self.conn.execute("PRAGMA table_info(chat_messages)"))
+
+        if not keyed():
+            with self.tx() as c:
+                if not any(r["name"] == "thread" for r in c.execute("PRAGMA table_info(chat_messages)")):
+                    cols = ("org, conv, seq, root, thread_seq, id, by_kind, by_sub, at, kind, message, deleted")
+                    c.execute("ALTER TABLE chat_messages RENAME TO chat_messages_f3")
+                    c.execute("DROP INDEX IF EXISTS chat_messages_at")
+                    c.execute("CREATE TABLE chat_messages (org TEXT NOT NULL, conv TEXT NOT NULL, "
+                              "thread INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL, root INTEGER, "
+                              "thread_seq INTEGER, id TEXT NOT NULL DEFAULT '', by_kind TEXT NOT NULL DEFAULT '', "
+                              "by_sub TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, "
+                              "kind TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', "
+                              "deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (org, conv, thread, seq))")
+                    # Every f3 row came from a conversation's own log.
+                    c.execute(f"INSERT INTO chat_messages ({cols}) SELECT {cols} FROM chat_messages_f3")
+                    c.execute("DROP TABLE chat_messages_f3")
+                    c.execute("CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (org, at)")
+        if self._has_schema_object("chat_fts"):
+            return
+        try:   # search on the device needs FTS5: a SQLite built without it still opens, and finds nothing
+            with self.tx() as c:
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='chat_fts'").fetchone() is None:
+                    c.execute("CREATE VIRTUAL TABLE chat_fts USING fts5("
+                              "text, org UNINDEXED, conv UNINDEXED, thread UNINDEXED, seq UNINDEXED)")
+                    for stmt in self._CHAT_FTS_TRIGGERS:
+                        c.execute(stmt)
+                    c.execute("INSERT INTO chat_fts (rowid, text, org, conv, thread, seq) "
+                              "SELECT rowid, coalesce(json_extract(message, '$.text'), ''), org, conv, thread, seq "
+                              "FROM chat_messages WHERE kind='message' AND message!=''")
+        except sqlite3.OperationalError:
+            pass
+
     def _migrate_agent_waits(self) -> None:
         if self._agent_waits_needs_migration(self.conn):
             self.conn.execute("PRAGMA foreign_keys=OFF")
@@ -3245,12 +3465,39 @@ class DB:
                     "ON background_command_runs (repo_root, norm_command)"
                 )
         outbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_outbox)")}
+        if "launch" not in outbox_cols:
+            with self.tx() as c:
+                if not any(r["name"] == "launch" for r in c.execute("PRAGMA table_info(plan_outbox)")):
+                    c.execute("ALTER TABLE plan_outbox ADD COLUMN launch TEXT")
         if "attempted" not in outbox_cols:
             with self.tx() as c:
                 c.execute("ALTER TABLE plan_outbox ADD COLUMN attempted INTEGER NOT NULL DEFAULT 0")
                 # Older votes and sign-offs did not record a pre-send checkpoint.
                 c.execute("UPDATE plan_outbox SET attempted=1 WHERE state='waiting' AND "
                           "(prior_match IS NOT NULL OR tail NOT IN ('/comments','/suggestions'))")
+        self._migrate_team_chat_f3()        # after the attempted migration: every row before it is a plan's
+        # A delivery pass reads only what is still owed: unsent rows and launches not yet recorded, never the
+        # delivered receipts kept beside them. A query uses one of these by repeating its WHERE term as written.
+        for name, where in (("plan_outbox_pending", "state!='sent'"), ("plan_outbox_launch", "launch IS NOT NULL")):
+            if not self._has_schema_object(name):
+                with self.tx() as c:
+                    c.execute(f"CREATE INDEX IF NOT EXISTS {name} ON plan_outbox(owner, doc, seq) WHERE {where}")
+        self._migrate_team_chat_c1()
+        if not any(r["name"] == "read_revision" for r in self.conn.execute("PRAGMA table_info(chat_convs)")):
+            with self.tx() as c:
+                if not any(r["name"] == "read_revision" for r in c.execute("PRAGMA table_info(chat_convs)")):
+                    c.execute("ALTER TABLE chat_convs ADD COLUMN read_revision INTEGER NOT NULL DEFAULT 0")
+        # NULL until a send is acknowledged, or for files cached before thread tracking.
+        if not any(r["name"] == "thread" for r in self.conn.execute("PRAGMA table_info(chat_files)")):
+            with self.tx() as c:
+                if not any(r["name"] == "thread" for r in c.execute("PRAGMA table_info(chat_files)")):
+                    c.execute("ALTER TABLE chat_files ADD COLUMN thread INTEGER")
+        # When the file was cached (epoch seconds; 0 for rows from before it was kept): the offline retention
+        # sweep expires a sent upload by it, as the upload's thread pointer names no file.
+        if not any(r["name"] == "at" for r in self.conn.execute("PRAGMA table_info(chat_files)")):
+            with self.tx() as c:
+                if not any(r["name"] == "at" for r in c.execute("PRAGMA table_info(chat_files)")):
+                    c.execute("ALTER TABLE chat_files ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_share_threads)")}
         if "delivered_at" not in share_cols:
             self.conn.execute("ALTER TABLE plan_share_threads ADD COLUMN delivered_at REAL")
@@ -3516,6 +3763,12 @@ class DB:
         self._move_agent_roles()
         if "merged_at" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(session_prs)")}:
             self.conn.execute("ALTER TABLE session_prs ADD COLUMN merged_at REAL")
+        # Older versions recorded a PR under the reviewer reading it: never its own (session_review.open_pr_for_head).
+        reviewers = "WHERE root_id IN (SELECT id FROM agents WHERE mode = 'review')"
+        if self.conn.execute(f"SELECT 1 FROM session_prs {reviewers}").fetchone():
+            with self.tx() as c:
+                c.execute(f"DELETE FROM session_pr_heads {reviewers}")
+                c.execute(f"DELETE FROM session_prs {reviewers}")
         health_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(launch_health)")}
         if "token" not in health_cols:
             self.conn.execute("ALTER TABLE launch_health ADD COLUMN token TEXT NOT NULL DEFAULT ''")
@@ -3727,6 +3980,37 @@ class DB:
         with self.tx() as c:
             return c.execute(f"INSERT OR IGNORE INTO {table} (workspace_id) VALUES (?)",
                              (workspace_id,)).rowcount == 1
+
+    def _memory_index_write(self, sql: str, values: tuple) -> bool:
+        """An optional write: skipped, not waited for, when the DB is busy."""
+        connection = (nullcontext(self.conn) if self.path == ":memory:" else
+                      closing(sqlite3.connect(self.path, timeout=_NO_BUSY_WAIT, isolation_level=None)))
+        try:
+            with connection as c:
+                return c.execute(sql, values).rowcount == 1
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                return False
+            raise
+
+    def claim_memory_index_ask(self, path: Path, now: float, last_allowed: float) -> bool:
+        """One reminder per index across sessions."""
+        return self._memory_index_write(
+            "INSERT INTO memory_index_asks (path, asked_at) VALUES (?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET asked_at=excluded.asked_at "
+            "WHERE memory_index_asks.asked_at <= ?", (paths.key(path), now, last_allowed))
+
+    def memory_index_asked_at(self, path: Path) -> float | None:
+        row = self.conn.execute(
+            "SELECT asked_at FROM memory_index_asks WHERE path=?",  # spelling-ok: stored and looked up as paths.key
+            (paths.key(path),)).fetchone()
+        return row["asked_at"] if row else None
+
+    def forget_memory_index_ask(self, path: Path, asked_at: float) -> None:
+        """Drop that ask only: another session may have made a newer one since."""
+        self._memory_index_write(
+            "DELETE FROM memory_index_asks WHERE path=? AND asked_at=?",  # spelling-ok: stored as paths.key
+            (paths.key(path), asked_at))
 
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:
@@ -4539,7 +4823,7 @@ class DB:
         return row["value"] if row else None
 
     def set_mark(self, agent_id: str, kind: str, value: str | None) -> None:
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             if value is None:
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, kind))
             else:
@@ -4569,7 +4853,7 @@ class DB:
 
     def add_mark(self, agent_id: str, kind: str, value: str) -> bool:
         """Create the mark unless one exists already. Returns whether it did."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             return bool(c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
                                   "ON CONFLICT(agent_id, kind) DO NOTHING", (agent_id, kind, value)).rowcount)
 
@@ -6819,6 +7103,8 @@ class DB:
         """Copy the goal of each session in ``kept`` (root -> its extras) into
         goal_archives, milestones and their results included, inside the
         caller's transaction: the rows they come from are deleted in it."""
+        from brindle.pro import session_log
+
         c = self.conn
         for root_id, extra in kept.items():
             ap = self.get_autopilot(root_id)
@@ -6829,6 +7115,7 @@ class DB:
                 "goal_sha": ap.goal_sha, "audit_sha": ap.audit_sha, "audit_ok": ap.audit_ok,
                 "audit_history": ap.audit_history, "plan_offer": ap.plan_offer,
                 "offer_goal_at": ap.offer_goal_at, "reached_at": self.mark(root_id, GOAL_REACHED_MARK),
+                "private": session_log.private_here(self, root_id),
                 "milestones": [{**{k: getattr(m, k) for k in _ARCHIVED_MILESTONE},
                                 "push_marks": after_push_marks(self, m)} for m in self.milestones(root_id)],
             }
@@ -6866,9 +7153,12 @@ class DB:
         milestones with their results, in one transaction that also marks the
         archive taken. False, with nothing changed, when another session took
         it first, its own session is still there (archived ahead of a removal
-        that then didn't happen), or ``root_id`` has a goal of its own."""
+        that then didn't happen), or ``root_id`` has a goal of its own.
+        A private session's goal makes ``root_id`` private too."""
+        from brindle.pro import session_log
+
         with self.tx() as c:
-            row = c.execute(f"SELECT goal FROM goal_archives WHERE root_id=? AND {self._ARCHIVE_FREE}",
+            row = c.execute(f"SELECT goal, archived_at FROM goal_archives WHERE root_id=? AND {self._ARCHIVE_FREE}",
                             (archived_root,)).fetchone()
             own = c.execute("SELECT goal FROM autopilot WHERE root_id=?", (root_id,)).fetchone()
             if row is None or own is None or own["goal"]:
@@ -6876,6 +7166,8 @@ class DB:
             c.execute("UPDATE goal_archives SET restored_by=?, restored_at=? WHERE root_id=?",
                       (root_id, time.time(), archived_root))
             g = json.loads(row["goal"])
+            if session_log.goal_private(self, archived_root, bool(g.get("private")), row["archived_at"]):
+                session_log.start_private(c, root_id)     # with the goal, so neither is ever offered
             fields: dict[str, object] = {
                 "goal": g["goal"], "detail": g.get("detail"), "summary": g.get("summary"),
                 # A finished goal stays finished; anything in flight starts over.
@@ -7468,6 +7760,35 @@ class DB:
             c.execute(f"DELETE FROM learned_rules_mark WHERE {_same_path('repo_root')}", (_path_arg(repo_root),))
             c.execute("INSERT OR REPLACE INTO learned_rules_mark (repo_root, last_id) VALUES (?,?)",
                       (paths.native(repo_root), last_id))
+
+    def save_chat_intent(self, org: str, owner: str, request: str, body: dict) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO chat_decision_intents (org, owner, request, body) VALUES (?,?,?,?)",
+                      (org, owner, request, json.dumps(body)))
+
+    def chat_intent(self, org: str, owner: str, request: str) -> dict | None:
+        row = self.conn.execute("SELECT body FROM chat_decision_intents WHERE org=? AND owner=? AND request=?",
+                                (org, owner, request)).fetchone()
+        return json.loads(row["body"]) if row else None
+
+    def claim_chat_intent(self, org: str, owner: str, request: str, body: dict) -> bool:
+        """Write ``body`` only if there is no intent for the request yet (never over another's). Whether it was."""
+        with self.tx() as c:
+            return c.execute("INSERT INTO chat_decision_intents (org, owner, request, body) VALUES (?,?,?,?) "
+                             "ON CONFLICT DO NOTHING", (org, owner, request, json.dumps(body))).rowcount > 0
+
+    def drop_unconfirmed_chat_intent(self, org: str, owner: str, request: str, attempt: str | None = None) -> None:
+        """Drop the intent no server answer has confirmed: the one ``attempt`` wrote (not another's), or
+        with no attempt, whichever is there."""
+        with self.tx() as c:
+            c.execute("DELETE FROM chat_decision_intents WHERE org=? AND owner=? AND request=? "
+                      "AND (? IS NULL OR json_extract(body, '$.attempt')=?) AND json_extract(body, '$.confirmed')=0",
+                      (org, owner, request, attempt, attempt))
+
+    def drop_chat_intent(self, org: str, owner: str, request: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM chat_decision_intents WHERE org=? AND owner=? AND request=?",
+                      (org, owner, request))
 
     def get_usage_mark(self, agent_id: str) -> sqlite3.Row | None:
         return self.conn.execute(

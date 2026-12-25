@@ -10,9 +10,10 @@
 
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DesignVersion, DocScope, FolderGroup, LibraryFolder, TrackerLink, WorkItemLink } from "../../api/client";
 import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
-import type { LibraryStage } from "../../routes";
+import type { LibraryStage, Route } from "../../routes";
 import { speaksOwnership } from "../../api/engine";
 import { sharedDoc, sharedWorkItems } from "../../api/libraryReads";
+import type { ChatConvDTO, ChatOrderDTO } from "../../store/chat";
 
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
@@ -107,7 +108,7 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
 
 /* The plan's documents collapsed to one, the one at its latest version (the newest when tied); a
    document that is not a plan stays as it is. Order is kept. */
-export function latestRows(docs: AnalysisDoc[], records: Map<string, DesignRecord> = new Map()): AnalysisDoc[] {
+export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
   const version = (d: AnalysisDoc) => versionLine(d, records.get(d.id)).latest ?? 0;
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();
@@ -264,7 +265,7 @@ export function signOffRows(design?: DesignReview | null): { sub: string; role: 
 
 /* A row's sign-offs: each reviewer once (signed on the revision on screen or not), and how many of
    the required ones have signed. Null for a design with no reviewers. */
-export function signOffs(design?: DesignReview | null): { people: { sub: string; signed: boolean; required: boolean }[]; signed: number; required: number } | null {
+export function signOffs(design?: Pick<DesignReview, "rev" | "reviewers" | "sign_offs"> | null): { people: { sub: string; signed: boolean; required: boolean }[]; signed: number; required: number } | null {
   const reviewers = design?.reviewers ?? [];
   if (!design || reviewers.length === 0) return null;
   const signedNow = (sub: string) => (design.sign_offs ?? []).some((s) => s.sub === sub && (s.rev === undefined || s.rev === design.rev));
@@ -372,6 +373,103 @@ export function repoName(root: string, repos?: Pick<RepoDTO, "name" | "repo_root
 
 const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
 export const newestFirst = (docs: AnalysisDoc[]) => [...docs].sort((a, b) => changed(b) - changed(a));
+
+/* Team chat r2 (spec.md 2 and 5.6): the order people gave the first three columns, kept by the server for the
+   channel and saved whole. Building and Shipped follow the plan's tasks, so they keep newest first. */
+export type OrderColumn = "drafting" | "in_review" | "approved";
+export const ORDER_COLUMNS: Partial<Record<DesignStage, OrderColumn>> = { drafting: "drafting", "in-review": "in_review", approved: "approved" };
+
+/* A column's cards in the stored order. A card the order doesn't name yet (new since the last move) comes first,
+   newest first, so nothing new hides at the bottom. */
+export function orderedColumn(docs: AnalysisDoc[], ids: string[]): AnalysisDoc[] {
+  const at = new Map(ids.map((id, i) => [id, i]));
+  const placed = docs.filter((d) => at.has(d.id)).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+  return [...newestFirst(docs.filter((d) => !at.has(d.id))), ...placed];
+}
+
+/* One card's move within its column, as the person made it on the board as drawn: the card now sits just after
+   ``after`` (null: first) and just before ``before`` (null: last) among the cards ``shown``. A move is kept as these
+   neighbours rather than as a whole column, so it lands the same on an order that changed since (another member's
+   move, a save of the person's own still on its way) and leaves alone every card it doesn't name, including the
+   cards a filter hides from the board. */
+export type CardMove = { column: OrderColumn; id: string; after: string | null; before: string | null; shown: string[]; local?: ReadonlySet<string> };
+
+/* The move of a card to ``index`` in its own column as drawn (``shown``, or the stored column without it); null for a
+   drop on another column, which the board refuses (a card changes column only by its stage). */
+export function cardMove(order: ChatOrderDTO, id: string, from: string, to: string, index: number, shown?: string[]): CardMove | null {
+  if (from !== to || !["drafting", "in_review", "approved"].includes(from)) return null;
+  const column = from as OrderColumn;
+  const drawn = shown ?? order.columns?.[column] ?? [];
+  const rest = drawn.filter((x) => x !== id);
+  const at = Math.min(Math.max(0, index), rest.length);
+  return { column, id, after: rest[at - 1] ?? null, before: rest[at] ?? null, shown: drawn };
+}
+
+/* ``order`` with ``move`` made on it. The column is the stored one with the cards shown that it doesn't name yet in
+   front, where the board drew them (so a new card keeps the place it was shown at); the moved card goes just after
+   its neighbour above, else just before its neighbour below, and every other card keeps its place. The version
+   stays the one ``order`` has: the save sends it as if_version. */
+export function applyMove(order: ChatOrderDTO, move: CardMove): ChatOrderDTO {
+  const stored = order.columns?.[move.column] ?? [];
+  const named = new Set(stored);
+  const ids = [...move.shown.filter((x) => !named.has(x)), ...stored].filter((x) => x !== move.id);
+  const after = move.after === null ? -1 : ids.indexOf(move.after);
+  const before = move.before === null ? -1 : ids.indexOf(move.before);
+  const at = after >= 0 ? after + 1 : before >= 0 ? before : move.after === null ? 0 : ids.length;
+  ids.splice(at, 0, move.id);
+  const columns = { drafting: [], in_review: [], approved: [], ...order.columns, [move.column]: ids };
+  // A whole-order save (including after a conflict) mustn't repeat previously leaked local IDs.
+  const local = move.local;
+  if (local?.size) {
+    for (const column of ["drafting", "in_review", "approved"] as const) {
+      columns[column] = columns[column].filter((id) => !local.has(id));
+    }
+  }
+  return { ...order, columns };
+}
+
+/* The order after a card moves to ``index`` in its own column as drawn (``shown``); null for a drop on another
+   column. See cardMove and applyMove. */
+export function moveCard(order: ChatOrderDTO, id: string, from: string, to: string, index: number, shown?: string[]): ChatOrderDTO | null {
+  const move = cardMove(order, id, from, to, index, shown);
+  return move && applyMove(order, move);
+}
+
+/* The Library board with one plan's card lit, in a channel's order where the plan was named (a source of
+   @brindle's answer). */
+export const planCardRoute = (conv: string | undefined, plan: string): Route => ({ screen: "knowledge", view: "docs", ...(conv ? { conv } : {}), card: plan });
+
+/* r2 (UC-46): the board's order is a channel's. The channels a board can show the order of: the person's live
+   channels that link this Library's repository (`repo`, its root on this machine), in the sidebar's order. With
+   no repository, none: a channel linking some other repository's work has no claim on this board (a channel
+   the board was opened from still shows its order). */
+export type BoardChannel = { conv: string; name: string };
+export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[], repo?: string | null): BoardChannel[] {
+  if (!repo) return [];
+  return order.map((id) => convs[id]).filter((c): c is ChatConvDTO => !!c && c.type === "channel" && !c.ended_at
+    && c.state !== "archived" && (c.links ?? []).some((l) => l.repo_root === repo))
+    .map((c) => ({ conv: c.conv, name: c.name || c.conv }));
+}
+
+/* Which channel's order the board shows (`channels`: those linking this Library's repository): the person's
+   pick in the switcher while it is one of them (a pick made for another repository no longer counts), else the
+   channel the board was opened from (`opened`, shown whatever it links), else the
+   last channel opened on this device when it is one of them, else the first; null when there is none (the board
+   then has no order: no arrows, no note). */
+export function boardChannel(picked: string | null | undefined, opened: string | null | undefined, last: string | null,
+  channels: BoardChannel[]): string | null {
+  const among = (conv: string | null | undefined) => !!conv && channels.some((c) => c.conv === conv);
+  if (among(picked)) return picked!;
+  if (opened) return opened;
+  if (among(last)) return last;
+  return channels[0]?.conv ?? null;
+}
+
+/* Team chat l2 (UC-48): whether a board card offers Ask a teammate, a request to take the plan. Only a shared
+   plan with no build yet: before approval there is nothing to take, and once building someone has it; a draft
+   kept on this Mac is one a teammate could never open. */
+export const asksTeammate = (doc: AnalysisDoc, stage: DesignStage, record?: DesignRecord | null): boolean =>
+  stage === "approved" && !doc.draft && !doc.local_only && isPlanDoc(doc, record);
 
 /* The sidebar's folders, grouped by repo: each repo with its folders, newest first (a folder by the
    last change to a design in it, else when it was made; a repo by its newest folder). Folders

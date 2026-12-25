@@ -1050,9 +1050,11 @@ it("gives xterm the ANSI palette of the shell tokens, and re-gives it when the a
     const light = token("--shell-red");
     expect(xterms.at(-1)!.options.theme?.red).toBe(light);
     expect(xterms.at(-1)!.options.theme?.brightWhite).toBe(token("--shell-bright-white"));
+    expect(xterms.at(-1)!.options.theme?.background).toBe(token("--canvas"));
     document.documentElement.dataset.theme = "dark";
     await waitFor(() => expect(xterms.at(-1)!.options.theme?.red).toBe(token("--shell-red")));
     expect(token("--shell-red")).not.toBe(light);
+    expect(xterms.at(-1)!.options.theme?.background).toBe(token("--canvas"));
   } finally {
     style.remove();
     delete document.documentElement.dataset.theme;

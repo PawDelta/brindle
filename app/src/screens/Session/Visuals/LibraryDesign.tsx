@@ -14,6 +14,7 @@ import { button } from "../../../components/ui";
 import { PlanLoading } from "./PlanLoading";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
+import { sharedPlanUnavailable } from "./docSource";
 import { appReaderClient } from "./readerClient";
 import { VisualReader } from "./VisualReader";
 import { VisualLinkContext } from "./link";
@@ -35,7 +36,7 @@ function LinkedVisual({ client, root, id, repo, back }: {
   return <VisualReader client={client} repo={repo} visual={visual ?? null} loading={visual === undefined} onBack={back} onAnswered={setVisual} />;
 }
 
-export function LibraryDesign({ client, docId, title, repo, draft, initialShare, version, onBack, onOpenAccount, refresh, backLabel = "Library", hideSidebar = false }: {
+export function LibraryDesign({ client, docId, title, repo, draft, initialShare, version, onBack, onOpenAccount, refresh, backLabel = "Library", hideSidebar = false, fromWorkRequest }: {
   client: DaemonClient;
   docId: string;
   title?: string;
@@ -51,6 +52,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   backLabel?: string;
   /* Use the full page width when the route hides the app sidebar. */
   hideSidebar?: boolean;
+  fromWorkRequest?: boolean;
 }) {
   const draftSession = draft?.session;
   const work = useWork(client, draftSession ? undefined : docId, repo);
@@ -92,10 +94,14 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
     }) : client.libraryDesignPlan(docId);
     read.then(
       (visual) => { if (live) setLoaded({ id: docId, whose: { kind: "author", visual } }); },
-      (e) => { if (live) setLoaded({ id: docId, whose: !draftSession && e instanceof DaemonError && e.status === 404 ? { kind: "teammate" } : { kind: "failed", error: message(e) } }); },
+      (e) => {
+        if (!live) return;
+        const shared = !draftSession && e instanceof DaemonError && (e.status === 404 || (fromWorkRequest && sharedPlanUnavailable(e)));
+        setLoaded({ id: docId, whose: shared ? { kind: "teammate" } : { kind: "failed", error: message(e) } });
+      },
     );
     return () => { live = false; };
-  }, [client, docId, draftSession]);
+  }, [client, docId, draftSession, fromWorkRequest]);
   if (whose.kind === "author") {
     if (linked?.doc === docId) return <LinkedVisual key={`${docId}:${linked.id}`} client={client} root={whose.visual.session} id={linked.id} repo={draft?.repo ?? repo} back={() => setLinked(null)} />;
     const reader = <VisualLinkContext.Provider value={(id) => setLinked({ doc: docId, id })}>
@@ -126,7 +132,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
       </div>
     );
   }
-  if (whose.kind === "teammate") return owned(<SharedDesignReader client={appReaderClient(client)} docId={docId} title={title} repo={repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar={hideSidebar} work={work} />);
+  if (whose.kind === "teammate") return owned(<SharedDesignReader client={appReaderClient(client)} docId={docId} title={title} repo={repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar={hideSidebar} fromWorkRequest={fromWorkRequest} work={work} />);
   if (whose.kind === "failed") return <p className="p-s3 text-sm text-ink-3" role="alert">{`Couldn't open this plan: ${whose.error}`}</p>;
   return (
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`}>

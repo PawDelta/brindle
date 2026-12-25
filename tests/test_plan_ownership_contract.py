@@ -97,17 +97,17 @@ def test_take_request_and_reply_round_trip_between_brindle_and_server_models(mon
     passed_on({code: server[code] for code in local}, local)
 
 
-def server_copies(checkout: Path, ref: str | None) -> dict[str, str]:
-    """``{file name: text}`` of pawdelta-web's ownership fixtures, at ``ref`` or in the working tree."""
+def server_copies(checkout: Path, ref: str | None, folder: str = SERVER_FIXTURES) -> dict[str, str]:
+    """``{file name: text}`` of pawdelta-web's fixtures in ``folder``, at ``ref`` or in the working tree."""
     if not ref:
-        return {p.name: p.read_text() for p in (checkout / SERVER_FIXTURES).glob("*.json")}
+        return {p.name: p.read_text() for p in (checkout / folder).glob("*.json")}
 
     def git(*args: str) -> str:
         return subprocess.run(["git", "-C", str(checkout), *args], check=True, capture_output=True,
                               text=True).stdout
 
     return {Path(n).name: git("show", f"{ref}:{n}")
-            for n in git("ls-tree", "--name-only", ref, f"{SERVER_FIXTURES}/").split() if n.endswith(".json")}
+            for n in git("ls-tree", "--name-only", ref, f"{folder}/").split() if n.endswith(".json")}
 
 
 def canonical(text: str) -> str:

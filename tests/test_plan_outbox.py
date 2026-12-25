@@ -1,5 +1,7 @@
 """A shared reader's pending changes survive separate daemon requests."""
 
+import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
@@ -402,3 +404,300 @@ def test_firewall_refusal_of_a_suggestion_is_kept_refused(app, lib, db):
     assert lib.calls.paths().count(route) == 1
     kept, = app.get(ROUTE).json()["outbox"]
     assert (kept["state"], kept["body"]["after"]) == ("refused", body["after"])
+
+
+def _offline(*_):
+    raise TransportError("offline", network="offline")
+
+
+@pytest.mark.variant("UC-03's journey case: a send survives a daemon restart and is resent once with its key, and a "
+                     "double click is one message; later cards' tests reach the same lines piecemeal")
+def test_f3_a_chat_send_goes_through_the_plan_outbox(db):
+    doc, item = "org_a/c_general", ("k1", "/messages", {"text": "hello"})
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, _offline, item=item)["rows"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "waiting")]
+
+    # The daemon restarted before the server answered: the row is sent once, with its key.
+    sent = []
+    again = type(db)(db.path)
+    result = plan_outbox.deliver_chat(again, "usr_me", doc, lambda tail, body: sent.append((tail, body)) or {"id": "m1"})
+    assert result == {"rows": [], "busy": None}
+    assert sent == [("/messages", {"text": "hello", "idempotency_key": "k1"})]
+    row = again.conn.execute("SELECT state, payload FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert (row["state"], row["payload"]) == ("sent", "{}")
+
+    # The same key written again (a double click) is not a second message.
+    plan_outbox.deliver_chat(again, "usr_me", doc, lambda tail, body: sent.append((tail, body)), item=item)
+    assert len(sent) == 1
+
+
+def test_a_row_no_one_can_name_the_failure_of_is_warned_about_without_its_text(db, caplog):
+    def unknown(tail, body):
+        raise ValueError(f"cannot encode {body['text']!r}")
+
+    with pytest.raises(ValueError):
+        plan_outbox.deliver_chat(db, "usr_me", "org_a/c_general", unknown, item=("k1", "/messages", {"text": "private words"}))
+    warned = [r for r in caplog.records if r.levelname == "WARNING" and r.name == plan_outbox.log.name]
+    assert len(warned) == 1 and "private words" not in warned[0].getMessage() and not warned[0].exc_info
+
+
+@pytest.mark.variant("a waiting chat row beside a plan row: drain_pending without its kind filter hands the chat doc over")
+def test_f3_the_plan_sync_pass_leaves_chat_rows_alone(db, monkeypatch):
+    db.conn.execute("INSERT INTO plan_outbox(owner, doc, client_id, tail, payload) "
+                    "VALUES('usr_me', 'doc_plan', 'p1', '/comments', '{}')")
+    plan_outbox.deliver_chat(db, "usr_me", "org_a/c_general", _offline, item=("k1", "/messages", {"text": "hi"}))
+    before = db.conn.execute("SELECT * FROM plan_outbox WHERE kind='chat'").fetchone()
+    handed = []
+    monkeypatch.setattr(shared_reader, "_deliver", lambda _db, owner, doc, *_a, **_k: handed.append(doc))
+
+    shared_reader.drain_pending(db, "usr_me", None, None)
+
+    assert handed == ["doc_plan"]
+    assert dict(db.conn.execute("SELECT * FROM plan_outbox WHERE kind='chat'").fetchone()) == dict(before)
+
+
+def test_legacy_bad_message_sequences_are_refused_without_blocking_delivery(db):
+    from brindle.pro.chat_link import ChatApi
+
+    sent = []
+
+    class Api(ChatApi):
+        def _call(self, method, path, body=None):
+            sent.append(body["idempotency_key"])
+            return {}
+
+    api = Api("org_a")
+    doc = "org_a/c_general"
+    for item in [("edit", "/messages/-1", {"text": "edited"}), ("delete", "/messages/0", {"delete": True}),
+                 ("next", "/messages", {"text": "hello"})]:
+        plan_outbox.queue_chat(db, "usr_me", doc, item)
+    result = plan_outbox.deliver_chat(db, "usr_me", doc, lambda tail, body: api.outbox_send("c_general", tail, body))
+    assert sent == ["next"]
+    assert [(r["client_id"], r["state"]) for r in result["rows"]] == [("edit", "refused"), ("delete", "refused")]
+
+
+@pytest.mark.variant("Withdrawing access during the first send must stop the queued log upload but allow its deletion")
+def test_withdrawn_batch_skips_refused_rows_but_still_deletes_the_log(db):
+    doc = "org_a/s/root1"
+    for key, tail in [("status", "/status"), ("log", "/log"), ("delete", "/log/delete")]:
+        plan_outbox.queue_chat(db, "usr_me", doc, (key, tail, {"text": key}), kind="session")
+    sent = []
+
+    def send(tail, body):
+        assert not db.conn.in_transaction
+        sent.append(tail)
+        if tail == "/status":
+            plan_outbox.refuse_chat(db.conn, doc)
+        return {}
+
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert sent == ["/status", "/log/delete"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("status", "refused"), ("log", "refused")]
+
+
+def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(db):
+    doc = "org_a/c_general"
+    for key in ("k1", "k2", "k3"):
+        plan_outbox.queue_chat(db, "usr_me", doc, (key, "/messages", {"text": key}))
+    refusals = {"k1": analysis_docs.Refused("unprocessable", 422),
+                "k2": analysis_docs.Refused("slow down", 429, "rate_limited")}
+    sent = []
+
+    def send(tail, body):
+        if body["idempotency_key"] in refusals:
+            raise refusals.pop(body["idempotency_key"])
+        sent.append(body["idempotency_key"])
+        return {}
+
+    # A 4xx the server named no code for is refused for good; a 429 stops the pass and leaves it waiting.
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
+        ("k1", "refused", "http_422"), ("k2", "waiting", None), ("k3", "waiting", None)]
+
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert sent == ["k2", "k3"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "refused")]
+
+
+@pytest.mark.parametrize("bytes_kept", [
+    True, pytest.param(False, marks=pytest.mark.variant("a refused file whose copy is gone must keep its message refused"))])
+def test_file_resend_retries_the_refused_file_before_its_message(db, tmp_path, bytes_kept):
+    doc, copy = "org_a/c_general", tmp_path / "f1-note.txt"
+    copy.write_bytes(b"hello")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("f1", "/files", {"name": "note.txt", "path": str(copy)}), kind="file")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m1", "/messages", {"text": "see", "files": ["f1"]}))
+    forbidden = analysis_docs.Refused("no", 403, "forbidden")
+    sent = []
+
+    def send(tail, body):
+        if tail == "/files" and not sent:
+            sent.append("denied")
+            raise forbidden
+        sent.append(tail)
+        return {"id": "srv1"} if tail == "/files" else {}
+
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
+        ("f1", "refused", "forbidden"), ("m1", "refused", "file_refused")]
+
+    # Permissions are restored; the person sends the message again.
+    if not bytes_kept:
+        copy.unlink()
+    outcome = plan_outbox.resend_chat(db, "usr_me", doc, "m1")
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    if bytes_kept:
+        assert outcome == "moved" and sent == ["denied", "/files", "/messages"]
+        assert rows == []
+    else:
+        assert outcome == "missing" and plan_outbox.missing_files(db, "usr_me", doc, "m1") == ["f1"]
+        assert [(r["client_id"], r["state"]) for r in rows] == [("f1", "refused"), ("m1", "refused")]
+
+
+@pytest.mark.variant("Discard between the last file lookup and resend must leave no orphaned uploads")
+def test_file_resend_does_not_requeue_files_of_a_message_discarded_meanwhile(db, tmp_path, monkeypatch):
+    doc, copy = "org_a/c_general", tmp_path / "f1-note.txt"
+    copy.write_bytes(b"hello")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("f1", "/files", {"name": "note.txt", "path": str(copy)}), kind="file")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m1", "/messages", {"text": "see", "files": ["f1"]}))
+    db.conn.execute("UPDATE plan_outbox SET state='refused', code='forbidden' WHERE kind!='plan'")
+    real, reads, discarded = plan_outbox._refused_files, [], []
+
+    def refused_files_then_discard(*args):
+        # The person's Discard lands after resend captured the files to move (the last read), before it writes.
+        found = real(*args)
+        reads.append(found)
+        if len(reads) == 2:
+            discarded.append(plan_outbox.discard_chat(db, "usr_me", doc, "m1"))
+        return found
+
+    monkeypatch.setattr(plan_outbox, "_refused_files", refused_files_then_discard)
+    outcome = plan_outbox.resend_chat(db, "usr_me", doc, "m1")
+    monkeypatch.undo()
+
+    assert discarded == [True] and reads[-1] == [("f1", str(copy))]
+    assert [(r["client_id"], r["state"]) for r in plan_outbox.chat_rows(db, "usr_me", doc)] == [("f1", "refused")]
+    assert outcome == "none"
+
+
+def test_retention_sweeps_abandoned_staged_files_and_keeps_referenced_ones(db, tmp_path):
+    from brindle import chat_cache
+
+    doc, now, day = "org_a/c_general", 2_000_000_000.0, chat_cache.DAY
+    copies = {}
+    for key, age in [("partial", 10), ("discarded", 10), ("refused", 10), ("flight", 10), ("fresh", 1)]:
+        copies[key] = tmp_path / f"{key}-note.txt"
+        copies[key].write_bytes(b"hello")
+        os.utime(copies[key], (now - age * day, now - age * day))    # the fake clock: staged ``age`` days ago
+        plan_outbox.queue_chat(db, "usr_me", doc, (key, "/files", {"name": "note.txt", "path": str(copies[key])}),
+                               kind="file")
+    # "partial": staged, and the person never sent the message. "discarded": its refused message was discarded.
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m_gone", "/messages", {"text": "x", "files": ["discarded"]}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m_refused", "/messages", {"text": "x", "files": ["refused"]}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m_flight", "/messages", {"text": "x", "files": ["flight"]}))
+    db.conn.execute("UPDATE plan_outbox SET state='refused', code='forbidden' "
+                    "WHERE client_id IN ('discarded','m_gone','refused','m_refused')")
+    assert plan_outbox.discard_chat(db, "usr_me", doc, "m_gone")
+
+    chat_cache.apply_retention(db, "org_a", 7, now)
+
+    kept = [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", doc) if r["kind"] == "file"]
+    assert kept == ["refused", "flight", "fresh"]
+    assert sorted(k for k, path in copies.items() if path.exists()) == ["flight", "fresh", "refused"]
+
+
+@pytest.mark.variant("the prune is one SQL statement other retention tests run with no sent rows: only this test "
+                     "checks which delivered receipts it drops and which it must keep")
+def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db):
+    from brindle import chat_cache
+
+    now, chat, session = 2_000_000_000.0, "org_a/c_general", "org_a/s/root1"
+    old, fresh = now - 2 * chat_cache.DAY, now - 3600       # the fake clock: when each row was delivered
+    rows = [  # (doc, key, kind, tail, state, payload, launch, sent_at)
+        (session, "status", "session", "/status", "sent", {}, None, old),
+        (session, "log", "session", "/log", "sent", {}, None, old),
+        (session, "delete", "session", "/log/delete", "sent", {}, None, old),          # the delete's confirmation
+        (chat, "plain", "chat", "/messages", "sent", {}, None, old),
+        (chat, "unfollow", "chat", "/prefs", "sent", {}, None, old),
+        (chat, "recent", "chat", "/messages", "sent", {}, None, fresh),                # a double click may follow
+        (chat, "noticed", "chat", "/messages", "sent", {"notices": [{"sub": "usr_x"}]}, None, old),
+        (chat, "muted", "chat", "/prefs", "sent", {"mute_changed": True}, None, old),
+        ("org_a/library", "dec1", "decision", "/library", "sent", {}, None, old),      # its key is the decision's
+        (chat, "act-accept-r1", "request", "/requests/r1/act", "sent", {"launch_recorded": True},
+         {"request": "r1"}, old),
+        (chat, "f_named", "file", "/files", "sent", {"id": "srv1"}, None, old),
+        (chat, "f_done", "file", "/files", "sent", {"id": "srv2"}, None, old),
+        (chat, "m_refused", "chat", "/messages", "refused", {"text": "x", "files": ["f_named"]}, None, None),
+        (chat, "m_sent", "chat", "/messages", "sent", {}, None, old),
+        (chat, "waiting", "chat", "/messages", "waiting", {"text": "later"}, None, None),
+    ]
+    for where, key, kind, tail, state, payload, launch, sent_at in rows:
+        db.conn.execute("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,state,launch,sent_at) "
+                        "VALUES('usr_me',?,?,?,?,?,?,?,?)", (where, key, tail, json.dumps(payload), kind, state,
+                                                            json.dumps(launch) if launch else None, sent_at))
+
+    chat_cache.apply_retention(db, "org_a", None, now)      # no retention policy: receipts are still bounded
+
+    kept = {r["client_id"] for r in db.conn.execute("SELECT client_id FROM plan_outbox")}
+    assert kept == {"delete", "recent", "noticed", "muted", "dec1", "act-accept-r1", "f_named", "m_refused",
+                    "waiting"}
+
+
+@pytest.mark.variant("which index a query uses is invisible to line coverage: only the pass's SQLite step count "
+                     "shows it walking the kept receipts")
+def test_sent_retention_kept_receipts_do_not_slow_a_delivery_pass(db):
+    doc, history = "org_a/c_general", iter(range(10**6))
+
+    def keep_receipts(n):       # receipts retention must keep (a notice each) pile up beside the pending work
+        with db.tx() as conn:    # one commit per batch, not one per row
+            conn.executemany("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,state,sent_at) "
+                             "VALUES('usr_me',?,?,'/messages','{\"notices\":[{\"sub\":\"usr_x\"}]}','chat','sent',1)",
+                             [(doc, f"old{next(history)}") for _ in range(n)])
+
+    def steps_of_a_pass():
+        counted = [0]
+        db.conn.set_progress_handler(lambda: counted.__setitem__(0, counted[0] + 1), 10)
+        try:
+            docs = plan_outbox.chat_docs_waiting(db, "usr_me", "org_a/")
+            rows = plan_outbox.deliver_chat(db, "usr_me", doc, _offline)["rows"]
+            launches = plan_outbox.confirmed_launches(db, "usr_me", doc)
+        finally:
+            db.conn.set_progress_handler(None, 0)
+        assert (docs, [r["client_id"] for r in rows], launches) == ([doc], ["waiting"], ["r1"])
+        return counted[0]
+
+    plan_outbox.queue_chat(db, "usr_me", doc, ("waiting", "/messages", {"text": "later"}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("act-accept-r1", "/requests/r1/act", {}), kind="request",
+                           launch={"request": "r1"})
+    db.conn.execute("UPDATE plan_outbox SET state='sent', sent_at=1 WHERE client_id='act-accept-r1'")
+    keep_receipts(20)
+    few = steps_of_a_pass()
+    keep_receipts(3000)
+    assert steps_of_a_pass() <= few * 2
+
+
+@pytest.mark.parametrize("failing", [
+    "stat", pytest.param("unlink", marks=pytest.mark.variant("a failed unlink must keep the row tracking its copy"))])
+def test_abandoned_staged_file_survives_a_filesystem_error_until_retention_can_remove_it(db, tmp_path, monkeypatch,
+                                                                                       failing):
+    from brindle import chat_cache
+
+    doc, now = "org_a/c_general", 2_000_000_000.0
+    copy = tmp_path / "f1-note.txt"
+    copy.write_bytes(b"hello")
+    os.utime(copy, (now - 10 * chat_cache.DAY, now - 10 * chat_cache.DAY))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("f1", "/files", {"name": "note.txt", "path": str(copy)}), kind="file")
+    real = getattr(os, failing)
+
+    def denied(path, *args, **kwargs):
+        if str(path) == str(copy):
+            raise PermissionError(13, "denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, failing, denied)
+    chat_cache.apply_retention(db, "org_a", 7, now)
+    monkeypatch.undo()
+    assert [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", doc)] == ["f1"] and copy.exists()
+
+    # Access is back: the next sweep removes both.
+    chat_cache.apply_retention(db, "org_a", 7, now)
+    assert plan_outbox.chat_rows(db, "usr_me", doc) == [] and not copy.exists()

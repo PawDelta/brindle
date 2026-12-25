@@ -20,7 +20,8 @@ export function CalendarArea({ view, calendar, visit, onAccounts }: {
   // the sidebar's Calendar and Drafts are also the way back out of writing
   useEffect(() => setCompose(null), [view, visit]);
   const { data } = calendar;
-  if (!data) return <ScreenState title={view === "calendar" ? "Calendar" : "Drafts"} failed={calendar.failed} loading={!calendar.failed} onAgain={calendar.reload} />;
+  if (!data) return <ScreenState title={view === "calendar" ? "Calendar" : "Drafts"} failure={calendar.failure}
+    loading={!calendar.failure} client={calendar.client} onAgain={calendar.reload} />;
   const { posts } = data;
   const editing = compose?.id ? posts.find((p) => p.id === compose.id) : undefined;
   const close = () => setCompose((current) => current === compose ? null : current);

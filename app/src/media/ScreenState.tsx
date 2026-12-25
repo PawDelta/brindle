@@ -1,23 +1,116 @@
-import { Component, type ReactNode } from "react";
+import { Component, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { DaemonClient } from "../api/client";
 import { PageHeader } from "../components/PageHeader";
+import { useMediaStoreChanging, useMediaStoreUnconfirmed } from "./enabled";
 import { button, CARD, EMPTY, PAGE_HEAD } from "./parts";
+import { isEncoreSignedOut, signInToMediaServer, syncMediaStore } from "./serverSignIn";
+
+export type LoadFailure = { error: unknown };
+
+export function MediaStoreBoundary({ client, title, progress, children }: {
+  client?: DaemonClient | null; title?: string; progress?: ReactNode; children: ReactNode;
+}) {
+  const changing = useMediaStoreChanging(client);
+  const unconfirmed = useMediaStoreUnconfirmed(client);
+  const message = "Updating your Encore connection…";
+  return <>
+    {changing && (title
+      ? <ScreenState title={title} loading={!unconfirmed} lead={progress}>
+          {unconfirmed && client ? <StoreUnconfirmed client={client} /> : message}
+        </ScreenState>
+      : unconfirmed && client ? <div className="px-s2 py-2 text-sm"><StoreUnconfirmed client={client} /></div>
+      : <p role="status" className="px-s2 py-2 text-sm text-ink-3">{message}</p>)}
+    {/* Preserve unsaved edits if the connection change fails. */}
+    <div className={changing ? "hidden" : "contents"} hidden={changing} inert={changing}>{children}</div>
+  </>;
+}
+
+/* The daemon couldn't say which store a failed connection change left it with. Writes wait until it does. */
+export function StoreUnconfirmed({ client }: { client: DaemonClient }) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <div role="alert" data-store-unconfirmed className="flex flex-wrap items-center gap-3">
+      <span>Couldn't confirm your Encore connection.</span>
+      <button type="button" className={button} disabled={asking} onClick={() => {
+        setAsking(true);
+        void syncMediaStore(client).finally(() => setAsking(false));
+      }}>Try again</button>
+    </div>
+  );
+}
 
 /* What a Media screen shows in place of its content, so none is ever a blank canvas: loading, nothing to show, or a
    load that failed. */
-export function ScreenState({ title, failed, loading, onAgain, lead, children }: {
-  title: string; failed?: boolean; loading?: boolean; onAgain?(): void; lead?: ReactNode; children?: ReactNode;
+export function ScreenState({ title, failure, loading, onAgain, client, lead, children }: {
+  title: string; failure?: LoadFailure; loading?: boolean; onAgain?(): void; client?: DaemonClient | null;
+  lead?: ReactNode; children?: ReactNode;
 }) {
+  const signedOut = failure && isEncoreSignedOut(failure.error);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>{lead}<PageHeader title={title} /></div>
       <div className="px-10 pt-2">
-        <div data-empty data-screen-state role={failed ? "alert" : loading ? "status" : undefined} className={`${EMPTY} flex flex-wrap items-center gap-3`}>
-          <p>{failed ? "This didn't load." : loading ? "Loading…" : children}</p>
-          {failed && onAgain && <button type="button" className={button} onClick={onAgain}>Try again</button>}
+        <div data-empty data-screen-state role={failure ? "alert" : loading ? "status" : undefined} className={`${EMPTY} flex flex-wrap items-center gap-3`}>
+          {signedOut && client ? (
+            <RenewSignIn key={title} client={client} />
+          ) : (
+            <>
+              <div>{failure ? "This didn't load." : children ?? (loading ? "Loading…" : undefined)}</div>
+              {failure && onAgain && <button type="button" className={button} onClick={onAgain}>Try again</button>}
+            </>
+          )}
         </div>
       </div>
     </div>
   );
+}
+
+function RenewSignIn({ client }: { client: DaemonClient }) {
+  const pending = useRef<AbortController | null>(null);
+  const [phase, setPhase] = useState<"waiting" | "saving" | "failed">();
+  useLayoutEffect(() => {
+    setPhase(undefined);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [client]);
+
+  const signIn = async () => {
+    if (pending.current) return;
+    const attempt = new AbortController();
+    pending.current = attempt;
+    setPhase("waiting");
+    try {
+      const { session } = await signInToMediaServer(client, attempt.signal, {
+        onExchange: () => setPhase("saving"),
+      });
+      if (pending.current !== attempt || attempt.signal.aborted) return;
+      if (!session.connected) setPhase("failed");
+    } catch {
+      if (pending.current === attempt && !attempt.signal.aborted) setPhase("failed");
+    } finally {
+      if (pending.current === attempt) {
+        pending.current = null;
+        setPhase((current) => current === "failed" ? current : undefined);
+      }
+    }
+  };
+
+  return <>
+    <p>Your Encore sign-in expired.</p>
+    {phase === "waiting" ? (
+      <>
+        <p>Finish signing in in your browser.</p>
+        <button key="cancel" type="button" className={button} onClick={() => pending.current?.abort()}>Cancel</button>
+      </>
+    ) : phase === "saving" ? <p>Saving your Encore sign-in…</p> : (
+      <>
+        {phase === "failed" && <p>Couldn't sign in to Encore.</p>}
+        <button key="sign-in" type="button" className={button} onClick={() => void signIn()}>Sign in to Encore</button>
+      </>
+    )}
+  </>;
 }
 
 /* One screen failing to draw keeps the sidebar and the rest of Media. Going anywhere else (`resetKey`) clears it. */

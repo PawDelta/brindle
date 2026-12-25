@@ -29,5 +29,6 @@ describe("native header", () => {
   it("marks the state as needing the person only when it does", () => {
     header({ route: "Ollama", local: true, status: "waiting" }, { glyph: "◆", label: "waiting on you", style: "alert", needs: true });
     expect(screen.getByTestId("native-state").dataset.needs).toBe("true");
+    expect(screen.getByRole("img", { name: "waiting on you" })).toBeTruthy();
   });
 });

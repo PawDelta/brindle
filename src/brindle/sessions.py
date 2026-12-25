@@ -217,7 +217,11 @@ class LiveSession:
 def goal_line(db: DB, root: Agent) -> str:
     """The session's goal on one line, trimmed for a list."""
     ap = db.get_autopilot(root.id)
-    text = (ap.goal if ap and ap.goal else root.task) or ""
+    return one_line((ap.goal if ap and ap.goal else root.task) or "")
+
+
+def one_line(text: str) -> str:
+    """The first line of ``text`` that says anything, trimmed for a list."""
     line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
     return line if len(line) <= 60 else line[:59] + "…"
 
@@ -506,6 +510,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     from brindle import autopilot as pilot
     from brindle import identity_lock, provider_switch, session_switch
     from brindle.milestone_gate import landing_owner_lock
+    from brindle.pro import session_log
 
     revision = db.mark(old_root_id, OWNERSHIP_REVISION)
     claim = session_switch.check_transfer_source(db, old_root_id, staging=before_release is not None)
@@ -539,12 +544,19 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         why = (f"{new.id} is live in {dest.id} with an unapproved plan of its own ({', '.join(theirs)}), "
                "so a new supervisor was started instead, to take this session's plan with it")
         new = None
+    private = session_log.private_here(db, old_root_id)
+    if new and private and not session_log.private_here(db, new.id):
+        why = (f"{new.id} is live in {dest.id} and may be shown in Team chat, so a new private supervisor was "
+               "started instead")
+        new = None
     took_over = new is not None
     if not took_over:
         # Always a supervisor, even from a session started as something else.
         launch_hook = {"start_paused": True} if worker_routes is not None else {"before_launch": before_release}
-        if owner or snapshot or worker_routes is not None:
+        if owner or snapshot or private or worker_routes is not None:
             def record_launch(agent: Agent) -> None:
+                if private:     # before anything can offer it
+                    session_log.start_private(db.conn, agent.id)
                 if worker_routes is not None and before_release is not None:
                     before_release(agent)
                 elif owner:
@@ -570,13 +582,20 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
             db.add_autopilot(new.id)
     if took_over and own and own.goals_file:
         pilot._adopt_legacy(db, new.id)
+    def follow_privacy() -> None:
+        """A supervisor started here is as private as the session is now: it holds the handoff, moved or not."""
+        if not took_over and session_log.private_here(db, old_root_id) and not session_log.private_here(db, new.id):
+            session_log.set_private(db, new.id, True)
+
     pages: list[tuple[Path, Path]] = []
     try:
+        follow_privacy()
         with landing_owner_lock(old_root_id):
             moved = _hand_over_rows(db, old_root_id, new, dest, pages, revision, worker_routes, snapshot)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
+        follow_privacy()
         raise
     _finish_goal_transfer(db, old_root_id, new.id)
     if not moved and plans_clash(db, old_root_id, new.id):
@@ -675,12 +694,15 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
     plans' (id, repo_root)."""
     from brindle import autopilot as pilot
     from brindle import provider_switch, session_switch
+    from brindle.pro import session_log
     from brindle.tasks import session_queue_lock
 
     with session_queue_lock(db, old_root_id, transfer=True), db.tx() as c:
         if db.mark(old_root_id, OWNERSHIP_REVISION) != revision:
             raise agents.AgentError("the source took on new work during handover")
         session_switch.check_transfer_target(db, old_root_id, new)
+        if session_log.private_here(db, old_root_id) and not session_log.private_here(db, new.id):
+            raise agents.AgentError("the session was made private during handover")
         if _owns_unfinished_goal(db.get_autopilot(new.id)):
             raise agents.AgentError(f"{new.id} acquired an unfinished goal during handover")
         if worker_routes is not None:
@@ -781,12 +803,16 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
 
 def _live_supervisor(db: DB, ws: Workspace, other_than: str, provider: str) -> Agent | None:
     """The newest live session chat (an interactive root) running in ``ws``,
-    on ``provider``, other than ``other_than``: its pane is up and still its own."""
+    on ``provider``, other than ``other_than``: its pane is up and still its own.
+    Not one from an accepted work request, which keeps to that request."""
+    from brindle import session_switch
+
     panes = tmux.list_panes()
     owners = agents.pane_owners(db, panes)
     for a in reversed(db.list_agents(ws.id)):
         if (a.id != other_than and a.provider == provider and a.mode == "interactive" and a.parent_id is None
                 and a.status not in ("paused", "done")
+                and not session_switch.stays(db, a.id)
                 and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)):
             return a
     return None
