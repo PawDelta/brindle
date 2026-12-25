@@ -1,7 +1,7 @@
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { DaemonClient } from "../../api/client";
+import { DaemonClient, DaemonError } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
 import { Sidebar } from "../../components/Sidebar";
@@ -872,7 +872,7 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(1));
   });
 
-  it("keeps an offer in its original section until the pending decision settles", async () => {
+  it.each(["accepted", "refused"])("keeps an offer in its original section until the pending decision settles (%s)", async (outcome) => {
     const offer = { request: "wr_offer", kind: "work" as const, offer: "plan" as const, state: "submitted", conv: "c_general",
       to: { sub: "u_me" }, mine: "assignee" as const, title: "Update the cache", about: { plan: "doc_plan" }, actions: ["accept", "reject"] };
     const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: offer.conv }] };
@@ -887,6 +887,7 @@ describe("the Inbox queue", () => {
       client.chatAct = async () => {
         await reply;
         offer.state = "completed";
+        if (outcome === "refused") throw new DaemonError("request_settled", "The request is completed.", 409);
         return { request: { ...offer }, session: null, provider: null, pending: false };
       };
       return client;

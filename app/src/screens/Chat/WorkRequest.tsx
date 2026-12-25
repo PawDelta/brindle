@@ -182,6 +182,8 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       if (!acted.pending) onDone();
     }, (e: unknown) => {
       if (!fresh(current)) return;
+      // The offer may have settled elsewhere meanwhile, so the Inbox places it where the feed now does.
+      if (plan) holdInboxRow?.("completed");
       if (plan && body.action === "accept" && e instanceof DaemonError) {
         if (offerStops.has(e.code) || e.code === "forbidden") {
           setRefusal({ before: request, code: e.code, holder: e.holder?.name ?? undefined });
