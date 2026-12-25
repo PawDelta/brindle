@@ -1,3 +1,5 @@
+import errno
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -76,3 +78,23 @@ def test_mediated_read_requires_live_member_policy(db, monkeypatch):
     monkeypatch.setattr(auth, "signin_generation", lambda: "new login")
     with pytest.raises(ServiceError):
         read()
+
+
+@pytest.mark.variant("Windows names a path too long in two other ways, which only its own CI machines show")
+def test_windows_answers_for_a_long_path_neither_hide_storage_nor_block_a_long_command(tmp_path, monkeypatch):
+    storage, alias = tmp_path / "chat.db", tmp_path / "alias.txt"
+    storage.touch()
+    alias.hardlink_to(storage)
+    monkeypatch.setattr(chat_storage, "denied_paths", lambda: (str(storage),))
+    padded, command = f"{tmp_path}/{'./' * 2100}alias.txt", f"{tmp_path}/python3 -c {'x' * 300}"
+    real = os.stat
+
+    def windows_stat(path, *args, **kwargs):
+        if path == padded:
+            raise FileNotFoundError(errno.ENOENT, "missing")
+        if path == command or str(path).endswith("*.txt"):
+            raise OSError(errno.EINVAL, "invalid name")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", windows_stat)
+    assert [chat_storage._is_storage(p) for p in (padded, command, f"{tmp_path}/ali*.txt")] == [True, False, True]

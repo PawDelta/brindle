@@ -122,6 +122,7 @@ interface Line {
   meta: string | null;
   after: string | null;
   partial?: boolean;
+  feedCleared?: boolean;
 }
 
 // The first pending comment can change while the same document is still open.
@@ -409,7 +410,16 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const kinds = tabs && activeTab !== "all" ? TABS.find((t) => t.key === activeTab)?.kinds ?? null : null;
   /* A grey line stands in for its row only while the row reads as it did when acted on: a new question from the
      same agent, a thread with new comments, is a row again (a line set aside defers to Later's own clock). */
-  const settledRows = useMemo(() => new Map(lines.filter((l) => !l.partial && l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
+  const settledRows = useMemo(() => new Map(lines.filter((l) =>
+    !l.partial && !l.feedCleared && l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
+  useEffect(() => {
+    // The same plan can return under the same Inbox key after a new review is requested.
+    const live = new Set(items.filter(item => item.kind === "review_requested").map(itemKey));
+    setLines(current => {
+      const cleared = current.filter(l => l.feedCleared === false && !live.has(l.key));
+      return cleared.length ? current.map(l => cleared.includes(l) ? { ...l, feedCleared: true } : l) : current;
+    });
+  }, [items, lines]);
   const prefs = useAppState(chatPrefs);
   // UC-83: the filter last chosen, the signed-in person's own; another person on this device starts from theirs.
   const person = me?.sub ?? null;
@@ -442,6 +452,39 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const shown = (row: Row) => namedRequest(row) || !anyChat || from === "all" || fromOf(row.items[0]) === from;
   const waitRows = allWait.filter(shown).map(withNames);
   const teamRows = allTeam.filter(shown).map(withNames);
+  const libraryAccount = useAppState(state => state.chatAccount);
+  const reviewOwner = person ?? libraryAccount.sub;
+  const reviewAccount = reviewOwner ? JSON.stringify([reviewOwner, org ?? libraryAccount.org, libraryAccount.generation, gen]) : null;
+  // The feed can clear a review while its response or a refusal is on the way.
+  const lastOpenPlan = useRef<{ client: DaemonClient; account: string; row: Row; mountKey: string } | null>(null);
+  const selectedReview = useRef<{ mountKey: string; item: string } | null>(null);
+  const last = lastOpenPlan.current;
+  const previous = last && last.client === client && last.account === reviewAccount && last.row.key === openKey ? last : null;
+  const selected = previous && (selectedReview.current?.mountKey === previous.mountKey
+    ? previous.row.items.find(item => itemKey(item) === selectedReview.current?.item)
+    : previous.row.items.length === 1 ? previous.row.items[0] : undefined);
+  const selectedKey = selected && itemKey(selected);
+  const heldPlan = selected && previous && !items.some(item => itemKey(item) === selectedKey)
+    ? { ...previous.row, key: itemKey(selected), items: [selected] } : null;
+  const missingPlan = heldPlan && byKind(heldPlan) && shown(heldPlan) ? heldPlan : null;
+  // Follow the selected plan across group-key changes. A sibling that remains in the
+  // feed gets its own row while the selected plan's inactive review stays mounted.
+  const openPlan = missingPlan ?? waitRows.find(row => row.kind === "review_requested" &&
+    (selectedKey ? row.items.some(item => itemKey(item) === selectedKey) : row.key === openKey));
+  const reviewMountKey = previous?.mountKey ?? openPlan?.key;
+  const shownOpenKey = openPlan?.key ?? openKey;
+  useLayoutEffect(() => {
+    if (openPlan && reviewAccount && reviewMountKey) {
+      lastOpenPlan.current = { client, account: reviewAccount, row: openPlan, mountKey: reviewMountKey };
+      if (openKey !== openPlan.key) setOpenKey(openPlan.key);
+    }
+    else lastOpenPlan.current = null;
+  });
+  if (missingPlan) {
+    const next = place.after.find(key => waitRows.some(row => rowPlace(row) === key));
+    const at = waitRows.findIndex(row => rowPlace(row) === next);
+    waitRows.splice(at < 0 ? waitRows.length : at, 0, missingPlan);
+  }
   const pickFrom = (next: InboxFilter) => {
     setPicked({ person, from: next });
     saveInboxFilter(next, person);
@@ -521,7 +564,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const key = replied ? itemKey(replied) : row.key;
     const done: DoneEntry = { ...entry, key, at: Date.now() };
     recordDone(done);
-    setLines((ls) => [...ls.filter((l) => l.key !== key), { key, place, sig: rowSig(row), part: row.part, entry: done, meta, after, partial }]);
+    const reviewVerdict = row.kind === "review_requested" && (entry.what === "Approved" || entry.what === "Requested changes");
+    setLines((ls) => [...ls.filter((l) => l.key !== key), {
+      key, place, sig: rowSig(row), part: row.part, entry: done, meta, after, partial,
+      feedCleared: reviewVerdict ? false : undefined,
+    }]);
     if (!replaced) setOpenKey((k) => (k === place ? next : k));
     setMenu((key) => key === place ? null : key);
   };
@@ -593,7 +640,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     setHeldWork(null);
     setOpenKey(opening ? place : null);
     setMenu(null);
-    if (opening && row.part === "team" && unread(row)) void markRead(row);
+    if (opening && (row.part === "team" || row.kind === "review_requested") && unread(row)) void markRead(row);
   };
 
   /* The keyboard: J/K move, E done, H later, U put back, Enter sends or opens. Not while typing. */
@@ -669,8 +716,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           }} />
         : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
-        : <QueueRow key={rowPlace(x.row)} row={x.row} stacked={stacked} open={openKey === rowPlace(x.row)} menu={menu === rowPlace(x.row) && !rowSending(x.row, actions)} isNew={isNew(x.row)}
+        : <QueueRow key={x.row === openPlan ? reviewMountKey : rowPlace(x.row) === reviewMountKey ? `closed-review:${x.row.key}` : rowPlace(x.row)}
+          row={x.row} stacked={stacked} open={shownOpenKey === rowPlace(x.row)} menu={menu === rowPlace(x.row) && !rowSending(x.row, actions)} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
+          inactiveReview={x.row === missingPlan} reviewAccount={reviewAccount}
+          onReviewSelect={item => { if (reviewMountKey) selectedReview.current = item ? { item, mountKey: reviewMountKey } : null; }}
           onLater={() => setMenu((m) => (m === rowPlace(x.row) ? null : rowPlace(x.row)))} onLaterAt={(at, sig) => later(x.row, at, sig)}
           settle={(entry, meta, replied) => settle(x.row, entry, meta, replied)}
           markRead={(item) => {
@@ -681,12 +731,12 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
   };
 
-  const waitCount = waitRows.length + (extraHere ? waitingExtraCount : 0);
+  const waitCount = waitRows.length - (missingPlan ? 1 : 0) + (extraHere ? waitingExtraCount : 0);
   const newTeam = teamRows.filter(isNew);
   const unreadTeam = teamRows.filter(unread);
   const teamLines = drawnLines.some((l) => l.part === "team");
   const doneToday = triageState().done.filter((d) => !drawnLines.some((l) => l.key === d.key && l.entry.what === d.what));
-  const clear = synced && waitCount === 0 && teamRows.length === 0 && drawnLines.length === 0;
+  const clear = synced && !missingPlan && waitCount === 0 && teamRows.length === 0 && drawnLines.length === 0;
 
   if (!synced) {
     return (
@@ -849,6 +899,9 @@ interface RowProps {
   refresh(): Promise<void>;
   onToggle(): void;
   onReviewRoot(root: string): void;
+  inactiveReview?: boolean;
+  reviewAccount: string | null;
+  onReviewSelect(item: string | undefined): void;
   onDone?(): void;
   /* Its Done is out, waiting for the Library: Done waits too. */
   doing?: boolean;
@@ -959,10 +1012,7 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "shared_doc_comment":
       return btn("Reply", onToggle);
     case "review_requested":
-      return many ? btn(`Show ${row.items.length}`, onToggle) : btn("Review", item.doc == null || !nav ? undefined : () => {
-        markRead();
-        nav(sharedDesignRoute(item, ctx));
-      });
+      return many ? btn(`Show ${row.items.length}`, onToggle) : btn("Review", item.doc == null ? undefined : onToggle);
     case "signoff_progress":
     case "shared_with_you":
     case "plan_taken":
@@ -1079,8 +1129,9 @@ function RowContents(props: RowProps & { title: string }) {
   </>;
 
   if (row.kind === "review_requested") {
-    return <PlanReviewBody items={row.items} senderName={personName(item.from_person)} client={props.client} repoOf={ctx.repo}
-      triage={triage} onOpen={nav && ((i) => { markRead(); nav(sharedDesignRoute(i, ctx)); })}
+    return <PlanReviewBody key={props.reviewAccount} items={row.items} senderName={personName(item.from_person)} client={props.client} draftOwner={actions.draftOwner}
+      sessionRootOf={ctx.sessionRoot} inactive={props.inactiveReview} onSelect={props.onReviewSelect}
+      triage={props.inactiveReview ? null : triage} onOpen={nav && ((i) => { markRead(); nav(sharedDesignRoute(i, ctx)); })}
       onReviewed={(verdict) => {
         if (row.items.length === 1) settle({ what: verdict === "approved" ? "Approved" : "Requested changes", text: title, where: "", back: false });
         void refresh();

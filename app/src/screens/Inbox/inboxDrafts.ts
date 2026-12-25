@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { AppState } from "../../store/store";
 
@@ -60,52 +60,69 @@ interface Draft {
 }
 
 const empty: Draft = { text: "", choice: null, start: 0, end: 0, direction: "none" };
-const memory = new Map<string, Draft>();
+const memory = new Map<string, unknown>();
 
-function read(key: string | null): Draft {
-  if (!key) return empty;
-  const unsaved = memory.get(key);
-  if (unsaved) return unsaved;
+function storageKey(identity: InboxDraftKey) {
+  return `brindle.inbox.draft:${JSON.stringify([identity.owner ?? null, identity.item, identity.revision ?? null])}`;
+}
+
+function readSaved<T>(key: string): T | undefined {
+  if (memory.has(key)) return memory.get(key) as T | undefined;
   try {
     const saved = localStorage.getItem(key);
-    const value = saved ? JSON.parse(saved) as Partial<Draft> | null : null;
-    if (typeof value?.text === "string") return { ...empty, ...value };
+    if (saved) return JSON.parse(saved) as T;
   } catch {
     // The in-memory draft still works when storage is unavailable.
   }
-  return empty;
 }
 
-function save(key: string, draft: Draft) {
+function save(key: string, value: unknown) {
   try {
-    if (draft.text || draft.choice !== null) localStorage.setItem(key, JSON.stringify(draft));
+    if (value !== undefined) localStorage.setItem(key, JSON.stringify(value));
     else localStorage.removeItem(key);
     memory.delete(key);
   } catch {
-    memory.set(key, draft);
+    memory.set(key, value);
   }
+}
+
+function read(key: string | null): Draft {
+  const value = key ? readSaved<Partial<Draft>>(key) : undefined;
+  return typeof value?.text === "string" ? { ...empty, ...value } : empty;
+}
+
+/** Structured draft contents, such as the section notes already added to a plan review. */
+export function useInboxDraftValue<T>(identity: InboxDraftKey, emptyValue: T): [T, (edit: (value: T) => T) => void] {
+  const key = storageKey(identity);
+  const [current, setCurrent] = useState(() => ({ key, value: readSaved<T>(key) ?? emptyValue }));
+  const value = current.key === key ? current.value : readSaved<T>(key) ?? emptyValue;
+  if (current.key !== key) setCurrent({ key, value });
+  return [value, (edit) => {
+    const next = edit(readSaved<T>(key) ?? emptyValue);
+    save(key, next === emptyValue ? undefined : next);
+    setCurrent({ key, value: next });
+  }];
 }
 
 /** A keyed editor keeps its text, choice and caret even when its row unmounts. */
 export function useInboxDraft(identity?: InboxDraftKey): InboxDraft {
-  const key = identity ? `brindle.inbox.draft:${JSON.stringify([identity.owner ?? null, identity.item, identity.revision ?? null])}` : null;
+  const key = identity ? storageKey(identity) : null;
   const [current, setCurrent] = useState(() => ({ key, draft: read(key) }));
   const draft = current.key === key ? current.draft : read(key);
   if (current.key !== key) setCurrent({ key, draft });
-  const box = useRef<HTMLTextAreaElement>(null);
   const editing = useRef(draft);
   useLayoutEffect(() => {
     editing.current = draft;
   }, [draft]);
-  useLayoutEffect(() => {
-    const node = box.current;
-    const saved = editing.current;
-    if (key && node) node.setSelectionRange(saved.start, saved.end, saved.direction);
-  }, [key, draft.choice]);
+  const restoreSelection = useCallback((node: HTMLTextAreaElement | null) => {
+    if (!key || !node) return;
+    const saved = read(key);
+    node.setSelectionRange(saved.start, saved.end, saved.direction);
+  }, [key]);
 
   const update = (next: Draft) => {
     editing.current = next;
-    if (key) save(key, next);
+    if (key) save(key, next.text || next.choice !== null ? next : undefined);
     setCurrent({ key, draft: next });
   };
   const capture = (node: HTMLTextAreaElement) => {
@@ -117,7 +134,7 @@ export function useInboxDraft(identity?: InboxDraftKey): InboxDraft {
     text: draft.text,
     choice: draft.choice,
     choose: (choice) => update({ ...editing.current, choice }),
-    textarea: { value: draft.text, ref: box, onChange: (event) => capture(event.currentTarget),
+    textarea: { value: draft.text, ref: restoreSelection, onChange: (event) => capture(event.currentTarget),
       onSelect: (event) => capture(event.currentTarget), onBlur: (event) => capture(event.currentTarget) },
     clear() {
       if (!key) {
@@ -126,7 +143,7 @@ export function useInboxDraft(identity?: InboxDraftKey): InboxDraft {
         // An acknowledgement may arrive after a different editor has opened.
         const saved = read(key);
         if (saved.text === draft.text && saved.choice === draft.choice) {
-          save(key, empty);
+          save(key, undefined);
           if (editing.current.text === draft.text && editing.current.choice === draft.choice) {
             setCurrent((value) => value.key === key ? { key, draft: empty } : value);
           }

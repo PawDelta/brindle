@@ -123,6 +123,7 @@ export const unread = (row: Row) => row.items.some((i) => !isWaitingApproval(i) 
 /* What a row shows, to tell a row the person cleared from the same row changed since (new comments, another sign-off). */
 export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>
   prDecision(i) ?? [i.item_key, i.reason, i.excerpt, i.signoff?.signed, i.detail, i.request_id,
+    ...(i.kind === "review_requested" ? [i.plan_version] : []),
     ...(i.media_stories?.flatMap((story) => story.drafts.map((draft) => [draft.id, draft.revision])) ?? [])]));
 
 /* The kinds, as tabs once the queue holds more than eight items. */
