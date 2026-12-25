@@ -987,6 +987,7 @@ export interface ChatMeDTO {
   name?: string | null;
   notify?: string | null;
   pause_until?: number | null;
+  photo?: string | number | null;
   sub?: string | null;
   told_notify?: string | null;
 }
@@ -1000,6 +1001,7 @@ export interface ChatMemberDTO {
   kind?: "person" | "team";
   member?: boolean | null;
   name?: string | null;
+  photo?: string | number | null;
   size?: number | null;
   sub?: string | null;
 }
@@ -1196,6 +1198,7 @@ export interface ChatPrincipalDTO {
   kind?: "person" | "team";
   member?: boolean | null;
   name?: string | null;
+  photo?: string | number | null;
   size?: number | null;
   sub?: string | null;
 }

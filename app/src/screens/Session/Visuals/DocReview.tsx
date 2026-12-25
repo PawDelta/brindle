@@ -77,11 +77,11 @@ function Change({ before, after }: { before: string; after: string }) {
   );
 }
 
-function Who({ who, supervisor = false, children }: { who: string; supervisor?: boolean; children?: ReactNode }) {
+function Who({ who, author, supervisor = false, children }: { who: string; author: string; supervisor?: boolean; children?: ReactNode }) {
   const name = supervisor ? "brindle" : personName(who);
   return (
     <div className="flex min-w-0 items-center gap-1.5" data-author={supervisor ? "brindle" : undefined}>
-      {supervisor ? <BrindleAvatar /> : <Avatar who={who} />}
+      {supervisor ? <BrindleAvatar /> : <Avatar who={who} author={author} />}
       <b title={name} className="min-w-0 truncate font-medium text-ink">{name}{children}</b>
     </div>
   );
@@ -175,7 +175,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
         <span className="flex-1" />
         <time className="whitespace-nowrap" dateTime={new Date(t.at * 1000).toISOString()} title={new Date(t.at * 1000).toLocaleString()}>{ago(t.at)}</time>
       </button>
-      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} supervisor={isBrindleAuthor(t)} />
+      <Who who={t.author_name ?? t.author} author={t.author} supervisor={isBrindleAuthor(t)} />
       {suggestion && <NoteText id={t.id}><Change before={t.before ?? ""} after={t.after ?? ""} /></NoteText>}
       {t.text && <span className="whitespace-pre-wrap break-words"><NoteText id={t.id}><MentionText text={t.text} /></NoteText></span>}
       <NoteStatus id={t.id} />
@@ -188,7 +188,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
           {t.replies?.map((r) => (
             <div key={r.id} className="grid gap-1.5" data-from-supervisor={r.from_supervisor || undefined}>
               <div className="flex items-center gap-1.5">
-                <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)} />
+                <Who who={r.author_name ?? r.author} author={r.author} supervisor={isBrindleAuthor(r)} />
                 <span className="ml-auto text-[11.5px] text-ink-3">{ago(r.at)}</span>
               </div>
               <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}><ThreadReplyText text={r.text} /></NoteText></span>

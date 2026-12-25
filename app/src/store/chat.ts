@@ -33,6 +33,7 @@ export interface ChatMeDTO {
   sub?: string;
   handle?: string;
   name?: string;
+  photo?: string | number | null;
   notify?: "all" | "mentions" | "nothing";
   pause_until?: number | null;
   told_notify?: "always" | "asked";
@@ -392,6 +393,7 @@ export interface ChatState {
   gen: number;                               // bumped on sign-out, org switch and chat off
   opened: number;                            // windows opened so far: each new window's `opened`
   reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
+  avatarRevision: number;                    // profile or connection state changed
   libraryDelivery: number;
 }
 
@@ -422,7 +424,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, avatarRevision: 0, libraryDelivery: 0,
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -768,13 +770,14 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   if (m.type === "resnapshot") {
     if (m.reason === "reads_free") return state;
     const refreshed = m.reason === "events_lost" ? replaceWindows(state) : markStale(state, null, 0);
-    return { ...refreshed, reread: state.reread + 1 };
+    return { ...refreshed, reread: state.reread + 1, avatarRevision: state.avatarRevision + 1 };
   }
   if (m.type !== "event") return state;
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
   if (e.what === "pending" && e.conv === "library") return { ...state, libraryDelivery: state.libraryDelivery + 1 };
   const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
+  if (e.what === "state") return { ...reread, avatarRevision: state.avatarRevision + 1 };
   if (e.what === "conv" && e.removed && e.conv && e.org) {
     if (state.org === null) {
       const removed = new Map(state.removed);

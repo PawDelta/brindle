@@ -957,6 +957,14 @@ def set_person(db: DB, org: str, name: str, value: Any) -> None:
             _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
 
 
+def finish_photo(db: DB, org: str, me: dict | None = None) -> None:
+    with db.tx() as c:
+        if me is not None:
+            _set(c, org, "me", me)
+            _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
+        c.execute("DELETE FROM chat_person WHERE org=? AND name='photo_pending'", (org,))
+
+
 def advance_local_read(db: DB, org: str, conv: str, seq: int) -> int | None:
     """Return the marker to queue if it advanced. Only reaching the current head proves
     there are no mentions left. At an unchanged marker keep the server's count."""
