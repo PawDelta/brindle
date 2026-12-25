@@ -16,7 +16,7 @@ export function holdMediaWrite(daemon: FakeDaemon, firstPath: string, disconnect
   let disconnectReply: Promise<Response> | undefined;
   let store = "team";
   holdMediaStore(daemon.client(), store);      // the app confirms its store as it opens, before any screen can write
-  const session = () => Response.json({ available: true, connected: store === "team", store });
+  const session = () => Response.json({ available: true, connected: store === "team", store, enabled: daemon.mediaOn });
   const disconnected = () => {
     store = "local";
     return session();

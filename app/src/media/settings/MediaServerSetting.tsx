@@ -1,17 +1,16 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DaemonClient, MediaServerSession } from "../../api/client";
-import { useMediaStoreChanging, useMediaStoreUnconfirmed } from "../enabled";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { DaemonClient } from "../../api/client";
+import { useMediaServerSession, useMediaStoreChanging, useMediaStoreUnconfirmed } from "../enabled";
 import { StoreUnconfirmed } from "../ScreenState";
-import { disconnectMediaServer, mediaSessionRevision, signInToMediaServer, useMediaSessionRevision } from "../serverSignIn";
+import { disconnectMediaServer, signInToMediaServer } from "../serverSignIn";
 
 const button = "rounded border border-line px-s2 py-1 disabled:opacity-50";
 
 export function MediaServerSetting({ client }: { client: DaemonClient }) {
-  const revision = useMediaSessionRevision(client);
+  const session = useMediaServerSession(client);
   const changing = useMediaStoreChanging(client);
   const unconfirmed = useMediaStoreUnconfirmed(client);
-  const [loaded, setLoaded] = useState<{ client: DaemonClient; revision: number; session: MediaServerSession } | null>(null);
   const [phase, setPhase] = useState<"idle" | "browser" | "saving">("idle");
   const [error, setError] = useState<string>();
   const attempt = useRef<AbortController | null>(null);
@@ -25,20 +24,7 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
     };
   }, [client]);
 
-  useEffect(() => {
-    if (!isTauri()) return;
-    let live = true;
-    void client.mediaServerSession().then((next) => {
-      if (live && revision === mediaSessionRevision(client)) {
-        setLoaded({ client, revision, session: next });
-        setError(undefined);
-      }
-    }, () => undefined);
-    return () => { live = false; };
-  }, [client, revision]);
-
-  const session = loaded?.client === client && loaded.revision === revision ? loaded.session : null;
-  if (!session || (!session.available && !session.connected)) {
+  if (!isTauri() || !session || (!session.available && !session.connected)) {
     return unconfirmed ? <div className="border-t border-line px-s2 py-s2 text-sm"><StoreUnconfirmed client={client} /></div> : null;
   }
 
@@ -49,9 +35,8 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
     setError(undefined);
     setPhase(disconnect ? "saving" : "browser");
     try {
-      const session = disconnect ? await disconnectMediaServer(client)
-        : (await signInToMediaServer(client, current.signal, { onExchange: () => setPhase("saving") })).session;
-      if (attempt.current === current) setLoaded({ client, revision: mediaSessionRevision(client), session });
+      if (disconnect) await disconnectMediaServer(client);
+      else await signInToMediaServer(client, current.signal, { onExchange: () => setPhase("saving") });
     } catch (failure) {
       if (attempt.current === current && !current.signal.aborted) {
         setError(failure instanceof Error ? failure.message : "Could not update the Encore connection.");
