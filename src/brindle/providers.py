@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
 import json
 import os
 import re
@@ -20,7 +21,7 @@ import shutil
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -2779,7 +2780,12 @@ def claude_credential(*, auth: str | None = None) -> Credential:
     for name, kind in (("ANTHROPIC_AUTH_TOKEN", "token"), ("ANTHROPIC_API_KEY", "api key")):
         if os.environ.get(name):
             return Credential(kind, name, "environment")
-        if use_stored and _stored_key(name):
+        if keystore.prompts_allowed():
+            stored = use_stored and _stored_key(name)
+        else:   # unread: a stored API key counts only when the profile or the person chose one
+            stored = (use_stored and name == "ANTHROPIC_API_KEY"
+                      and "api_key" in (auth, connections.saved("claude").get("method")))
+        if stored:
             try:
                 backend = keystore.backend_name()
             except keystore.CredentialError:
@@ -2812,12 +2818,15 @@ _ENV_AUTH = {
 AGY_SETTINGS = "~/.gemini/antigravity-cli/settings.json"
 
 
-def codex_auth_path() -> str:
+def codex_auth_path(env: Mapping[str, str] | None = None) -> str:
     """Codex's auth file, ``$CODEX_HOME/auth.json`` (default ~/.codex);
     BRINDLE_CODEX_AUTH overrides it (for tests)."""
     override = os.environ.get("BRINDLE_CODEX_AUTH")
     if override:
         return os.path.expanduser(override)
+    if env is not None:
+        home = env.get("HOME") or str(Path.home())
+        return os.path.join(env.get("CODEX_HOME") or os.path.join(home, ".codex"), "auth.json")
     return os.path.join(codex_home(), "auth.json")
 
 
@@ -3097,10 +3106,13 @@ def _auth_probe(argv: list[str], env: dict[str, str] | None = None) -> tuple[int
     from brindle import spawn
 
     # A read: no room, a request deadline passed or the client gone is "can't tell", like a timeout.
+    models = argv[1:] == ["models"]
     try:
-        out = spawn.read(argv, env=env, timeout=AUTH_PROBE_LIMIT)
-    except (OSError, subprocess.TimeoutExpired, spawn.Busy):
+        out = spawn.read(argv, env=env, timeout=AUTH_PROBE_LIMIT, **({"reap": True} if models else {}))
+    except (OSError, ValueError, subprocess.TimeoutExpired, spawn.Busy):
         return None
+    if models and out.returncode == 0:
+        return 0, out.stdout or ""
     return out.returncode, (out.stdout or "") + (out.stderr or "")
 
 
@@ -3196,6 +3208,91 @@ class SingleFlight:
 _SIGN_IN_PROBES = SingleFlight()    # signed_out's, per sign-in asked about
 
 
+@dataclass(frozen=True)
+class _AgyProbe:
+    checked_at: float
+    confirmed: bool
+    reason: str | None = None
+    models: frozenset[str] = frozenset()
+
+
+_AGY_PROBES = SingleFlight()
+_AGY_CATALOG_LOCK = threading.Lock()
+_AGY_CATALOGS: dict[bytes, _AgyProbe] = {}
+
+
+def agy_account_models(env: Mapping[str, str]) -> frozenset[str]:
+    return _agy_probe(env).models
+
+
+def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
+    from brindle import antigravity, launch_health, model_availability, quota
+
+    binary = antigravity.binary()
+    if os.path.basename(binary) == binary:
+        # Resolve a bare command before passing the profile's PATH to the child.
+        binary = which_cli(binary)
+        if binary is None:
+            return _AgyProbe(0, confirmed=False)
+    identity = sorted((k, v) for k, v in env.items() if k not in launch_health._LAUNCH_ENV)
+    rev = launch_health.account_revision("antigravity", env)
+    key = hashlib.sha256(json.dumps([binary, identity, rev]).encode()).digest()
+
+    def cached_catalog() -> _AgyProbe | None:
+        previous = _AGY_CATALOGS.get(key)
+        if (previous and _last_invalidated("antigravity") < previous.checked_at
+                and 0 <= time.time() - previous.checked_at < quota.CLAUDE_USAGE_REFRESH_SECONDS):
+            return previous
+        return None
+
+    def reusable(previous: _AgyProbe) -> bool:
+        return not sign_in or (previous.confirmed and time.time() - previous.checked_at < SIGNED_IN_TTL)
+
+    def ask() -> _AgyProbe:
+        previous = cached_catalog()
+        if previous is not None and reusable(previous):
+            return previous
+        at = time.time()
+        # `models` fails with login instructions on stderr on a signed-out
+        # CLI. The probe has no terminal or stdin and never runs `agy` alone.
+        res = _auth_probe([binary, "models"], dict(env))
+        result = _AgyProbe(at, confirmed=bool(res) and res[0] == 0)
+        if result.confirmed:
+            try:
+                catalog = model_availability._parse_antigravity(res[1])
+            except (ValueError, model_availability._DiscoveryError):
+                pass
+            else:
+                result = _AgyProbe(at, confirmed=True, models=catalog.models)
+        elif res:
+            reason = None
+            text = res[1].lower()
+            if "gemini_api_key" in text and "not set" in text:
+                reason = ("Antigravity is set to the Gemini API (modelProvider \"gemini\" in "
+                          f"{AGY_SETTINGS}) but GEMINI_API_KEY isn't set: set it in the "
+                          "environment or a profile's `env`, or remove modelProvider and run "
+                          "`agy` to sign in, then try again")
+            elif "please sign in" in text or "not logged in" in text:
+                reason = ("Antigravity isn't signed in: run `agy` and sign in with your Google "
+                          "account (or set GEMINI_API_KEY with modelProvider \"gemini\" in "
+                          f"{AGY_SETTINGS}), then try again")
+            result = _AgyProbe(at, confirmed=False, reason=reason)
+        # Sign-in can need a fresher answer while routing's snapshot is still valid.
+        if previous is None:
+            with _AGY_CATALOG_LOCK:
+                if len(_AGY_CATALOGS) >= 128:
+                    _AGY_CATALOGS.pop(next(iter(_AGY_CATALOGS)))
+                _AGY_CATALOGS[key] = result
+        return result
+
+    previous = cached_catalog()
+    if previous is not None and reusable(previous):
+        return previous
+    if not probing():
+        return _AgyProbe(0, confirmed=False)
+    return _AGY_PROBES.call(key, ask)
+
+
 def _signed_out_probe(provider: str, full_env: dict[str, str], key) -> str | None:
     """signed_out's probe of ``provider``'s CLI (one per key at a time: SingleFlight)."""
     reason = None
@@ -3217,25 +3314,8 @@ def _signed_out_probe(provider: str, full_env: dict[str, str], key) -> str | Non
         if res and res[0] != 0 and "not logged in" in res[1].lower():
             reason = "Codex isn't signed in: run `codex login`, then try again"
     elif provider == "antigravity":
-        # agy has no status command; `agy models` fails before fetching anything
-        # when it isn't signed in ("Error: Please sign in to view available
-        # models. Launch the CLI without arguments to sign in."), or when
-        # settings.json selects the Gemini API but GEMINI_API_KEY isn't set.
-        from brindle import antigravity
-
-        res = _auth_probe([antigravity.binary(), "models"], full_env)
-        confirmed = bool(res) and res[0] == 0
-        if res and res[0] != 0:
-            text = res[1].lower()
-            if "gemini_api_key" in text and "not set" in text:
-                reason = ("Antigravity is set to the Gemini API (modelProvider \"gemini\" in "
-                          f"{AGY_SETTINGS}) but GEMINI_API_KEY isn't set: set it in the "
-                          "environment or a profile's `env`, or remove modelProvider and run "
-                          "`agy` to sign in, then try again")
-            elif "please sign in" in text or "not logged in" in text:
-                reason = ("Antigravity isn't signed in: run `agy` and sign in with your Google "
-                          "account (or set GEMINI_API_KEY with modelProvider \"gemini\" in "
-                          f"{AGY_SETTINGS}), then try again")
+        agy = _agy_probe(full_env, sign_in=True)
+        confirmed, reason = agy.confirmed, agy.reason
     elif provider == "opencode":
         # OpenCode has no sign-in of its own to miss: its free models need
         # none, and other providers' keys and logins are its config's.
@@ -3244,7 +3324,7 @@ def _signed_out_probe(provider: str, full_env: dict[str, str], key) -> str | Non
     else:
         return None
     if confirmed:
-        _SIGNED_IN[key] = time.time()
+        _SIGNED_IN[key] = agy.checked_at if provider == "antigravity" else time.time()
     return reason
 
 

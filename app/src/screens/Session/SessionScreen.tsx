@@ -17,6 +17,7 @@ import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, QueuedChatMessageDTO } from "../../api/schema";
 import { seenKey } from "../Inbox/items";
 import { LoadingButton } from "../../components/LoadingButton";
+import { TokenSavingSwitch } from "../../components/SessionHeader/TokenSavingSwitch";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
 import { agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
@@ -598,6 +599,16 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
         </button>
       )}
       {practice}
+      <TokenSavingSwitch
+        client={client}
+        root={root}
+        onChanged={(enabled) => setNotice({
+          text: (enabled ? "Saving quota for new assignments in this session." : "Using normal model selection in this session until you turn saving on or the quota resets.")
+            + (node && !isBrindle ? " This worker keeps its current model." : ""),
+          failed: false,
+        })}
+        onFailed={(e) => setNotice(failure(e))}
+      />
       {paused ? (
         <LoadingButton className={main} data-session-start={root} busy={recovery.busy} disabled={recovery.busy} onClick={() => recovery.resume()}>
           Continue

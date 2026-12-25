@@ -64,7 +64,9 @@ export interface TeamRulesDTO {
 }
 import type {
   AccountDTO,
+  AgentDoctorFindingDTO,
   AgentDTO,
+  AgentsDoctorDTO,
   AllowAllPlanDTO,
   AskDecisionDTO,
   AskGroupDTO,
@@ -72,6 +74,11 @@ import type {
   ChatResultDTO,
   CloudOptionsDTO,
   DecisionDTO,
+  DefinitionAuditDTO,
+  DefinitionDTO,
+  DefinitionReadDTO,
+  DefinitionResultDTO,
+  DefinitionSuggestionDTO,
   DesignTaskDTO,
   GoalDTO,
   InboxItemDTO,
@@ -107,9 +114,12 @@ import type {
   SharePeopleDTO,
   SharePersonDTO,
   RoutingDTO,
+  RoutingRule,
+  RoutingRuleUpdateDTO,
   RoutingSavedOrderDTO,
   SavedActionDTO,
   SessionDTO,
+  SessionTokenSavingDTO,
   WorkspaceDTO,
 } from "./schema";
 import { engineAttachment, type Attachment } from "./attachments";
@@ -204,6 +214,29 @@ export interface ProfileEdit {
 export interface ProfileCreated {
   name: string;
   path: string;
+}
+
+/* A personal agent as its Markdown file says it (agents.Definition). */
+export type AgentDefinition = Required<DefinitionDTO>;
+/* The saved definition, the version a save must name, the ignored suggestions and the file's own rule packs. */
+export type DefinitionRead = Required<Omit<DefinitionReadDTO, "definition">> & { definition: AgentDefinition };
+export type DefinitionSuggestion = DefinitionSuggestionDTO;
+export type DefinitionResult = Required<DefinitionResultDTO>;
+export type DefinitionAudit = DefinitionAuditDTO;
+
+export type DefinitionDisposition = Pick<DefinitionSuggestion, "field" | "category" | "key"> & { choice: "accept" | "ignore" | "edit" };
+
+export interface DefinitionSave {
+  repo: string;
+  definition: AgentDefinition;
+  /* null: a new agent. */
+  expected_version: string | null;
+  source: "create" | "edit" | "import" | "update";
+  rules: string[];
+  accept_warning: boolean;
+  dispositions: DefinitionDisposition[];
+  /* Undo: publish the file a save or removal replaced instead of these fields. */
+  restore?: string;
 }
 
 /* GET / PUT /routing/goal (engine branch feat/routing-goal-api): what routing
@@ -1552,6 +1585,8 @@ export interface UserSettings {
   /* Whether launched CLIs get the login shell's proxy and certificate settings
      (on unless turned off). Absent from an engine older than this setting. */
   login_shell_env?: "on" | "off";
+  /* Whether a saved agent's instructions go to Claude Haiku for review: null until the person has said. */
+  definition_review?: "on" | "off" | null;
 }
 
 /* GET and PUT /debug (staff-only debug logging, owner decision): whether
@@ -3788,6 +3823,36 @@ export class DaemonClient {
     return this.put<ProfileCreated>(`/profiles/${encodeURIComponent(name)}`, body);
   }
 
+  definition(repo: string, name: string) {
+    return this.get<DefinitionRead>(`/profiles/${encodeURIComponent(name)}/definition`, { repo });
+  }
+
+  /* An imported file as a draft; an invalid one is refused with what to correct. */
+  previewDefinition(repo: string, text: string, update?: string) {
+    return this.post<{ draft: AgentDefinition }>("/definitions/preview", { repo, text, update });
+  }
+
+  exportDefinition(repo: string, definition: AgentDefinition) {
+    return this.post<{ markdown: string }>("/definitions/export", { repo, definition });
+  }
+
+  definitionSuggestions(repo: string, definition: AgentDefinition) {
+    return this.post<{ suggestions: DefinitionSuggestion[] }>("/definitions/suggestions", { repo, definition });
+  }
+
+  saveDefinition(body: DefinitionSave) {
+    return this.put<DefinitionResult>(`/definitions/${encodeURIComponent(body.definition.name)}`, body);
+  }
+
+  /* A personal agent only; the revision it returns restores the file. */
+  removeDefinition(repo: string, name: string, expected_version: string) {
+    return this.delete<{ previous: string }>(`/definitions/${encodeURIComponent(name)}`, { repo, expected_version });
+  }
+
+  definitionAudit(repo: string, seq: number) {
+    return this.get<DefinitionAudit>(`/definitions/audit/${seq}`, { repo });
+  }
+
   /* Every rule pack that would load for the repo (profiles.list_rule_packs),
      each with its one-line description. Ahead of the engine: GET /rules. */
   rulePacks(repo: string) {
@@ -3814,6 +3879,35 @@ export class DaemonClient {
 
   putRouting(body: RoutingPut) {
     return this.put<RoutingUpdated>("/routing", body);
+  }
+
+  /* Keep the "What's changed" notice (RoutingDTO.migration) closed, in every repo;
+     `false` brings it back (Undo). */
+  dismissRoutingMigration(dismissed = true) {
+    return this.post<{ dismissed: boolean }>("/routing/migration/dismiss", { dismissed });
+  }
+
+  /* `base`: the rule the change was made against; the daemon refuses it (409) if that has changed. */
+  putRoutingRule(repo: string, size: string, rule: RoutingRule | null, scope?: RoutingScope, base?: RoutingRule, restore?: RoutingRuleUpdateDTO["was"]) {
+    return this.put<RoutingRuleUpdateDTO>(`/routing/rules/${encodeURIComponent(size)}`, { repo, scope, rule, base, restore: restore ?? undefined });
+  }
+
+  agentsDoctor(repo: string, scope?: "user") {
+    return this.get<AgentsDoctorDTO>("/agents/doctor", { repo, scope });
+  }
+
+  acknowledgeAgentsDoctor(repo: string, finding: AgentDoctorFindingDTO, scope?: "user") {
+    const params = new URLSearchParams({ repo });
+    if (scope) params.set("scope", scope);
+    return this.put<AgentsDoctorDTO>(`/agents/doctor?${params}`, finding);
+  }
+
+  sessionTokenSaving(root: string) {
+    return this.get<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`);
+  }
+
+  putSessionTokenSaving(root: string, enabled: boolean) {
+    return this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, { enabled });
   }
 
   /* What routing aims for in the repo, with the preview at that point. */

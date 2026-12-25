@@ -1514,6 +1514,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         {tab === "general" && <ProviderUpdatesSetting key={account?.org_id ?? ""} client={client} />}
         <VisualsSetting client={client} field="visuals_enabled" />
         <VisualsSetting client={client} />
+        <VisualsSetting client={client} field="definition_review" />
         <MediaSetting client={client} active={tab === "general"} onAutomation={() => (onTab ? onTab("automation") : setTab("automation"))} />
       <div className="border-t border-line">
         <Row label="Appearance">

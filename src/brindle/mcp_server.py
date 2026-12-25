@@ -2192,10 +2192,12 @@ def list_agent_profiles() -> str:
     IDs are listed for when the person explicitly requests one."""
     db = DB()
     _, here = _caller(db)
+    from brindle import model_access
     from brindle.providers import unusable
 
+    cfg = load_repo_config(here.repo_root)
     usable = {}
-    agent_lines, pinned_lines, model_lines = [], [], []
+    agent_lines, pinned_lines, model_lines, skipped = [], [], [], []
     for p in list_profiles(here.repo_root):
         if autopilot.routed_agent(p.name, here.repo_root):
             agent_lines.append(f"{p.name}: {p.description}")
@@ -2205,12 +2207,16 @@ def list_agent_profiles() -> str:
         if key not in usable:
             usable[key] = unusable(p.provider, p.env) is None
         if usable[key]:
+            if cfg.skip_unrunnable and (reason := model_access.profile_unrunnable(p, here.repo_root)):
+                skipped.append(f"{p.name} ({p.provider}): {reason}")
+                continue
             lines = model_lines if model_choice.named_model(p.name, here.repo_root) else pinned_lines
             lines.append(f"{p.name} ({p.provider}): {p.description}")
     return "\n".join([
         "Agents (pass as agent_profile with a weight; it runs on the model routing picks for that size):",
         *agent_lines, "", "Other profiles:", *pinned_lines, "",
-        "Built-in models (only with the person's request in asked):", *model_lines])
+        "Built-in models (only with the person's request in asked):", *model_lines,
+        *(["", "Skipped models:", *skipped] if skipped else [])])
 
 
 @mcp.tool()

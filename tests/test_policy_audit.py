@@ -156,10 +156,11 @@ def test_unpinned_codex_policy_checks_the_launch_context(db, repo, tmp_path, mon
         launch_dir = repo / "trusted-worktree"
         launch_dir.mkdir()
         ws = replace(ws, path=str(launch_dir))
-    profile = replace(profiles.load_profile("reviewer-codex", str(repo)), model=None,
-                      env={"CODEX_HOME": launch_home})
-    monkeypatch.setattr(profiles, "load_profile", lambda *a: profile)
-    monkeypatch.setattr(agents, "load_profile", lambda *a: profile)
+    agent_dir = repo / ".brindle" / "agents"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "review-local.md").write_text(
+        f"---\nname: review-local\nprovider: codex\nenv.CODEX_HOME: {launch_home}\n---\n")
+    profile = profiles.load_profile("review-local", str(repo))
     monkeypatch.setattr(agents, "unusable", lambda *a: None)
     monkeypatch.setenv("CODEX_MODEL", "gpt-allowed")
     monkeypatch.setattr(tmux, "inherited_env", lambda *a: {})

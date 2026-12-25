@@ -1,0 +1,20 @@
+{
+  "findings": [
+    {
+      "agent": "reviewer",
+      "sizes": [
+        "reviewer"
+      ],
+      "model": "review.gpt-luna",
+      "reason": "codex isn't installed",
+      "fallback": {
+        "reviewer": "review.claude-sonnet.high"
+      },
+      "alternatives": [
+        "review.claude-sonnet.high",
+        "review.claude-sonnet.low"
+      ],
+      "acknowledged": false
+    }
+  ]
+}

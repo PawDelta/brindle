@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from brindle.db import Agent, Autopilot, Milestone
 from brindle.profiles import Profile
+from brindle.quota import Forecast
+from brindle.routing_rules import RoutingRule
 
 
 class _DTO(BaseModel):
@@ -1353,6 +1355,68 @@ class ProfileDTO(_DTO):
                    lint_errors=list(lint_errors), lint_warnings=list(lint_warnings))
 
 
+class DefinitionDTO(_DTO):
+    """A personal agent's definition, as its Markdown file says it."""
+
+    name: str
+    description: str
+    role: Literal["developer", "reviewer"]
+    instructions: str
+    model: str | None = None
+
+
+class DefinitionReadDTO(_DTO):
+    definition: DefinitionDTO
+    version: str                   # a save names the version it read
+    ignored: list[str] = []        # wording suggestions ignored before, by key
+    rules: list[str] = []          # the file's own rule packs
+    protected: str | None = None   # why it can't be changed here: show it read-only
+
+
+class DefinitionRemovedDTO(_DTO):
+    previous: str                  # a save restores the removed file by it
+
+
+class DefinitionPreviewDTO(_DTO):
+    draft: DefinitionDTO
+
+
+class DefinitionMarkdownDTO(_DTO):
+    markdown: str
+
+
+class DefinitionSuggestionDTO(_DTO):
+    field: Literal["description", "instructions"]
+    category: str
+    start: int                     # in code points
+    sentence: str
+    explanation: str
+    replacement: str
+    key: str
+
+
+class DefinitionSuggestionsDTO(_DTO):
+    suggestions: list[DefinitionSuggestionDTO]
+
+
+class DefinitionResultDTO(_DTO):
+    """What a save did. ``unchecked``: saved with no scanner to review it."""
+
+    verdict: Literal["pass", "warn", "block", "unavailable", "unchecked"]
+    saved: bool
+    guidance: str | None = None
+    record: int | None = None      # the audit record's sequence (Enterprise)
+    version: str | None = None
+    overridable: bool = False      # a warning the actor may accept
+    previous: str | None = None    # the replaced file, which a save can restore
+    asks_review_choice: bool = False  # nothing saved: the person hasn't said if Haiku may review it
+
+
+class DefinitionAuditDTO(_DTO):
+    seq: int
+    event: dict[str, Any]
+
+
 class RoutingSettingDTO(_DTO):
     values: list[str]
     source: str              # "default", "user", "repo" or "local"
@@ -1366,6 +1430,7 @@ class RoutingTierModelDTO(_DTO):
     provider_name: str | None = None     # "Claude Code", "Codex", ...
     model: str | None = None
     allowed: bool = True
+    skip_reason: str | None = None
 
 
 class RoutingTierDTO(RoutingSettingDTO):
@@ -1395,6 +1460,7 @@ class RoutingProfileDTO(_DTO):
     cost_tier: str           # "low", "medium", "high" or "unknown"
     allowed: bool = True     # whether the org's policy lets a worker run on it
     refusal: str | None = None
+    skip_reason: str | None = None
     lint_errors: list[str] = []     # the profile's automatic check (`brindle profile lint`)
     lint_warnings: list[str] = []
 
@@ -1466,7 +1532,66 @@ class RoutingSizeOrdersDTO(_DTO):
     saved: list[RoutingSavedOrderDTO]
 
 
+class SkippedModelDTO(_DTO):
+    model: str
+    reason: str
+
+
+class RoutingPickDTO(_DTO):
+    pick: str | None
+    fallback: str | None
+    source: Literal["table", "learned", "rule", "saving"]
+    rule: RoutingRule
+    skipped: list[SkippedModelDTO]
+    pin_reason: str | None = None
+
+
+class RoutingPlanDTO(_DTO):
+    plan: Literal["free", "pro", "team", "enterprise"]
+    learning_entitled: bool
+    learned_picks: int
+
+
+class RoutingRuleUpdateDTO(_DTO):
+    previous: RoutingRule | None
+    # What this scope's routing_rules held when it wasn't a set of rules: turned
+    # off, or not set. Undo sends it back as ``restore``.
+    was: Literal["off", "unset"] | None = None
+
+
+class SessionTokenSavingDTO(_DTO):
+    enabled: bool
+    low: bool
+
+
+class AgentDoctorFindingDTO(_DTO):
+    agent: str | None
+    sizes: list[str]
+    model: str
+    reason: str
+    fallback: dict[str, str | None]
+    alternatives: list[str]
+    acknowledged: bool
+
+
+class AgentsDoctorDTO(_DTO):
+    findings: list[AgentDoctorFindingDTO]
+
+
+class RoutingConvertedDTO(_DTO):
+    """A saved tier list the upgrade replaced. ``rule``: what it became (None: brindle picks now)."""
+    models: list[str]
+    rule: RoutingRule | None
+
+
+class RoutingMigrationDTO(_DTO):
+    """The "What's changed" notice for someone who had tier lists."""
+    converted: dict[str, RoutingConvertedDTO]     # by job size, or "reviewer"
+    pins: dict[str, dict[str, list[str]]] = {}    # kept: agent -> size (or "supervisor") -> pinned order
+
+
 class RoutingDTO(_DTO):
+    migration: RoutingMigrationDTO | None = None  # None: nothing was converted, or it was dismissed
     tiers: dict[str, RoutingTierDTO]
     reviewer: RoutingSettingDTO
     exclude_providers: RoutingSettingDTO
@@ -1475,6 +1600,10 @@ class RoutingDTO(_DTO):
     kinds: dict[str, RoutingKindDTO] = {}
     agents: dict[str, RoutingAgentDTO] = {}
     orders: dict[str, RoutingSizeOrdersDTO] = {}
+    sizes: dict[str, RoutingPickDTO] = {}
+    plan_status: RoutingPlanDTO | None = None
+    forecast: list[Forecast] = []
+    saving: list[str] = []      # providers token saving moves new work off now
 
 
 class AccountOrgDTO(_DTO):

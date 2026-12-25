@@ -1272,7 +1272,7 @@ describe("App", () => {
     const previousPage = await screen.findByRole("region", { name: "Inbox" });
     const main = screen.getByRole("main");
     main.scrollTop = 180;
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     await screen.findByTestId("usage");
     expect(main.scrollTop).toBe(0);
     expect(within(main).queryByRole("tablist")).toBeNull();
@@ -1286,14 +1286,14 @@ describe("App", () => {
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(accountTab);
     fireEvent.click(screen.getByRole("tab", { name: "Permissions" }));
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     await waitFor(() => expect(screen.getByRole("tab", { name: "Usage" }).getAttribute("aria-selected")).toBe("true"));
     for (const leave of [() => fireEvent.keyDown(window, { key: "Escape" }), () => fireEvent.click(link("← Sessions"))]) {
       main.scrollTop = 0;
       leave();
       expect(screen.getByRole("region", { name: "Inbox" })).toBe(previousPage);
       expect(main.scrollTop).toBe(180);
-      fireEvent.click(link("Open Account › Usage"));
+      fireEvent.click(link(/^Open Account Usage/));
     }
     fireEvent.keyDown(window, { key: "1", metaKey: true });
     await screen.findByRole("region", { name: "Session" });
@@ -1301,7 +1301,7 @@ describe("App", () => {
     const sessionsList = within(nav()).getByRole("navigation", { name: "Sessions" });
     sessionsList.scrollTop = 64;
     terminal.scrollTop = 96;
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     expect(within(nav()).getByRole("button", { name: "New session" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Agents" })).toBeTruthy();
@@ -1351,7 +1351,7 @@ describe("App", () => {
       fireEvent.click(await screen.findByTestId("visuals-button"));
       fireEvent.click(await within(await screen.findByTestId("visuals-panel")).findByRole("button", { name: /Release flow/ }));
     };
-    for (const open of [() => fireEvent.click(link("Open Account › Usage")), () => fireEvent.click(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: /^Library/ })), openVisual]) {
+    for (const open of [() => fireEvent.click(link(/^Open Account Usage/)), () => fireEvent.click(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: /^Library/ })), openVisual]) {
       open();
       await waitFor(() => expect(outOfSight(screen.getByTestId("terminal-panel"))).toBe(true));
       expect(screen.getByTestId("terminal-panel")).toBe(panel);
@@ -1444,7 +1444,7 @@ describe("App", () => {
     expect(button.getAttribute("aria-pressed")).toBe("false");
 
     // Settings has no Library heading or Knowledge entry; Agents sits under "brindle", after General.
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     expect(within(nav()).queryByRole("button", { name: "Knowledge" })).toBeNull();
     expect(within(nav()).queryByText("Library")).toBeNull();
     expect(screen.getByRole("tab", { name: "General" }).nextElementSibling).toBe(link("Agents"));
@@ -1561,7 +1561,7 @@ describe("App", () => {
     await waitFor(() => expect(daemon.shells.map((s) => s.cwd)).toEqual([OTHER]));
     // Settings (opened from the profile) has a Project tab on the current session's repo (here the second), with a picker for the others.
     localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ root: "sup2", repo: OTHER }));
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     fireEvent.click(await screen.findByRole("tab", { name: "Project" }));
     await screen.findByRole("region", { name: "Project settings" });
     expect(screen.getByRole("combobox", { name: "Repo" })).toHaveProperty("value", OTHER);
@@ -1893,7 +1893,7 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
     expect(screen.queryByTestId("engine-banner")).toBeNull();
 
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     fireEvent.click(await screen.findByRole("tab", { name: "About" }));
     const engineSection = screen.getByTestId("engine");
     fireEvent.click(within(engineSection).getByRole("button", { name: /Details/ }));
@@ -1924,7 +1924,7 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByTestId("reconnecting")).toBeNull());
     expect(screen.queryByTestId("engine-banner")).toBeNull();
     await waitFor(() => expect(screen.queryByTestId("inbox-badge")).toBeNull());
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     fireEvent.click(await screen.findByRole("tab", { name: "About" }));
     fireEvent.click(within(screen.getByTestId("engine")).getByRole("button", { name: /Details/ }));
     expect(within(screen.getByTestId("engine")).getByTestId("connection").textContent).toBe("daemon · connected");

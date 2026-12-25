@@ -91,6 +91,7 @@ Paid features (hosted learning, per-worktree services, team policies):
 `brindle account` shows what you have and how to get the rest.""")
 agent_app = typer.Typer(no_args_is_help=True, help="Manage agents.")
 app.add_typer(agent_app, name="agent")
+app.add_typer(agent_app, name="agents", hidden=True)
 app.add_typer(repo_cmds.app, name="repo")
 app.add_typer(keys_cmds.app, name="keys")
 app.add_typer(media_cli.app, name="media")
@@ -3732,6 +3733,33 @@ def rm(
 
 
 # -- agents -----------------------------------------------------------------
+
+
+@agent_app.command("doctor")
+def agent_doctor(as_json: bool = typer.Option(False, "--json", help="Print the findings as JSON.")) -> None:
+    """Check which model preferences cannot be used in this repository."""
+    from contextlib import closing
+
+    from brindle import doctor as doctor_mod
+
+    repo = _run(git.main_repo_root, os.getcwd())
+    db = DB()
+    with closing(db.conn):
+        findings = doctor_mod.agent_findings(db, repo)
+    if as_json:
+        typer.echo(findings.model_dump_json())
+        return
+    if not findings.findings:
+        typer.echo("No routing preferences need attention.")
+    for finding in findings.findings:
+        subject = finding.agent or ", ".join(finding.sizes)
+        kept = " (preference kept)" if finding.acknowledged else ""
+        typer.echo(f"{subject}: {finding.model}{kept}\n  {finding.reason}")
+        for size, fallback in finding.fallback.items():
+            typer.echo(f"  {size}: {fallback or 'waiting for an eligible model'}")
+        typer.echo("  Let Brindle choose · Keep my preference")
+        if finding.alternatives:
+            typer.echo(f"  Choose another model: {', '.join(finding.alternatives)}")
 
 
 @agent_app.command("profiles")
