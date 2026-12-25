@@ -8,6 +8,7 @@
    In the person's words, a built-in model profile is a model ("Sonnet 5.5
    on Claude Code"); an agent is named. The word "profile" isn't shown. */
 
+import type { PinOrders } from "../../api/client";
 import type { RoutingDTO, RoutingModelOrderDTO, RoutingProfileDTO } from "../../api/schema";
 import { FACTS } from "../../api/providers";
 
@@ -215,3 +216,11 @@ export function agentRows(routing: RoutingDTO): AgentRow[] {
 
 /* The agent's name as it is saved (its file's name). */
 export const cleanName = (name: string): string => name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+
+/* An agent's own saved pins for `sizes` in a user-scope read, null where it has none: what a change to them replaces. */
+export function savedPins(routing: RoutingDTO, agent: string, sizes: readonly string[]): PinOrders {
+  return Object.fromEntries(sizes.map((size) => {
+    const [model, ...fallbacks] = routing.orders?.[size]?.saved.find((s) => s.setting === "agent_models" && s.agent === agent)?.order ?? [];
+    return [size, model ? { model, fallbacks } : null];
+  }));
+}
