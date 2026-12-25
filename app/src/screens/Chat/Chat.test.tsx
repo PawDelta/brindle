@@ -102,7 +102,7 @@ describe("Chat", () => {
       expect(section.hidden).toBe(true);
 
       const sidebar = within(screen.getByRole("complementary", { name: "Sidebar" }));
-      const pick = surface === "chat" ? sidebar.getByRole("button", { name: "general" }) : sidebar.getByTestId("inbox-link");
+      const pick = surface === "chat" ? sidebar.getByRole("button", { name: /^general/ }) : sidebar.getByTestId("inbox-link");
       fireEvent.click(pick);
       expect(screen.queryByTestId("request-plan-panel")).toBeNull();
       expect(section.hidden).toBe(false);

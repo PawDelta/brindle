@@ -164,7 +164,7 @@ async function channel(): Promise<{ conv: string; name: string }> {
 /* The seed's open channel #general, which both people are in. */
 async function general(): Promise<string> {
   if (!made.general) {
-    const row = page("owner").getByRole("list", { name: "Channels" }).getByRole("button", { name: /^#?\s*general$/ });
+    const row = page("owner").getByRole("list", { name: "Channels" }).getByRole("button", { name: /^general(,|$)/ });
     made.general = (await row.getAttribute("data-conv"))!;
     expect(made.general).toBeTruthy();
   }
