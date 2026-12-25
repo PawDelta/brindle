@@ -44,13 +44,10 @@ function attentionRows(state: AppState, part: Part) {
 /* Everything waiting on the person: the engine's inbox, the Team chat messages to them not read yet (a
    mention, a direct message, a reply: Team chat card c2, decided with the server's "the Inbox number is
    the count of unread rows"), and the app's own item. Other team news stops nothing and isn't counted,
-   so the count can reach zero; it shows as a dot. */
+   so the count can reach zero; it shows inside the Inbox. */
 export const waitingCount = (state: AppState): number => attentionRows(state, "wait").length
   + attentionRows(state, "team").filter((row) => row.items.some(isChat) && unread(row)).length
   + (appUpdateItem(state.appUpdate) ? 1 : 0);
-
-/* A team row the person hasn't read: the sidebar's dot beside the count. */
-export const teamNews = (state: AppState): boolean => attentionRows(state, "team").some(unread);
 
 export function subscribeInboxAttention(store: AppStore, listener: () => void): () => void {
   const unsubscribe = store.subscribe(listener);

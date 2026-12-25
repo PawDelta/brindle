@@ -1,17 +1,20 @@
 """The daemon's Media endpoints: the switch round-trip and the app's three screens' data."""
 
+import asyncio
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from io import BytesIO
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
 from brindle.daemon.app import build_app
-from brindle.media import entry, server_client, settings
+from brindle.media import entry, onboarding, server_client, settings
 from brindle.media.clock import SystemClock
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform
@@ -128,9 +131,10 @@ def test_media_server_client_uses_team_data_only_while_connected(monkeypatch):
     assert client.get(session).json()["connected"] is False
     assert MediaStore().switched_on()
 
-    assert client.post(session, json={"code": code, "code_verifier": verifier}).json() == {
-        "connected": True, "available": True,
-    }
+    local_store = client.get(session).json()["store"]
+    connected = client.post(session, json={"code": code, "code_verifier": verifier}).json()
+    assert (connected["connected"], connected["available"]) == (True, True)
+    assert connected["store"] not in (local_store, token)
     assert media("switch").json() == {"enabled": True, "available": True}
     for resource in ("today", "review"):
         assert media(resource).json() == remote[f"/api/media/{resource}"]
@@ -273,6 +277,192 @@ def test_sources_accounts_and_rule_update(api):
     [account] = api("GET", "/v1/media/accounts").json()["accounts"]
     assert (account["platform"], account["group"]) == ("bluesky", "Bluesky")
     assert api("GET", "/v1/media/today").json()["posts"] == []
+
+
+@pytest.mark.variant("Previously stored fragments must match a new address for the same fetched page.")
+def test_add_source_matches_a_stored_address_with_another_fragment(api):
+    with closing(MediaStore()) as store:
+        store.conn.execute(
+            "INSERT INTO media_sources (id, kind, name, config_json, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("news", "website", "News", json.dumps({"url": "https://EXAMPLE.com:443/news#a"}),
+             "2026-12-01T00:00:00+00:00"),
+        )
+    saved = api("POST", "/v1/media/sources", json={"address": "https://example.com/news#b"})
+    assert saved.status_code == 200
+    assert saved.json()["id"] == "news"
+    distinct = api("POST", "/v1/media/sources", json={"address": "example.com/News"})
+    assert distinct.status_code == 200
+    assert distinct.json()["id"] != "news"
+    assert distinct.json()["name"] == "example.com/News"
+    listed = api("GET", "/v1/media/sources").json()["sources"]
+    assert len(listed) == 2 and distinct.json() in listed
+
+
+def test_add_source_duplicate_from_onboarding_at_limit(api):
+    address = "example.com"
+    with closing(MediaStore()) as store:
+        onboarding.save_setup(store, {
+            "accounts": [{"platform": "x", "handle": "acme"}],
+            "voice": "Plain", "approve": True,
+            "sources": [{"kind": "feed", "name": address}] + [
+                {"kind": "site", "name": f"example.org/{i}"} for i in range(49)
+            ],
+        }, SystemClock())
+    existing = api("GET", "/v1/media/sources").json()["sources"]
+    for equivalent in ("https://EXAMPLE.com/", "https://example.com:443"):
+        saved = api("POST", "/v1/media/sources", json={"address": equivalent})
+        assert saved.status_code == 200
+        assert saved.json() == next(source for source in existing if source["name"] == address)
+    assert api("POST", "/v1/media/sources", json={"address": "example.net"}).status_code == 400
+    assert api("GET", "/v1/media/sources").json()["sources"] == existing
+
+
+@pytest.mark.parametrize("address", [
+    pytest.param("http://127.0.0.1/news", id="private-address", marks=pytest.mark.variant(
+        "An address on the machine itself must be refused, so Encore never reads private pages.")),
+    pytest.param("https://example.com/news/%2e%2e/archive", id="ambiguous-path", marks=pytest.mark.variant(
+        "Public website URLs with ambiguous paths must also be refused before saving.")),
+])
+def test_add_source_invalid_address_or_media_off(api, address):
+    api("PUT", "/v1/media/switch", json={"enabled": False})
+    assert api("POST", "/v1/media/sources", json={"address": "example.com"}).status_code == 409
+    assert not MediaStore().exists()
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    refused = api("POST", "/v1/media/sources", json={"address": address})
+    assert refused.status_code == 400
+    assert refused.json()["error"]["code"] == "invalid"
+    assert api("GET", "/v1/media/sources").json()["sources"] == []
+
+
+@pytest.fixture
+def stores(monkeypatch):
+    """Selects local Media (None) or a team's session; ``forwarded`` lists what reached a team's server."""
+    marker = settings.server_session_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+
+    def set_session(revision):
+        if revision is None:
+            marker.unlink(missing_ok=True)
+        else:
+            server_client.private_file.write_text(marker, revision)
+
+    monkeypatch.setattr(server_client, "_vault", lambda: SimpleNamespace(load=lambda: {
+        "revision": marker.read_text(encoding="ascii"), "token": "team-session",
+    }))
+    forwarded = []
+
+    def request(method, path, headers, body, output, **kwargs):
+        forwarded.append(path)
+        output.write(b"{}")
+        output.seek(0)
+        return 200, "application/json"
+
+    monkeypatch.setattr(server_client, "_request", request)
+    return SimpleNamespace(set_session=set_session, forwarded=forwarded)
+
+
+STORE_CHANGES = [
+    pytest.param("team-a", "team-b", id="team-to-team", marks=pytest.mark.variant(
+        "A write meant for one team must not be forwarded to another connected team.")),
+    pytest.param("team-a", None, id="team-to-local", marks=pytest.mark.variant(
+        "A disconnected session must not fall through to the local store.")),
+    pytest.param(None, "team-a", id="local-to-team", marks=pytest.mark.variant(
+        "A request for the local store must not be forwarded to a newly connected team.")),
+]
+
+
+@pytest.mark.parametrize(("before", "after"), STORE_CHANGES)
+def test_media_write_refuses_a_store_change_before_it_reaches_the_daemon(api, stores, before, after):
+    stores.set_session(before)
+    named = {"_media_source": "server-if-connected",
+             "_media_store": api("GET", "/v1/media/server/session").json().get("store")}
+    stores.set_session(after)
+
+    for method, resource, body in (("POST", "sources", {"address": "example.com"}), ("PUT", "switch", {"enabled": False})):
+        refused = api(method, f"/v1/media/{resource}", params=named, json=body)
+        assert (refused.status_code, refused.json().get("error", {}).get("code")) == (409, "media_store_changing")
+    assert stores.forwarded == []
+    assert not MediaStore().exists()
+    # A read shows whichever store is selected now.
+    assert api("GET", "/v1/media/sources", params=named).status_code == 200
+
+
+@pytest.mark.parametrize(("before", "after"), STORE_CHANGES)
+def test_media_write_refuses_a_store_change_during_staff_check(api, monkeypatch, stores, before, after):
+    stores.set_session(before)
+    checking, release = Event(), Event()
+
+    def require_staff():
+        checking.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(settings, "require_staff", require_staff)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(api, "POST", "/v1/media/sources",
+                              params={"_media_source": "server-if-connected"}, json={"address": "example.com"})
+        try:
+            assert checking.wait(5)
+            stores.set_session(after)
+        finally:
+            release.set()
+        refused = pending.result()
+    assert (refused.status_code, refused.json().get("error", {}).get("code")) == (409, "media_store_changing")
+    assert stores.forwarded == []
+    assert not MediaStore().exists()
+
+
+def test_a_store_read_waits_for_a_session_change_still_running(monkeypatch, stores):
+    """The app reads the store after losing a change's reply: the change may not have ended yet."""
+    stores.set_session("team-a")
+    session = "/v1/media/server/session"
+    changing, release, reading = Event(), Event(), Event()
+
+    def exchange(code, verifier):
+        changing.set()
+        assert release.wait(5)
+        stores.set_session("team-b")
+
+    monkeypatch.setattr(server_client, "exchange_session", exchange)
+    with TestClient(build_app(TOKEN), headers=BEARER) as client, ThreadPoolExecutor(max_workers=2) as callers:
+        client.portal.call(lambda: asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=2)))
+        callers.submit(client.post, session, json={"code": "code", "code_verifier": "verifier"})
+        try:
+            assert changing.wait(5)
+            monkeypatch.setattr(settings, "require_staff", reading.set)
+            read = callers.submit(client.get, session)
+            assert reading.wait(5)
+            # The change holds one of the daemon's two threads, so the other runs work in order:
+            # once this later request is answered, a read that didn't wait has been answered too.
+            assert client.get("/v1/media/switch").status_code == 200
+        finally:
+            release.set()
+        assert read.result().json()["store"] == "team-b"
+
+
+@pytest.mark.variant("A connected team's new source must be saved on its server, not in the local store.")
+def test_add_source_forwarded_when_hosted(api, monkeypatch):
+    address = "example.com/news"
+    source = {"id": "team-source", "name": address, "kind": "site", "detail": "0 items read",
+              "visibility": "public", "rule": "Quote freely"}
+
+    class Server:
+        revision = "connected"
+
+        def request(self, method, path, query, body, content_type, output, **kwargs):
+            if (method, path, query, json.load(body)) == ("POST", "/media/sources", "", {"address": address}):
+                output.write(json.dumps(source).encode())
+                output.seek(0)
+                return 200, "application/json"
+            pytest.fail(f"Unexpected media request: {method} {path}")
+
+    marker = settings.server_session_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    server_client.private_file.write_text(marker, Server.revision)
+    monkeypatch.setattr(server_client.MediaServerClient, "connected", Server)
+    saved = api("POST", "/v1/media/sources", json={"address": address},
+                params={"_media_source": "server-if-connected", "_media_store": Server.revision})
+    assert saved.json() == source
+    assert not MediaStore().exists()
 
 
 @pytest.fixture
@@ -640,8 +830,11 @@ def test_setup_saves_the_whole_result_and_marks_done_last(api, monkeypatch):
     # a setup the engine refuses is not done, and leaves nothing behind
     assert api("PUT", "/v1/media/setup", json={**SETUP, "voice": "Loud"}).status_code == 400
     assert api("PUT", "/v1/media/setup", json={**SETUP, "accounts": []}).status_code == 400
+    bad_source = {"kind": "site", "name": "localhost"}
+    assert api("PUT", "/v1/media/setup", json={**SETUP, "sources": [*SETUP["sources"], bad_source]}).status_code == 400
     assert api("GET", "/v1/media/setup").json()["done"] is False
     assert api("GET", "/v1/media/accounts").json()["accounts"] == []
+    assert api("GET", "/v1/media/sources").json()["sources"] == []
 
     saved = api("PUT", "/v1/media/setup", json=SETUP).json()
     first_id = saved["accounts"][0]["id"]

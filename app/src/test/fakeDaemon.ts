@@ -17,7 +17,7 @@ import type { EmailAccount, EmailAudiences, EmailData, EmailDraft } from "../med
 import type { AutomationData, AutomationOffer, Draft, OutreachData } from "../media/outreach/types";
 import { TEAM as MEDIA_TEAM, manualPause } from "../media/setup/fixtures";
 import type { LaunchChoice, PauseInfo, PauseState, Person, SavedSetup, TeamData } from "../media/setup/types";
-import type { MediaAccount, TodayData } from "../media/types";
+import type { MediaSource, MediaAccount, TodayData } from "../media/types";
 import type { OfficialAccount } from "../media/connect/officialConnect";
 import { checkedAt, normalizePostUrl, releaseLaunch, type StoredLaunch, type StoredResults } from "../media/launch/model";
 import type { LaunchFields, MadeLaunch, TellReply } from "../media/launch/made";
@@ -3011,6 +3011,7 @@ export class FakeDaemon {
   mediaResolvedTargets = new Map<string, { action: string; draft?: Draft }>();
   /* The next write of Set up, Pause or Team the engine fails. */
   mediaFailWrites = false;
+  mediaAddedSources: MediaSource[] = [];
   /* Pause writes past this many fail: a bulk change that stops part-way. */
   mediaFailPauseAfter: number | null = null;
   mediaCalendar: CalendarData = { today: "2026-12-14", now: "09:00", quiet: null, posts: demoCalendarPosts() };
@@ -3510,8 +3511,20 @@ export class FakeDaemon {
     }
     /* END Media Launch and Results. */
 
+    if (path === "/media/sources" && method === "POST") {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      if (this.mediaFailWrites) return error("internal", "could not save", 500);
+      const name = String(body.address ?? "").trim();
+      if (!/^(https?:\/\/)?[^\s/]+\.[^\s/]+/.test(name)) return error("invalid", "that isn't a public web address", 400);
+      const held = [...MEDIA_SOURCES.sources, ...this.mediaAddedSources].find((s) => s.name === name);
+      if (held) return json(held);
+      const added: MediaSource = { id: `added-${this.mediaAddedSources.length}`, name, detail: "0 items read", kind: "site",
+        visibility: "public", rule: "Post about anything public" };
+      this.mediaAddedSources.push(added);
+      return json(added);
+    }
     if (path === "/media/sources") {
-      return json({ ...MEDIA_SOURCES, sources: MEDIA_SOURCES.sources.map((s) => ({ ...s, rule: this.mediaRules[s.id] ?? s.rule })) });
+      return json({ ...MEDIA_SOURCES, sources: [...MEDIA_SOURCES.sources, ...this.mediaAddedSources].map((s) => ({ ...s, rule: this.mediaRules[s.id] ?? s.rule })) });
     }
     const rule = /^\/media\/sources\/([^/]+)\/rule$/.exec(path);
     if (rule && method === "PUT") {

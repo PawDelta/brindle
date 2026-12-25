@@ -516,7 +516,19 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
     ``{"private", "delete_log", "org", "delete_id"}`` (``delete_id``: the key of this person's delete row,
     or None). Not private, made in ``org``: that is the person's consent to share a session older than chat,
     for that organization and its current activation only. Committed under ``privacy_locks``, so it waits
-    for a dispatch in any process that read this session's privacy under them."""
+    for a dispatch in any process that read this session's privacy under them.
+
+    Private follows work that has moved: the supervisor holding it now is made private too."""
+    from brindle import sessions
+
+    done = _set_private(db, root_id, private, org)
+    # Read after the switch: a move that commits later reads the switch itself.
+    if private and (holder := sessions.transfer_destination(db, root_id)):
+        _set_private(db, holder, True)
+    return done
+
+
+def _set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> dict[str, Any]:
     with privacy_locks(db, [root_id]):
         before = row(db, root_id)
         # An offer keeps its organization even after finish clears the channel. Preserve its
@@ -750,6 +762,27 @@ def started_before_chat(found: dict[str, Any] | None, org: str, on_since: Any, c
     consented = isinstance(consent, dict) and consent == {"org": org, "on_since": on_since}
     metadata_only = found is None or (not found["org"] and not consented)
     return metadata_only and isinstance(on_since, (int, float)) and created_at < on_since
+
+
+def private_here(db: DB, root_id: str) -> bool:
+    """Whether the session is kept out of Team chat: switched private, or started before chat came on in an
+    organization here and never shared since."""
+    found, root = row(db, root_id), db.get_agent(root_id)
+    return bool(found and found["private"]) or (root is not None and any(
+        started_before_chat(found, org, chat_cache.person(db, org, "on_since"), root.created_at)
+        for org in chat_cache.chat_on_orgs(db)))
+
+
+def goal_private(db: DB, private: bool, archived_at: float) -> bool:
+    """Whether a deleted session's goal is private to whoever takes it back: its session was private when it
+    was archived, or chat came on in an organization here after that."""
+    return private or any(started_before_chat(None, org, chat_cache.person(db, org, "on_since"), archived_at)
+                          for org in chat_cache.chat_on_orgs(db))
+
+
+def start_private(c: sqlite3.Connection, root_id: str) -> None:
+    """Record a session as private in the transaction that inserts it: nothing of it was offered yet."""
+    _save(c, root_id, private=1)
 
 
 def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None],
