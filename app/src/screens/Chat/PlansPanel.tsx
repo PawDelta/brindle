@@ -129,6 +129,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const message = (conv: string, doc: AnalysisDoc) => {
     if (!chat?.fresh(channel.conv)) return;
     seedDraftText(chatDraftKey(store.getState().chat, conv), `About “${planTitle(doc)}”: `);
+    if (folded) onClose();
     navigate({ screen: "chat", conv });
   };
   const linkable = linking ? channelPlanRows({ ...source, linkedDocIds: new Set(docs.map((doc) => doc.id)) })
