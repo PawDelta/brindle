@@ -4,7 +4,7 @@ import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
-import { accountIdentity, connectedLoginAccount, enterOfficialConnectView, leaveOfficialConnectView, officialAccountsListed, officialConnectSessionChanged, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
+import { accountIdentity, connectedLoginAccount, enterOfficialConnectView, leaveOfficialConnectView, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
 import { EngineReview } from "./review/EngineReview";
@@ -13,8 +13,8 @@ import { CalendarArea } from "./calendar/CalendarArea";
 import type { CalendarState } from "./calendar/state";
 import { SourcesView } from "./SourcesView";
 import { TodayView } from "./TodayView";
-import { EncoreSessionRenewed, ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
-import { isEncoreSignedOut } from "./serverSignIn";
+import { ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
+import { isEncoreSignedOut, useMediaSessionRevision } from "./serverSignIn";
 import { SuggestedTopics } from "./topics/SuggestedTopics";
 import { MissedReportCard } from "./missed/MissedReportCard";
 import { PauseView } from "./setup/PauseView";
@@ -357,6 +357,7 @@ type BodyProps = MediaProps & { review: ReviewState; dispatch: ReviewDispatch };
 function MediaBody(props: BodyProps) {
   const { client, view, visit = 0, onView } = props;
   const connect = useOfficialConnect();
+  const sessionRevision = useMediaSessionRevision(client);
   // The first visit can be routed into Set up automatically. That is the same screen for a login.
   const connectView = view === undefined ? "setup" : view;
   useLayoutEffect(() => {
@@ -367,18 +368,12 @@ function MediaBody(props: BodyProps) {
       return () => leaveOfficialConnectView(client, connectView);
     }
   }, [client, connectView]);
-  const sessionRenewed = () => {
-    // The calendar is owned by the shell. The session revision refreshes all reads owned by Screens.
-    props.calendar?.reload?.();
-    officialConnectSessionChanged();
-  };
   return (
     <div data-media data-media-root className="flex min-h-0 flex-1">
+      {/* The loaders and editors in Screens all belong to one store. */}
       {/* Back never opens the screen that failed: the calendar stands in for Today. */}
-      <ScreenBoundary resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
-        <EncoreSessionRenewed.Provider value={sessionRenewed}>
-          <Screens key={connect.sessionRevision} {...props} connect={connect} />
-        </EncoreSessionRenewed.Provider>
+      <ScreenBoundary key={sessionRevision} resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
+        <Screens {...props} connect={connect} />
       </ScreenBoundary>
     </div>
   );

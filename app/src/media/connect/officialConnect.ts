@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { openExternal } from "../../api/open";
-import { signInToMediaServer } from "../serverSignIn";
+import { signInToMediaServer, subscribeMediaSession } from "../serverSignIn";
 import type { MediaAccount, Platform } from "../types";
 
 export interface OfficialAccount {
@@ -28,7 +28,7 @@ type Attempt = {
   grant?: { state: string; session: string; expires: number };
 };
 export type ConnectTarget = { view: "accounts" | "setup"; accountId: string; platform: Platform; visit?: number };
-export type ConnectSnapshot = { phase: Phase; revision: number; sessionRevision: number; target?: ConnectTarget; account?: OfficialAccount; message?: string;
+export type ConnectSnapshot = { phase: Phase; revision: number; target?: ConnectTarget; account?: OfficialAccount; message?: string;
   /* Every account a login connected, with the revision it connected at: a list read since then has it already. */
   confirmed: { account: OfficialAccount; revision: number }[] };
 
@@ -46,7 +46,7 @@ export function connectedLoginAccount<A extends Pick<MediaAccount, "id" | "serve
 let pending: Attempt | undefined;
 // Logins still open in the browser when the person moved on to another account. Each can still finish.
 let earlier: Attempt[] = [];
-let snapshot: ConnectSnapshot = { phase: "idle", revision: 0, sessionRevision: 0, confirmed: [] };
+let snapshot: ConnectSnapshot = { phase: "idle", revision: 0, confirmed: [] };
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -160,19 +160,16 @@ async function networkFailed(attempt: Attempt, error: unknown) {
   attempt.finishing = false;
   show("signing-in");
   try {
-    const { session, enabled } = await signInToMediaServer(attempt.client, signIn.signal, {
+    const { session, switchState } = await signInToMediaServer(attempt.client, signIn.signal, {
       enable: true,
       onExchange: () => show("saving-session"),
     });
-    if (!session.connected || pending !== attempt) {
-      end(attempt, "sign-in-failed");
+    if (pending !== attempt || signIn.signal.aborted) return;
+    if (switchState === "off") {
+      end(attempt, "cancelled");
       return;
     }
-    // The exchange switched account stores. Drop the old grants and remount the forms seeded from that store.
-    earlier = [];
-    show(snapshot.phase, { sessionRevision: snapshot.sessionRevision + 1, confirmed: [] });
-    if (pending !== attempt || signIn.signal.aborted) return;
-    if (!enabled) {
+    if (!session.connected || switchState !== "on") {
       end(attempt, "sign-in-failed");
       return;
     }
@@ -214,12 +211,22 @@ export function leaveOfficialConnectView(client: DaemonClient | undefined, view:
   if (snapshot.phase === "saving-session") pending.signIn?.abort();
 }
 
-export function officialConnectSessionChanged() {
+export function resetOfficialConnect() {
   pending?.signIn?.abort();
   pending = undefined;
   earlier = [];
-  show("idle", { target: undefined, account: undefined, message: undefined, confirmed: [], sessionRevision: snapshot.sessionRevision + 1 });
+  show("idle", { target: undefined, account: undefined, message: undefined, confirmed: [] });
 }
+
+subscribeMediaSession((client, origin) => {
+  if (origin && pending?.signIn?.signal === origin) {
+    // This attempt can continue with the saved session. Its old grants and account confirmations cannot.
+    earlier = [];
+    show(snapshot.phase, { confirmed: [] });
+  } else if (!pending || pending.client === client) {
+    resetOfficialConnect();
+  }
+});
 
 export function handleMediaConnectLink(raw: string): boolean {
   if (raw !== CALLBACK && !raw.startsWith(`${CALLBACK}?`)) return false;

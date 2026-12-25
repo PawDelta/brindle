@@ -4,13 +4,13 @@ import { DaemonClient } from "../../api/client";
 import { DeepLinkInbox, useDeepLinks } from "../../lib/deeplink";
 import { AccountsView } from "../AccountsView";
 import type { MediaAccount } from "../types";
-import { handleMediaConnectLink, officialConnectSessionChanged, startOfficialConnect, useOfficialConnect } from "./officialConnect";
+import { handleMediaConnectLink, resetOfficialConnect, startOfficialConnect, useOfficialConnect } from "./officialConnect";
 
 vi.mock("../../api/open", () => ({ openExternal: async () => {} }));
 
 afterEach(() => {
   cleanup();
-  officialConnectSessionChanged();
+  resetOfficialConnect();
 });
 
 const accounts: MediaAccount[] = [

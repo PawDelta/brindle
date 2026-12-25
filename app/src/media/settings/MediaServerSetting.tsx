@@ -1,36 +1,39 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DaemonClient, MediaServerSession } from "../../api/client";
-import { syncMediaEnabled } from "../enabled";
-import { officialConnectSessionChanged } from "../connect/officialConnect";
-import { signInToMediaServer } from "../serverSignIn";
+import { disconnectMediaServer, mediaSessionRevision, signInToMediaServer, useMediaSessionRevision } from "../serverSignIn";
 
 const button = "rounded border border-line px-s2 py-1 disabled:opacity-50";
 
 export function MediaServerSetting({ client }: { client: DaemonClient }) {
-  const [loaded, setLoaded] = useState<{ client: DaemonClient; session: MediaServerSession } | null>(null);
+  const revision = useMediaSessionRevision(client);
+  const [loaded, setLoaded] = useState<{ client: DaemonClient; revision: number; session: MediaServerSession } | null>(null);
   const [phase, setPhase] = useState<"idle" | "browser" | "saving">("idle");
   const [error, setError] = useState<string>();
   const attempt = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    if (!isTauri()) return;
-    let live = true;
-    void client.mediaServerSession().then((next) => {
-      if (live) {
-        setLoaded({ client, session: next });
-        setPhase("idle");
-        setError(undefined);
-      }
-    }, () => undefined);
+  useLayoutEffect(() => {
+    setPhase("idle");
+    setError(undefined);
     return () => {
-      live = false;
       attempt.current?.abort();
       attempt.current = null;
     };
   }, [client]);
 
-  const session = loaded?.client === client ? loaded.session : null;
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    void client.mediaServerSession().then((next) => {
+      if (live && revision === mediaSessionRevision(client)) {
+        setLoaded({ client, revision, session: next });
+        setError(undefined);
+      }
+    }, () => undefined);
+    return () => { live = false; };
+  }, [client, revision]);
+
+  const session = loaded?.client === client && loaded.revision === revision ? loaded.session : null;
   if (!session || (!session.available && !session.connected)) return null;
 
   async function update(disconnect: boolean) {
@@ -40,13 +43,9 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
     setError(undefined);
     setPhase(disconnect ? "saving" : "browser");
     try {
-      const next = disconnect ? await client.disconnectMediaServer()
+      const session = disconnect ? await disconnectMediaServer(client)
         : (await signInToMediaServer(client, current.signal, { onExchange: () => setPhase("saving") })).session;
-      officialConnectSessionChanged();
-      if (attempt.current === current) {
-        setLoaded({ client, session: next });
-        await syncMediaEnabled(client);
-      }
+      if (attempt.current === current) setLoaded({ client, revision: mediaSessionRevision(client), session });
     } catch (failure) {
       if (attempt.current === current && !current.signal.aborted) {
         setError(failure instanceof Error ? failure.message : "Could not update the Encore connection.");

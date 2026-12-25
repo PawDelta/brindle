@@ -66,6 +66,7 @@ import { NewSession } from "./screens/New";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
 import { MediaScreen, MediaSidebar, syncMediaEnabled, useMediaEnabled } from "./media";
+import { useMediaSessionRevision } from "./media/serverSignIn";
 import { useCalendar, type CalendarState } from "./media/calendar/state";
 import { confirmLeave, hasUnsaved } from "./media/composer/guard";
 import { SessionScreen } from "./screens/Session";
@@ -445,6 +446,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const shown = route ?? HOME;
   // Media open: its own sidebar stands in the Dev sidebar's place (which stays mounted, hidden, for its folds and scroll).
   const mediaOpen = useMediaEnabled() && shown.screen === "media";
+  const mediaSession = useMediaSessionRevision(client);
   const calendar = useCalendar(client, mediaOpen, visit);
   const draftCount = calendar.data?.posts.filter((post) => post.status === "draft").length;
   // A session visual or a plan opened from the Inbox takes the whole window.
@@ -467,7 +469,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
         </div>
         {mediaOpen && shown.screen === "media" && (
           <div className="contents" inert={held}>
-            <MediaSidebar client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
+            <MediaSidebar key={mediaSession} client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
           </div>
         )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>

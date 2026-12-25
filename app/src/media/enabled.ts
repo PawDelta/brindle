@@ -35,13 +35,27 @@ function remember(on: boolean, available = true): void {
 let writing = 0;
 let writes = 0;
 let reads = 0;
+const intents = new WeakMap<DaemonClient, { on: boolean }>();
+const switchWrites = new WeakMap<DaemonClient, Promise<boolean>>();
 
-/* Changing account stores can briefly report the old engine's switch. Hold reads until it is restored. */
-export async function withMediaSwitchWrite<T>(change: () => Promise<T>): Promise<T> {
+/* Hold background reads during a store change. An explicit switch action may have reached the old store,
+   so apply the latest intent to the new store before readers see it. */
+export async function withMediaSwitchWrite<T>(client: DaemonClient, change: () => Promise<T>, enable?: (result: T) => boolean) {
+  const before = intents.get(client);
   writing++;
   writes++;
   try {
-    return await change();
+    const result = await change();
+    let intent: ReturnType<typeof intents.get>;
+    let on: boolean | undefined;
+    let applied: boolean;
+    do {
+      intent = intents.get(client);
+      on = intent !== before ? intent?.on : enable?.(result) ? true : undefined;
+      applied = await applyMediaSwitch(on, client, true);
+    } while (intent !== intents.get(client));
+    const switchState = on === false ? "off" : on === true ? (applied ? "on" : "failed") : undefined;
+    return { result, switchState } as const;
   } finally {
     writing--;
   }
@@ -62,37 +76,62 @@ export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
 }
 
 /* Flip the switch in the engine, and show what it answers. Without a client (the demo) only the app's copy changes. */
-export async function setMediaEnabled(on: boolean, client?: DaemonClient, { ifNeeded = false } = {}): Promise<boolean> {
+export async function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boolean> {
   if (!client) {
+    writes++;
     remember(on);
     return true;
   }
+  intents.set(client, { on });
+  return applyMediaSwitch(on, client);
+}
+
+async function applyMediaSwitch(on: boolean | undefined, client: DaemonClient, readFirst = false): Promise<boolean> {
   writing++;
   const mine = ++writes;
-  let current: Awaited<ReturnType<DaemonClient["mediaSwitch"]>> | undefined;
+  // Keep the engine writes ordered too. A newer Off must land after an already submitted On.
+  const previous = switchWrites.get(client);
+  const write = previous ? previous.then(apply) : apply();
+  switchWrites.set(client, write);
   try {
-    if (ifNeeded) {
-      // Sign-in has just changed stores. Read the new switch under the same guard as the write.
-      try {
-        current = await client.mediaSwitch();
-      } catch {
-        // Try the write if the engine couldn't report its switch.
-      }
-      if (mine !== writes) return false;
-      if (current?.available === true && current.enabled === on) {
-        remember(on);
-        return true;
-      }
-    }
-    const { enabled } = await client.setMediaSwitch(on);
-    if (mine !== writes) return false;
-    remember(enabled);
-    return enabled === on;
-  } catch {
-    if (current && mine === writes) remember(current.available === true && current.enabled, current.available === true);
-    return false;
+    return await write;
   } finally {
+    if (switchWrites.get(client) === write) switchWrites.delete(client);
     writing--;
+  }
+
+  async function apply(): Promise<boolean> {
+    let current: Awaited<ReturnType<DaemonClient["mediaSwitch"]>> | undefined;
+    try {
+      if (readFirst) {
+        if (mine !== writes) return false;
+        // Sign-in has just changed stores. Read the new switch under the same guard as the write.
+        try {
+          current = await client.mediaSwitch();
+        } catch {
+          // Try the write if the engine couldn't report its switch.
+        }
+        if (mine !== writes) return false;
+        if (on === undefined) {
+          if (current) remember(current.available === true && current.enabled, current.available === true);
+          return !!current;
+        }
+        if (current?.available === true && current.enabled === on) {
+          remember(on);
+          return true;
+        }
+      }
+      if (on === undefined) return false;
+      const { enabled } = await client.setMediaSwitch(on);
+      if (mine !== writes) return false;
+      remember(enabled);
+      return enabled === on;
+    } catch {
+      if (current && mine === writes && on !== false) {
+        remember(current.available === true && current.enabled, current.available === true);
+      }
+      return false;
+    }
   }
 }
 

@@ -1,27 +1,25 @@
-import { Component, createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Component, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../api/client";
 import { PageHeader } from "../components/PageHeader";
 import { button, CARD, EMPTY, PAGE_HEAD } from "./parts";
 import { isEncoreSignedOut, signInToMediaServer } from "./serverSignIn";
 
 export type LoadFailure = { error: unknown };
-export const EncoreSessionRenewed = createContext<(() => void) | undefined>(undefined);
 
 /* What a Media screen shows in place of its content, so none is ever a blank canvas: loading, nothing to show, or a
    load that failed. */
-export function ScreenState({ title, failure, loading, onAgain, client, onSignedIn = onAgain, lead, children }: {
+export function ScreenState({ title, failure, loading, onAgain, client, lead, children }: {
   title: string; failure?: LoadFailure; loading?: boolean; onAgain?(): void; client?: DaemonClient | null;
-  onSignedIn?(): void; lead?: ReactNode; children?: ReactNode;
+  lead?: ReactNode; children?: ReactNode;
 }) {
   const signedOut = failure && isEncoreSignedOut(failure.error);
-  const renew = useContext(EncoreSessionRenewed) ?? onSignedIn;
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>{lead}<PageHeader title={title} /></div>
       <div className="px-10 pt-2">
         <div data-empty data-screen-state role={failure ? "alert" : loading ? "status" : undefined} className={`${EMPTY} flex flex-wrap items-center gap-3`}>
-          {signedOut && client && renew ? (
-            <RenewSignIn key={title} client={client} onSignedIn={renew} />
+          {signedOut && client ? (
+            <RenewSignIn key={title} client={client} />
           ) : (
             <>
               <p>{failure ? "This didn't load." : loading ? "Loading…" : children}</p>
@@ -34,9 +32,7 @@ export function ScreenState({ title, failure, loading, onAgain, client, onSigned
   );
 }
 
-function RenewSignIn({ client, onSignedIn }: {
-  client: DaemonClient; onSignedIn(): void;
-}) {
+function RenewSignIn({ client }: { client: DaemonClient }) {
   const pending = useRef<AbortController | null>(null);
   const [phase, setPhase] = useState<"waiting" | "saving" | "failed">();
   useLayoutEffect(() => {
@@ -53,13 +49,12 @@ function RenewSignIn({ client, onSignedIn }: {
     pending.current = attempt;
     setPhase("waiting");
     try {
-      const { session, enabled } = await signInToMediaServer(client, attempt.signal, {
+      const { session, switchState } = await signInToMediaServer(client, attempt.signal, {
         enable: true,
         onExchange: () => setPhase("saving"),
       });
       if (pending.current !== attempt || attempt.signal.aborted) return;
-      if (session.connected && enabled) onSignedIn();
-      else setPhase("failed");
+      if (!session.connected || switchState === "failed") setPhase("failed");
     } catch {
       if (pending.current === attempt && !attempt.signal.aborted) setPhase("failed");
     } finally {

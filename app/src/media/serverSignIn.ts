@@ -1,11 +1,32 @@
+import { useSyncExternalStore } from "react";
 import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
 import { openExternal } from "../api/open";
 import type { DaemonClient } from "../api/client";
 import { DaemonError } from "../api/errors";
-import { setMediaEnabled, withMediaSwitchWrite } from "./enabled";
+import { withMediaSwitchWrite } from "./enabled";
 
 const shell = { ...oauthLoopback, openUrl: openExternal };
 let signingIn = false;
+const revisions = new WeakMap<DaemonClient, number>();
+const sessionListeners = new Set<(client: DaemonClient, origin?: AbortSignal) => void>();
+
+export function subscribeMediaSession(listener: (client: DaemonClient, origin?: AbortSignal) => void) {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+
+export function mediaSessionRevision(client: DaemonClient | null | undefined) {
+  return client ? revisions.get(client) ?? 0 : 0;
+}
+
+export function useMediaSessionRevision(client: DaemonClient | null | undefined) {
+  return useSyncExternalStore(subscribeMediaSession, () => mediaSessionRevision(client));
+}
+
+function publishSession(client: DaemonClient, origin?: AbortSignal) {
+  revisions.set(client, mediaSessionRevision(client) + 1);
+  for (const listener of sessionListeners) listener(client, origin);
+}
 
 export function isEncoreSignedOut(error: unknown): boolean {
   return error instanceof DaemonError && error.code === "signed_out";
@@ -21,13 +42,24 @@ export async function signInToMediaServer(client: DaemonClient, signal: AbortSig
     return await signInToMedia(async (code, verifier) => {
       signal.throwIfAborted();
       options.onExchange?.();
-      const exchange = async () => {
-        const session = await client.exchangeMediaSession(code, verifier);
-        const enabled = options.enable && session.connected ? await setMediaEnabled(true, client, { ifNeeded: true }) : undefined;
-        return { session, enabled };
-      };
-      return options.enable ? withMediaSwitchWrite(exchange) : exchange();
+      const { result: session, switchState } = await withMediaSwitchWrite(client,
+        () => client.exchangeMediaSession(code, verifier), (result) => options.enable === true && result.connected);
+      // Navigation can cancel browser continuation after submission. Readers still need the saved session.
+      publishSession(client, signal);
+      return { session, switchState };
     }, signal);
+  } finally {
+    signingIn = false;
+  }
+}
+
+export async function disconnectMediaServer(client: DaemonClient) {
+  if (signingIn) throw new Error("An Encore sign-in is already in progress.");
+  signingIn = true;
+  try {
+    const { result } = await withMediaSwitchWrite(client, () => client.disconnectMediaServer());
+    publishSession(client);
+    return result;
   } finally {
     signingIn = false;
   }

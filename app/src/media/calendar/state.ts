@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { LoadFailure } from "../ScreenState";
-import { isEncoreSignedOut } from "../serverSignIn";
+import { isEncoreSignedOut, mediaSessionRevision, useMediaSessionRevision } from "../serverSignIn";
 import { DEFAULT_SLOTS, normalizeLink, type PostInput } from "./compose";
 import { addDays } from "./dates";
 import type { CalendarData, CalPost } from "./types";
@@ -25,35 +25,37 @@ function defaultSlots(data: CalendarData, day: string) {
 }
 
 export function useCalendar(client: DaemonClient | null, active: boolean, visit = 0): CalendarState {
-  const [loaded, setLoaded] = useState<{ client: DaemonClient; data: CalendarData } | null>(null);
-  const [failed, setFailed] = useState<{ client: DaemonClient; failure: LoadFailure }>();
+  const revision = useMediaSessionRevision(client);
+  const [loaded, setLoaded] = useState<{ client: DaemonClient; revision: number; data: CalendarData } | null>(null);
+  const [failed, setFailed] = useState<{ client: DaemonClient; revision: number; failure: LoadFailure }>();
   const [reads, setReads] = useState(0);
-  const version = useMemo(() => ({ writes: 0 }), [client]);
-  const data = loaded?.client === client ? loaded.data : null;
+  const version = useMemo(() => ({ writes: 0 }), [client, revision]);
+  const data = loaded?.client === client && loaded.revision === revision ? loaded.data : null;
   useEffect(() => {
     if (!client || !active) return;
     let current = true;
     const before = version.writes;
+    const latest = () => current && before === version.writes && revision === mediaSessionRevision(client);
     setFailed(undefined);
     client.mediaCalendar().then((next) => {
-      if (current && before === version.writes) setLoaded({ client, data: next });
+      if (latest()) setLoaded({ client, revision, data: next });
     }, (error) => {
-      if (!current || before !== version.writes) return;
+      if (!latest()) return;
       if (isEncoreSignedOut(error)) setLoaded(null);
-      setFailed({ client, failure: { error } });
+      setFailed({ client, revision, failure: { error } });
     });
     return () => { current = false; };
-  }, [client, active, visit, version, reads]);
+  }, [client, active, visit, version, reads, revision]);
 
   const update = (edit: (posts: CalPost[]) => CalPost[]) => {
     version.writes++;
-    setLoaded((current) => current && current.client === client
-      ? { client: current.client, data: { ...current.data, posts: edit(current.data.posts) } }
+    setLoaded((current) => current && current.client === client && current.revision === revision
+      ? { ...current, data: { ...current.data, posts: edit(current.data.posts) } }
       : current);
   };
 
   return {
-    client, data, failure: failed?.client === client ? failed.failure : undefined,
+    client, data, failure: failed?.client === client && failed.revision === revision ? failed.failure : undefined,
     reload: () => setReads((n) => n + 1),
     async save(existing, input, status) {
       if (!client || !data || (existing && existing.revision === undefined)) throw new Error("Calendar is unavailable");
@@ -66,14 +68,16 @@ export function useCalendar(client: DaemonClient | null, active: boolean, visit 
         edits: input.edits, media: input.media, postTitle: input.postTitle, thread: input.thread, wants: input.wants,
         email: input.email,
       }, existing?.revision === undefined ? undefined : { id: existing.id, revision: existing.revision });
-      update((posts) => [...posts.filter((p) => p.id !== kept.id), kept]);
-      if (kept.email) setReads((n) => n + 1);
+      if (revision === mediaSessionRevision(client)) {
+        update((posts) => [...posts.filter((p) => p.id !== kept.id), kept]);
+        if (kept.email) setReads((n) => n + 1);
+      }
       return kept;
     },
     async remove(post) {
       if (!client || post.revision === undefined) throw new Error("Calendar is unavailable");
       const { removed } = await client.deleteMediaCalendarDraft(post.id, post.revision);
-      update((posts) => posts.filter((p) => p.id !== removed));
+      if (revision === mediaSessionRevision(client)) update((posts) => posts.filter((p) => p.id !== removed));
     },
   };
 }
