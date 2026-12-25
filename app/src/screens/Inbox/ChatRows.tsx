@@ -14,7 +14,7 @@ import { PendingRow } from "../Chat/Pending";
 import { RuleSuggestion } from "../Chat/RuleSuggestion";
 import { AiBadge, useChatFeature } from "../Chat/people";
 import { seenAt } from "./items";
-import { ageOf, isStopped, teamKeys, unread, type Row } from "./queue";
+import { ageOf, teamKeys, unread, type Row } from "./queue";
 
 export interface ChatRowsProps {
   row: Row;
@@ -130,7 +130,7 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
   const item = row.items[0];
   const chat = item.chat!;
   const isUnread = unread(row);
-  const waiting = row.items.some(isStopped);
+  const waiting = row.items.some((i) => i.chat?.waiting);
   const who = senderOf(item);
   const where = chat.conv_name ? `#${chat.conv_name}` : item.kind === "chat_direct" ? "a direct message" : "";
   const read = () => {

@@ -51,7 +51,7 @@ function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDae
   const onOpen = vi.fn();
   const onNavigate = vi.fn();
   const openUrl = vi.fn(async () => {});
-  const view = (session?: string) => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} session={session} />, { client, store }, { daemon: true, sessions: true }));
+  const view = (session?: string, workRequest?: string) => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} session={session} workRequest={workRequest} />, { client, store }, { daemon: true, sessions: true }));
   const { unmount } = view(inboxSession);
   return { daemon, client, store, sync, view, unmount, onOpen, onNavigate, openUrl };
 }
@@ -877,17 +877,29 @@ describe("the Inbox queue", () => {
       kind, reason: kind, inbox_group: "needs_you", item_key: kind,
       chat: { key: kind, org: state.org, conv: "c_general", sender_kind, waiting },
     });
-    const { store } = mount([
+    const work = message("chat_work_request", "person", true);
+    const { store, unmount, view } = mount([
       message("chat_told", "agent"), message("chat_mention", "person"),
-      message("chat_question", "agent", true), asked,
+      { ...work, chat: { ...work.chat!, request: "wr_1" } },
+      message("chat_question", "agent", true), review, asked,
     ], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state }));
 
     const waiting = await screen.findByTestId("inbox-waiting");
     const kinds = () => [...waiting.querySelectorAll<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]')]
       .map((r) => r.dataset.kind);
-    await waitFor(() => expect(kinds()).toHaveLength(4));
-    expect(kinds()).toEqual(["question", "chat_question", "chat_mention", "chat_told"]);
+    await waitFor(() => expect(kinds()).toHaveLength(6));
+    expect(kinds()).toEqual(["question", "chat_question", "chat_mention", "chat_work_request", "review_requested", "chat_told"]);
+    await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+
+    // A link to the request and a return to that open row still take precedence.
+    const openedRequest = () => screen.getAllByTestId("chat-row").find((r) => r.dataset.request === "wr_1")?.dataset.open;
+    unmount();
+    const linked = view(undefined, "wr_1");
+    await waitFor(() => expect(openedRequest()).toBe("true"));
+    linked.unmount();
+    view();
+    await waitFor(() => expect(openedRequest()).toBe("true"));
   });
 
   it("c2 each chat Inbox kind renders from its shape", async () => {
@@ -920,7 +932,7 @@ describe("the Inbox queue", () => {
     expect(chatRow("chat_mention").closest("[hidden]")).toBeNull();
     const waiting = within(screen.getByTestId("inbox-waiting")).getAllByTestId("chat-row");
     expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
-      ["chat_question", "waiting"], ["chat_work_request", "waiting"], ["permission", "waiting"]]);
+      ["permission", "waiting"], ["chat_question", "waiting"], ["chat_work_request", "waiting"]]);
     expect(chatRow("chat_mention").dataset.state).toBe("unread");
     await waitFor(() => expect(chatRow("chat_mention").querySelector("[data-avatar]")?.textContent).toBe("JP"));
     expect(within(chatRow("chat_mention")).getByText(people[0].name)).toBeTruthy();
@@ -955,7 +967,7 @@ describe("the Inbox queue", () => {
       daemon.publish("inbox.changed");
       await sync.idle();
     });
-    expect(screen.getAllByTestId("chat-row").map((r) => r.dataset.kind)).toEqual(["chat_work_request", "permission"]);
+    expect(screen.getAllByTestId("chat-row").map((r) => r.dataset.kind)).toEqual(["permission", "chat_work_request"]);
 
     // Local rows remain available when the chat rows leave and return.
     daemon.data.inbox = [review, progress];
@@ -1162,6 +1174,7 @@ describe("the Inbox queue", () => {
     }, undefined, true);
     await waitFor(() => expect(row("question")).toBeTruthy());
     expect(store.getState().chatInboxSynced).toBe(false);
+    expect(row("question").dataset.open).toBeUndefined();
 
     if (chatRead === "failed") vi.spyOn(client, "chatState").mockRejectedValue(new Error("Chat unavailable"));
     renderHook(() => useChatSync(client, store));
@@ -1171,7 +1184,8 @@ describe("the Inbox queue", () => {
     }
     await act(async () => deliver([asked, item]));
     const line = await screen.findByTestId("chat-row");
-    expect(within(line).getByRole("button", { expanded: true })).toBeTruthy();
+    expect(row("question").dataset.open).toBe("true");
+    fireEvent.click(within(line).getByTestId("row-summary"));
     expect(await within(line).findByRole("button", { name: "Accept" })).toBeTruthy();
     expect(row("question").dataset.open).toBeUndefined();
   });
@@ -1353,6 +1367,7 @@ describe("the Inbox queue", () => {
       expect(found?.dataset.state).toBe("waiting");
       return found!;
     });
+    fireEvent.click(within(line).getByTestId("row-summary"));
     const card = await within(line).findByTestId("work-request");
     expect(within(card).getByText("Please add an entry for 0.7.").dataset.remote).toBe("request-text");
     expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();

@@ -3,8 +3,8 @@
    are one decision and so one row, and the person's triage of the day (Done,
    Later, Put back), kept in this window and its storage.
 
-   Two parts: Waiting on you (an agent or a person is stopped until the person
-   acts) and From the team (nothing is stopped). The engine says which
+   Two parts: Waiting on you (stopped work and other items that need action)
+   and From the team (news from the team). The engine says which
    (InboxItemDTO.inbox_group, inbox_team.group); an item from an engine that
    doesn't yet, by the same kinds and share roles. */
 
@@ -24,10 +24,18 @@ export function partOf(item: InboxItemDTO): Part {
   return TEAM_KINDS.includes(item.kind) ? "team" : "wait";
 }
 
-/* Use the same waiting state as the row markers. An unsent draft uses chat.waiting
-   for retention, but is shown as refused rather than waiting on an answer. */
-export const isStopped = (item: InboxItemDTO) =>
-  item.chat ? item.kind !== "chat_unsent" && !!item.chat.waiting : partOf(item) === "wait";
+const STOPPED_KINDS = [
+  "question", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "proposed_checks",
+];
+
+/* A waiting chat row can also be a request for new work. Only permissions and
+   questions from an agent hold up a session. */
+export const isStopped = (item: InboxItemDTO) => {
+  const chat = item.chat;
+  if (!chat) return STOPPED_KINDS.includes(item.kind);
+  return !!chat.waiting && (item.kind === "permission" ||
+    (item.kind === "chat_question" && (chat.sender_kind ?? chat.sender?.kind) === "agent"));
+};
 
 const isPersonMessage = (item: InboxItemDTO) => item.chat && (item.chat.sender_kind ?? "person") === "person";
 const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(item) ? 1 : 2;
@@ -60,9 +68,8 @@ export interface ChatPrefs {
   pauseUntil?: number | null;
 }
 
-/* Whether a chat row shows in the Inbox. The level never hides a row (spec 5.9: the level decides
-   notifications only); a row someone is stopped on always shows, and a muted conversation keeps only a
-   mention of the person. Every other row is not a chat row and shows. */
+/* Notification level leaves Inbox visibility alone (spec 5.9). Waiting chat rows
+   always show. Of the other chat rows in a muted conversation, only mentions show. */
 export function chatShown(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
   const chat = item.chat;
   if (!chat || !prefs || chat.waiting) return true;

@@ -33,7 +33,7 @@ import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  TABS, TABS_FROM, activeRows, ageOf, clearRow, isOwnNextStep, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
+  TABS, TABS_FROM, activeRows, ageOf, clearRow, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
@@ -377,7 +377,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   useEffect(() => onTriage(redraw), []);
   const [tab, setTab] = useState(workRequest ? "all" : place.tab);
-  /* Until the person chooses a row, show a waiting work request or the first waiting row. */
+  /* Until the person chooses a row, start with stopped work if there is any. */
   const [openKey, setOpenKey] = useState<string | null | undefined>(undefined);
   // Opening a PR can remove its row before the person has followed the link.
   const [reviewRoot, setReviewRoot] = useState<string | null>(null);
@@ -506,7 +506,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const request = waitRows.find((row) => row.kind === "chat_work_request" && row.items[0].chat?.request);
     const remembered = order.find((row) => rowPlace(row) === place.row);
     const following = place.after.find((key) => order.some((row) => rowPlace(row) === key));
-    const row = returning || remembered || order.find((row) => rowPlace(row) === following) || request || waitingRows[0] || ownRows.find((row) => row.part === "wait");
+    const firstWaiting = waitingRows[0];
+    const stopped = firstWaiting?.items.some(isStopped) ? firstWaiting : undefined;
+    const row = returning || remembered || order.find((row) => rowPlace(row) === following) ||
+      stopped || request || firstWaiting || ownRows.find((row) => row.part === "wait");
     const first = row ? rowPlace(row) : null;
     setOpenKey((current) => current === undefined ? first : current);
   }, [synced, waitingForChatInbox, openKey, order, teamRows, waitRows, waitingRows, ownRows, workRequest, place]);

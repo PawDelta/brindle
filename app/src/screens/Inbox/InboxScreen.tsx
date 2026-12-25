@@ -1,7 +1,7 @@
 /* The Inbox page: what the team needs from you, in one place, as a queue you
    clear (InboxQueue.tsx, design inbox-redesign.html): Waiting on you first
-   (an agent or a person is stopped until you act), its first item open with
-   its answer box; then From the team (nothing is stopped); then the day's
+   (stopped work and other items that need action), with stopped work open by
+   default; then From the team; then the day's
    Done, folded away. Every row acts where it is read, one click sent at once
    (POST /inbox/{id}/{action}); the engine's refusal, if any, comes back as
    one line on the row.

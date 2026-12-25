@@ -225,7 +225,7 @@ step(1, "UC-27 [inbox] the owner's direct messages are one row in the member's I
   await expect(row.locator('[data-field="count"]')).toContainText("2");
 });
 
-step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number, stopped rows lead the waiting list, and the first-use hint stays dismissed", async () => {
+step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number, a person's work request precedes an outside agent's, and the first-use hint stays dismissed", async () => {
   const { words } = await seedInbox();
   const member = page("member");
   // Waiting on you supplies the number. Unread messages get their own dot.
@@ -238,11 +238,10 @@ step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's In
   await expect(member.getByTestId("team-count").getByRole("img")).toHaveAccessibleName(`${fresh} new`);
   await expect(sidebar(member).getByTestId("inbox-badge")).toHaveText(String(n));
 
-  await expect(chatRow(member, "chat_work_request", words.take)).toHaveAttribute("data-state", "waiting");
-  await expect(chatRow(member, "chat_work_request", words.agent)).toHaveAttribute("data-state", "waiting");
-  const stopped = await sectionRows(member, "inbox-waiting").evaluateAll((rows) =>
-    rows.map((row) => row.getAttribute("data-state") === "waiting" || !!row.querySelector('[aria-label="Waiting on you"]')));
-  expect(stopped.slice(0, stopped.lastIndexOf(true) + 1)).not.toContain(false);
+  const waiting = sectionRows(member, "inbox-waiting");
+  const take = waiting.and(chatRow(member, "chat_work_request", words.take));
+  const agent = waiting.and(chatRow(member, "chat_work_request", words.agent));
+  await expect(take.or(agent)).toContainText([words.take, words.agent]);
 
   // The first-use hint: there until Got it, and gone once the app is opened again.
   const hint = member.getByTestId("chat-hint");
