@@ -1,8 +1,7 @@
 /* The Library shows people by name and never by their account id. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { AccountInfo, DaemonClient } from "../../api/client";
-import type { SharePersonDTO } from "../../api/schema";
+import type { AccountInfo, DaemonClient, LibraryPerson } from "../../api/client";
 import { createAppStore } from "../../store/store";
 import { inTestStore } from "../../test/harness";
 import { DocsView } from "../Knowledge/DocsView";
@@ -20,7 +19,7 @@ const REVIEWS: Record<string, object> = {
   // Its author is named by the plan's own ownership block.
   release: { ready: false, ownership: { author: { id: "u_ada", name: "Ada Park" }, owner: null } },
 };
-const DANA = { id: "u_dana", display_name: "Dana Kim", email: "dana@x.com" } as SharePersonDTO;
+const DANA: LibraryPerson = { sub: "u_dana", display_name: "Dana Kim", email: "dana@x.com" };
 
 function daemon() {
   const base = library();
@@ -33,7 +32,8 @@ function daemon() {
       const got = await base.doc(id);
       return REVIEWS[id] ? { ...got, design: { ...got.design, ...REVIEWS[id] } } : got;
     },
-    designPeople: vi.fn(async (id: string) => ({ people: id === "cloud" ? [DANA] : [] })),
+    // Open to every member, where a plan's own people list is refused to all but its editors.
+    libraryPeople: vi.fn(async (): Promise<{ people: LibraryPerson[]; me?: string }> => ({ people: [DANA], me: "u_me" })),
   };
 }
 
@@ -51,8 +51,6 @@ it("names the people in the filters, on the cards and in the reader, and shows n
   expect(card("release").textContent).toContain("Ada Park");
   expect(within(card("cloud")).getByTitle("Dana Kim")).toBeTruthy();
   expect(readable()).not.toContain("u_");
-  // One read a plan with someone unnamed, and none for the plan whose record already names its author.
-  await waitFor(() => expect(client.designPeople.mock.calls.map(([id]) => id).sort()).toEqual(["cloud", "coedit", "outbox"]));
 
   // The option's value is still the id: picking a name filters by that person.
   fireEvent.change(screen.getByRole("combobox", { name: "Reviewer" }), { target: { value: "u_dana" } });
@@ -63,36 +61,17 @@ it("names the people in the filters, on the cards and in the reader, and shows n
   expect(readable()).not.toContain("u_");
 });
 
-it("drops the answer to an earlier listing, and asks only once about an id however often the plans are listed again", async () => {
+it("reads the member list again with the next listing after a read that failed", async () => {
   const client = daemon();
-  const list = client.docs;
-  client.docs = async (query?: { scope?: string }) => (query?.scope === "user" ? { docs: [] } : list());
-  let late: ((got: { people: SharePersonDTO[] }) => void) | undefined;
-  client.designPeople.mockImplementation(async () => ({ people: [] }));
-  client.designPeople.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+  client.libraryPeople.mockRejectedValueOnce(new Error("offline"));
   render(<DocsView client={client} />);
-  const asked = () => client.designPeople.mock.calls.map(([id]) => id).sort();
+  await waitFor(() => expect(options("Author")).toContain("You"));
+  expect(options("Reviewer")).toEqual(["A teammate", "A teammate (2)"]);
+
   const show = (scope: string) => fireEvent.click(within(screen.getByRole("group", { name: "Scope" })).getByRole("button", { name: scope }));
-  const listed = async () => {
-    await waitFor(() => expect(options("Reviewer")).toEqual(["A teammate", "A teammate (2)"]));
-    await act(async () => {});
-  };
-  await waitFor(() => expect(late).toBeDefined());
-
   show("Mine");
-  await waitFor(() => expect(screen.queryByRole("combobox", { name: "Reviewer" })).toBeNull());
-  await act(async () => late!({ people: [{ ...DANA, id: "u_gone", display_name: "Gil Roy" }] }));
   show("Everyone's");
-  await listed();
-  // The answer no listing took is asked for again, and the one that came too late is not shown.
-  await waitFor(() => expect(asked()).toEqual(["cloud", "coedit", "coedit", "outbox"]));
-  expect(readable()).not.toContain("Gil Roy");
-
-  show("Mine");
-  await waitFor(() => expect(screen.queryByRole("combobox", { name: "Reviewer" })).toBeNull());
-  show("Everyone's");
-  await listed();
-  expect(asked()).toHaveLength(4);
+  await waitFor(() => expect(options("Reviewer")).toEqual(["A teammate", "Dana Kim"]));
 });
 
 it("drops a name that arrives after the account changed", async () => {
@@ -100,15 +79,15 @@ it("drops a name that arrives after the account changed", async () => {
   const signIn = (org: string) => store.dispatch({ type: "account", account: { signed_in: true, org_id: org } as AccountInfo });
   signIn("one");
   const client = daemon();
-  let late: ((got: { people: SharePersonDTO[] }) => void) | undefined;
-  client.designPeople.mockImplementation(async () => ({ people: [] }));
-  client.designPeople.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+  let late: ((got: { people: LibraryPerson[] }) => void) | undefined;
+  client.libraryPeople.mockImplementation(async () => ({ people: [] }));
+  client.libraryPeople.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
   render(inTestStore(<DocsView client={client} />, store));
   await waitFor(() => expect(late).toBeDefined());
 
   act(() => signIn("two"));
   // The new account reads for itself rather than joining the read still out for the old one.
-  await waitFor(() => expect(client.designPeople.mock.calls.length).toBeGreaterThan(1));
+  await waitFor(() => expect(client.libraryPeople.mock.calls.length).toBeGreaterThan(1));
   await act(async () => late!({ people: [DANA] }));
   await waitFor(() => expect(options("Reviewer")).toEqual(["A teammate", "A teammate (2)"]));
   expect(readable()).not.toContain("Dana Kim");

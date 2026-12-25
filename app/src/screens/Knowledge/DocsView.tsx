@@ -653,9 +653,8 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const who = usePeople(client, repo, listing.state !== "loading" && recordedDocs === docs ? docs : null, [
     ...(open && readPeople?.id === open ? [readPeople] : []),
     ...docs.map((d): PlanPeople => {
-      const record = records.get(d.id);
-      const design = record?.design;
-      return { id: d.id, design, canEdit: record?.can_edit ?? d.can_edit, ask: !d.draft && isDesign(d, record),
+      const design = records.get(d.id)?.design;
+      return { id: d.id, design,
         ids: [d.created_by, ...(design?.reviewers ?? []).map((r) => r.sub), ...(design?.sign_offs ?? []).map((s) => s.sub)] };
     }),
   ], planChanges);
