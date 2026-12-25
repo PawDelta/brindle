@@ -208,7 +208,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       if (route.screen === "shared-design" && route.workRequest && route.planOffer) {
         const conv = inbox.find((item) => item.chat?.org === chat.org && item.chat?.request === route.workRequest)?.chat?.conv;
         if (conv && chat.convs[conv]) {
-          if (folded) planReturn.current = { scroll: queue.current?.scrollTop ?? 0, focus: document.activeElement as HTMLElement | null };
+          planReturn.current = { scroll: queue.current?.scrollTop ?? 0, focus: document.activeElement as HTMLElement | null };
           setOpenedPlan({ route, account, conv });
           return;
         }
@@ -306,6 +306,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         </div>
       )}
       <div ref={queue} className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto" aria-label="Queue"
+        onScroll={(event) => {
+          if (planReturn.current && !planCoversInbox) planReturn.current.scroll = event.currentTarget.scrollTop;
+        }}
         onFocusCapture={(event) => {
           if (event.target instanceof HTMLTextAreaElement) editor.current = event.target;
           else if (!permissionArea.current?.contains(event.target)) editor.current = null;

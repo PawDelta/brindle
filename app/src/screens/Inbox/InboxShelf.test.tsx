@@ -40,7 +40,7 @@ it("opens a revision request with the plan and note, without author actions", as
   fireEvent.click(shelf.getByRole("button", { name: /Audit log export/ }));
   expect(shelf.queryByRole("button", { name: /Change approver|Withdraw/ })).toBeNull();
   expect(shelf.getByText("Cover rollback.")).toBeTruthy();
-  expect(shelf.getByRole("button", { name: /Open plan/ })).toBeTruthy();
+  expect(shelf.getByTestId("row-go")).toBeTruthy();
 
   daemon.data.inbox = [];
   await act(() => sync.refresh());

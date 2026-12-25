@@ -480,7 +480,7 @@ describe("the Inbox queue", () => {
     expect([notice.dataset.kind, notice.dataset.new, notice.dataset.read]).toEqual(["plan_moved", "true", undefined]);
     expect(notice.querySelector<HTMLElement>("[data-ownership-by]")?.dataset.ownershipBy).toBe("u_ana");
     expect(notice.querySelector<HTMLElement>("[data-ownership-to]")?.dataset.ownershipTo).toBe("u_chen");
-    fireEvent.click(within(await opened("plan_moved")).getByRole("button", { name: "Open plan" }));
+    fireEvent.click(within(await opened("plan_moved")).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ screen: "shared-design", doc: "ad_9" }));
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toEqual([{ item_keys: ["ownership:ad_9"] }]));
     await waitFor(() => expect(row("plan_moved").dataset.read).toBe("true"));

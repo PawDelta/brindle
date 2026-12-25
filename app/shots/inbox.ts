@@ -65,13 +65,18 @@ const offeredPlan: SharedDesignDTO = {
 export const inboxMain: InboxItemDTO[] = [invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady,
   ...retries, billing, rateLimits];
 
-const shelfItems: InboxItemDTO[] = ["Audit log export", "Pricing page", "Webhook delivery", "Archive documents"].map((title, index) => ({
+const shelfItems: InboxItemDTO[] = ["Audit log export", "Pricing page", "Webhook delivery"].map((title, index) => ({
   kind: "waiting_approval", reason: "Approval requested", detail: title, read: true, root_id: "sup-42", doc: `d_shelf_${index}`,
   waiting_approval: {
     plan: `v_demo_${index}`, version: 1, waiting_on: [index === 2 ? sam : ana], approved_by: index === 0 ? [chen] : [],
-    asked_at: Date.now() / 1000 - (4 - index) * 86400, holding_up: `The build, ${[6, 3, 4, 2][index]} tasks`,
+    asked_at: Date.now() / 1000 - (4 - index) * 86400, holding_up: `The build, ${[6, 3, 4][index]} tasks`,
   },
 }));
+const revisionWait: InboxItemDTO = {
+  kind: "waiting_approval", reason: "Changes requested", detail: "Archive documents", read: true, doc: "d_shelf_3",
+  waiting_approval: { plan: "d_shelf_3", version: 1, needs: "revision", waiting_on: [sam], approved_by: [],
+    asked_at: Date.now() / 1000 - 86400, requested: "Show how an admin can restore an archived document." },
+};
 
 export function prepareInboxDesign(daemon: FakeDaemon): void {
   const { chat, inbox } = teamChatScene();
@@ -104,6 +109,7 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
           offer: request.offer, sender: from, sender_kind: "person" } };
     }),
     ...shelfItems,
+    revisionWait,
   ];
   const minutes = [12, 2880, 180, 28, 15, 60, 1440];
   daemon.data.inbox.forEach((item, index) => {

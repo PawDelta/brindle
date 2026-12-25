@@ -42,7 +42,7 @@ it("reviews a plan, waits for a revision, then approves the new version", async 
     } else if (tail === "comments" && body.request_changes) {
       feedback = String(body.text);
       design = { ...design, outbox: [{ tail: "/comments", state: "sent", client_id: String(body.client_id), body }] };
-      daemon.data.inbox = [waiting];
+      daemon.data.inbox = [{ ...waiting, waiting_approval: { ...waitingApproval, requested: feedback } }];
     } else if (tail === "sign-offs") {
       design = { ...design, signed_off: true };
       daemon.data.inbox = [];
@@ -71,7 +71,10 @@ it("reviews a plan, waits for a revision, then approves the new version", async 
   expect(feedback).toContain("Visible rows");
   expect(feedback).toContain("Specify a size limit.");
   const shelf = screen.getByRole("region", { name: "You're waiting on" });
-  expect(within(shelf).getByText(design.title)).toBeTruthy();
+  fireEvent.click(within(shelf).getByText(design.title));
+  expect(within(shelf).getByText(/Specify a size limit/)).toBeTruthy();
+  expect(within(shelf).queryByRole("button", { name: "Withdraw" })).toBeNull();
+  fireEvent.click(within(shelf).getByText(design.title));
   expect(screen.queryByTestId("inbox-row")).toBeNull();
 
   design = { ...design, rev: 2, lede: "Download up to 10,000 rows.", outbox: [] };

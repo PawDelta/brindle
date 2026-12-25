@@ -1089,11 +1089,14 @@ function RowBody(props: RowProps & { title: string }) {
   const { row, ctx, markRead } = props;
   const item = row.items[0];
   const nav = ctx.onNavigate;
-  const reviewLink = row.kind === "review_requested" && row.items.length === 1 && nav
-    ? () => { markRead(); nav(sharedDesignRoute(item, ctx)); } : undefined;
+  const planLink = (row.kind === "review_requested" && row.items.length === 1 || OWNERSHIP_KINDS.includes(row.kind)) && nav
+    ? () => {
+      if (row.part === "wait") markRead();
+      nav(sharedDesignRoute(item, ctx));
+    } : undefined;
   return (
     <div className="iq-body" data-testid="row-body">
-      <ItemLinks item={item} ctx={ctx} showDocument={row.kind !== "org_notice" && (row.kind !== "review_requested" || row.items.length === 1)} onOpenDocument={reviewLink} />
+      <ItemLinks item={item} ctx={ctx} showDocument={row.kind !== "org_notice" && (row.kind !== "review_requested" || row.items.length === 1)} onOpenDocument={planLink} />
       {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
     </div>
@@ -1173,8 +1176,7 @@ function RowContents(props: RowProps & { title: string }) {
       <>
         <div className="iq-facts">{joined(ownershipMeta(item))}</div>
         <div className="iq-acts">
-          <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !nav}
-            onClick={() => { markRead(); nav?.(sharedDesignRoute(item, ctx)); }}>Open plan <Kbd k="⏎" /></button>
+          {(item.doc == null || !nav) && <button type="button" className="btn btn-primary text-xs" disabled>Open plan</button>}
           {triage}
         </div>
       </>
