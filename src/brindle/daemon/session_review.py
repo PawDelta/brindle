@@ -889,7 +889,7 @@ def _notify_head_pr_ci_failures(db: DB) -> None:
     and runs no git: a lookup is only made for a HEAD with session work."""
     for row in db.conn.execute(
             "SELECT id FROM agents WHERE parent_id IS NULL AND dismissed_at IS NULL"
-            " AND status NOT IN ('done', 'exited', 'failed', 'paused')"
+            " AND status NOT IN ('done', 'exited', 'failed', 'paused') AND mode != 'review'"
             " AND id NOT IN (SELECT root_id FROM session_prs WHERE url IS NOT NULL AND merged_at IS NULL)").fetchall():
         root = db.get_agent(row["id"])
         ws = db.get_workspace(root.workspace_id) if root else None
@@ -914,6 +914,9 @@ def refresh_pr_states(db: DB) -> None:
     """Daemon thread, every sweep: keep each open session PR's checks fresh
     and merge ready ones when enabled. Announce (``session.pr_checks``, which
     the app's goal reloads on) the ones whose line changed since it was shown."""
+    # A PR an older brindle recorded for its own reviewer (open_pr_for_head): never that session's to tell or merge.
+    db.conn.execute("UPDATE session_prs SET url = NULL WHERE url IS NOT NULL AND merged_at IS NULL"
+                    " AND root_id IN (SELECT id FROM agents WHERE mode = 'review')")
     for row in db.conn.execute("SELECT root_id, branch, url, pushed_sha FROM session_prs WHERE url IS NOT NULL"
                                " AND merged_at IS NULL").fetchall():
         root = db.get_agent(row["root_id"])

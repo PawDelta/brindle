@@ -970,6 +970,7 @@ describe("visuals", () => {
     const client = new FakeDaemon().client();
     const read = vi.spyOn(client, "visuals").mockResolvedValue([visual]);
     const store = createAppStore();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_owner" } as AccountInfo });
     function Docs() {
       const { visuals, expected, failed, reload } = useVisuals(client, visual.session);
       return <VisualsButton visuals={visuals} expected={expected} failed={failed} onRetry={reload} onOpen={() => {}} />;
@@ -1017,6 +1018,16 @@ describe("visuals", () => {
     expect(reads).toHaveLength(4);
     await act(async () => reads[3]([]));
     expect(result.current.visuals).toEqual([]);
+
+    // Each of these has docs in this session; the next one's list is pending, and says nothing of the last one's.
+    const org = (id: string) => ({ orgs: [{ id, current: true }] });
+    for (const account of [{ signed_in: false }, { signed_in: true, email: "a@example.com" }, { signed_in: true, email: "b@example.com" },
+      { signed_in: true, subject: "u_two", ...org("o_1") }, { signed_in: true, subject: "u_two", ...org("o_2") }]) {
+      await act(async () => store.dispatch({ type: "account", account: account as AccountInfo }));
+      expect(result.current).toMatchObject({ visuals: null, expected: false });
+      await act(async () => reads.at(-1)!([other]));
+      expect(result.current.visuals).toEqual([other]);
+    }
   });
 
   it("pins a plan and lights its dot once tasks queue behind it, from the task event alone", async () => {

@@ -736,10 +736,21 @@ def test_pr_reviewer_does_not_own_the_pr_it_reviews(db, tmp_path, monkeypatch, m
 
     for _ in range(2):      # the first read only starts the background look
         cards = [i for i in inbox.items(db, ws.repo_root, snapshot_rows=snapshot) if i.kind.startswith("pr_")]
+    session_review._head_cache["head1", ws.path] = (time.monotonic(), [pr])    # whoever looked it up
     session_review._notify_head_pr_ci_failures(db)
     session_review.adopt_head_pr(db, "r1")
     adopted = db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = 'r1'").fetchall()
     assert (bool(cards), bool(told), bool(adopted)) == (owns, owns, owns)
+
+    # One recorded for a reviewer before that was refused is let go, and is its real session's to take.
+    db.conn.execute("DELETE FROM session_prs")
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at) VALUES ('r1', 'HEAD', ?, 'head1', 1)",
+                    (pr["url"],))
+    told.clear()
+    merges = []
+    monkeypatch.setattr(session_review, "_auto_merge_session_pr", lambda db, row, ws: merges.append(row["root_id"]))
+    session_review.refresh_pr_states(db)
+    assert (bool(told), bool(merges), session_review._pr_tracked_elsewhere(db, "other", pr["url"])) == (owns, owns, owns)
 
 
 class _Done:

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { VisualDTO } from "../../../api/client";
+import type { AccountInfo, VisualDTO } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import type { BusEvent } from "../../../api/events";
 import { useAppState } from "../../../store/useStore";
@@ -49,10 +49,11 @@ function writeHadDocs(known: string, has: boolean): void {
   }
 }
 
+const orgOf = (account: AccountInfo | null | undefined) => account?.org_id ?? account?.orgs?.find((o) => o.current)?.id;
+
 export function useVisuals(client: VisualsClient, root: string): Visuals {
   // The engine leaves out kept plans the signed-in account can't open, so another account reads its own list.
-  const account = useAppState((s) => JSON.stringify([s.account?.signed_in, s.account?.subject ?? s.account?.email,
-    s.account?.org_id ?? s.account?.orgs?.find((o) => o.current)?.id]));
+  const account = useAppState((s) => JSON.stringify([s.account?.signed_in, s.account?.subject ?? s.account?.email, orgOf(s.account)]));
   const session = useMemo(() => ({ client, root, account }), [client, root, account]);
   const [got, setGot] = useState<{ session: typeof session; visuals: VisualDTO[] | null } | null>(null);
   const [failed, setFailed] = useState<typeof session | null>(null);
@@ -64,10 +65,11 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   // The last visual.* event about this session, or task event, and each snapshot applied (a recovery
   // after missed events, which brings no event of its own): a new one reads the list again.
   const changed = useAppState((s) => `${s.recent.filter((e) => about(e, root) || holdsChange(e)).at(-1)?.id ?? 0}:${s.snapshotVersion}`);
-  // Saved, so the account by its opaque id only, never its email.
-  const known = useAppState((s) => JSON.stringify([root, s.account?.subject ?? null, s.account?.org_id ?? null]));
+  // Saved, so the account by its opaque id only, never its email; one not known (yet) has no hint.
+  const known = useAppState((s) => !s.account || (s.account.signed_in && !s.account.subject) ? null
+    : JSON.stringify([root, s.account.signed_in ? s.account.subject : null, s.account.signed_in ? orgOf(s.account) ?? null : null]));
   const show = useCallback((visuals: VisualDTO[] | null) => {
-    writeHadDocs(known, !!visuals?.length);
+    if (known) writeHadDocs(known, !!visuals?.length);
     setGot({ session, visuals });
   }, [session, known]);
   const reload = useCallback(async () => {
@@ -110,7 +112,7 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const put = useCallback((visual: VisualDTO) => change(visual.id, (v) => (visual.rev >= v.rev ? visual : null)), [change]);
   const read = useCallback((id: string, rev: number) => change(id, (v) => (v.rev === rev ? { ...v, unread: false } : null)), [change]);
   const visuals = got?.session === session ? got.visuals : null;
-  const expected = useMemo(() => !visuals && readHadDocs().includes(known), [visuals, known, got]);
+  const expected = useMemo(() => !visuals && !!known && readHadDocs().includes(known), [visuals, known, got]);
   return { visuals, expected, failed: failed === session, reload, put, read };
 }
 
