@@ -2185,6 +2185,24 @@ class ChatMemberDTO(ChatPrincipalDTO):
     pass
 
 
+class ChatChannelTeamDTO(_DTO):
+    id: str
+    name: str
+
+
+class ChatChannelPlanTitleDTO(_DTO):
+    id: str
+    title: str
+    can_open: Literal[False]
+
+
+class ChatChannelOpenPlanDTO(_DTO):
+    id: str
+    title: str
+    can_open: Literal[True]
+    stage: Literal["drafting", "in_review", "approved", "building", "shipped"]
+
+
 class ChatRepoDTO(_DTO):
     """A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the
     server's own rule (UC-70's suggested channel is one per address, however many checkouts share it)."""

@@ -62,6 +62,7 @@ ROUTES: dict[str, tuple[str, str]] = {
     "chatCreate": ("POST", "/chat/conversations"),
     "chatPatch": ("PATCH", "/chat/conversations/{conv}"),
     "chatMembers": ("GET", "/chat/conversations/{conv}/members"),
+    "chatChannelPlans": ("GET", "/chat/conversations/{conv}/plans"),
     "chatAddMembers": ("POST", "/chat/conversations/{conv}/members"),
     "chatRemoveMember": ("DELETE", "/chat/conversations/{conv}/members/{sub}"),
     "chatLinks": ("PUT", "/chat/conversations/{conv}/links"),
@@ -324,6 +325,7 @@ class Recorder:
         self.repo = repo
         self.call(self.owner, "chatLinks", f"/chat/conversations/{self.conv}/links", {"repos": [str(repo)]})
         self.call(self.owner, "chatMembers", f"/chat/conversations/{self.conv}/members")
+        self.call(self.owner, "chatChannelPlans", f"/chat/conversations/{self.conv}/plans")
         self.call(self.owner, "chatAddMembers", f"/chat/conversations/{self.conv}/members",
                   {"add": [{"kind": "person", "id": self.member_sub}]})
         self.e2e.look("the member's device to have the new channel",

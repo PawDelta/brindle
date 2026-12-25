@@ -44,6 +44,7 @@ import type {
 import type { ChatSessionDTO } from "../store/chat";   // s3
 import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
 import type { ChatAttachmentDTO, ChatLibraryReviewDTO } from "./schema";           // l2
+import type { ChatChannelOpenPlanDTO, ChatChannelPlanTitleDTO, ChatChannelTeamDTO } from "./schema";
 import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
 /* r2: a team rule in the org library, and where it applies. */
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
@@ -2515,7 +2516,11 @@ export class DaemonClient {
   }
 
   chatMembers(conv: string, account?: ChatAccount) {
-    return this.get<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`, expectedAccount(account));
+    return this.get<{ members: ChatMemberDTO[]; teams?: ChatChannelTeamDTO[] }>(`${chatConvPath(conv)}/members`, expectedAccount(account));
+  }
+
+  chatChannelPlans(conv: string, account: ChatAccount) {
+    return this.get<{ plans: (ChatChannelOpenPlanDTO | ChatChannelPlanTitleDTO)[] }>(`${chatConvPath(conv)}/plans`, expectedAccount(account));
   }
 
   chatAddMembers(conv: string, add: Who[], notifySeq?: number, account?: ChatAccount) {
