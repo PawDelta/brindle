@@ -3151,9 +3151,8 @@ def unshare_doc(db: DB, params: dict, body: Body) -> Any:
     got = docs_api("DELETE", _doc_path(server, "share", kind, scope_id), repo=repo)
     local_library.update(params["id"], shared=shared)
     if copy_goes:
-        docs_api("DELETE", _doc_path(server), repo=repo)
-        local_library.update(params["id"], server_id=None,      # its archive went with the server copy
-                             archived_at=archived_at or kept.get("archived_at"))
+        local_library.drop_server_copy(params["id"], archived_at,
+                                       lambda: docs_api("DELETE", _doc_path(server), repo=repo))
     return got
 
 

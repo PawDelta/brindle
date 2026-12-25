@@ -1630,6 +1630,7 @@ def analysis_docs(db: DB, request: Request) -> Any:
     the caller is showing: signed in as another, the listing is refused."""
     from brindle.daemon.library_listings import expected_account
     from brindle.daemon.routes_actions import refused_for_now
+    from brindle.pro import local_library
 
     q = request.query_params
     expected = expected_account(q)
@@ -1645,7 +1646,7 @@ def analysis_docs(db: DB, request: Request) -> Any:
                                                                    scope=scope, query=query), expected=expected)
         if not isinstance(got.get("docs"), list):
             return got
-        docs = _designs_marked(got["docs"])
+        docs = _designs_marked(local_library.with_archives(got["docs"]))
         if archived and local_drafts_allowed:
             return dict(got, docs=_archived_plan_listing(db, docs, query.get("session"), scoped=True))
         return dict(got, docs=_archive_listing(db, docs, archived))

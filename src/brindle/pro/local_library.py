@@ -352,6 +352,14 @@ def listed(query: dict | None = None, scope: dict | None = None, store=None) -> 
             for r in records(store) if _matches(r, query or {})]
 
 
+def with_archives(docs: list, store=None) -> list:
+    """The server's listed ``docs``, each archived if the record kept here of it is: a server that can't
+    archive leaves that to the record."""
+    here = {r["server_id"]: r["archived_at"] for r in records(store) if r.get("server_id") and r.get("archived_at")}
+    return [dict(d, archived_at=here[d["doc_id"]])
+            if isinstance(d, dict) and d.get("archived_at") is None and d.get("doc_id") in here else d for d in docs]
+
+
 def view(record: dict, scope: dict | None = None) -> dict:
     """One doc as the server shows it (``GET /analysis-docs/{id}``)."""
     shared = [s for s in record.get("shared") or [] if isinstance(s, dict)]
@@ -494,6 +502,31 @@ def _on_server(server_id: str, client, store) -> bool:
     return True
 
 
+def drop_server_copy(doc_id: str, archived_at: float | None, delete: Callable[[], object], client=None,
+                     store=None) -> None:
+    """``delete`` the server copy of kept doc ``doc_id``, whose archive (``archived_at``) comes back here. It
+    is written first: the server's goes with the copy, even when the answer never arrives. When the delete
+    fails, a copy that is gone all the same counts as deleted, and one that still stands keeps its archive,
+    so the record goes back to what it held. Raises when the copy stands or can't be checked."""
+    record = get(doc_id, store)
+    if record is None:
+        raise KeyError(doc_id)
+    held = record.get("archived_at")
+    brought = archived_at or held
+    update(doc_id, store, archived_at=brought)
+    try:
+        delete()
+    except Exception:
+        stands = None                   # can't tell: the archive stays here rather than be lost
+        with contextlib.suppress(Exception):
+            stands = _on_server(record["server_id"], client, store)
+        if stands and (get(doc_id, store) or {}).get("archived_at") == brought:     # nor changed meanwhile
+            update(doc_id, store, archived_at=held)
+        if stands is not False:
+            raise
+    update(doc_id, store, server_id=None)
+
+
 def _to_server(client, store) -> tuple[int, int]:
     moved = left = 0
     for record in records(store):
@@ -551,13 +584,11 @@ def _to_local(sub: str, client, store) -> tuple[int, int]:
             moved += 1
             continue
         try:
-            api("DELETE", path)
+            drop_server_copy(held["doc_id"], listed_doc.get("archived_at"), lambda: api("DELETE", path), client, store)
         except Exception:  # noqa: BLE001 - kept in both places; the next move deletes it
             log.info("plan %s kept on the server too", server_id, exc_info=True)
             left += 1
             continue
-        update(held["doc_id"], store, server_id=None,       # its archive went with the server copy
-               archived_at=listed_doc.get("archived_at") or held.get("archived_at"))
         moved += 1
     return moved, left
 
