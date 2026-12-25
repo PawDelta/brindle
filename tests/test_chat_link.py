@@ -5,6 +5,7 @@ sections 5.3 and 5.4). The fake transport and fake ``ChatApi`` here are what lat
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import threading
 from collections.abc import Awaitable, Callable
@@ -13,6 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from wsproto import ConnectionType, WSConnection
+from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage
 
 from brindle import chat_cache
 from brindle.db import DB
@@ -110,7 +113,7 @@ class FakeTransport:
         self.connections = list(connections)
         self.urls: list[str] = []
 
-    async def connect(self, url: str) -> FakeConnection:
+    async def connect(self, url: str, *, delivery: dict | None = None) -> FakeConnection:
         self.urls.append(url)
         if not self.connections:
             raise OSError("offline")
@@ -1979,6 +1982,115 @@ class FakeWriter:
         self.closed = True
 
 
+def test_appsync_link_authenticates_refreshes_and_delivers_a_batch(monkeypatch):
+    host = "example.appsync-realtime-api.us-east-1.amazonaws.com"
+    auth_host = "example.appsync-api.us-east-1.amazonaws.com"
+    conv = "c_general"
+    api = FakeApi(convs={conv: []})
+    bootstrap = api.bootstrap
+    monkeypatch.setattr(api, "bootstrap", lambda: {
+        **bootstrap(), "delivery": {"mode": "appsync", "url": f"wss://{host}/event/realtime",
+                                    "auth": "authorization"},
+    })
+    token = "upgrade-token"
+    subscriptions = []
+
+    async def scenario():
+        reader = asyncio.StreamReader()
+        peer = WSConnection(ConnectionType.SERVER)
+        loop_thread = threading.get_ident()
+
+        def bearer():
+            assert threading.get_ident() != loop_thread
+            return "https://pro.example", token
+
+        class AppSyncPeer(FakeWriter):
+            def write(self, data):
+                nonlocal token
+                peer.receive_data(data)
+                for event in peer.events():
+                    if isinstance(event, Request):
+                        assert (event.host, event.target) == (host, "/event/realtime")
+                        protocol, encoded = event.subprotocols
+                        assert protocol == "aws-appsync-event-ws"
+                        assert encoded.startswith("header-") and "=" not in encoded
+                        payload = encoded.removeprefix("header-")
+                        auth = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+                        assert auth == {"host": auth_host, "Authorization": "Bearer upgrade-token"}
+                        assert dict(event.extra_headers)[b"x-brindle-device-id"].decode() == api.device_id()
+                        reader.feed_data(peer.send(AcceptConnection(subprotocol=protocol)))
+                    elif isinstance(event, TextMessage):
+                        frame = json.loads(event.data)
+                        if frame["type"] == "connection_init":
+                            assert frame == {"type": "connection_init"}
+                            self.frame({"type": "connection_ack", "connectionTimeoutMs": 4000})
+                            continue
+                        assert frame["type"] == "subscribe"
+                        subscriptions.append(frame["channel"])
+                        assert frame["authorization"] == {"host": auth_host, "Authorization": f"Bearer {token}"}
+                        self.frame({"type": "subscribe_success", "id": frame["id"]})
+                        if frame["channel"] == chat_link.person_channel(ORG, api.sub):
+                            token = "renewed-token"
+                            continue
+                        api.log[conv] = [message(conv, seq, str(seq)) for seq in (1, 2, 3)]
+                        events = [json.dumps({"org": ORG, "conv": conv, "seq": seq}) for seq in (1, 2, 3)]
+                        self.frame({"type": "data", "id": frame["id"], "event": events[:2]})
+                        self.frame({"type": "data", "id": frame["id"], "event": events[2]})
+                        reader.feed_eof()
+                    elif isinstance(event, CloseConnection):
+                        reader.feed_eof()
+
+            def frame(self, frame):
+                reader.feed_data(peer.send(TextMessage(data=json.dumps(frame))))
+
+            async def drain(self):
+                pass
+
+        writer = AppSyncPeer()
+
+        async def open_connection(hostname, port, *, ssl):
+            assert (hostname, port) == (host, 443) and ssl
+            return reader, writer
+
+        monkeypatch.setattr(asyncio, "open_connection", open_connection)
+        link = ChatLink(api, chat_link.ChatTransport(bearer, api.device_id), clock=FakeClock())
+        try:
+            await link.resume()
+            assert link.stats["thin"] == 3
+            assert await link._db(cached, conv) == [1, 2, 3]
+            assert subscriptions == [chat_link.person_channel(ORG, api.sub), channel(ORG, conv)]
+            assert writer.closed
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+
+
+def test_appsync_link_refuses_a_foreign_host_before_connecting(monkeypatch):
+    api = FakeApi()
+    bootstrap = api.bootstrap
+    monkeypatch.setattr(api, "bootstrap", lambda: {
+        **bootstrap(), "delivery": {"mode": "appsync", "auth": "authorization",
+                                    "url": "wss://id.appsync-realtime-api.us-east-1.amazonaws.com.foreign.example"},
+    })
+
+    async def open_connection(*args, **kwargs):
+        pytest.fail("opened a delivery connection to a foreign host")
+
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    async def scenario():
+        link = ChatLink(api, chat_link.ChatTransport(lambda: ("https://pro.example", "token")), clock=FakeClock())
+        try:
+            with pytest.raises(ChatError) as error:
+                await link.resume()
+            assert error.value.code == "untrusted_delivery_host"
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+
+
 def silent_server(
     monkeypatch, frames: list[dict], limit: float,
 ) -> tuple[chat_link.ChatTransport, SilentConnection, FakeWriter]:
@@ -2007,6 +2119,14 @@ def test_socket_lifetime_a_socket_that_never_acknowledges_is_given_up_and_closed
         asyncio.run(scenario())
     assert error.value.code == "connection_ack_timeout"
     assert conn.sent == [{"type": "auth", "token": "tok"}] and writer.closed
+
+
+def test_socket_lifetime_a_socket_closed_before_ack_is_a_drop(monkeypatch):
+    transport, conn, writer = silent_server(monkeypatch, [], chat_link.ACK_WAIT)
+    monkeypatch.setattr(conn, "recv", FakeConnection([]).recv)
+    with pytest.raises(ConnectionError):
+        asyncio.run(transport.connect("wss://127.0.0.1:9/chat/live"))
+    assert writer.closed
 
 
 def test_socket_lifetime_a_socket_quiet_past_the_acks_limit_is_closed_and_left(monkeypatch):
