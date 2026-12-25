@@ -279,11 +279,12 @@ def test_a_queued_answer_the_server_refuses_later_says_why_and_can_be_given_agai
     assert again.json()["request"]["state"] == "rejected" and not again.json()["request"].get("refused_action")
 
 
-@pytest.mark.parametrize("queued", [
-    False,
-    pytest.param(True, marks=pytest.mark.variant("An offline accept keeps the refusal returned by a later drain")),
+@pytest.mark.parametrize("queued,code", [
+    (False, "taken"),
+    pytest.param(True, "taken", marks=pytest.mark.variant("An offline accept keeps the refusal returned by a later drain")),
+    pytest.param(False, "shipped", marks=pytest.mark.variant("A shipped plan stops waiting even without a holder")),
 ])
-def test_taken_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queued):
+def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queued, code):
     api, launched, client, _repo = accepting
     view = api.requests["req_1"]
     view.update(offer="plan", about={"plan": "doc_plan"}, **{"from": {"kind": "person", "sub": "usr_maya"}})
@@ -297,20 +298,22 @@ def test_taken_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queued)
     def offline(*args):
         raise chat_link.ChatError(503, "unavailable")
 
-    def taken(*args):
-        raise chat_link.ChatError(409, "taken", reply={"holder": {"id": "usr_jon", "name": "Jon"}})
+    holder = {"id": "usr_jon", "name": "Jon"}
 
-    monkeypatch.setattr(api, "act", offline if queued else taken)
+    def refuse(*args):
+        raise chat_link.ChatError(409, code, reply={"holder": holder} if code == "taken" else None)
+
+    monkeypatch.setattr(api, "act", offline if queued else refuse)
     reply = client.post(f"{path}/act", json={"action": "accept"})
     if queued:
         assert reply.status_code == 202 and reply.json()["request"]["pending_decision"] == "accept"
-        monkeypatch.setattr(api, "act", taken)
+        monkeypatch.setattr(api, "act", refuse)
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     else:
-        assert reply.status_code == 409 and reply.json()["error"]["code"] == "taken"
-        assert reply.json()["error"]["holder"] == {"id": "usr_jon", "name": "Jon"}
+        assert reply.status_code == 409 and reply.json()["error"]["code"] == code
+        assert reply.json()["error"].get("holder") == (holder if code == "taken" else None)
     shown = client.get(path).json()
-    assert (shown["state"], shown["refused_code"], shown["pending_decision"]) == ("submitted", "taken", None)
+    assert (shown["state"], shown["refused_code"], shown["pending_decision"]) == ("submitted", code, None)
     item, = inbox_team.items(api.sub, db)
     assert not item.chat.waiting and item.inbox_group == inbox_team.FROM_TEAM
     assert not launched

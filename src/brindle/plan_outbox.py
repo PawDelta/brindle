@@ -390,7 +390,7 @@ def _named_refusal(exc):
     return "forbidden" if status == 404 else named or f"http_{status}"
 
 
-PLAN_OFFER_STOP_CODES = frozenset({"taken", "not_approved", "claimed", "not_found"})
+PLAN_OFFER_STOP_CODES = frozenset({"taken", "not_approved", "claimed", "shipped", "not_found"})
 
 
 def _plan_offer_accept(body):
@@ -732,7 +732,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                     break
                 conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "
                              "AND state='waiting'", (code, row["seq"], row["client_id"]))
-                if plan_accept and code == "taken":
+                if plan_accept and code in ("taken", "claimed"):
                     reply = getattr(exc, "reply", None)
                     holder = reply.get("holder") if isinstance(reply, dict) else None
                     if isinstance(holder, dict) and isinstance(holder.get("id"), str):

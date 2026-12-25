@@ -3,7 +3,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { DaemonClient } from "../../api/client";
+import { DaemonError, type DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
@@ -81,16 +81,32 @@ it.each([undefined, "brindle"] as const)("opens the work request's plan without 
   expect(within(card).getByRole("button", { name: "View the plan" })).toBeTruthy();
 });
 
-it("a queued plan accept refused as taken settles the card without another Accept", async () => {
+it.each(["taken", "shipped"])("a queued plan accept refused as %s settles the card without another Accept", async (code) => {
   const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" }, conv: "c_general" };
   const { client, change } = live({ ...request, pending_decision: "accept", actions: [] });
   render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
   const card = await screen.findByTestId("work-request");
   expect(card.querySelector('[data-state="pending"]')).toBeTruthy();
-  await change({ ...request, refused_action: "accept", refused_code: "taken" }, { what: "pending", conv: request.conv });
+  await change({ ...request, refused_action: "accept", refused_code: code }, { what: "pending", conv: request.conv });
   await waitFor(() => expect(card.dataset.state).toBe("unavailable"));
   expect(within(card).queryByRole("button", { name: "Accept" })).toBeNull();
-  expect(card.querySelector('[data-code="taken"]')).toBeTruthy();
+  expect(card.querySelector(`[data-code="${code}"]`)).toBeTruthy();
+});
+
+it("reloads a plan offer on conflict and shows the server's explanation for other 409s", async () => {
+  const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" } };
+  const { client } = live(request);
+  const message = "This plan can't be handed over because the sender left.";
+  vi.mocked(client.chatAct)
+    .mockRejectedValueOnce(new DaemonError("conflict", "The plan changed", 409))
+    .mockRejectedValueOnce(new DaemonError("offer_unavailable", `offer_unavailable (HTTP 409): ${message}`, 409));
+  render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
+  const accept = await screen.findByRole("button", { name: "Accept" });
+  await act(async () => fireEvent.click(accept));
+  expect(client.chatRequest).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
 });
 
 it("an edit-access refusal disables Accept and leaves Decline available", () => {

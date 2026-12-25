@@ -615,6 +615,26 @@ def _is_member(link: Any, conv: str, person: str) -> bool:
 
 def chat_members(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
+    plan = params.get("plan")
+    if plan is not None:
+        if not plan or len(plan) > 128:
+            raise ServiceError("invalid", "plan must be a Library document id")
+        unchanged = link.unchanged_epoch()
+        conv = _conv(db, org, params)["conv"]
+        roster = _server(link.api.members, conv, plan)
+        with _cache_read(db, sub, link):
+            if not unchanged(conv):
+                raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
+            _conv(db, org, params)
+            members = []
+            for m in roster.get("members") or []:
+                if isinstance(m, dict):
+                    person = ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
+                                           member=not m.get("former"), ai=bool(m.get("ai"))).to_json()
+                    person.update({flag: m[flag] for flag in ("can_open_plan", "can_take_plan")
+                                   if isinstance(m.get(flag), bool)})
+                    members.append(person)
+            return {"members": members}
     with _cache_read(db, sub, link):
         return _members(link, sub, _conv(db, org, params)["conv"], include_teams=True)
 
@@ -2124,7 +2144,7 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
                 after = _send_act(db, org, sub, link, view, client_id,
                                   {"action": "accept", "expect": act.expect, "offer": "plan"}, live=live)
             except ServiceError as e:
-                if e.code == "taken":
+                if e.code in ("taken", "claimed"):
                     refusal = plan_outbox.refused_act(db, sub, doc, request)
                     holder = refusal["body"].get("holder") if refusal else None
                     if holder:

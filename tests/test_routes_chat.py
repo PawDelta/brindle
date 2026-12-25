@@ -487,6 +487,35 @@ def test_ask_recipient_removed_since_the_form_loaded_queues_nothing_new(monkeypa
     assert (ask(K2).status_code, queued()) == (202, [K1, K2])
 
 
+def test_plan_member_eligibility_is_scoped_to_the_requested_plan(monkeypatch):
+    api = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    api.members = chat_link.ChatApi.members.__get__(api)
+
+    def read(method, path):
+        if path.endswith("?plan=doc_plan"):
+            return {"members": [
+                {"sub": "usr_jon", "can_open_plan": True, "can_take_plan": False},
+                {"sub": "usr_kai", "can_open_plan": True, "can_take_plan": True},
+                {"sub": "usr_ana"},
+            ]}
+        if path.endswith("?plan=doc_private"):
+            raise chat_link.ChatError(404, "not_found")
+        return {"members": [{"sub": "usr_jon"}]}
+
+    api._call = read
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/members"
+    members = {m["sub"]: m for m in client.get(path, params={"plan": "doc_plan"}).json()["members"]}
+    assert members["usr_jon"]["can_open_plan"] is True and members["usr_jon"]["can_take_plan"] is False
+    assert members["usr_kai"]["can_take_plan"] is True
+    assert "can_open_plan" not in members["usr_ana"] and "can_take_plan" not in members["usr_ana"]
+    private = client.get(path, params={"plan": "doc_private"})
+    assert (private.status_code, private.json()["error"]["code"]) == (404, "not_found")
+    ordinary, = client.get(path).json()["members"]
+    assert ordinary["sub"] == "usr_jon" and "can_take_plan" not in ordinary
+
+
 def test_ask_passes_on_plan_access_refusal(monkeypatch):
     api = FakeApi(convs={"c_general": []})
     signed_in(monkeypatch, api)

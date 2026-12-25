@@ -50,12 +50,14 @@ const SAID: Record<string, string> = {
   summary: "reports",
 };
 
-const offerStops: Record<string, string> = {
-  taken: "Someone else has the plan.",
-  not_approved: "The plan is no longer approved.",
-  claimed: "The plan is already being built.",
-  not_found: "The plan can't be opened.",
-};
+const offerStops = new Map([
+  ["taken", "Someone else has the plan."],
+  ["not_approved", "The plan is no longer approved."],
+  ["claimed", "The plan is already being built."],
+  ["shipped", "The plan has shipped."],
+  ["not_found", "The plan can't be opened."],
+]);
+const refreshOffer = new Set(["conflict", "request_settled", "pending_decision"]);
 
 async function sessionCheckout(client: DaemonClient, session: string): Promise<string | undefined> {
   // The daemon may have learned about a checkout since the card was opened.
@@ -79,7 +81,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const plan = request.offer === "plan" && !request.via;
   const answered = answer?.before === request ? answer.after : request;
   const code = refusal?.request === request.request ? refusal.code : answered.refused_action === "accept" ? answered.refused_code : null;
-  const stopped = plan && answered.state === "submitted" && code ? offerStops[code] : undefined;
+  const stopped = plan && answered.state === "submitted" && code ? offerStops.get(code) : undefined;
   const state = stopped ? "unavailable" : answered.state ?? "submitted";
   const pending = state === "submitted" && (!!request.pending_decision || queued === request);
   const actions = pending || stopped ? [] : answered.actions ?? [];
@@ -102,14 +104,14 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const no = "Decline";
   const why = "Why are you declining it?";
   const planId = typeof request.about?.plan === "string" && request.about.plan ? request.about.plan : null;
-  const [details, setDetails] = useState<{ request: ChatRequestDTO; design: SharedDesign; doc?: AnalysisDocDetail }>();
+  const [details, setDetails] = useState<{ request: ChatRequestDTO; design?: SharedDesign; doc?: AnalysisDocDetail }>();
   const design = details?.request === request ? details.design : undefined;
   useEffect(() => {
     if (!plan || !planId || typeof client.sharedDesign !== "function") return;
     let live = true;
-    void Promise.all([client.sharedDesign(planId), typeof client.doc === "function" ? client.doc(planId).catch(() => undefined) : undefined]).then(([design, doc]) => {
+    void Promise.all([client.sharedDesign(planId).catch(() => undefined), typeof client.doc === "function" ? client.doc(planId).catch(() => undefined) : undefined]).then(([design, doc]) => {
       if (live && (!store || (account && chatAccountFresh(store.getState().chat, account)))) setDetails({ request, design, doc });
-    }, () => undefined);
+    });
     return () => { live = false; };
   }, [client, plan, planId, request, account, store]);
   const noEdit = plan && state === "submitted" && code === "forbidden";
@@ -118,7 +120,10 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const ownerName = personName(usePerson(owner?.id));
   const holder = refusal?.request === request.request && refusal.holder
     || (owner?.id !== request.from?.sub ? owner?.name || ownerName : null);
-  const planLine = design && ["Approved", `${design.split.length} ${design.split.length === 1 ? "step" : "steps"}`,
+  const stage = ownership?.build || design?.phase === "building" ? "Building"
+    : design?.phase === "shipped" ? "Shipped"
+      : design?.phase === "approved" || (!design?.phase && design?.state === "approved") ? "Approved" : null;
+  const planLine = [stage, design && `${design.split.length} ${design.split.length === 1 ? "step" : "steps"}`,
     ownership ? owner ? owner.id === me ? "yours" : `with ${owner.name || ownerName || "a teammate"}` : "nobody has it" : null].filter(Boolean).join(", ");
   const viewPlan = planId && navigate ? () => {
     if (fresh(generation.current)) navigate({ screen: "shared-design", doc: planId, workRequest: request.request });
@@ -134,7 +139,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const canAccept = canAnswer && !rejecting;
   const canDelete = actions.includes("delete");
   const waitingForYou = compact && inboxShowsBrindle === undefined && state === "submitted" && (mine || actions.includes("accept"));
-  const open = waitingForYou || request.session ? undefined : onOpen;
+  const open = stopped || waitingForYou || request.session ? undefined : onOpen;
   const title = design?.title || request.title || "A work request";
   const checkout = repos.includes(repo) ? repo : repos[0];
 
@@ -170,8 +175,18 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       if (!acted.pending) onDone();
     }, (e: unknown) => {
       if (!fresh(current)) return;
-      if (plan && body.action === "accept" && e instanceof DaemonError && (offerStops[e.code] || e.code === "forbidden")) {
-        setRefusal({ request: request.request, code: e.code, holder: e.holder?.name ?? undefined });
+      if (plan && body.action === "accept" && e instanceof DaemonError) {
+        if (offerStops.has(e.code) || e.code === "forbidden") {
+          setRefusal({ request: request.request, code: e.code, holder: e.holder?.name ?? undefined });
+        } else if (e.status === 409 && refreshOffer.has(e.code)) {
+          onDone();
+        } else if (e.status === 409) {
+          const prefix = `${e.code} (HTTP 409)`;
+          const reason = e.message.startsWith(prefix) ? e.message.slice(prefix.length).replace(/^: /, "") : e.message;
+          setError(reason || "This plan can't be handed over.");
+        } else {
+          setError(e.message);
+        }
       } else {
         setError(e instanceof Error ? e.message : String(e));
       }
@@ -216,7 +231,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
               ? <button type="button" className="text-left underline decoration-line underline-offset-2" onClick={viewPlan}>{title}</button> : title}</h3>
             {canAnswer && planLine && <p className="text-xs text-ink-3">{planLine}</p>}
           </div>
-          {viewPlan && <button type="button" className={`${button} shrink-0 px-2 py-0.5 text-xs`} onClick={viewPlan}>View the plan</button>}
+          {viewPlan && !stopped && <button type="button" className={`${button} shrink-0 px-2 py-0.5 text-xs`} onClick={viewPlan}>View the plan</button>}
         </div> : (inboxTitle === undefined || (request.title && request.title !== inboxTitle)) && <h3 className="break-words text-sm font-semibold text-ink">{waitingForYou && onOpen
           ? <button type="button" className="max-w-full break-words text-left hover:underline" onClick={onOpen}>{title}</button>
           : title}</h3>}
@@ -225,7 +240,8 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
       {!noteAbove && !stopped && note}
       {plan && canAnswer && design?.lede && <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{design.lede}</p>}
       {plan && !pending && (stopped || noEdit) && <p role="status" className="text-xs text-ink-2" data-state="refused" data-code={code}>
-        {code === "taken" && holder ? `${holder} has the plan.` : stopped || "You need edit access to accept this plan."}
+        {code === "taken" && holder ? `${holder} has the plan.`
+          : code === "claimed" && holder ? `${holder} is building the plan.` : stopped || "You need edit access to accept this plan."}
       </p>}
       {plan && !pending && !stopped && <p className="text-xs text-ink-2" data-request-state={state}>
         {state === "completed" ? mine ? "Accepted by you. The plan is yours." : `Accepted by ${to}. ${to} has the plan.`
@@ -248,9 +264,10 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         ? <button type="button" className="text-ink underline" disabled={busy} onClick={() => void openSession(request.session!)}>Open the session</button>
         : "A session on this machine works on it."}</p>}
       {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
-      {!pending && request.refused_action && !stopped && !noEdit && (
+      {!pending && request.refused_action && !stopped && !noEdit && !(plan && code && refreshOffer.has(code)) && (
         <p className={alert} role="alert" data-state="refused" data-code={request.refused_code ?? undefined}>
-          The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.
+          {plan && request.refused_action === "accept" ? "This plan can't be handed over."
+            : <>The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.</>}
         </p>
       )}
       {error && !stopped && <p className={alert} role="alert">{error}</p>}
