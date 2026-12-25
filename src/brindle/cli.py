@@ -3083,7 +3083,10 @@ def docs_list(archived: bool = typer.Option(False, "--archived", help="List only
         _fail(f"library: {e}")
     resp = _docs_call("GET", f"/analysis-docs?scope_kind=user&scope_id={sub}&archived=1")
     kept_only = [d for d in local_library.listed() if d["local_only"]]
-    for d in _archive_listing(DB(), [*(resp.get("docs") or []), *kept_only], archived):
+    # A server that can't archive leaves the archive of a doc kept here on its record.
+    here = {r["server_id"]: r["archived_at"] for r in local_library.records() if r.get("server_id") and r.get("archived_at")}
+    docs = [dict(d, archived_at=d.get("archived_at") or here.get(d.get("doc_id"))) for d in resp.get("docs") or []]
+    for d in _archive_listing(DB(), [*docs, *kept_only], archived):
         typer.echo(f"{d.get('doc_id')}  v{d.get('version', 1)}  {d.get('title', '')}")
 
 

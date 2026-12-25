@@ -12,8 +12,9 @@ from test_plan_retention_reader import reader
 @pytest.fixture
 def archiving(library, monkeypatch):  # noqa: F811
     """The Library with the server's per-person archive (pawdelta-web docs/doc-archive-api.md).
-    ``archive_answer``: what archive and unarchive answer instead of doing it."""
-    library.archive_answer = None
+    ``archive_answer``: what archive and unarchive answer instead of doing it.
+    ``delete``: "lost" deletes a doc but its reply never arrives, "refused" doesn't delete it."""
+    library.archive_answer = library.delete = None
 
     def call(method, path, body=None, **kwargs):
         route = path.split("?")[0].split("/")[2:]
@@ -21,10 +22,16 @@ def archiving(library, monkeypatch):  # noqa: F811
             status, got = library(method, path, body, **kwargs)
             docs = [dict(d, archived_at=library.docs[d["doc_id"]].get("archived_at")) for d in got["docs"]]
             return status, {"docs": [d for d in docs if "archived=1" in path or d["archived_at"] is None]}
+        if len(route) == 1 and route[0] not in library.docs:
+            return 404, {"error": "not_found"}
         if method == "GET" and len(route) == 1:
             return 200, {"source": library.docs[route[0]]["source"]}
         if method == "DELETE" and len(route) == 1:
+            if library.delete == "refused":
+                return 500, {"error": "boom"}
             del library.docs[route[0]]
+            if library.delete == "lost":
+                raise RuntimeError("connection reset")
             return 200, {}
         if route[1:] in (["archive"], ["unarchive"]):
             if library.archive_answer:
@@ -97,6 +104,12 @@ def test_library_doc_kept_on_this_mac_follows_its_server_copy(db, archiving):
         assert app.post("/v1/analysis-docs/uploaded/unarchive").status_code == 200
         assert set(listed(app)) == {"moved", "local-1"} and listed(app, archived="1") == {}
 
+    archiving.archive_answer = (404, {"detail": "Not Found"})       # an older server: this Mac's record holds it
+    run = CliRunner().invoke
+    assert run(cli.app, ["docs", "archive", "local-1"]).exit_code == 0
+    assert "uploaded" not in run(cli.app, ["docs", "list"]).output
+    assert "uploaded" in run(cli.app, ["docs", "list", "--archived"]).output
+
 
 def test_library_doc_keeps_its_archive_when_shared_and_unshared(db, archiving, monkeypatch):
     kept = local_library.add([{"name": "a.md", "md": "# A"}], None, doc_id="local-1", identity="a" * 40)["doc_id"]
@@ -118,6 +131,28 @@ def test_library_doc_keeps_its_archive_when_shared_and_unshared(db, archiving, m
         assert app.request("DELETE", f"/v1/analysis-docs/{kept}/share", json=team).status_code == 200
         assert local_library.get(kept)["server_id"] is None
         assert listed(app) == {} and set(listed(app, archived="1")) == {kept}
+
+
+@pytest.mark.parametrize("delete, held_here", [
+    pytest.param("lost", 5, marks=pytest.mark.variant("The copy is gone, so this Mac must already hold its archive")),
+    pytest.param("refused", None, marks=pytest.mark.variant(
+        "The copy stands and holds the archive: a second one here would outlast an unarchive on the website")),
+])
+@pytest.mark.parametrize("leaves", ["unshare", "move"])
+def test_library_doc_keeps_its_archive_when_deleting_its_server_copy_fails(db, archiving, monkeypatch, leaves, delete,
+                                                                           held_here):
+    archiving.docs["uploaded"] = {"source": None, "scopes": [], "archived_at": 5}
+    local_library.add([{"name": "a.md", "md": "# A"}], None, doc_id="local-1")
+    local_library.update("local-1", server_id="uploaded", shared=[{"kind": "group", "id": "t_1"}])
+    monkeypatch.setattr(routes_actions, "library_on_this_mac", lambda repo=None: True)
+    archiving.delete = delete
+    if leaves == "move":
+        assert local_library._to_local("user_1", None, None) == (0, 1)
+    else:
+        with reader() as app:
+            assert app.request("DELETE", "/v1/analysis-docs/local-1/share", json={"scope": "team:t_1"}).status_code >= 400
+    assert local_library.get("local-1").get("archived_at") == held_here
+    assert ("uploaded" in archiving.docs) == (delete == "refused")
 
 
 def test_library_doc_kept_only_on_this_mac_archives_and_comes_back(db, archiving):
