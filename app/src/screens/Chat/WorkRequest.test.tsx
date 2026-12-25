@@ -230,7 +230,7 @@ it("request_account: a stale card cannot accept another organization's request w
 it.each(["open", "closed"])("lets the daemon resolve the requested repository and navigates only while the page is current (%s)", async (page) => {
   const target = "github.com/acme/search";
   const request = { ...waiting, about: { repo: target } };
-  const { client } = live(request);
+  const { client, change } = live(request);
   const session = { id: "s_search", created_at: 1, mode: "chat", profile: "lead", status: "running", workspace_id: "w_search" };
   const checkouts = ["/w/other", "/w/search"];
   client.repos = async () => checkouts.map((repo_root) => ({ repo_root, name: repo_root }));
@@ -256,7 +256,18 @@ it.each(["open", "closed"])("lets the daemon resolve the requested repository an
   if (page === "closed") cleanup();
   await act(async () => { finish(); });
   if (page === "closed") expect(route).toBeUndefined();
-  else expect(route).toEqual({ screen: "session", root: session.id, repo: "/w/search" });
+  else {
+    expect(route).toEqual({ screen: "session", root: session.id, repo: "/w/search" });
+    cleanup();
+    await change({ ...request, state: "accepted", session: session.id, actions: [] });
+    const navigate = vi.fn();
+    render(<WorkRequestCard client={client} request={request.request} title={request.title!} navigate={navigate} />);
+    const card = await screen.findByTestId("work-request");
+    expect(card.dataset.state).toBe("accepted");
+    expect(within(card).getByTestId("request-session")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: request.title }));
+    expect(navigate).toHaveBeenCalledWith({ screen: "chat-request", request: request.request });
+  }
 });
 
 it("UC-43 the open card follows its sender's withdrawal, with nothing left to do (F-inbox-supervisors-10)", async () => {
@@ -273,6 +284,7 @@ it("UC-43 the open card follows its sender's withdrawal, with nothing left to do
   await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("canceled"));
   expect(card.querySelector('[data-request-state="canceled"]')).toBeTruthy();
   expect(within(screen.getByTestId("work-request")).queryByRole("button", { name: /^(Accept|Decline)$/ })).toBeNull();
+  expect(within(card).getAllByRole("button")).toHaveLength(1);
 });
 
 it("UC-44 the open request page shows the sender's answer once it arrives (F-inbox-supervisors-11)", async () => {

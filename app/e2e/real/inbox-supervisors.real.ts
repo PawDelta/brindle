@@ -656,7 +656,7 @@ step(4, "UC-53 [channel] the owner deletes their work request to the member from
   const member = await toConv("member", conv);
   await expect(requestCard(member, one.request)).toHaveAttribute("data-state", "submitted");
   const owner = await toConv("owner", conv);
-  const del = requestCard(owner, one.request).getByRole("button", { name: /delete/i });
+  const del = requestCard(owner, one.request).locator('[data-action="request-delete"]');
   await expect(del).toHaveCount(1);
   await del.click();
   await expect(requestCard(member, one.request)).toHaveAttribute("data-state", "canceled");
