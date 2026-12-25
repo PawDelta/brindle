@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { ChatConvDTO, ChatMemberDTO, ChatState } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
 import { useAppState, useStore } from "../../store/useStore";
+import { personName } from "./people";
 
 const changes = new EventTarget();
 const MAX_READS = 4;
@@ -21,12 +22,27 @@ interface Roster {
 const sameRoster = (roster: Roster | undefined, row: ChatConvDTO, rejoins: ChatState["rejoins"]) =>
   roster && roster.version === row.version && roster.rejoin === rejoins.get(row.conv);
 
+const DirectPeople = createContext<(row: ChatConvDTO) => ChatMemberDTO[] | undefined>(() => undefined);
+
+export const useDirectPeople = () => useContext(DirectPeople);
+
+export function convTitle(conv: ChatConvDTO, people?: ChatMemberDTO[]): string {
+  const names = conv.type === "dm" && people?.map((p) => people.length === 1
+    ? personName(p) : p.name?.trim().split(/\s+/)[0] || personName(p)).filter(Boolean).join(", ");
+  return names || conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
+}
+
+export function useConvTitle() {
+  const peopleFor = useDirectPeople();
+  return (conv: ChatConvDTO) => convTitle(conv, peopleFor(conv));
+}
+
 /* Conversation summaries have no roster. Read it once per version for each DM (groups are DMs too).
    Keep completed and failed reads scoped to the signed-in account. */
-export function useSidebarPeople(client: DaemonClient | null) {
+export function DirectPeopleProvider({ client, children }: { client: DaemonClient | null; children: ReactNode }) {
   const store = useStore();
-  const [snapshot, setSnapshot] = useState<{ account: ChatAccount; rosters: Map<string, Roster> }>();
-  const ready = useAppState((s) => !!snapshot && s.chat.link === "live" && chatAccountFresh(s.chat, snapshot.account));
+  const [snapshot, setSnapshot] = useState<{ account: ChatAccount; client: DaemonClient; rosters: Map<string, Roster> }>();
+  const ready = useAppState((s) => !!snapshot && snapshot.client === client && s.chat.link === "live" && chatAccountFresh(s.chat, snapshot.account));
   const rejoins = useAppState((s) => s.chat.rejoins);
 
   useEffect(() => {
@@ -35,7 +51,7 @@ export function useSidebarPeople(client: DaemonClient | null) {
     let account: ChatAccount | null = null;
     const rosters = new Map<string, Roster>();
     const pending = new Set<string>();
-    const publish = () => { if (account) setSnapshot({ account, rosters: new Map(rosters) }); };
+    const publish = () => { if (account) setSnapshot({ account, client, rosters: new Map(rosters) }); };
     const pump = () => {
       if (!live) return;
       const chat = store.getState().chat;
@@ -84,8 +100,9 @@ export function useSidebarPeople(client: DaemonClient | null) {
     };
   }, [client, store]);
 
-  return (row: ChatConvDTO) => {
+  const peopleFor = useCallback((row: ChatConvDTO) => {
     const roster = ready ? snapshot?.rosters.get(row.conv) : undefined;
     return roster && sameRoster(roster, row, rejoins) ? roster.people : undefined;
-  };
+  }, [ready, snapshot, rejoins]);
+  return <DirectPeople.Provider value={peopleFor}>{children}</DirectPeople.Provider>;
 }

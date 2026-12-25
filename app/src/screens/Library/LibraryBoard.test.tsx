@@ -4,7 +4,7 @@ import type { ChatProposalDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { LibraryBoard } from "./LibraryBoard";
-import { docQueue } from "./libraryStages";
+import { docQueue, type DesignRecord } from "./libraryStages";
 
 afterEach(cleanup);
 
@@ -19,6 +19,29 @@ it("points to @brindle on a channel's board, on a server that has it", async () 
     </StoreContext.Provider>);
   });
   expect(screen.getByTestId("board-ask-brindle")).toBeTruthy();
+});
+
+it("names the teammate who last changed the order when the board knows them", async () => {
+  const store = createAppStore();
+  const signIn = (sub: string) => store.dispatch({ type: "chat_state", state: { on: true, org: "org_a",
+    link: "live", me: { sub }, conversations: [{ conv: "c", type: "channel" }] } });
+  signIn("a");
+  const order = { columns: {}, changed_by: "person_b", changed_at: Math.floor(Date.now() / 1000) };
+  const client = { chatOrder: async () => order, chatPutOrder: async () => order };
+  const board = (records: Map<string, DesignRecord>) => <StoreContext.Provider value={store}>
+    <LibraryBoard docs={[]} queue={docQueue([])} records={records} folderOf={() => undefined}
+      onOpen={vi.fn()} order={{ conv: "c", client }} />
+  </StoreContext.Provider>;
+  const { rerender } = render(board(new Map([["plan", { design: { ownership: {
+    author: { id: "person_b", name: "Maya Chen" }, owner: null, can: {},
+  } } }]])));
+  const note = await screen.findByTestId("board-order-note");
+  expect(note.textContent).toContain("Maya Chen");
+  rerender(board(new Map()));
+  expect(note.textContent).not.toContain("person_b");
+  expect(note.textContent).not.toContain("Maya Chen");
+  await act(async () => { signIn("person_b"); });
+  expect(screen.getByTestId("board-order-note").textContent).toContain("you");
 });
 
 it("continues past an empty proposal page to an older refused publication", async () => {

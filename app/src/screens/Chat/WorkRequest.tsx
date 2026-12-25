@@ -244,7 +244,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
             {canAnswer && planLine && <p className="text-xs text-ink-3">{planLine}</p>}
           </div>
           {viewPlan && canAnswer && <button type="button" className={`${button} shrink-0 px-2 py-0.5 text-xs`} onClick={viewPlan}>View the plan</button>}
-        </div> : (inboxTitle === undefined || (request.title && request.title !== inboxTitle)) && <h3 className="break-words text-sm font-semibold text-ink">{waitingForYou && onOpen
+        </div> : (inboxTitle === undefined || (request.title && request.title !== inboxTitle)) && <h3 className="break-words text-sm font-semibold text-ink">{!open && onOpen
           ? <button type="button" className="max-w-full break-words text-left hover:underline" onClick={onOpen}>{title}</button>
           : title}</h3>}
         {target && !canAnswer && inboxShowsBrindle === undefined && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}
