@@ -496,8 +496,6 @@ export function convMark(row: ChatConvDTO): ConvMark {
   const mentions = row.mentions ?? 0;
   if (mentions > 0) return { state: "mention", count: mentions };
   if (!unread || row.muted) return { state: "none", count: 0 };
-  // An unread direct message counts as a mention: it is to the person.
-  if (row.type === "dm") return { state: "mention", count: 1 };
   return { state: "unread", count: 0 };
 }
 

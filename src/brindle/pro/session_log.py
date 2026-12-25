@@ -522,9 +522,11 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
     from brindle import sessions
 
     done = _set_private(db, root_id, private, org)
-    # Read after the switch: a move that commits later reads the switch itself.
-    if private and (holder := sessions.transfer_destination(db, root_id)):
+    # Read after each switch: a move that commits later reads the switch itself, one before it is followed.
+    last = root_id
+    while private and (holder := sessions.transfer_destination(db, root_id)) and holder != last:
         _set_private(db, holder, True)
+        last = holder
     return done
 
 
@@ -773,10 +775,12 @@ def private_here(db: DB, root_id: str) -> bool:
         for org in chat_cache.chat_on_orgs(db)))
 
 
-def goal_private(db: DB, private: bool, archived_at: float) -> bool:
-    """Whether a deleted session's goal is private to whoever takes it back: its session was private when it
-    was archived, or chat came on in an organization here after that."""
-    return private or any(started_before_chat(None, org, chat_cache.person(db, org, "on_since"), archived_at)
+def goal_private(db: DB, root_id: str, private: bool, archived_at: float) -> bool:
+    """Whether the deleted session ``root_id``'s goal is private to whoever takes it back: the session was
+    private when it was archived (its row says so for an archive that doesn't), or chat came on in an
+    organization here after that."""
+    found = row(db, root_id)
+    return private or bool(found and found["private"]) or any(started_before_chat(None, org, chat_cache.person(db, org, "on_since"), archived_at)
                           for org in chat_cache.chat_on_orgs(db))
 
 

@@ -1272,9 +1272,8 @@ def _library_snapshot(db: DB, org: str, link: Any, back: dict) -> dict | None:
     return library if isinstance(library, dict) and library.get("doc") else None
 
 
-def _stage(design: dict | None, *, shared: bool = False) -> str:
-    """The board's column for a Library item (``stageOf`` in app/src/screens/Library/libraryStages.ts),
-    from the Library's design view; an item with no design is a draft, as the board shows it."""
+def _stage(design: dict | None) -> str | None:
+    """The board's stage when the Library's design view supplies one."""
     design = design or {}
     build = (design.get("ownership") or {}).get("build") if isinstance(design.get("ownership"), dict) else None
     if isinstance(build, dict):
@@ -1283,9 +1282,21 @@ def _stage(design: dict | None, *, shared: bool = False) -> str:
     signed = [s for s in design.get("sign_offs") or [] if isinstance(s, dict)]
     if design.get("ready") and rev is not None and any(s.get("rev") == rev for s in signed):
         return "approved"
-    if shared or any(design.get(k) for k in ("reviewers", "pending_reviewers", "pending_policies", "shared_with")):
+    if any(design.get(k) for k in ("reviewers", "pending_reviewers", "pending_policies", "shared_with")):
         return "in-review"
-    return "drafting"
+    return None
+
+
+def _is_plan_doc(doc: dict, design: dict | None) -> bool:
+    """The plan markers used by Library/libraryStages.ts's isPlanDoc."""
+    source = doc.get("source")
+    ref = source.get("ref") if isinstance(source, dict) else None
+    if doc.get("plan_repo") or doc.get("draft") or (isinstance(ref, str) and ref.startswith("v_")):
+        return True
+    design = design or {}
+    versions = [doc.get("latest_version"), design.get("latest_version")]
+    versions.extend(row.get("version") for row in design.get("versions") or [] if isinstance(row, dict))
+    return any(isinstance(version, (int, float)) and version > 0 for version in versions)
 
 
 def _library_access(doc: str, link: Any, sub: str) -> dict | None:
@@ -1316,6 +1327,7 @@ def _library_access(doc: str, link: Any, sub: str) -> dict | None:
     design = got.get("design")
     if not isinstance(design, dict) or design.get("rev") is None:
         design = ask(shared_docs._path(doc), (403, 404))  # older detail responses omit the design
+    kind = got.get("kind")
     review = None
     if isinstance(design, dict) and isinstance(rev := design.get("rev"), int):
         reviewers = [{"sub": r["sub"], "required": r.get("required") is not False}
@@ -1324,8 +1336,15 @@ def _library_access(doc: str, link: Any, sub: str) -> dict | None:
                      for s in design.get("sign_offs") or [] if isinstance(s, dict) and isinstance(s.get("sub"), str)]
         review = ChatLibraryReviewDTO(rev=rev, reviewers=reviewers, sign_offs=sign_offs,
                                       can_sign_off=shared_reader._can_sign(design, sub))
-    return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design, shared=_doc_has_shares(got)),
-            "review": review}
+    stage = _stage(design)
+    if kind not in ("decision", "backlog_item") and (review is not None or stage or _is_plan_doc(got, design)):
+        kind = "plan"
+    if stage is None:
+        if (kind == "plan" or review is not None) and _doc_has_shares(got):
+            stage = "in-review"
+        elif kind == "plan":
+            stage = "drafting"
+    return {"title": got.get("title"), "kind": kind, "stage": stage, "review": review}
 
 
 def chat_library_links(db: DB, params: Params, body: Body) -> dict:
@@ -1342,12 +1361,14 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
         if _account(db) != (org, sub, link):    # the Library answers as the signed-in account: not a new one
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
         readable = _library_access(doc, link, sub)
-        shown = {**snapshot, **{k: v for k, v in (readable or {}).items() if v}}
-        item = ChatLibraryLinkDTO(doc=doc, title=shown.get("title"), kind=shown.get("kind"),
-                                  stage=shown.get("stage"), access=readable is not None)
-    review = readable.get("review") if readable is not None else None
-    return ChatLibraryLinksDTO(links=[item], review=review).model_dump(
-        mode="json", exclude={"review"} if review is None else None)
+        if readable is None:
+            item = ChatLibraryLinkDTO(doc=doc, title=snapshot.get("title"), kind=snapshot.get("kind"), access=False)
+            return ChatLibraryLinksDTO(links=[item]).model_dump(mode="json", exclude_unset=True)
+        item = ChatLibraryLinkDTO(doc=doc, title=readable.get("title") or snapshot.get("title"),
+                                  kind=readable.get("kind") or snapshot.get("kind"),
+                                  stage=readable.get("stage"), access=True)
+    review = readable.get("review")
+    return ChatLibraryLinksDTO(links=[item], review=review).model_dump(mode="json", exclude={"review"} if review is None else None)
 
 
 # Ask for access is not a chat route: the app calls the existing

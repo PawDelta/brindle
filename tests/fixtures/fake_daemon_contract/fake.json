@@ -333,7 +333,7 @@
       "doc": "doc_1",
       "title": "Cache decision",
       "kind": "decision",
-      "stage": "drafting",
+      "stage": null,
       "access": true
      }
     ]

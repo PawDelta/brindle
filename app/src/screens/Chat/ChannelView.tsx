@@ -22,7 +22,7 @@ import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
-import { convTitle, privateTo, threadTitle, useConvTitle, useDirectPeople } from "./sidebarPeople";
+import { convTitle, privateTo, useConvTitle, useDirectPeople } from "./sidebarPeople";
 import { useNoSessionsHere } from "./useRepoChannels";
 import { PlansPanel } from "./PlansPanel";
 import { RequestPlanPanel } from "./PlanDetail";
@@ -108,7 +108,7 @@ export function LinkNotice({ conv, thread = false }: { conv: string; thread?: bo
 function Replies({ conv, message, count, onOpen }: { conv: string; message: ChatPostDTO; count: number; onOpen(trigger: HTMLButtonElement): void }) {
   const newest = useAppState((s) => chatWindow(s.chat, conv, message.seq)?.messages.at(-1));
   const knownAt = newest && newest.seq >= count && !newest.deleted ? newest.at : undefined;
-  return <ReplyBox title={message.deleted ? undefined : threadTitle(message.text)} count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
+  return <ReplyBox count={count} at={Math.max(knownAt ?? 0, message.last_reply_at ?? 0)} onOpen={onOpen} />;
 }
 
 function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLeft }: Omit<ChannelViewProps, "conv"> & {

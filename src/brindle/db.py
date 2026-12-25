@@ -7139,7 +7139,7 @@ class DB:
             c.execute("UPDATE goal_archives SET restored_by=?, restored_at=? WHERE root_id=?",
                       (root_id, time.time(), archived_root))
             g = json.loads(row["goal"])
-            if session_log.goal_private(self, bool(g.get("private")), row["archived_at"]):
+            if session_log.goal_private(self, archived_root, bool(g.get("private")), row["archived_at"]):
                 session_log.start_private(c, root_id)     # with the goal, so neither is ever offered
             fields: dict[str, object] = {
                 "goal": g["goal"], "detail": g.get("detail"), "summary": g.get("summary"),
