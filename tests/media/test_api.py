@@ -11,7 +11,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from brindle.daemon.app import build_app
-from brindle.media import entry, server_client, settings
+from brindle.media import entry, onboarding, server_client, settings
 from brindle.media.clock import SystemClock
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform
@@ -273,6 +273,64 @@ def test_sources_accounts_and_rule_update(api):
     [account] = api("GET", "/v1/media/accounts").json()["accounts"]
     assert (account["platform"], account["group"]) == ("bluesky", "Bluesky")
     assert api("GET", "/v1/media/today").json()["posts"] == []
+
+
+def test_add_source_saved_and_listed(api):
+    address = "example.com/news"
+    saved = api("POST", "/v1/media/sources", json={"address": address})
+
+    assert saved.status_code == 200
+    assert saved.json()["name"] == address
+    assert api("GET", "/v1/media/sources").json()["sources"] == [saved.json()]
+
+
+def test_add_source_duplicate_from_onboarding_at_limit(api):
+    address = "example.com"
+    with closing(MediaStore()) as store:
+        onboarding.save_setup(store, {
+            "accounts": [{"platform": "x", "handle": "acme"}],
+            "voice": "Plain", "approve": True,
+            "sources": [{"kind": "feed", "name": address}] + [
+                {"kind": "site", "name": f"example.org/{i}"} for i in range(49)
+            ],
+        }, SystemClock())
+    existing = api("GET", "/v1/media/sources").json()["sources"]
+    for equivalent in ("https://EXAMPLE.com/", "https://example.com:443"):
+        saved = api("POST", "/v1/media/sources", json={"address": equivalent})
+        assert saved.status_code == 200
+        assert saved.json() == next(source for source in existing if source["name"] == address)
+    assert api("POST", "/v1/media/sources", json={"address": "example.net"}).status_code == 400
+    assert api("GET", "/v1/media/sources").json()["sources"] == existing
+
+
+def test_add_source_invalid_address_or_media_off(api):
+    api("PUT", "/v1/media/switch", json={"enabled": False})
+    assert api("POST", "/v1/media/sources", json={"address": "example.com"}).status_code == 409
+    assert not MediaStore().exists()
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    refused = api("POST", "/v1/media/sources", json={"address": "http://127.0.0.1/news"})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (400, "invalid")
+    assert api("GET", "/v1/media/sources").json()["sources"] == []
+
+
+def test_add_source_forwarded_when_hosted(api, monkeypatch):
+    address = "example.com/news"
+    source = {"id": "team-source", "name": address, "kind": "site", "detail": "0 items read",
+              "visibility": "public", "rule": "Quote freely"}
+
+    class Server:
+        def request(self, method, path, query, body, content_type, output, **kwargs):
+            if (method, path, query, json.load(body)) == ("POST", "/media/sources", "", {"address": address}):
+                output.write(json.dumps(source).encode())
+                output.seek(0)
+                return 200, "application/json"
+            pytest.fail(f"Unexpected media request: {method} {path}")
+
+    monkeypatch.setattr(server_client.MediaServerClient, "connected", lambda: Server())
+    saved = api("POST", "/v1/media/sources", params={"_media_source": "server-if-connected"},
+                json={"address": address})
+    assert saved.json() == source
+    assert not MediaStore().exists()
 
 
 @pytest.fixture
@@ -640,8 +698,11 @@ def test_setup_saves_the_whole_result_and_marks_done_last(api, monkeypatch):
     # a setup the engine refuses is not done, and leaves nothing behind
     assert api("PUT", "/v1/media/setup", json={**SETUP, "voice": "Loud"}).status_code == 400
     assert api("PUT", "/v1/media/setup", json={**SETUP, "accounts": []}).status_code == 400
+    bad_source = {"kind": "site", "name": "localhost"}
+    assert api("PUT", "/v1/media/setup", json={**SETUP, "sources": [*SETUP["sources"], bad_source]}).status_code == 400
     assert api("GET", "/v1/media/setup").json()["done"] is False
     assert api("GET", "/v1/media/accounts").json()["accounts"] == []
+    assert api("GET", "/v1/media/sources").json()["sources"] == []
 
     saved = api("PUT", "/v1/media/setup", json=SETUP).json()
     first_id = saved["accounts"][0]["id"]

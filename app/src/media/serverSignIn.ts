@@ -1,9 +1,9 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
 import { openExternal } from "../api/open";
 import type { DaemonClient } from "../api/client";
 import { DaemonError } from "../api/errors";
-import { captureMediaSwitchIntent, mediaStoreChanging, withMediaSwitchWrite } from "./enabled";
+import { captureMediaSwitchIntent, mediaStoreChanging, waitForMediaStoreChange, withMediaSwitchWrite } from "./enabled";
 
 const shell = { ...oauthLoopback, openUrl: openExternal };
 let signingIn = false;
@@ -19,10 +19,26 @@ export function mediaSessionRevision(client: DaemonClient | null | undefined) {
   return client ? revisions.get(client) ?? 0 : 0;
 }
 
+export type MediaAction = {
+  canWrite(): boolean;
+  acceptReply(): Promise<boolean>;
+};
+
 // Take this before queueing or awaiting work so its continuations stay with the original store.
-export function captureMediaAction(client: DaemonClient | null | undefined) {
-  const revision = mediaSessionRevision(client);
-  return () => revision === mediaSessionRevision(client) && !mediaStoreChanging(client);
+export function useCaptureMediaAction(client: DaemonClient | null | undefined) {
+  const latest = useRef(client);
+  latest.current = client;
+  return useCallback((): MediaAction => {
+    const revision = mediaSessionRevision(client);
+    const sameSession = () => client === latest.current && revision === mediaSessionRevision(client);
+    return {
+      canWrite: () => sameSession() && !mediaStoreChanging(client),
+      async acceptReply() {
+        while (client && sameSession() && mediaStoreChanging(client)) await waitForMediaStoreChange(client);
+        return sameSession();
+      },
+    };
+  }, [client]);
 }
 
 export function useMediaSessionRevision(client: DaemonClient | null | undefined) {

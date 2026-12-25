@@ -4,16 +4,59 @@ import { FakeDaemon } from "../test/fakeDaemon";
 import { holdMediaWrite } from "../test/mediaSession";
 import { SOURCES, readingOf } from "./fixtures";
 import { MediaScreen } from "./MediaScreen";
-import { disconnectMediaServer } from "./serverSignIn";
 import { SourcesView } from "./SourcesView";
 
 afterEach(cleanup);
 
-it("drops a queued rule for the old Encore session", async () => {
+it("opens Add source from MediaScreen, dismisses it with Escape, and lists the saved address", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  const path = "/v1/media/sources";
+  const { firstWrite, writes, release } = holdMediaWrite(daemon, path);
+  render(<MediaScreen enabled client={daemon.client()} view="sources" />);
+
+  const opener = await screen.findByRole("button", { name: "Add source" });
+  const address = () => screen.queryByRole("textbox", { name: "Feed or website address" });
+  fireEvent.click(opener);
+  expect(address()).toBe(document.activeElement);
+  fireEvent.keyDown(address()!, { key: "Escape" });
+  expect(address()).toBeNull();
+
+  fireEvent.click(opener);
+  const name = "example.com/news";
+  fireEvent.change(address()!, { target: { value: name } });
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Add" });
+  fireEvent.click(submit);
+  await firstWrite;
+  fireEvent.submit(submit.form!);
+  expect(writes).toEqual([path]);
+  await act(async () => release());
+  expect(await within(screen.getByRole("region", { name: "Public" })).findByText(name)).toBeTruthy();
+  expect(address()).toBeNull();
+});
+
+it("keeps the typed address and allows another attempt after Add source fails", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  render(<MediaScreen enabled client={daemon.client()} view="sources" />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Add source" }));
+  const address = screen.getByRole<HTMLInputElement>("textbox", { name: "Feed or website address" });
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Add" });
+  fireEvent.change(address, { target: { value: "localhost" } });
+  fireEvent.click(submit);
+  expect(address.disabled).toBe(true);
+  expect(submit.disabled).toBe(true);
+  await screen.findByRole("alert");
+  expect(address.value).toBe("localhost");
+  expect(submit.disabled).toBe(false);
+});
+
+it.each([false, true])("keeps the saved rule baseline only if the Encore session survives (disconnect fails: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   const path = "/v1/media/sources/s4/rule";
-  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
   const client = daemon.client();
   render(<MediaScreen enabled client={client} view="sources" />);
 
@@ -21,13 +64,16 @@ it("drops a queued rule for the old Encore session", async () => {
   fireEvent.change(rule, { target: { value: "Background only" } });
   fireEvent.blur(rule);
   await firstWrite;
-  fireEvent.change(rule, { target: { value: "Ask me each time" } });
-  fireEvent.blur(rule);
-  await act(async () => { await disconnectMediaServer(client); });
-  await act(async () => release());
+  const editAgain = () => {
+    fireEvent.change(rule, { target: { value: "Ask me each time" } });
+    fireEvent.blur(rule);
+  };
+  if (!disconnectFails) editAgain();
+  await disconnectAroundReply(client);
+  if (disconnectFails) await act(async () => editAgain());
 
-  expect(writes).toEqual([path]);
-  expect(daemon.mediaRules.s4).toBe("Background only");
+  expect(writes).toEqual(disconnectFails ? [path, path] : [path]);
+  expect(daemon.mediaRules.s4).toBe(disconnectFails ? "Ask me each time" : "Background only");
   expect(screen.queryByRole("alert")).toBeNull();
 });
 

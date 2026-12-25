@@ -9,7 +9,7 @@ import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
 import { activePing, reportFunnelStep, sendActivePingOnUse } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
-import type { MediaAccount, SourcesData, TodayData } from "../media/types";
+import type { MediaAccount, MediaSource, SourcesData, TodayData } from "../media/types";
 import { mediaServerUrl } from "../media/serverClient";
 import { mediaStoreChanging } from "../media/enabled";
 import type { MissedData } from "../media/missed/types";
@@ -3526,6 +3526,11 @@ export class DaemonClient {
 
   mediaSources() {
     return this.get<SourcesData>("/media/sources");
+  }
+
+  /* The engine reads the address as a feed, a website or a GitHub repository; one it already holds comes back as it is. */
+  addMediaSource(address: string) {
+    return this.post<MediaSource>("/media/sources", { address });
   }
 
   /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */

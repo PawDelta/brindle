@@ -6,7 +6,7 @@ import type { CalendarAccount, CalPost } from "../calendar/types";
 import { ViewPost } from "../PostLinks";
 import type { Platform } from "../types";
 import { Composer, type ComposerProps } from "./Composer";
-import { captureMediaAction } from "../serverSignIn";
+import { useCaptureMediaAction } from "../serverSignIn";
 import { Starters } from "./Starters";
 import { activeTargets, dueAt, localParts, textFor, type AccountOption, type PostDoc, type Target } from "./doc";
 
@@ -98,6 +98,7 @@ export function CalendarComposer({ client, post, today, accounts = [], readOnly,
 }) {
   // keep the post's revision for the next save, and reflect its current status while the editor stays open
   const kept = useRef(post);
+  const captureAction = useCaptureMediaAction(client);
   const [scheduled, setScheduled] = useState(post?.status === "scheduled");
   const initial = useMemo(() => docOf(post, accounts, today), []); // eslint-disable-line react-hooks/exhaustive-deps
   const brand = accounts.find((a) => a.name)?.name ?? "your brand";
@@ -107,19 +108,19 @@ export function CalendarComposer({ client, post, today, accounts = [], readOnly,
     ? Object.fromEntries(initial.targets.map((t) => [t.platform, { text: textFor(initial, t.platform), link: initial.link }]))
     : undefined, []); // eslint-disable-line react-hooks/exhaustive-deps
   const keep = async (doc: PostDoc) => {
-    const current = captureMediaAction(client);
+    const { acceptReply } = captureAction();
     const status = kept.current?.status === "scheduled" ? "scheduled" : "draft";
     const saved = await onSave(kept.current, inputOf(doc), status);
-    if (!current()) return;
+    if (!(await acceptReply())) return;
     kept.current = saved;
     setScheduled(saved.status === "scheduled");
     return saved.email;
   };
   const exists = kept.current?.revision !== undefined;
   const remove = async () => {
-    const current = captureMediaAction(client);
+    const { acceptReply } = captureAction();
     if (kept.current && kept.current.revision !== undefined && onDelete) await onDelete(kept.current);
-    if (current()) onDone();
+    if (await acceptReply()) onDone();
   };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -145,9 +146,10 @@ export function CalendarComposer({ client, post, today, accounts = [], readOnly,
           onEmailChanged?.();
         }}
         onDraftEmail={client && !locked ? async (doc, account) => {
-          const current = captureMediaAction(client);
+          const { canWrite, acceptReply } = captureAction();
           await keep(doc);
-          if (!current()) return;
+          if (!(await acceptReply())) return;
+          if (!canWrite()) throw new Error("The email version could not be added.");
           const saved = kept.current;
           if (saved?.revision === undefined) throw new Error("The post could not be saved.");
           return client.draftMediaEmailVersion("post", account, saved.id, saved.revision);
@@ -155,11 +157,11 @@ export function CalendarComposer({ client, post, today, accounts = [], readOnly,
         savedStatus={scheduled ? "scheduled" : "draft"}
         onSave={locked ? undefined : keep}
         onPrimary={locked ? undefined : async (doc, email) => {
-          const current = captureMediaAction(client);
+          const { acceptReply } = captureAction();
           const saved = await onSave(kept.current, {
             ...inputOf(doc), email: email && { id: email.id, revision: email.revision },
           }, "scheduled");
-          if (!current()) return;
+          if (!(await acceptReply())) return;
           kept.current = saved;
           onDone();
         }}

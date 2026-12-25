@@ -1,5 +1,6 @@
 import { useEffect, useReducer } from "react";
 import type { DaemonClient } from "../../api/client";
+import type { MediaAction } from "../serverSignIn";
 import { fitPicture, HEIC_ACCEPT, isHeic } from "./fit";
 import type { Attached } from "./rules";
 
@@ -20,11 +21,12 @@ const drawn = new Map<string, string>();
 const draw = (blob: Blob) => (typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "");
 
 /* Hands the file to the engine and answers what the post carries for it. */
-export async function addFile(client: DaemonClient, file: Blob, current: () => boolean): Promise<Attached | undefined> {
+export async function addFile(client: DaemonClient, file: Blob, { canWrite, acceptReply }: MediaAction): Promise<Attached | undefined> {
   const fitted = await fitPicture(file);
-  if (!current()) return;
+  if (!canWrite() && !(await acceptReply())) return;
+  if (!canWrite()) throw new Error("That file could not be added.");
   const { url, kind } = await client.addMediaFile(fitted);
-  if (!current()) return;
+  if (!(await acceptReply())) return;
   drawn.set(url, draw(fitted));
   return { url, kind };
 }

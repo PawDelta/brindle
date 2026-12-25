@@ -5,7 +5,6 @@ import { DaemonClient } from "../../api/client";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { holdMediaWrite } from "../../test/mediaSession";
 import { BLEND_PICTURE } from "../art";
-import { disconnectMediaServer } from "../serverSignIn";
 import { CalendarArea } from "../calendar/CalendarArea";
 import type { CalPost } from "../calendar/types";
 import { CalendarComposer } from "./CalendarComposer";
@@ -90,12 +89,12 @@ it("opens Accounts from the email destination when no email tool is connected", 
   expect(screen.queryByRole("tab", { name: "Email newsletter" })).toBeNull();
 });
 
-it("does not draft an email version after its Calendar post was saved to the old Encore session", async () => {
+it.each([false, true])("drafts an email version only if the Calendar save's session survives (disconnect fails: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   seedDemoEmail(daemon);
   const path = "/v1/media/calendar/drafts";
-  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
   const client = daemon.client();
   function Shell() {
     const calendar = useCalendar(client, true);
@@ -107,31 +106,57 @@ it("does not draft an email version after its Calendar post was saved to the old
   fireEvent.click(await screen.findByRole("button", { name: "Add network" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Email newsletter" }));
   await firstWrite;
-  await act(async () => { await disconnectMediaServer(client); });
-  await act(async () => release());
+  await disconnectAroundReply(client);
 
-  expect(writes).toEqual([path]);
+  if (disconnectFails) expect(screen.getByRole("tab", { name: "Email newsletter" })).toBeTruthy();
+  else expect(writes).toEqual([path]);
 });
 
-it("does not submit the post after saving its email words to the old Encore session", async () => {
+it.each([false, true])("submits the post only if the email edit's session survives (disconnect fails: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   seedDemoEmail(daemon);
   daemon.mediaReviewData = demoMediaReview();
   const email = daemon.mediaReviewData.stories[0].email!;
   const path = `/v1/media/email/drafts/${email.id}/decision`;
-  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
   const client = daemon.client();
   const { onPrimary } = setup(SHORT, { client, email });
   fireEvent.click(screen.getByRole("tab", { name: "Email newsletter" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Edited" } });
   fireEvent.click(approve());
   await firstWrite;
-  await act(async () => { await disconnectMediaServer(client); });
-  await act(async () => release());
+  await disconnectAroundReply(client);
 
   expect(writes).toEqual([path]);
-  expect(onPrimary).not.toHaveBeenCalled();
+  expect(onPrimary).toHaveBeenCalledTimes(disconnectFails ? 1 : 0);
+});
+
+it("updates the same Calendar draft after its first save returns during a failed disconnect", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  const path = "/v1/media/calendar/drafts";
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, true);
+  const client = daemon.client();
+  function Shell() {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view="drafts" calendar={calendar} visit={0} />;
+  }
+  render(<Shell />);
+  fireEvent.click((await screen.findAllByRole("button", { name: "Write a post" }))[0]);
+  fireEvent.change(words(), { target: { value: SHORT } });
+  fireEvent.blur(words());
+  await firstWrite;
+  const saved = daemon.mediaCalendar.posts.find((post) => post.text === SHORT)!;
+  await disconnectAroundReply(client);
+
+  const changed = `${SHORT} See you Friday.`;
+  await act(async () => {
+    fireEvent.change(words(), { target: { value: changed } });
+    fireEvent.blur(words());
+  });
+  expect(writes).toEqual([path, `${path}/${saved.id}`]);
+  expect(daemon.mediaCalendar.posts.find((post) => post.id === saved.id)?.text).toBe(changed);
 });
 
 it("saves the source of a queued email-only post and shows when it needs approval again", async () => {
@@ -664,21 +689,21 @@ it("Add a picture opens the system's file picker, and what is picked goes on the
   expect(daemon.mediaFiles).toHaveLength(1);
 });
 
-it("stops an attachment batch after the Encore session changes", async () => {
+it.each([false, true])("finishes an attachment batch only if the Encore session survives (disconnect fails: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   const path = "/v1/media/files";
-  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
   const client = daemon.client();
   const { onSave } = setup(SHORT, { client });
   const input = document.querySelector("[data-media-file]") as HTMLInputElement;
   fireEvent.change(input, { target: { files: [picture(), picture()] } });
   await firstWrite;
-  await act(async () => { await disconnectMediaServer(client); });
-  await act(async () => release());
+  await disconnectAroundReply(client);
 
-  expect(writes).toEqual([path]);
-  expect(onSave).not.toHaveBeenCalled();
+  expect(writes).toEqual(disconnectFails ? [path, path] : [path]);
+  if (disconnectFails) expect(screen.getAllByRole("button", { name: "Remove image" })).toHaveLength(2);
+  else expect(onSave).not.toHaveBeenCalled();
 });
 
 it.each([

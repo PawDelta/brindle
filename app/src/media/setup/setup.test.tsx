@@ -9,7 +9,6 @@ import { holdMediaWrite } from "../../test/mediaSession";
 import { REPO, root } from "../../test/fixtures";
 import { MEDIA_KEY } from "../enabled";
 import { MediaScreen } from "../MediaScreen";
-import { disconnectMediaServer } from "../serverSignIn";
 import { PAUSES, SETUP } from "./fixtures";
 import { SetupView, type SetupResult } from "./SetupView";
 import { DeepLinkInbox } from "../../lib/deeplink";
@@ -317,22 +316,24 @@ it("keeps the alert when Pause all stops part-way, and shows what was saved", as
   expect(screen.getByRole("alert").getAttribute("data-state")).toBe("error");
 });
 
-it("stops Pause all when the Encore session changes between writes", async () => {
+it.each([false, true])("finishes Pause all only if the Encore session survives (disconnect fails: %s)", async (disconnectFails) => {
   const daemon = newDaemon();
   daemon.mediaOn = true;
   daemon.mediaOfficial = [];
   const path = "/v1/media/accounts/a1/pause";
-  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
   const client = daemon.client();
   render(<MediaScreen enabled client={client} view="pause" item="a1" />);
 
   fireEvent.click(await screen.findByRole("button", { name: "Pause all" }));
   await firstWrite;
-  await act(async () => { await disconnectMediaServer(client); });
-  await act(async () => release());
+  await disconnectAroundReply(client);
 
-  expect(writes).toEqual([path]);
-  expect(Object.keys(daemon.mediaPauses)).toEqual(["a1"]);
+  if (disconnectFails) expect(Object.keys(daemon.mediaPauses)).toContain("a2");
+  else {
+    expect(writes).toEqual([path]);
+    expect(Object.keys(daemon.mediaPauses)).toEqual(["a1"]);
+  }
   expect(screen.queryByRole("alert")).toBeNull();
 });
 

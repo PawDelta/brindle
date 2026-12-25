@@ -7,7 +7,6 @@ import { ACCOUNTS } from "../fixtures";
 import { MediaScreen } from "../MediaScreen";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { holdMediaWrite } from "../../test/mediaSession";
-import { disconnectMediaServer } from "../serverSignIn";
 import { HELD, REPLIES, STORIES } from "./fixtures";
 import { FIXTURE_REVIEW, INITIAL_REVIEW, isOver, shorten, useReview } from "./state";
 import { RepliesStep } from "./steps";
@@ -24,7 +23,7 @@ const heading = () => {
   return h.querySelector("[data-story]")?.getAttribute("data-story") ?? h.textContent;
 };
 
-it("opens the engine draft from Today and approves the revision returned by Save", async () => {
+it.each([false, true])("opens the engine draft and approves the revision returned by Save (failed disconnect during save: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon({});
   daemon.mediaOn = true;
   daemon.mediaToday.posts = [{ id: "engine-draft", title: "CSV export", body: "CSV export is available.", kind: "text", slots: [{ platform: "x", time: "" }] }];
@@ -37,6 +36,7 @@ it("opens the engine draft from Today and approves the revision returned by Save
   daemon.mediaReviewData.omissions = [
     { id: "omitted", storyId: "engine-story", title: "Export release", platform: "tiktok", reason: "TikTok needs a video." },
   ];
+  const held = disconnectFails ? holdMediaWrite(daemon, "/v1/media/review/drafts/engine-draft/decision", true) : undefined;
   const client = daemon.client();
   const decide = vi.spyOn(client, "decideMediaReviewDraft");
   render(<MediaScreen enabled client={client} view="today" />);
@@ -55,28 +55,33 @@ it("opens the engine draft from Today and approves the revision returned by Save
   expect(screen.getAllByText("@fernhillcoffee", { exact: false }).length).toBeGreaterThan(0);
   fireEvent.change(box, { target: { value: "CSV export supports headers." } });
   click(null, "Approve");
+  if (held) {
+    await held.firstWrite;
+    await held.disconnectAroundReply(client);
+  }
 
   await waitFor(() => expect(decide).toHaveBeenCalledWith("engine-draft", { action: "approve", revision: 4 }));
   expect(decide).toHaveBeenCalledWith("engine-draft", { action: "edit", text: "CSV export supports headers.", revision: 3 });
   expect((await client.mediaReview()).stories).toHaveLength(0);
 });
 
-it("stops skipping a story when the Encore session changes after skipping its email", async () => {
+it.each([false, true])("finishes skipping the story after skipping its email only if the session survives (disconnect fails: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   seedDemoEmail(daemon);
   daemon.mediaReviewData = demoMediaReview();
-  const path = `/v1/media/email/drafts/${daemon.mediaReviewData.stories[0].email!.id}/decision`;
-  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const story = daemon.mediaReviewData.stories[0];
+  const path = `/v1/media/email/drafts/${story.email!.id}/decision`;
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
   const client = daemon.client();
   render(<MediaScreen enabled client={client} view="today" />);
   fireEvent.click(await screen.findByRole("button", { name: /Review/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
   await firstWrite;
-  await act(async () => { await disconnectMediaServer(client); });
-  await act(async () => release());
+  await disconnectAroundReply(client);
 
-  expect(writes).toEqual([path]);
+  if (disconnectFails) expect((await client.mediaReview()).stories.some(({ id }) => id === story.id)).toBe(false);
+  else expect(writes).toEqual([path]);
 });
 
 it("saves a changed link with its scheme, and drops the story's title from a link to another page", async () => {

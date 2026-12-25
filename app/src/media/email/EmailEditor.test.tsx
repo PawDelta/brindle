@@ -6,7 +6,6 @@ import { FakeDaemon } from "../../test/fakeDaemon";
 import { holdMediaWrite } from "../../test/mediaSession";
 import { INITIAL_REVIEW, reviewReducer, reviewSteps, startStep } from "../review/state";
 import type { ReviewData } from "../review/types";
-import { disconnectMediaServer } from "../serverSignIn";
 import { EmailEditor } from "./EmailEditor";
 import type { EmailAudiences, EmailDraft } from "./types";
 
@@ -157,12 +156,12 @@ it("sends one decision at a time, each for the revision the one before it left",
   expect(subject.value).toBe("Edited");
 });
 
-it("drops an email approval queued before the Encore session changes", async () => {
+it.each([false, true])("finishes a queued email approval only if the Encore session survives (disconnect fails: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   daemon.mediaReviewData.emails = [structuredClone(DRAFT)];
   const path = "/v1/media/email/drafts/email-1/decision";
-  const { firstWrite, release, writes } = holdMediaWrite(daemon, path);
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
   const client = daemon.client();
   const onDecided = vi.fn();
   render(<EmailEditor client={client} draft={DRAFT} backLabel="Calendar" onBack={() => {}} onDecided={onDecided} />);
@@ -172,11 +171,10 @@ it("drops an email approval queued before the Encore session changes", async () 
   fireEvent.blur(subject);
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
   await firstWrite;
-  await act(async () => { await disconnectMediaServer(client); });
-  await act(async () => release());
+  await disconnectAroundReply(client);
 
-  expect(writes).toEqual([path]);
-  expect(onDecided).not.toHaveBeenCalled();
+  expect(writes).toEqual(disconnectFails ? [path, path] : [path]);
+  expect(onDecided).toHaveBeenCalledTimes(disconnectFails ? 1 : 0);
 });
 
 it("keeps words typed while a decision was on its way", async () => {

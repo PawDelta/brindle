@@ -16,7 +16,7 @@ import type { CalendarState } from "./calendar/state";
 import { SourcesView } from "./SourcesView";
 import { TodayView } from "./TodayView";
 import { MediaStoreBoundary, ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
-import { captureMediaAction, isEncoreSignedOut, useMediaSessionRevision } from "./serverSignIn";
+import { isEncoreSignedOut, useCaptureMediaAction, useMediaSessionRevision, type MediaAction } from "./serverSignIn";
 import { SuggestedTopics } from "./topics/SuggestedTopics";
 import { MissedReportCard } from "./missed/MissedReportCard";
 import { PauseView } from "./setup/PauseView";
@@ -33,7 +33,7 @@ import { blankLaunch, LaunchesView } from "./launch/LaunchesPage";
 import type { LaunchFields, LaunchOffer } from "./launch/made";
 import { InsightsArea } from "./insights/InsightsArea";
 import { quiet } from "./parts";
-import { PLATFORM_NAMES, type MediaAccount, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
+import { PLATFORM_NAMES, type MediaAccount, type MediaSource, type Platform, type SourcesData, type TodayData, type TodayIssue } from "./types";
 import "./palette.css";
 
 /* brindle Encore's screens. Nothing here shows unless the person has turned Encore on: `enabled` is that
@@ -70,7 +70,7 @@ function useLoaded<T>(load: (() => Promise<T>) | null, key: string | number = 0,
     // The loader is rebuilt on every render; the client and the key are what it depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, client]);
-  return { data: load ? data : null, failure: data === null ? failure : undefined, stale: !!failure && data !== null, again };
+  return { data: load ? data : null, failure: data === null ? failure : undefined, stale: !!failure && data !== null, again, setData };
 }
 
 /* A view's title over what stands in for it until what it shows has been read. */
@@ -203,7 +203,11 @@ function Sources({ client, focus, visit }: { client?: DaemonClient; focus?: stri
   const load = useLoaded<SourcesData>(client ? () => client.mediaSources() : null, 0, client);
   const data = load.data ?? (client ? null : SOURCES);
   if (!data) return <Waiting title="Sources" load={load} client={client} />;
-  return <SourcesView data={data} focus={focus} visit={visit} client={client} />;
+  const added = (source: MediaSource) => load.setData((current) =>
+    current && !current.sources.some((s) => s.id === source.id)
+      ? { ...current, sources: [...current.sources, source] }
+      : current);
+  return <SourcesView data={data} focus={focus} visit={visit} client={client} onAdded={added} />;
 }
 
 function Team({ client, onSettings }: { client: DaemonClient; onSettings?: () => void }) {
@@ -228,6 +232,7 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
 }) {
   const [rev, setRev] = useState(0);
   const [failed, setFailed] = useState(false);
+  const captureAction = useCaptureMediaAction(client);
   const load = useLoaded(() => client.mediaPause(account.id), rev, client);
   const state = load.data;
   if (!state || state.accountId !== account.id) return <Waiting title="Pause" load={load} client={client} />;
@@ -236,14 +241,14 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
     await onChanged();
   };
   /* The alert lives here, not in the page: when part of a bulk change was saved the page is rebuilt from what was. */
-  const attempt = async (act: (current: () => boolean) => Promise<void>) => {
-    const current = captureMediaAction(client);
-    if (!current()) return;
+  const attempt = async (act: (action: MediaAction) => Promise<void>) => {
+    const action = captureAction();
+    if (!action.canWrite()) return;
     setFailed(false);
     try {
-      await act(current);
+      await act(action);
     } catch {
-      if (current()) setFailed(true);
+      if (await action.acceptReply()) setFailed(true);
     }
   };
   const pause = state.paused ? (state as PauseInfo) : undefined;
@@ -255,25 +260,27 @@ function Pause({ client, account, accounts, onChanged, onOpen, onResumed }: {
       pause={pause}
       prefs={{ mode: state.mode, askAgain: state.askAgain }}
       failed={failed}
-      onResume={(mode, askAgain) => void attempt(async (current) => {
+      onResume={(mode, askAgain) => void attempt(async ({ acceptReply }) => {
         await client.setMediaPause(account.id, { paused: false, mode, askAgain });
-        if (!current()) return;
+        if (!(await acceptReply())) return;
         await changed();
-        if (current()) onResumed();
+        if (await acceptReply()) onResumed();
       })}
-      onPause={() => void attempt(async (current) => {
+      onPause={() => void attempt(async ({ acceptReply }) => {
         await client.setMediaPause(account.id, { paused: true });
-        if (current()) await changed();
+        if (await acceptReply()) await changed();
       })}
-      onPauseAll={() => void attempt(async (current) => {
+      onPauseAll={() => void attempt(async ({ canWrite, acceptReply }) => {
         // Some accounts may be paused before one fails: whatever was written is read back, then the failure is shown.
         try {
           for (const a of accounts) {
-            if (!current()) return;
-            if (a.state === "connected" && !a.person) await client.setMediaPause(a.id, { paused: true });
+            if (a.state !== "connected" || a.person) continue;
+            if (!canWrite()) throw new Error("Couldn’t pause all accounts.");
+            await client.setMediaPause(a.id, { paused: true });
+            if (!(await acceptReply())) return;
           }
         } finally {
-          if (current()) await changed();
+          if (await acceptReply()) await changed();
         }
       })}
       onOpen={onOpen}
