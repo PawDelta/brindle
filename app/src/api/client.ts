@@ -1249,9 +1249,9 @@ export type ProviderUpdateMode = "automatic" | "ask" | "off";
 export type ProviderUpdatePolicy = { mode: ProviderUpdateMode; locked: boolean };
 export type OrgSettingName = DocSwitchName | "share_links" | "provider_cli_updates" | ChatSettingName;
 /* Team chat r2: the chat switches and admin limits (the server's chat settings, saved for everyone). */
-export type ChatSwitchName = "team_chat" | "brindle_in_channels" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
+export type ChatSwitchName = "team_chat" | "brindle_in_channels" | "brindle_web_search" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
 export type ChatSettingName = ChatSwitchName | "create_channels";
-export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "brindle_in_channels", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
+export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "brindle_in_channels", "brindle_web_search", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
 export const isChatSetting = (name: string): name is ChatSettingName => (CHAT_SETTING_NAMES as readonly string[]).includes(name);
 export const DISK_EXCEPTIONS = "agent_disk_access_exceptions";
 export const DISK_POLICY = "agent_disk_policy";
@@ -2542,6 +2542,10 @@ export class DaemonClient {
 
   chatPeople(q: string, conv?: string, account?: ChatAccount) {
     return this.get<{ people: ChatPrincipalDTO[] }>("/chat/people", { q, conv, ...expectedAccount(account) });
+  }
+
+  chatPersonPhoto(sub: string, account: ChatAccount) {
+    return this.get<{ photo: string | null }>(`/chat/people/${encodeURIComponent(sub)}/photo`, expectedAccount(account));
   }
 
   /* This machine's checkouts with a chat address (UC-70: one suggested channel per address). */
@@ -4167,16 +4171,16 @@ export class DaemonClient {
   }
 
   /* The person's profile photo, as a data URL (null: none), and keeping or removing it. */
-  profilePhoto() {
-    return this.get<{ photo: string | null }>("/profile/photo");
+  profilePhoto(account?: ChatAccount) {
+    return this.get<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", expectedAccount(account));
   }
 
-  saveProfilePhoto(image: string) {
-    return this.put<{ photo: string | null }>("/profile/photo", { image });
+  saveProfilePhoto(image: string, account?: ChatAccount) {
+    return this.put<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", { image }, expectedAccount(account));
   }
 
-  removeProfilePhoto() {
-    return this.delete<{ photo: string | null }>("/profile/photo", {});
+  removeProfilePhoto(account?: ChatAccount) {
+    return this.delete<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", {}, expectedAccount(account));
   }
 
   doctor(repo?: string) {

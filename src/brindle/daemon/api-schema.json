@@ -4621,6 +4621,21 @@
           "default": null,
           "title": "Pause Until"
         },
+        "photo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Photo"
+        },
         "sub": {
           "anyOf": [
             {
@@ -4700,6 +4715,21 @@
           ],
           "default": null,
           "title": "Name"
+        },
+        "photo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Photo"
         },
         "size": {
           "anyOf": [
@@ -6586,6 +6616,21 @@
           "default": null,
           "title": "Name"
         },
+        "photo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Photo"
+        },
         "size": {
           "anyOf": [
             {
@@ -8440,6 +8485,21 @@
               ],
               "default": null,
               "title": "Pause Until"
+            },
+            "photo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Photo"
             },
             "sub": {
               "anyOf": [
@@ -30420,6 +30480,10 @@
     {
       "method": "GET",
       "path": "/v1/chat/people"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/people/{sub}/photo"
     },
     {
       "method": "GET",

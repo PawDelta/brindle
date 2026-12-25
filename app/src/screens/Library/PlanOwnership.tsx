@@ -253,7 +253,7 @@ export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; 
   return (
     <span data-field="owner" data-state={state} data-owner={owner.id} data-mine={isMine(ownership, viewer) || undefined} data-member={owner.member === false ? "false" : undefined}
       className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-2">
-      <Face sub={owner.name || owner.id} />
+      <Face sub={owner.id} name={owner.name || owner.id} />
       <span>Owner: <b className="font-semibold text-ink">{nameOf(owner, viewer)}</b></span>
       {owner.member === false && <span className="text-ink-2">(no longer in the organization)</span>}
       {ownership.assigned && <span>· assigned by {nameOf(ownership.assigned.by, viewer)}</span>}

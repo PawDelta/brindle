@@ -1,13 +1,14 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
 import { MEDIA_KEY } from "../../media/enabled";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
-import { connectDaemon, renderApp } from "../../test/harness";
+import { connectDaemon, inTestContext, renderApp } from "../../test/harness";
 import { cropRect } from "./crop";
 import { loadPhoto, renderPhoto, type Picked } from "./image";
+import { ProfilePhotoSheet } from "./ProfilePhotoSheet";
 
 vi.mock("../PtyTerminal", () => import("../../test/panes"));
 // jsdom decodes and draws no pictures: the file is "read" as 800x400 and the crop "drawn" as a fixed JPEG.
@@ -85,6 +86,26 @@ describe("the profile photo", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Change" }));
     expect(await screen.findByRole("dialog", { name: "Profile photo" })).toBeTruthy();
   });
+});
+
+it("lets an existing local photo be shared explicitly and shows when delivery is pending", async () => {
+  const daemon = new FakeDaemon({ profilePhoto: SAVED });
+  const { client, store } = connectDaemon(daemon);
+  const save = client.saveProfilePhoto.bind(client);
+  vi.spyOn(client, "saveProfilePhoto").mockImplementation(async (image, account) => ({
+    ...await save(image, account), team_pending: true,
+  }));
+  store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", me: { sub: "sam", photo: null } } });
+  render(inTestContext(<ProfilePhotoSheet client={client} onClose={cleanup} />, { client, store }, { daemon: true }));
+  const sheet = await screen.findByRole("dialog", { name: "Profile photo" });
+  await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false));
+  expect(within(sheet).getByText("Your team sees this in Team chat, the Inbox and plans.")).toBeTruthy();
+  expect(daemon.savedPhotos).toEqual([]);
+
+  fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+  await within(sheet).findByRole("status");
+  expect(daemon.savedPhotos).toEqual([SAVED]);
+  expect(within(sheet).getByTestId("photo-crop").querySelector("img")?.src).toBe(SAVED);
 });
 
 it("keeps the file chosen last when an earlier one is still being read, and can't be saved meanwhile", async () => {

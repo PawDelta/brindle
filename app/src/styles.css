@@ -496,9 +496,9 @@ body {
 .iq-av.tick { background: transparent; box-shadow: none; }
 .iq-av.tick > span { width: 16px; height: 16px; }
 .iq-av.pair { background: transparent; box-shadow: none; }
-.iq-av.pair b { position: absolute; display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--surface-2); box-shadow: 0 0 0 1.5px var(--canvas), inset 0 0 0 1px var(--line); font: 600 9px/1 var(--sans); }
-.iq-av.pair b:first-child { left: 0; top: 0; }
-.iq-av.pair b:last-child { right: 0; bottom: 0; }
+.iq-pair-person { position: absolute; display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--surface-2); box-shadow: 0 0 0 1.5px var(--canvas), inset 0 0 0 1px var(--line); font: 600 9px/1 var(--sans); }
+.iq-pair-person:first-child { left: 0; top: 0; }
+.iq-pair-person:last-child { right: 0; bottom: 0; }
 .iq-tx { min-width: 0; }
 .iq-t { font: 500 13.5px/1.4 var(--sans); letter-spacing: -0.005em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .iq-item:not(.doneline) > .iq-r .iq-t { white-space: normal; overflow-wrap: anywhere; }

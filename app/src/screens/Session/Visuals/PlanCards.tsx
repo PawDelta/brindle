@@ -5,7 +5,7 @@
 import type { Plan } from "../../../api/client";
 import type { PlanDecisionDTO } from "../../../api/schema";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
-import { initials } from "../../../components/PersonAvatar";
+import { initials, PersonAvatar } from "../../../components/PersonAvatar";
 import { StateMark, stateAppearance } from "../../../components/StateMark";
 import { notice } from "../../../components/ui";
 import { createContext, useContext, useSyncExternalStore } from "react";
@@ -22,6 +22,7 @@ const fileChip = "rounded-sm border border-line bg-surface-2 px-1 font-mono text
 /* Who wrote or voted: the engine's "person" is the one reading, "supervisor" the session's. */
 export const personName = (who: string) => (who === "person" ? "You" : who === "supervisor" ? "brindle"
   : who.startsWith("teammate:") ? "A teammate" : who);
+export const teammateSub = (author: string) => author.startsWith("teammate:") ? author.slice("teammate:".length) : undefined;
 
 /* "A · Your own server" is confirmed as "Confirm A"; a label with no such lead, by its name. */
 export const shortName = (optionLabel: string) => /^([A-Za-z0-9]{1,3})\s*[·:.)-]\s/.exec(optionLabel)?.[1] ?? optionLabel;
@@ -57,7 +58,7 @@ export function useAccount() {
 }
 
 /* Everyone has a colour of their own, the same as their caret's in a live doc (docAwareness.ts). */
-export function Avatar({ who, small }: { who: string; small?: boolean }) {
+export function Avatar({ who, author = who, small }: { who: string; author?: string; small?: boolean }) {
   const account = useAccount();
   const own = useContext(OwnName);
   if (who === "supervisor") return <span role="img" aria-label="brindle" title="brindle" className="inline-flex flex-none"><BrindleAvatar small={small} /></span>;
@@ -65,11 +66,10 @@ export function Avatar({ who, small }: { who: string; small?: boolean }) {
   /* A name's initials ("Maya Chen" → MC). An email with no name behind it gives its first letter only. */
   const name = account?.signed_in ? displayName(account) : own;
   const letters = who === "person" ? (name ? initials(name) : "Y") : initials(who);
-  return (
-    <span title={personName(who)} style={{ backgroundColor: `var(${colour})` }} className={`inline-grid flex-none place-items-center rounded-full font-mono font-semibold leading-none text-canvas ${small ? "size-4 text-[7.5px]" : "size-5 text-[9px]"}`}>
-      {letters}
-    </span>
-  );
+  return <PersonAvatar name={personName(who)} sub={teammateSub(author)} you={author === "person"} appearance={{
+    letters, style: { backgroundColor: `var(${colour})` },
+    className: `inline-grid flex-none place-items-center rounded-full font-mono font-semibold leading-none text-canvas ${small ? "size-4 text-[7.5px]" : "size-5 text-[9px]"}`,
+  }} />;
 }
 
 /* Whether two workers can run concurrently: neither is ordered after the other, directly or through a chain. */
@@ -157,7 +157,7 @@ export function Decision({ decision: d, chosen, open, onPick, nameOf }: { decisi
               {o.touches?.map((f) => <code key={f} className="rounded-sm bg-surface-2 px-1 font-mono text-[11.5px] text-ink-2">{f}</code>)}
             </span>
             <span className="flex min-h-5 flex-wrap items-center gap-1 text-ink-2" data-votes={votes.length}>
-              {votes.length ? votes.map((v) => <Avatar key={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />) : "none"}
+              {votes.length ? votes.map((v) => <Avatar key={v} author={v} who={v === "person" ? "person" : nameOf?.(v) ?? "A teammate"} small />) : "none"}
             </span>
           </div>
         );

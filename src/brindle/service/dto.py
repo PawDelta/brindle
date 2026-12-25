@@ -1904,6 +1904,7 @@ class ChatMeDTO(_DTO):
     sub: str | None = None
     handle: str | None = None
     name: str | None = None
+    photo: str | int | None = None
     notify: str | None = None
     pause_until: float | None = None
     told_notify: str | None = None
@@ -2177,6 +2178,7 @@ class ChatPrincipalDTO(_DTO):
     sub: str | None = None
     handle: str | None = None
     name: str | None = None
+    photo: str | int | None = None
     member: bool | None = None
     size: int | None = None
     ai: bool = False

@@ -437,7 +437,7 @@ export function useChatMentions({ scope, value, onText, box }: {
             className="grid cursor-pointer grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 aria-selected:bg-here"
             onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
             {row.group === "here" ? <span className="inline-grid size-5 place-items-center rounded-full bg-surface-2 font-mono text-ink-3">@</span>
-              : row.ai ? <BrindleAvatar /> : <PersonAvatar name={row.full || row.name} size="sm" quiet you={row.self} />}
+              : row.ai ? <BrindleAvatar /> : <PersonAvatar name={row.full || row.name} sub={row.key} size="sm" quiet you={row.self} />}
             <span className="truncate">
               {(row.ai || row.full) && <><span className="font-semibold">{row.ai ? "brindle" : row.full}</span><span className="text-ink-2"> · </span></>}
               <span className="font-mono font-medium">@{row.name}</span>

@@ -4,7 +4,7 @@
 import { useState } from "react";
 import type { AnalysisDoc, DaemonClient, DesignVersion, DocScope, WorkItemLink } from "../../api/client";
 import { plain } from "../../api/wording";
-import { personTone, subInitials } from "../../components/PersonAvatar";
+import { PersonAvatar, personTone, subInitials } from "../../components/PersonAvatar";
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { pill, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
@@ -104,16 +104,12 @@ export function WorkItem({ item }: { item?: WorkItemLink | null }) {
 }
 
 /* Two letters for a person, from their id or address, and their colour: PersonAvatar's. */
-const tone = personTone;
-const initials = subInitials;
-
-export function Face({ sub, ring }: { sub: string; ring?: "done" }) {
+export function Face({ sub, name = sub, ring }: { sub: string; name?: string; ring?: "done" }) {
   const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : "0 0 0 1.5px var(--canvas)";
-  return (
-    <span className="inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas" style={{ background: `var(${tone(sub)})`, boxShadow: shadow }} title={sub}>
-      {initials(sub)}
-    </span>
-  );
+  return <PersonAvatar name={name} sub={sub.includes("@") ? undefined : sub} appearance={{ letters: subInitials(name),
+    className: "inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas",
+    style: { background: `var(${personTone(name)})`, boxShadow: shadow },
+  }} />;
 }
 
 /* The reviewers' faces (a ring once they signed the revision on screen) and how many required

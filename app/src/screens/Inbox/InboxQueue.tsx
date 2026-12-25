@@ -26,10 +26,10 @@ import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "..
 import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { CheckIcon, ChevronRightIcon, ClockIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
-import { initials } from "../../components/PersonAvatar";
+import { PersonAvatar } from "../../components/PersonAvatar";
 import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
-import { displayName } from "../Session/Visuals/PlanCards";
+import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
@@ -115,7 +115,8 @@ interface Line {
 }
 
 const personName = (p: PersonDTO | null | undefined) => p?.name || "A teammate";
-const people = (row: Row) => [...new Map(row.items.filter((i) => i.from_person).map((i) => [i.from_person!.sub, personName(i.from_person)])).values()];
+const senders = (row: Row) => [...new Map(row.items.flatMap(({ from_person }) => from_person ? [[from_person.sub, from_person] as const] : [])).values()];
+const people = (row: Row) => senders(row).map(personName);
 const joined = (parts: ReactNode[]) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== "").map((p, i) => <span key={i}>{i > 0 && <span className="iq-sep" />}{p}</span>);
 const names = (list: string[]) => list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 
@@ -173,15 +174,17 @@ const Shield = () => line(<path d="M12 3.5l7 2.5v5.5c0 4.4-2.9 7.6-7 9-4.1-1.4-7
 
 /* Colour only for state: people are round, agents and system rows square. */
 function Avatar({ row, isRoot }: { row: Row; isRoot: boolean }) {
-  const who = people(row);
+  const who = senders(row);
   if (isRoot && AGENT_KINDS.includes(row.kind)) return <span className="iq-av bg-transparent! shadow-none!" data-av="agent"><BrindleAvatar /></span>;
   if (AGENT_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="agent"><Braid /></span>;
   if (PR_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
   if (row.kind === "org_notice" || row.kind === "org_blocked") return <span className="iq-av sq" data-av="org"><Shield /></span>;
   if (row.kind === "credentials" || row.kind === "login") return <span className="iq-av sq"><LockIcon /></span>;
   if (row.kind === "setup") return <span className="iq-av sq"><GearIcon /></span>;
-  if (who.length >= 2) return <span className="iq-av pair" data-av="pair"><b>{initials(who[0])}</b><b>{initials(who[1])}</b></span>;
-  if (who.length === 1) return <span className="iq-av" data-av="person">{initials(who[0])}</span>;
+  if (who.length >= 2) return <span className="iq-av pair" data-av="pair">
+    {who.slice(0, 2).map((p) => <PersonAvatar key={p.sub} name={personName(p)} sub={p.sub} appearance={{ className: "iq-pair-person" }} />)}
+  </span>;
+  if (who.length === 1) return <PersonAvatar name={personName(who[0])} sub={who[0].sub} data-av="person" appearance={{ className: "iq-av" }} />;
   if (row.kind === "doc" || REVIEW_KINDS.includes(row.kind)) return <span className="iq-av sq"><FileIcon /></span>;
   return <span className="iq-av sq"><Braid /></span>;
 }
@@ -1142,7 +1145,7 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
     return (
       <>
         <div className="iq-thread" data-testid="thread">
-          {row.items.map((i) => <Msg key={itemKey(i)} who={personName(i.from_person)} at={null} text={i.excerpt ?? i.reason} />)}
+          {row.items.map((i) => <Msg key={itemKey(i)} who={personName(i.from_person)} sub={i.from_person?.sub} at={null} text={i.excerpt ?? i.reason} />)}
           {failed && <p className="text-fail" role="alert">{failed}</p>}
         </div>
         <div className="iq-acts">{rest}</div>
@@ -1161,10 +1164,10 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
   );
 }
 
-function Msg({ who, at, text, brindle = false }: { who: string; at: number | null; text: string; brindle?: boolean }) {
+function Msg({ who, sub, you, at, text, brindle = false }: { who: string; sub?: string; you?: boolean; at: number | null; text: string; brindle?: boolean }) {
   return (
     <div className="iq-msg" data-testid="thread-msg" data-author={brindle ? "brindle" : undefined}>
-      {brindle ? <BrindleAvatar /> : <span className="iq-av">{initials(who)}</span>}
+      {brindle ? <BrindleAvatar /> : <PersonAvatar name={who} sub={sub} you={you} appearance={{ className: "iq-av" }} />}
       <div><div className="who"><b>{brindle ? "brindle" : who}</b>{at !== null && ` · ${ageOf(Date.now() - at * 1000)}`}</div><p>{text}</p></div>
     </div>
   );
@@ -1188,8 +1191,8 @@ function Thread({ thread, doc, rev, repo, client, after, onSent }: { thread: Pla
     <form onSubmit={send} data-testid="thread-form" data-thread={thread.id}>
       {thread.anchor.quote && <div className="iq-quote">On “{thread.anchor.quote}”</div>}
       <div className="iq-thread" data-testid="thread">
-        <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} at={thread.at} text={thread.text} brindle={isBrindleAuthor(thread)} />
-        {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} at={r.at} text={r.text} brindle={isBrindleAuthor(r)} />)}
+        <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} sub={teammateSub(thread.author)} you={thread.author === "person"} at={thread.at} text={thread.text} brindle={isBrindleAuthor(thread)} />
+        {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} sub={teammateSub(r.author)} you={r.author === "person"} at={r.at} text={r.text} brindle={isBrindleAuthor(r)} />)}
       </div>
       <div className="iq-box"><textarea rows={2} placeholder="Reply in this thread…" aria-label="Your reply" data-testid="reply-box" value={text} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} /></div>
