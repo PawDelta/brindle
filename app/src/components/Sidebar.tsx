@@ -62,8 +62,7 @@ import { PersonAvatar } from "./PersonAvatar";
 import { ProductSwitch } from "./ProductSwitch";
 import { Preflight } from "./Preflight";
 import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
-import { personName } from "../screens/Chat/people";
-import { useSidebarPeople } from "../screens/Chat/sidebarPeople";
+import { convTitle, useDirectPeople } from "../screens/Chat/sidebarPeople";
 import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
@@ -763,10 +762,10 @@ function readDismissed(): string[] {
    opening its conversation, with a create control, and a card suggesting a channel for a project of this
    machine's that no channel links yet. Nothing shows while chat is off. Each row carries its unread mark
    (c2, store/chat.ts convMark). */
-function ChatGroups({ route, navigate, repos, peopleFor }: Pick<SidebarProps, "route" | "navigate"> & {
+function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "navigate"> & {
   repos: { name: string; repo_root: string; demo?: boolean }[] | null;
-  peopleFor: ReturnType<typeof useSidebarPeople>;
 }) {
+  const peopleFor = useDirectPeople();
   const client = useContext(DaemonContext);
   const store = useStore();
   const on = useAppState((s) => s.chat.on);
@@ -823,8 +822,7 @@ function ChatGroups({ route, navigate, repos, peopleFor }: Pick<SidebarProps, "r
     // direct message; a muted conversation shows only a mention.
     const mark = convMark(r);
     const people = r.type === "dm" ? peopleFor(r) : undefined;
-    const names = people?.map((p) => people.length === 1 ? personName(p) : p.name?.trim().split(/\s+/)[0] || personName(p)).filter(Boolean);
-    const label = names?.join(", ") || r.name || (r.type === "channel" ? r.conv : "Direct message");
+    const label = convTitle(r, people);
     return (
       <li key={r.conv}>
         <button type="button" data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
@@ -954,7 +952,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   }, [onToggleLibrary, libraryOpen, back, navigate]);
   // The Library's folders (see useLibraryFolders); a daemon that can't say shows none.
   const folderClient = useContext(DaemonContext);
-  const peopleFor = useSidebarPeople(folderClient);
   const { folders, create: createFolder, move: moveDoc } = useLibraryFolders(folderClient, libraryOpen);
   // Designs waiting on the person: the plans in the Inbox.
   const plansWaiting = useAppState((s) => s.inbox.filter((item) => item.kind === "plan").length);
@@ -1145,7 +1142,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
-      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} peopleFor={peopleFor} />
+      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />
       <div className="side-h shrink-0">

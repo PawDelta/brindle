@@ -422,16 +422,32 @@ function Board({ docs, unavailable, localIds, queue, records: read, folderOf, on
     if (!extra.length) return got;
     return { ...got, footer: <div className="flex flex-wrap items-center gap-1.5">{got.footer}{extra}</div> };
   };
-  const changer = board.order?.changed_by;
+  const changedBy = board.order?.changed_by;
+  const changedAt = board.order?.changed_at;
+  const viewer = chat ? { id: chat.account.sub, org: chat.account.org } : means?.viewer;
+  let changer = changedBy && changedBy === viewer?.id ? nameOf({ id: changedBy }, viewer) : undefined;
+  if (changedBy && !changer) {
+    for (const record of records.values()) {
+      const ownership = record.design?.ownership;
+      const person = [ownership?.author, ownership?.owner].find((p) => p?.id === changedBy && p.name);
+      if (person) {
+        changer = nameOf(person, viewer);
+        break;
+      }
+    }
+  }
+  const orderNote = changer || changedAt
+    ? `Order last changed${changer ? ` by ${changer}` : ""}${changedAt ? `${changer ? "," : ""} ${changedAgo(changedAt)}` : ""}.`
+    : null;
   return (
     <div ref={boardElement} className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="library-board">
-      {(channel || board.note || changer) && (
+      {(channel || board.note || orderNote) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5 text-xs text-ink-3">
           {channel && <BoardChannelPick channel={channel} />}
           {channel?.conv && brindle && <p data-testid="board-ask-brindle">To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</p>}
-          {(board.note || changer) && (
+          {(board.note || orderNote) && (
             <p role={board.note ? "alert" : undefined} data-testid="board-order-note">
-              {board.note ?? `Order last changed by ${changer}${board.order?.changed_at ? `, ${changedAgo(board.order.changed_at)}` : ""}.`}
+              {board.note ?? orderNote}
             </p>
           )}
         </div>
