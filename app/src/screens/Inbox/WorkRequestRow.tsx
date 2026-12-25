@@ -16,6 +16,7 @@ export interface WorkRequestRowProps {
   client: DaemonClient;
   navigate(route: Route): void;
   open: boolean;
+  stacked: boolean;
   offerListed?: boolean;
   onToggle(): void;
   hold?: WorkRequestProps["holdInboxRow"];
@@ -33,7 +34,7 @@ function Opened({ client, got, passed, title, onOpen, openLabel, navigate, hold 
     onOpen={onOpen} openLabel={openLabel} holdInboxRow={hold} navigate={navigate} onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />;
 }
 
-export function WorkRequestRow({ row, client, navigate, open, offerListed, onToggle, onRead, hold }: WorkRequestRowProps): ReactElement {
+export function WorkRequestRow({ row, client, navigate, open, stacked, offerListed, onToggle, onRead, hold }: WorkRequestRowProps): ReactElement {
   const item = row.items[0];
   const chat = item.chat!;
   const request = chat.request ?? "";
@@ -50,34 +51,33 @@ export function WorkRequestRow({ row, client, navigate, open, offerListed, onTog
   const asking = !waiting ? undefined : own ? "question" : "work";
   const asks = plan ? "asks you to take this plan"
     : asking === "question" ? "asked you a question" : asking ? "asks for work" : "· a work request";
+  const rowTitle = asking === "work" && item.excerpt ? `Take on ${title}` : title;
   const isUnread = unread(row);
   const read = () => {
     const keys = teamKeys(row);
     if (isUnread && keys.length) onRead?.(keys);
   };
   const channel = chat.seq || chat.conv_name ? routeOf(item) : null;
-  const toggle = () => { onToggle(); if (!open && row.part !== "team") read(); };
-  const name = <><b>{who}</b>{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</>;
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-state={waiting ? "waiting" : plan ? "settled" : isUnread ? "unread" : "read"} data-asks={asking} data-offer={plan ? "plan" : undefined}
+      data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isUnread || undefined}
       data-from={chat.sender_kind ?? "agent"} data-request={request} aria-label={`${who} ${asks}`}>
-      <div className="iq-r">
-        <span className="iq-u">{!plan && (waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
+      <div className="iq-r" data-testid="row-summary" role="button" tabIndex={0} aria-expanded={open} onClick={onToggle}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          if (event.key === "Enter" && open) return;
+          event.preventDefault();
+          onToggle();
+        }}>
+        <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
-          {(!plan || !open) && <div className="iq-t" data-field="title">
-            <button type="button" className="block w-full text-left" aria-expanded={open}
-              onClick={toggle}>{title}</button>
-          </div>}
-          {plan && open
-            ? <button type="button" className="iq-m block max-w-full text-left" aria-expanded={open} onClick={toggle}>{name}</button>
-            : <div className="iq-m"><b>{who}</b> {asks}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>}
+          <div className="iq-t" data-field="title">{rowTitle}</div>
+          <div className="iq-m"><b>{who}</b> {asks}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}{chat.conv_name && <> in <b>#{chat.conv_name}</b></>}</div>
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
-          {plan && !open && <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
-            aria-expanded={false} onClick={toggle}>Open</button>}
         </div>
       </div>
       {open && <div className="iq-body" data-field="body"><Opened client={client} got={got} passed={passed} title={title} navigate={navigate}

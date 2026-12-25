@@ -85,6 +85,7 @@ export class InboxShelf extends Component<InboxShelfProps> {
 /** The bottom shelf owns expansion and selection. The screen supplies session-scoped rows. */
 function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
   const [open, setOpen] = useState(false);
+  const [shelfWidth, setShelfWidth] = useState(0);
   const [selected, setSelected] = useState<ShelfItem>();
   const [lastItems, setLastItems] = useState(items);
   const [arrivals, setArrivals] = useState(new Set<string>());
@@ -95,6 +96,17 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
   const id = useId();
   const selectedKey = selected && versionKey(selected);
   const liveSelection = selectedKey && items.find((item) => versionKey(item) === selectedKey);
+  const visible = items.length > 0 || !!selected;
+
+  useLayoutEffect(() => {
+    const shelf = heading.current?.parentElement;
+    if (!shelf || !visible) return;
+    setShelfWidth(shelf.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setShelfWidth(entry.contentRect.width));
+    observer.observe(shelf);
+    return () => observer.disconnect();
+  }, [visible]);
 
   if (lastItems !== items) {
     setLastItems(items);
@@ -120,13 +132,23 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     row?.scrollIntoView?.({ block: "nearest" });
   }, [open, selectedKey]);
 
-  if (!items.length && !selected) return null;
+  if (!items.length && !selected) return <p className="inbox-shelf-empty">You aren't waiting on anyone</p>;
 
   // A feed update can arrive before an action's response. Keep the same keyed
   // detail mounted so it can show the response even after its row has left the feed.
   const shown = open && selected && !liveSelection ? [...items, selected] : [...items];
   const sorted = shown.sort((a, b) => Number(arrivals.has(versionKey(b))) - Number(arrivals.has(versionKey(a)))
-    || (b.waiting_approval.asked_at ?? 0) - (a.waiting_approval.asked_at ?? 0));
+    || (a.waiting_approval.asked_at ?? Infinity) - (b.waiting_approval.asked_at ?? Infinity));
+  const namesByFirst = new Map<string, Set<string>>();
+  for (const item of items) {
+    for (const person of item.waiting_approval.waiting_on) {
+      const first = person.name?.trim().split(/\s+/)[0];
+      if (!first) continue;
+      const subs = namesByFirst.get(first) ?? new Set<string>();
+      subs.add(person.sub);
+      namesByFirst.set(first, subs);
+    }
+  }
   const closeSelection = () => {
     setSelected(undefined);
     if (!items.length) setOpen(false);
@@ -138,12 +160,20 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     }
     setOpen(!open);
   };
+  // Reserve space for the disclosure when another card would leave it outside the shelf.
+  const previews = shelfWidth === 0 ? 3 : [3, 2].find((count) =>
+    shelfWidth >= 190 * count + 8 * (count - 1) + (items.length > count ? 48 : 0)) ?? 1;
+  const more = items.length - previews;
   const row = (item: ShelfItem) => {
     const key = versionKey(item);
     const { waiting_on: waiting, approved_by: approved, asked_at: asked, needs } = item.waiting_approval;
     const revision = needs === "revision";
     const person = waiting[0];
-    const names = waiting.map((p) => p.name?.trim()).filter(Boolean);
+    const names = waiting.map((p) => {
+      const name = p.name?.trim();
+      const first = name?.split(/\s+/)[0];
+      return !open && first && namesByFirst.get(first)?.size === 1 ? first : name;
+    }).filter(Boolean);
     const who = names.length === waiting.length && names.length ? names.join(", ")
       : revision ? "A teammate" : `${waiting.length} ${waiting.length === 1 ? "person" : "people"}`;
     const landed = arrivals.has(key);
@@ -156,11 +186,11 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
         if (open && selectedKey === key) closeSelection();
         else setSelected(item);
       }}>
-      <PersonAvatar name={person?.name ?? ""} sub={person?.sub} size={open ? "md" : "sm"} />
+      <PersonAvatar name={person?.name ?? ""} sub={person?.sub} size={open ? "md" : "sm"} quiet />
       <span className="min-w-0">
         <span className="block truncate font-medium text-ink" data-shelf-title>{item.detail || item.reason}</span>
         <span className="block truncate text-xs text-ink-2">
-          {who} to {revision ? "revise" : "approve"}{asked != null && ` · ${open ? "asked " : ""}${formatAgo(asked)}`}
+          {who} to {revision ? "revise" : "approve"}{asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
           {open && !revision && approved.length > 0 && ` · ${approved.length} approved`}
         </span>
       </span>
@@ -176,14 +206,14 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
       </svg>
     </button>
     <div id={id} ref={body} data-shelf-body className={open ? "inbox-shelf-list" : "inbox-shelf-previews"}>
-      {(open ? sorted : sorted.slice(0, 3)).map((item) => <div key={versionKey(item)} className="min-w-0">
+      {(open ? sorted : sorted.slice(0, previews)).map((item) => <div key={versionKey(item)} className="min-w-0" data-selected={open && selectedKey === versionKey(item) || undefined}>
         {row(item)}
         {open && selectedKey === versionKey(item) && renderDetail(item)}
       </div>)}
-      {!open && items.length > 3 && <button type="button" className="inbox-shelf-more" onClick={() => {
+      {!open && more > 0 && <button type="button" className="inbox-shelf-more" onClick={() => {
         heading.current?.focus({ preventScroll: true });
         setOpen(true);
-      }} aria-label={`Show ${items.length - 3} more`}>+{items.length - 3}</button>}
+      }} aria-label={`Show ${more} more`}>+{more}</button>}
     </div>
   </section>;
 }

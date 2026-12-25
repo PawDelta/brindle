@@ -75,7 +75,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const accountGeneration = useAppState((s) => s.chatAccount.generation);
   const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
   const account = JSON.stringify(verifiedChatAccount(chat));
-  const { folded } = useRailWidth(960, "window");
+  const { setHost, folded } = useRailWidth(740);
   const [lastVisit, setLastVisit] = useState(visit);
   if (lastVisit !== visit) {
     setLastVisit(visit);
@@ -86,11 +86,20 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const pastWorkers = useAppState((s) => s.pastWorkers);
   const synced = useAppState((s) => s.synced);
   const error = useAppState((s) => s.error);
-  const { find, repoOf, hidden, repos } = useSessions();
+  const { find, repoOf, hidden, repos, sessions } = useSessions();
   const actions = useInboxActions(client, refresh);
   const asks = usePermissionAsks(client, inbox);
   const permissionArea = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
+  const planReturn = useRef<{ scroll: number; focus: HTMLElement | null } | null>(null);
+  const planCoversInbox = folded && !!requestPlan;
+  useLayoutEffect(() => {
+    if (planCoversInbox || !planReturn.current) return;
+    const { scroll, focus } = planReturn.current;
+    planReturn.current = null;
+    if (queue.current) queue.current.scrollTop = scroll;
+    if (focus?.isConnected) focus.focus({ preventScroll: true });
+  }, [planCoversInbox]);
   const owner = actions.draftOwner;
   const place = inboxPlace(client, owner, session);
   const [queueView, setQueueView] = useState(() => ({ client, session, owner, key: place.id }));
@@ -156,6 +165,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     if (synced && asks.loaded) pruneShown([...inbox.map(seenKey), ...asks.groups.flatMap((g) => g.items.map(askKey))], true);
   }, [inbox, asks.groups, asks.loaded]);
   const sessionTitle = session === null ? null : (find(session)?.name || (find(session)?.goal ?? session));
+  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, entry.name || entry.goal || entry.id]));
+  if (session !== null && sessionTitle) sessionOptions.set(session, sessionTitle);
 
   const sessionOf = (item: InboxItemDTO) => {
     const root = rootFor(item);
@@ -197,6 +208,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       if (route.screen === "shared-design" && route.workRequest && route.planOffer) {
         const conv = inbox.find((item) => item.chat?.org === chat.org && item.chat?.request === route.workRequest)?.chat?.conv;
         if (conv && chat.convs[conv]) {
+          planReturn.current = { scroll: queue.current?.scrollTop ?? 0, focus: document.activeElement as HTMLElement | null };
           setOpenedPlan({ route, account, conv });
           return;
         }
@@ -252,8 +264,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   );
 
   const content = (
-    <section hidden={folded && !!requestPlan} className={folded && requestPlan ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
-      <PageHeader title="Inbox" lede="What the team needs from you, in one place.">
+    <section hidden={planCoversInbox} className={planCoversInbox ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
+      <PageHeader title="Inbox">
         {incoming && (
           <button type="button" className={quiet} data-testid="permission-notice"
             onClick={() => setPermissionVisit((current) => ({ ...incoming,
@@ -262,7 +274,17 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             Permission needed{incoming.title ? ` in ${incoming.title}` : ""}
           </button>
         )}
-        {sessionTitle && (
+        {onNavigate ? (
+          <select aria-label="Filter Inbox by session" className="iq-session-filter rounded-md border border-line-strong bg-canvas px-2 py-1 text-sm"
+            value={session ?? ""} onChange={(event) => {
+              const next = event.currentTarget.value;
+              if (!next && onShowAll) onShowAll();
+              else onNavigate(next ? { screen: "inbox", session: next } : { screen: "inbox" });
+            }}>
+            <option value="">All sessions</option>
+            {[...sessionOptions].map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+          </select>
+        ) : sessionTitle && (
           <p className="flex items-center gap-s1 text-sm text-ink-2" data-testid="inbox-session">
             <span>
               Only <span className="font-medium text-ink">{sessionTitle}</span>
@@ -283,7 +305,10 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </button>
         </div>
       )}
-      <div ref={queue} className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto pb-s3" aria-label="Queue"
+      <div ref={queue} className="flex min-h-0 min-w-0 flex-1 flex-col gap-[18px] overflow-y-auto" aria-label="Queue"
+        onScroll={(event) => {
+          if (planReturn.current && !planCoversInbox) planReturn.current.scroll = event.currentTarget.scrollTop;
+        }}
         onFocusCapture={(event) => {
           if (event.target instanceof HTMLTextAreaElement) editor.current = event.target;
           else if (!permissionArea.current?.contains(event.target)) editor.current = null;
@@ -317,9 +342,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         <ShelfDetail item={item} ctx={ctx} />} />}
     </section>
   );
-  return <div className="flex min-h-0 min-w-0 flex-1">
+  return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1 gap-s2" data-testid="inbox-layout">
     {content}
-    {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
+    {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded} backLabel="Back to Inbox"
       onClose={() => setOpenedPlan(undefined)} onOpen={() => onNavigate?.(requestPlan)} />}
   </div>;
 }

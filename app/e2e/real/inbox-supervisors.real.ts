@@ -205,11 +205,14 @@ step(1, "UC-28 [inbox] the owner's direct message is one line in the member's In
   const row = directRow(member, dm);
   await expect(row).toContainText(words);
   await expect(row.locator('[data-field="body"]')).toHaveCount(0);
-  await row.getByTestId("chat-row-show").click();
-  await expect(row.locator('[data-field="body"]')).toContainText(words);
-  await expect(row.getByTestId("chat-row-show")).toHaveAttribute("aria-expanded", "true");
-  await row.getByTestId("chat-row-show").click();
+  const fold = member.getByTestId("inbox-team").getByRole("button", { name: /from the team/i });
+  if (await fold.getAttribute("aria-expanded") === "false") await fold.click();
+  await row.getByTestId("row-summary").click();
+  await expect(row.locator('[data-field="body"]')).toBeVisible();
+  await expect(row.getByTestId("row-summary")).toHaveAttribute("aria-expanded", "true");
+  await row.getByTestId("row-summary").click();
   await expect(row.locator('[data-field="body"]')).toHaveCount(0);
+  await row.getByTestId("row-summary").click();
   await row.getByTestId("row-go").click();
   await expect(member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`)).toHaveAttribute("aria-current", "page");
   await expect(messageRow(member, words)).toHaveCount(1);
@@ -232,15 +235,15 @@ step(1, "UC-27 [inbox] the owner's direct messages are one row in the member's I
 step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number (what waits on the member, and the team's new messages, a mention raising it); people's rows first; the first-use hint is dismissed for good", async () => {
   await seedInbox();
   const member = page("member");
-  // Each heading's count is the rows under it; together they are the sidebar's number.
+  // Waiting on you supplies the number. Unread messages get their own dot.
   const n = Number(await member.getByTestId("waiting-count").textContent());
   expect(n).toBeGreaterThanOrEqual(2);
   await expect(sectionRows(member, "inbox-waiting")).toHaveCount(n);
   const news = member.getByTestId("inbox-team").locator('[data-testid="chat-row"][data-state="unread"]');
   const fresh = await news.count();
   expect(fresh).toBeGreaterThanOrEqual(2);
-  await expect(member.getByTestId("team-count")).toContainText(String(fresh));
-  await expect(sidebar(member).getByTestId("inbox-badge")).toHaveText(String(n + fresh));
+  await expect(member.getByTestId("team-count").getByRole("img")).toHaveAccessibleName(`${fresh} new`);
+  await expect(sidebar(member).getByTestId("inbox-badge")).toHaveText(String(n));
 
   // Within Waiting on you, every row from a person comes before every other.
   const from = await sectionRows(member, "inbox-waiting").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.from ?? ""));
@@ -367,8 +370,10 @@ step(2, "UC-23 [inbox] a mention in the owner's Inbox is theirs to answer: no se
   const owner = await toInbox("owner");
   const card = chatRow(owner, "chat_mention", words);
   await expect(card).toHaveCount(1);
-  await card.getByTestId("chat-row-show").click();
-  await expect(card.locator('[data-field="body"]')).toContainText(words);
+  const fold = owner.getByTestId("inbox-team").getByRole("button", { name: /from the team/i });
+  if (await fold.getAttribute("aria-expanded") === "false") await fold.click();
+  await card.getByTestId("row-summary").click();
+  await expect(card.locator('[data-field="body"]')).toBeVisible();
   await absent(owner, "pass-on");
   await expect(card.getByRole("combobox")).toHaveCount(0);
   await expect(messageRow(member, words).locator("[data-passed]")).toHaveCount(0);
@@ -405,6 +410,9 @@ step(3, "UC-40 [thread, inbox] a question to the member in a message's thread wa
   await toInbox("member");
   const card = chatRow(member, "chat_mention", question);
   await expect(card).toHaveCount(1);
+  const fold = member.getByTestId("inbox-team").getByRole("button", { name: /from the team/i });
+  if (await fold.getAttribute("aria-expanded") === "false") await fold.click();
+  await card.getByTestId("row-summary").click();
   await card.getByTestId("row-go").click();
   const thread = member.getByTestId("thread-panel");
   await expect(thread.getByRole("log", { name: "Replies" })).toContainText(question);

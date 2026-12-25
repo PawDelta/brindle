@@ -197,8 +197,9 @@ step(1, "UC-20, UC-28 [picker, inbox] the owner @mentions the member from the pi
   const row = member.locator('[data-testid="chat-row"][data-kind="chat_mention"]').filter({ hasText: words });
   await expect(row).toHaveAttribute("data-state", "unread");
   await expect(row.locator('[data-field="body"]')).toHaveCount(0);
-  await row.getByTestId("chat-row-show").click();
-  await expect(row.locator('[data-field="body"]')).toContainText(words);
+  await member.getByTestId("inbox-team").getByRole("button", { name: /from the team/i }).click();
+  await row.getByTestId("row-summary").click();
+  await expect(row.locator('[data-field="body"]')).toBeVisible();
 
   // Open: the channel, at the message.
   await row.getByTestId("row-go").click();

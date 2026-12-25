@@ -156,7 +156,7 @@ async function thread(conv: string, root: string, first: string, reply: string) 
 
 /* A Threads you follow row on `p`'s Inbox, for the reply `text` (its excerpt). */
 const followedRow = (p: Page, text: string): Locator =>
-  p.getByRole("group", { name: "Threads you follow" }).locator('[data-testid="chat-row"][data-kind="chat_thread_reply"]').filter({ hasText: text });
+  p.getByTestId("inbox-quiet-threads").locator('[data-testid="chat-row"][data-kind="chat_thread_reply"]').filter({ hasText: text });
 
 /* `who` chooses what Team chat notifies them about, in Settings › Notifications (UC-33): `all` or the
    default, `mentions` ("Direct messages, mentions and @here"). Back to the Inbox after. */
@@ -391,6 +391,8 @@ test.describe("threads and the Inbox", () => {
     await level("owner", "all");
     const row = followedRow(owner, first);
     await expect(row).toHaveCount(1, FEED_READ);
+    await owner.getByTestId("threads-summary").click();
+    await row.getByTestId("row-summary").click();
     await row.getByTestId("row-go").click();
     await expect(owner.getByTestId("thread-panel")).toContainText(root);
     await expect(owner.getByTestId("thread-panel").getByRole("log", { name: "Replies" })).toContainText(first);
@@ -410,12 +412,16 @@ test.describe("threads and the Inbox", () => {
     const row = followedRow(member, next);
     await expect(row).toHaveCount(1, FEED_READ);
     // Open: the channel, with the thread beside it.
+    await member.getByTestId("threads-summary").click();
+    await row.getByTestId("row-summary").click();
     await row.getByTestId("row-go").click();
     await expect(member.getByTestId("thread-panel").getByRole("log", { name: "Replies" })).toContainText(next);
     await member.getByRole("button", { name: "Close thread" }).click();
 
     // Unfollow, from the Inbox: the row says so.
     await toInbox(member);
+    await member.getByTestId("threads-summary").click();
+    await row.getByTestId("row-summary").click();
     await row.getByTestId("row-unfollow").click();
     await expect(row.locator('[data-state="unfollowed"]')).toBeVisible();
 

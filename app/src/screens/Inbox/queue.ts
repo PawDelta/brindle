@@ -90,6 +90,8 @@ export interface Row {
   items: InboxItemDTO[];
 }
 
+export const isOwnNextStep = (row: Row) => row.kind === "pr_ready" || row.kind === "plan_approved";
+
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
 /* The rows of one part, in order. Comment threads on one design are one row (its threads inside);
@@ -284,6 +286,27 @@ export function activeRows(items: InboxItemDTO[], part: Part, settled?: Readonly
   return rowsOf(ready, part, prefs).filter((row) => {
     const sig = settled?.get(row.key);
     return !hiddenByTriage(row, now) && (sig === undefined || sig !== rowSig(row));
+  });
+}
+
+/* Use the original set-aside key so a combined row can be brought back after its members change. */
+export function laterRows(items: InboxItemDTO[], prefs?: ChatPrefs | null): { row: Row; key: string; until?: number }[] {
+  const now = Date.now();
+  const { later } = triageState();
+  return [...rowsOf(items, "wait", prefs), ...rowsOf(items, "team", prefs)].flatMap((row) => {
+    const entry = later[row.key];
+    if (entry?.sig !== undefined && entry.sig === signoffSig(row)) return [{ row, key: row.key }];
+    const groups = new Map<string, { row: Row; key: string; until: number }>();
+    for (const item of row.items) {
+      const key = itemKey(item);
+      const scheduled = later[key] ?? entry;
+      if (!scheduled || scheduled.sig !== undefined || scheduled.until <= now) continue;
+      const groupKey = scheduled.rowKey ?? (later[key] ? key : row.key);
+      const group = groups.get(groupKey);
+      if (group) group.row.items.push(item);
+      else groups.set(groupKey, { row: { ...row, items: [item] }, key: groupKey, until: scheduled.until });
+    }
+    return [...groups.values()];
   });
 }
 

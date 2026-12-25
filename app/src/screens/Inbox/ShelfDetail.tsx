@@ -34,7 +34,7 @@ export function ShelfDetail(props: ShelfDetailProps) {
   const approval = props.item.waiting_approval;
   const accountGeneration = useAppState((state) => state.chatAccount.generation);
   if (approval.needs === "revision") return (
-    <div className="grid gap-2 rounded-md bg-here-block p-3">
+    <div className="mb-2 ml-10 grid gap-2 p-3">
       <ItemLinks item={props.item} ctx={props.ctx} />
       {approval.requested && <dl className="grid gap-1 text-xs text-ink-2">
         <div className="flex gap-2"><dt className="font-medium">You asked</dt><dd>{approval.requested}</dd></div>
@@ -152,9 +152,9 @@ function OpenShelfDetail({ item, ctx }: ShelfDetailProps) {
   }
 
   return (
-    <div className="grid gap-2 rounded-md bg-here-block p-3" aria-busy={busy || undefined}>
+    <div className="mb-2 ml-10 grid gap-2 p-3" aria-busy={busy || undefined}>
       <ItemLinks item={item} ctx={ctx} />
-      <dl className="grid gap-1 text-xs text-ink-2">
+      <dl className="grid gap-2 text-[13.5px] text-ink-2 [&>div]:grid [&>div]:grid-cols-[minmax(72px,128px)_1fr] [&_dt]:text-ink-3">
         <div className="flex gap-2"><dt className="font-medium">Holding up</dt><dd>{approval.holding_up || "The next step on this plan"}</dd></div>
         <div className="flex gap-2"><dt className="font-medium">Approvals</dt><dd>
           {[...approved_by.map((person) => `${nameOf(person)} approved`), ...waiting_on.map((person) => `${nameOf(person)} hasn’t answered`)].join(", ")}
