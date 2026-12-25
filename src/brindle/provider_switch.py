@@ -186,6 +186,21 @@ def target_profile(provider: str, repo_root: str | None, gate, *, name=None, age
     return profile
 
 
+def target_model(profile, ws, gate) -> str | None:
+    """The model a supervisor on ``profile`` would launch with in ``ws``. Under an
+    org's model list, an unpinned profile is judged by the default its launch
+    resolves. Without a list nothing depends on it, so that lookup is skipped."""
+    from brindle import agents, autopilot
+
+    model = autopilot.effective_profile_model(profile, ws.repo_root) or None
+    if model is None and gate.access.allowed_models is not None:
+        try:
+            model = agents.workspace_default_model(profile, ws, "interactive", None)
+        except agents.AgentError:
+            return None    # unknown, which the org's list refuses
+    return gate.access.launch_model(profile.provider, model)
+
+
 def target_model_allowed(profile, model: str | None, repo_root: str | None, cfg, gate) -> bool:
     from brindle import policy
 
@@ -194,13 +209,14 @@ def target_model_allowed(profile, model: str | None, repo_root: str | None, cfg,
     if cfg is None:
         return True
     info = policy.AssignInfo(repo_root=repo_root, profile=profile.name,
-                             provider=profile.provider, model=model, mode="handoff")
+                             provider=profile.provider, model=model, mode="handoff",
+                             running_workers=0)    # a supervisor takes no worker slot
     return policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info)).allowed
 
 
 def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
     """Eligible targets, ordered by headroom with a stable provider tie break."""
-    from brindle import autopilot
+    from brindle import agents
     from brindle.pro import managed_models
 
     cfg, gate, allowed = target_policy(repo_root)
@@ -222,7 +238,7 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
         if quota_switch() == "auto" and (managed_models.has_org_key(gate.managed, provider)
                                           or _key_billed(profile)):
             continue
-        model = gate.access.launch_model(provider, autopilot.effective_profile_model(profile, repo_root) or None)
+        model = target_model(profile, agents._preview_workspace(repo_root or "", None), gate)
         if not target_model_allowed(profile, model, repo_root, cfg, gate):
             continue
         if not allow_limited and model and limited_until(provider, now, model, **route) is not None:

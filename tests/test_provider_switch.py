@@ -402,6 +402,35 @@ def test_switch_offers_opus_when_the_org_allows_its_launch_version(db, repo, wor
     assert "claude" in {target["provider"] for target in session_switch.targets(db, "root", NOW)}
 
 
+@pytest.mark.variant("an unpinned supervisor under an org model list, or a worker cap, had no switch targets")
+@pytest.mark.parametrize("provider, rules, agy_model", [
+    ("codex", {"allowed_models": ("gpt-6.3-astra",)}, None),
+    ("codex", {"max_parallel_workers": 1}, None),
+    ("antigravity", {"allowed_models": ("gemini-helium",)}, None),
+    # agy saves the name it shows, which leaves out the id's version.
+    ("antigravity", {"allowed_models": ("gemini-4-hydrogen-high",)}, "Gemini Hydrogen (High)"),
+])
+def test_switch_judges_an_unpinned_supervisor_by_its_launch_default(db, repo, world, monkeypatch, tmp_path,
+                                                                    provider, rules, agy_model):
+    from brindle import antigravity, policy
+    from brindle.pro import team_policy
+
+    ws = _session(db, repo)
+    world["installed"] = {"claude", provider}
+    world["quotas"] = {"claude": _limited("claude", NOW + HOUR)}
+    org = team_policy.OrgPolicy(org_id="org", version=1, **rules)
+    monkeypatch.setattr(team_policy.ProPolicy, "policy", lambda self: org)
+    monkeypatch.setattr(policy, "plugin", lambda *a: team_policy.ProPolicy(ws.repo_root))
+    monkeypatch.setattr("brindle.providers.codex_default_model", lambda *a, **kw: "gpt-6.3-astra")
+    settings = tmp_path / "agy-settings.json"
+    settings.write_text(json.dumps({"model": agy_model} if agy_model else {}))
+    monkeypatch.setattr(antigravity, "settings_path", lambda: settings)
+
+    assert provider in {target["provider"] for target in session_switch.targets(db, "root", NOW)}
+    offer = provider_switch.maybe_offer(db, "root", NOW)
+    assert offer is not None and offer.to_provider == provider
+
+
 @pytest.mark.variant("a rate-limited target provider is skipped by the switch, via provider_health")
 def test_switch_passes_over_a_rate_limited_target(db, repo, world, monkeypatch):
     from brindle import provider_health
