@@ -123,7 +123,8 @@ export type AccountState = "connected" | "reconnect" | "not-connected" | "unknow
 
 export interface MediaAccount {
   id: string;
-  /* The Encore server's id for this account. Older local rows can be unbound. */
+  /* The Encore server's id for the network account. While Encore is connected the daemon passes the server's own
+     account list through, with this on each row. The Mac's local list has none, and then no official list either. */
   serverId?: string | null;
   platform: Platform;
   /* LinkedIn is split in pages and profiles, the others are one group. */

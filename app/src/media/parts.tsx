@@ -43,7 +43,7 @@ export function PlatformMark({ platform, size = 16 }: { platform: MarkKind; size
   }
   return (
     <svg role="img" aria-label={PLATFORM_NAMES[platform]} data-platform={platform} width={size} height={size}
-      viewBox={platform === "tiktok" ? "12 12 20 20" : "0 0 24 24"} fill="var(--m-mark)" className="shrink-0">
+      viewBox={platform === "tiktok" ? "14.16 10.92 20 20" : "0 0 24 24"} fill="var(--m-mark)" className="shrink-0">
       {platform === "x" && <path d={X_PATH} />}
       {platform === "bluesky" && <path d={BLUESKY_PATH} />}
       {platform === "tiktok" && <path fillRule="evenodd" clipRule="evenodd" d={TIKTOK_PATH} />}
