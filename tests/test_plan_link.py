@@ -428,6 +428,8 @@ def test_a_goal_reached_before_the_link_does_not_make_the_plan_ready_to_ship(db,
     supervisor(db, boss, "other")
     pid = written_plan(db, boss, build=True)
     reach_goal(db, "other")
+    # Windows' clock can read the same for the check and the link: put the check clearly before.
+    db.conn.execute("UPDATE milestones SET checked_at=checked_at-1 WHERE root_id='other'")
     po.link_session(db, pid, "other")
     assert ship_ready(db) == []
     reach_goal(db, "other")                            # a check passed since: the work may be this plan's

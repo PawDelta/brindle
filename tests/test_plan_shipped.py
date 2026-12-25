@@ -49,14 +49,6 @@ def moved(stage: str, at: int) -> dict:
     return {"moved": mark if stage == "shipped" else None, "last_move": mark}
 
 
-def test_a_shared_plans_version_follows_the_librarys_shipped_mark(db, building):
-    _shared(db, building, {})
-    po.apply_ownership(db, building, moved("shipped", 100))
-    assert plans.phase(db, building) == "shipped"
-    po.apply_ownership(db, building, moved("approved", 200))
-    assert plans.phase(db, building) == "building"
-
-
 @pytest.mark.parametrize("draft,back", [
     pytest.param("open", "paused", marks=pytest.mark.variant(
         "A build paused by a draft must come back paused, or nothing says why its queued work waits.")),
@@ -77,6 +69,7 @@ def test_undoing_shipped_puts_the_version_back_where_it_was(db, building, assign
         plans.decide(db, building, rev, True, approval=PERSON_IN_APP, then_build=False)
         _shared(db, building, {})       # after: approving a shared plan asks the Library
     po.apply_ownership(db, building, moved("shipped", 100))
+    assert po.is_shipped(db, building)
     if draft == "discarded":
         plans.discard_draft(db, building, approval=PERSON_IN_APP)
     po.apply_ownership(db, building, moved("approved", 200))
