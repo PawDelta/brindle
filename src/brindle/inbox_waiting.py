@@ -26,20 +26,19 @@ class WaitingPlan:
     root_id: str
 
 
-class WaitingReadError(RuntimeError):
-    """A candidate's review could not be read completely."""
-
-
 def _asked_at(row: Row, review: dict) -> float | None:
     # Prefer an action time from the Library or a locally confirmed freeze.
     # A sync that merely observed a freeze timestamps its observation instead.
+    reopened = row["reopened_at"]
     frozen = shared_docs.library_version(review.get("versions"), row["library_rev"])
     at = frozen.get("frozen_at") if frozen else None
-    if type(at) in (int, float):
+    if type(at) in (int, float) and (reopened is None or at > reopened):
         return float(at)
-    if row["freeze_at"] is not None:
-        return row["freeze_at"]
-    if isinstance(review.get("draft"), dict) or row["observed_freeze"]:
+    at = row["freeze_at"]
+    if at is not None and (reopened is None or at > reopened):
+        return at
+    # Re-asking can reuse a Library revision whose first freeze event was kept.
+    if reopened is not None or isinstance(review.get("draft"), dict) or row["observed_freeze"]:
         return None
     # The migration also inserted Version 1 as asked by the person, using the
     # plan's last update time. Without a freeze record those rows are ambiguous.
@@ -70,12 +69,15 @@ def items(db: DB, sub: str | None, *, can_open_session: Callable[[str], bool]) -
     with db.snapshot() as c:
         for row in c.execute(
             "SELECT p.id, p.root_id, p.rev, p.state, x.title, v.version, v.asked_at, v.asked_by,"
-            " v.library_rev, s.doc_id, s.remote_rev, s.local_rev, s.review, s.lapsed_at, s.unconfirmed,"
-            " s.text_refused, e.observed AS observed_freeze, CASE WHEN e.observed=0 THEN e.at END AS freeze_at"
+            " v.library_rev, s.doc_id, s.remote_rev, s.local_rev, s.review, s.unconfirmed,"
+            " s.text_refused, e.observed AS observed_freeze, CASE WHEN e.observed=0 THEN e.at END AS freeze_at,"
+            " reopened.at AS reopened_at"
             " FROM plans p JOIN plan_shares s ON s.plan_id=p.id JOIN visuals x ON x.id=p.id"
             " JOIN agents a ON a.id=p.root_id JOIN plan_versions v ON v.plan_id=p.id AND v.version=("
             " SELECT MAX(version) FROM plan_versions WHERE plan_id=p.id)"
             " LEFT JOIN plan_history_events e ON e.plan_id=p.id AND e.event_key='freeze:' || v.library_rev"
+            " LEFT JOIN plan_history_events reopened ON reopened.plan_id=p.id"
+            " AND reopened.event_key='reopen:' || v.library_rev"
             " WHERE s.owner=? AND (p.owner IS NULL OR p.owner='' OR p.owner=?)"
             " AND s.doc_id IS NOT NULL AND s.access_refused IS NULL AND s.reviewers_wanted IS NULL"
             " AND p.state='open' AND v.state IN (?, ?) AND v.rev=p.rev"
@@ -85,19 +87,17 @@ def items(db: DB, sub: str | None, *, can_open_session: Callable[[str], bool]) -
             if not can_open_session(row["root_id"]):
                 continue
             review = json.loads(row["review"])
-            if (review.get(review_policies.REFUSED) or row["text_refused"] is not None
-                    or row["unconfirmed"] in (plans.OTHER_ACCOUNT, plans.OTHER_ORG, plans.ACCESS_REFUSED)
-                    or shared_docs._confirmed(row)):
+            if (not isinstance(review, dict) or review.get(review_policies.REFUSED)
+                    or row["text_refused"] is not None
+                    or row["unconfirmed"] in (plans.OTHER_ACCOUNT, plans.OTHER_ORG, plans.ACCESS_REFUSED)):
                 continue
-            # These states cannot give a complete review read. The gate's
-            # explanatory credential checks are for the interactive reader.
-            if row["unconfirmed"] is not None or plans._review_rows(review) is None:
-                raise WaitingReadError("The plan's review is unavailable")
             # A closed build gate can still show reviewers while the Library
             # holds older text. Only the current version is an Inbox wait.
             if (row["local_rev"] != row["rev"] or row["remote_rev"] != review.get("rev")
                     or row["library_rev"] not in (None, row["remote_rev"])):
                 continue
+            # A failed sync can leave a usable cached review. The live gate
+            # still resolves its reviewers and any confirmed Team lapse.
             gate = plans.gate(db, dict(row))
             if gate is None or gate["state"] != plans.WAITING:
                 continue

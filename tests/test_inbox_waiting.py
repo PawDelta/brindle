@@ -1,9 +1,11 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from brindle import inbox_waiting
 from brindle.db import Agent, Task, Workspace
+from brindle.pro import license
 
 
 @pytest.fixture
@@ -90,11 +92,48 @@ def test_waiting_plans_exclude_inaccessible_plans(db, add_plan):
     assert [r.plan for r in inbox_waiting.items(db, "me", can_open_session=lambda root: root != locked)] == [visible]
 
 
+def test_per_plan_review_gaps_leave_other_rows_available(db, add_plan, monkeypatch):
+    monkeypatch.setattr(inbox_waiting.shared_docs, "account", lambda: "me")
+    healthy, _ = add_plan(1)
+    offline, _ = add_plan(2, signers=(("maya", 7),))
+    unknown, _ = add_plan(3)
+    db.conn.execute("UPDATE plan_shares SET unconfirmed='offline' WHERE plan_id=?", (offline,))
+    db.conn.execute("UPDATE plan_shares SET review='{}' WHERE plan_id=?", (unknown,))
+
+    rows = {r.plan: r for r in inbox_waiting.items(db, "me", can_open_session=lambda _: True)}
+
+    assert rows.keys() == {healthy, offline}
+    assert [p.sub for p in rows[offline].waiting_on] == ["lee"]
+
+
 def test_waiting_plan_read_failure_is_distinct_from_no_account(db, add_plan):
     add_plan(1)
     broken, _ = add_plan(2)
-    db.conn.execute("UPDATE plan_shares SET review='{}' WHERE plan_id=?", (broken,))
-
+    db.conn.execute("UPDATE plan_shares SET review='{' WHERE plan_id=?", (broken,))
     assert inbox_waiting.items(db, None, can_open_session=lambda _: True) == []
-    with pytest.raises(inbox_waiting.WaitingReadError):
+    with pytest.raises(json.JSONDecodeError):
         inbox_waiting.items(db, "me", can_open_session=lambda _: True)
+
+
+def test_recorded_lapse_in_grace_does_not_hide_a_wait(db, add_plan, monkeypatch):
+    plan, _ = add_plan(1)
+    monkeypatch.setattr(inbox_waiting.shared_docs, "time", SimpleNamespace(time=lambda: 100))
+    monkeypatch.setattr(license, "current", lambda **_: SimpleNamespace(in_grace=True))
+    db.conn.execute("UPDATE plan_shares SET lapsed_at=99 WHERE plan_id=?", (plan,))
+
+    assert [r.plan for r in inbox_waiting.items(db, "me", can_open_session=lambda _: True)] == [plan]
+
+
+def test_reasked_plan_does_not_use_the_earlier_freeze_time(db, add_plan):
+    reasked, _ = add_plan(1)
+    db.conn.execute("UPDATE plan_versions SET version=2, asked_at=40 WHERE plan_id=?", (reasked,))
+    db.conn.executemany(
+        "INSERT INTO plan_history_events (plan_id, event_key, kind, actor, at)"
+        " VALUES (?, ?, ?, 'person', ?)",
+        ((reasked, "freeze:7", "freeze", 20), (reasked, "reopen:7", "reopen", 30)),
+    )
+
+    rows = inbox_waiting.items(db, "me", can_open_session=lambda _: True)
+
+    assert len(rows) == 1
+    assert rows[0].asked_at is None
