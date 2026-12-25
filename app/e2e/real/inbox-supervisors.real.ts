@@ -506,7 +506,7 @@ step(4, "UC-31 [inbox, a2a] planner-bot's work request is the member's Inbox car
   await expect(row).toHaveAttribute("data-state", "waiting");
   await expect(row).toHaveAttribute("data-from", "agent");
   await expect(row).toContainText(title);
-  await row.getByTestId("chat-row-show").click();
+  await row.locator("button[aria-expanded]").click();
   const card = row.getByTestId("work-request");
   await expect(card).toHaveAttribute("data-state", "submitted");
   await expect(card).toContainText("--dry-run");
