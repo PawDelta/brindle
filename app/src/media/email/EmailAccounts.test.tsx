@@ -151,6 +151,21 @@ it("saves a name put back while the change to it was still saving", async () => 
   expect([name.value, saved().senderName]).toEqual([before, before]);
 });
 
+it("keeps the first name typed again while two saves are still on their way", async () => {
+  const { name, finish, saved } = await openSender();
+  for (const value of ["Fernhill", "Oakhill"]) {
+    fireEvent.change(name, { target: { value } });
+    fireEvent.keyDown(name, { key: "Enter" });
+  }
+  fireEvent.change(name, { target: { value: "Fernhill" } });
+  await finish();
+  await finish();
+  expect(name.value).toBe("Fernhill");
+  fireEvent.blur(name);
+  await finish();
+  expect([name.value, saved().senderName]).toEqual(["Fernhill", "Fernhill"]);
+});
+
 it("shows a name changed elsewhere after one typed here was undone", async () => {
   const { name, replyTo, finish, elsewhere } = await openSender();
   const before = name.value;
