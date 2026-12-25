@@ -451,16 +451,10 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
     : null;
   return (
     <div ref={boardElement} className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="library-board">
-      {(channel?.conv || takes) && <p className="border-t border-line px-3 py-1.5 text-xs text-ink-3" data-testid="board-intro">
-        The plans, with the backlog built in: the backlog is every column before Building. A plan’s column is the stage it has reached, and nobody sets that by hand.
-        {board.order && channel?.conv && ` Inside Drafting, In review and Approved, the top plan is the most important: drag a plan up or down, or use its arrows, and every member of # ${channel.name} sees the same order and who changed it.`}
-        {means && ` Take an approved plan yourself${ask ? ", or ask a teammate to take one" : ""}. A plan in Building names its owner.`}
-        {channel?.conv && brindle && <span data-testid="board-ask-brindle"> To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</span>}
-        {takes && " A request waits until it is answered or withdrawn."}
-      </p>}
       {(channel || board.note || orderNote) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5 text-xs text-ink-3">
           {channel && <BoardChannelPick channel={channel} />}
+          {channel?.conv && brindle && <p data-testid="board-ask-brindle">To find out where a plan stands, ask @brindle in # {channel.name}: it answers from this board.</p>}
           {(board.note || orderNote) && (
             <p role={board.note ? "alert" : undefined} data-testid="board-order-note">
               {board.note ?? orderNote}
