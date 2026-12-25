@@ -179,12 +179,16 @@ export function recoverMediaStore(client: DaemonClient, routed: string): void {
   void syncMediaStore(client);
 }
 
-/* Change the store: a sign-in (`signIn`) or a disconnect. Its answer, or a read after its failure, is the newest there
+/* Change the store: a sign-in (`signIn`) or a disconnect, after any still under way. Its answer, or a read after its failure, is the newest there
    is. The daemon turns Encore on for the store a sign-in connects if the person has it on now (`enable`). */
 export async function changeMediaStore(
   client: DaemonClient, send: (enable: boolean) => Promise<MediaServerSession>, signIn?: AbortSignal,
 ) {
   const media = mediaOf(client);
+  while (media.held === "changing") {
+    await waitForMediaStoreChange(client, () => media.held !== "changing");
+    signIn?.throwIfAborted();
+  }
   const held = heldMediaStore(client);
   const { click } = media;
   const enable = click && isCurrent(media, click) ? click.on : mediaEnabled();
