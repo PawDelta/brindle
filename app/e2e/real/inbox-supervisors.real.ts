@@ -511,7 +511,7 @@ step(4, "UC-31 [inbox, a2a] planner-bot's work request is the member's Inbox car
   await expect(card).toHaveAttribute("data-state", "submitted");
   await expect(card).toContainText("--dry-run");
   await expect(card.getByRole("button", { name: "Accept" })).toHaveCount(1);
-  await expect(card.getByRole("button", { name: "Reject" })).toHaveCount(1);
+  await expect(card.getByRole("button", { name: "Decline" })).toHaveCount(1);
   const owner = await toInbox("owner");
   await expect(requestRow(owner, request)).toHaveCount(0);
 });
@@ -523,12 +523,12 @@ step(4, "UC-42 [a2a, inbox] Reject asks why; the reason goes back to planner-bot
   const member = await toConv("member", conv);
   const card = requestCard(member, request);
   await expect(card).toHaveAttribute("data-state", "submitted");
-  await card.getByRole("button", { name: "Reject" }).click();
+  await card.getByRole("button", { name: "Decline" }).click();
   const form = card.getByTestId("request-reject");
   await expect(form).toBeVisible();
   const reason = `Not this sprint ${tag()}`;
   await form.getByRole("textbox").fill(reason);
-  await form.getByRole("button", { name: "Reject" }).click();
+  await form.getByRole("button", { name: "Decline" }).click();
   await expect(card).toHaveAttribute("data-state", "rejected");
   // The exchange list, on the request's page.
   await messageRow(member, title).getByRole("button", { name: "Open" }).click();
@@ -555,7 +555,7 @@ step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows 
   await reopen("member");
   await toConv("member", conv);
   await expect(card).toHaveAttribute("data-state", "canceled");
-  await expect(card.getByRole("button", { name: /^(Accept|Reject)$/ })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: /^(Accept|Decline)$/ })).toHaveCount(0);
   await messageRow(member, title).getByRole("button", { name: "Open" }).click();
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="deleted"]')).toHaveCount(1);
 });
@@ -634,11 +634,11 @@ step(4, "UC-53 [channel] the owner asks the member to take two plans; the member
   // The member rejects the second with a reason; the owner's card reads it.
   const member = await toConv("member", conv);
   const theirs = requestCard(member, two.request);
-  await theirs.getByRole("button", { name: "Reject" }).click();
+  await theirs.getByRole("button", { name: "Decline" }).click();
   await absent(member, "supervisor-chip");
   const reason = `I'm on the parser this sprint ${tag()}`;
   await theirs.getByTestId("request-reject").getByRole("textbox").fill(reason);
-  await theirs.getByTestId("request-reject").getByRole("button", { name: "Reject" }).click();
+  await theirs.getByTestId("request-reject").getByRole("button", { name: "Decline" }).click();
   await expect(theirs).toHaveAttribute("data-state", "rejected");
   const owner = await toConv("owner", conv);
   await expect(requestCard(owner, two.request)).toHaveAttribute("data-state", "rejected");

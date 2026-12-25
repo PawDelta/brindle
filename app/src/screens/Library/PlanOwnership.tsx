@@ -9,7 +9,7 @@
    in the view that holds the records (DocsView), by Library document: a card that changes column,
    or a board re-listed under a scope, keeps them. */
 
-import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { UNOWNED, type AnalysisDocDetail, type DaemonClient, type Job, type Plan, type PlanHandOver } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { speaksOwnership } from "../../api/engine";
@@ -307,7 +307,7 @@ function OwnershipSignIn({ signIn }: { signIn(): Promise<Job> }) {
 
 /* The actions the server allows this viewer, each as the mock places them, and, on an approved or
    building plan, the line that says why it offers nothing. One request at a time per plan. */
-export function OwnershipActions({ docId, ownership, rev, means, approved, tasks }: {
+export function OwnershipActions({ docId, ownership, rev, means, approved, tasks, panelAsk }: {
   docId: string;
   ownership: PlanOwnershipDTO;
   /* The plan's tasks, which name the workers a release stopped. */
@@ -317,6 +317,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   means: Ownership;
   /* The plan is approved, building or shipped: its status lines show. Otherwise only its actions. */
   approved: boolean;
+  panelAsk?: ReactNode;
 }) {
   const { client, viewer, repo } = means;
   const { busy, refused, stopped } = means.request(docId);
@@ -395,7 +396,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   if (approved) {
     if (state === "awaiting-owner") lines.push({ state: "awaiting-owner", text: "Waiting for the owner's app to update before it can change hands." });
     else if (state === "unassigned" && !can.take && !can.build && !can.assign) lines.push({ state: "no-actions", text: "Someone with edit access can take this, or assign it to you." });
-    else if (state === "owned" && !mine) lines.push({ state: "owned-by-other", text: `${nameOf(owner, viewer)} owns this and has not started building.` });
+    else if (state === "owned" && !mine && panelAsk === undefined) lines.push({ state: "owned-by-other", text: `${nameOf(owner, viewer)} owns this and has not started building.` });
     else if ((state === "claimed" || state === "building") && !mine) lines.push({ state: "built-by-other", text: `${nameOf(owner, viewer)} is building this.` });
     else if (state === "claimed" && mine) lines.push({ state: "claimed-not-started", text: "Build claimed, not started. Press Build again to pick it up." });
     if (lastRelease && !owner) {
@@ -409,7 +410,8 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
 
   const others = Array.isArray(people) ? people.filter((p) => p.id !== owner?.id) : [];
   return (
-    <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-field="ownership-actions" data-state={state} data-busy={busy ?? undefined}>
+    <div className={`flex flex-wrap items-center gap-1.5 text-xs text-ink-2${panelAsk !== undefined ? " w-full" : ""}`}
+      data-field="ownership-actions" data-state={state} data-busy={busy ?? undefined}>
       {refused && (
         <span role="status" data-state="refused" data-code={refused.code} data-signed-out={refused.signedOut || undefined} data-workers={refused.workers.length ? refused.workers.join(" ") : undefined}
           data-push={pushFailed(refused) ? "failed" : undefined} className="basis-full text-fail">
@@ -465,10 +467,11 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
       {lines.map((l) => <span key={l.state} data-state={l.state} className="basis-full">{l.text}</span>)}
       {can.take && btn("take", "Take it", take, true)}
       {can.build && buildRev != null && btn("build", "Build", build, mine || !can.take)}
+      {panelAsk}
       {can.release && btn("release", "Release", () => release())}
-      {can.assign && form !== "assign" && btn("assign", "Assign…", openAssign)}
+      {panelAsk === undefined && can.assign && form !== "assign" && btn("assign", "Assign…", openAssign)}
       {can.admin_release && form !== "admin" && btn("admin_release", "Release as admin…", () => setForm("admin"))}
-      {can.assign && form === "assign" && (
+      {panelAsk === undefined && can.assign && form === "assign" && (
         <span className="flex basis-full flex-wrap items-center gap-1.5" data-field="assign-picker">
           {people === "failed" ? (
             <span role="status" data-state="people-failed" className="text-fail">

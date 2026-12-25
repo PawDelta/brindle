@@ -3,7 +3,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { DaemonClient } from "../../api/client";
+import { DaemonError, type DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
@@ -20,23 +20,25 @@ function mount(request: ChatRequestDTO, repos = ["/w/search", "/w/search-2"]) {
   return { chatAct, card: screen.getByTestId("work-request") };
 }
 
-it("UC-49 a teammate's request to take a plan is accepted with no checkout, or rejected with a reason in the shared form", async () => {
+it("UC-49 a plan offer can be accepted without a checkout or declined in one click", async () => {
   const request: ChatRequestDTO = { request: "wr_take", kind: "work", state: "submitted", from: { kind: "person", sub: "u_maya", handle: "maya" },
-    to: { sub: "u_me" }, title: "Take the tokenizer plan", about: { plan: "doc_tokenizer" }, mine: "assignee", actions: ["accept", "reject"] };
-  const accepting = mount(request);
-  expect(within(accepting.card).queryByRole("combobox")).toBeNull();          // nothing starts: no checkout to pick
-  fireEvent.click(within(accepting.card).getByRole("button", { name: "Accept" }));
-  await waitFor(() => expect(accepting.chatAct).toHaveBeenCalledWith("wr_take", { action: "accept" }));
+    to: { sub: "u_me" }, title: "Tokenizer plan", text: "Could you take over the tokenizer?",
+    offer: "plan", about: { plan: "doc_tokenizer" }, mine: "assignee", actions: ["accept", "reject"] };
+  const accepting = live(request);
+  render(<WorkRequestCard client={accepting.client} request={request.request} title={request.title!} navigate={() => undefined} />);
+  const card = await screen.findByTestId("work-request");
+  expect(within(card).queryByRole("combobox")).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+  expect(await within(card).findByText(/The plan is yours/)).toBeTruthy();
+  expect(within(card).getAllByRole("button").map((button) => button.textContent)).toEqual([request.title]);
+  expect(screen.queryByText(request.text!)).toBeNull();
+  expect(accepting.client.chatAct).toHaveBeenCalledWith("wr_take", { action: "accept" });
   cleanup();
 
   const rejecting = mount(request);
   fireEvent.click(within(rejecting.card).getByRole("button", { name: "Decline" }));
-  const form = rejecting.card.querySelector<HTMLElement>("[data-field=request-reject-form]")!;
-  const confirm = form.querySelector<HTMLButtonElement>("[data-action=request-reject-confirm]")!;
-  expect(confirm.disabled).toBe(true);                                         // a reason is required
-  fireEvent.change(within(form).getByRole("textbox"), { target: { value: "I'm on the parser this sprint" } });
-  fireEvent.keyDown(within(form).getByRole("textbox"), { key: "Enter" });
-  await waitFor(() => expect(rejecting.chatAct).toHaveBeenCalledWith("wr_take", { action: "reject", reason: "I'm on the parser this sprint" }));
+  await waitFor(() => expect(rejecting.chatAct).toHaveBeenCalledWith("wr_take", { action: "reject" }));
+  expect(within(rejecting.card).queryByRole("textbox")).toBeNull();
 });
 
 /* A daemon serving one request as the server now has it, and the bus that says when it changed. */
@@ -47,7 +49,7 @@ function live(request: ChatRequestDTO) {
     chatRequest: vi.fn(async () => now),
     repos: async () => [],
     chatAct: vi.fn(async (_id: string, body: { action: string }) => {
-      now = { ...now, state: body.action === "delete" ? "canceled" : now.state, actions: [] };
+      now = { ...now, state: body.action === "delete" ? "canceled" : body.action === "accept" && now.offer === "plan" ? "completed" : now.state, actions: [] };
       return { request: now };
     }),
     onBus: (l: (e: { kind: string; payload: Record<string, unknown> }) => void) => { listeners.add(l); return () => void listeners.delete(l); },
@@ -63,12 +65,22 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
+it.each([agent, { kind: "person", sub: "u_maya" }] as const)("answers an old plan request from %j without a checkout or a handover card", async (from) => {
+  const request: ChatRequestDTO = { ...waiting, from, about: { plan: "doc_index" } };
+  const { card, chatAct } = mount(request);
+  expect(card.dataset.kind).toBe("work");
+  expect(within(card).queryByRole("combobox")).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+  await waitFor(() => expect(chatAct).toHaveBeenCalledWith(request.request, { action: "accept" }));
+});
+
 it.each([undefined, "brindle"] as const)("opens the work request's plan without answering it (via %s)", async (via) => {
   const request = { ...waiting, via, about: { plan: "doc_index" } };
   const { client, change } = live(request);
   const navigate = vi.fn();
   render(<WorkRequestCard client={client} request={request.request} title={request.title ?? ""} navigate={navigate} />);
   const card = await screen.findByTestId("work-request");
+  expect(card.dataset.kind).toBe("work");
   const view = within(card).getByRole("button", { name: "View the plan" });
   expect(view.previousElementSibling).toBe(within(card).getByRole("button", { name: "Decline" }));
   fireEvent.click(view);
@@ -79,6 +91,65 @@ it.each([undefined, "brindle"] as const)("opens the work request's plan without 
   await change({ ...request, state: via ? "rejected" : "accepted", actions: [] });
   await waitFor(() => expect(card.dataset.state).toBe(via ? "rejected" : "accepted"));
   expect(within(card).getByRole("button", { name: "View the plan" })).toBeTruthy();
+});
+
+it.each(["taken", "shipped"])("a queued plan accept refused as %s settles the card without another Accept", async (code) => {
+  const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" }, conv: "c_general" };
+  const { client, change } = live({ ...request, pending_decision: "accept", actions: [] });
+  render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
+  const card = await screen.findByTestId("work-request");
+  expect(card.querySelector('[data-state="pending"]')).toBeTruthy();
+  await change({ ...request, refused_action: "accept", refused_code: code }, { what: "pending", conv: request.conv });
+  await waitFor(() => expect(card.dataset.state).toBe("unavailable"));
+  expect(within(card).queryByRole("button", { name: "Accept" })).toBeNull();
+  expect(card.querySelector(`[data-code="${code}"]`)).toBeTruthy();
+});
+
+it("restores Accept on the open card after the Library clears an immediate refusal", async () => {
+  const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" } };
+  const { client, change } = live(request);
+  vi.mocked(client.chatAct).mockRejectedValueOnce(new DaemonError("taken", "Taken", 409));
+  render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
+  await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("unavailable"));
+  await change({ ...request });
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Accept" })).disabled).toBe(false);
+});
+
+it("reloads a plan offer on conflict and shows the server's explanation for other 409s", async () => {
+  const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" } };
+  const { client } = live(request);
+  const message = "This plan can't be handed over because the sender left.";
+  vi.mocked(client.chatAct)
+    .mockRejectedValueOnce(new DaemonError("conflict", "The plan changed", 409))
+    .mockRejectedValueOnce(new DaemonError("offer_unavailable", `offer_unavailable (HTTP 409): ${message}`, 409));
+  render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
+  const accept = await screen.findByRole("button", { name: "Accept" });
+  await act(async () => fireEvent.click(accept));
+  expect(client.chatRequest).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+});
+
+it("shows the server's explanation after a queued accept is refused", async () => {
+  const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" }, conv: "c_general" };
+  const { client, change } = live({ ...request, pending_decision: "accept", actions: [] });
+  const detail = "This plan can't be handed over because the sender left.";
+  render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
+  await screen.findByTestId("work-request");
+  await change({ ...request, refused_action: "accept", refused_code: "offer_unavailable", refused_detail: detail },
+    { what: "pending", conv: request.conv });
+  expect((await screen.findByRole("alert")).textContent).toBe(detail);
+});
+
+it("an edit-access refusal disables Accept and leaves Decline available", () => {
+  const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" },
+    refused_action: "accept", refused_code: "forbidden" };
+  const { card } = mount(request);
+  expect(within(card).getByRole<HTMLButtonElement>("button", { name: "Accept" }).disabled).toBe(true);
+  expect(within(card).getByRole<HTMLButtonElement>("button", { name: "Decline" }).disabled).toBe(false);
+  expect(card.querySelector('[data-code="forbidden"]')).toBeTruthy();
 });
 
 it("pending_decision blocks both answers across remount and clears when settled", async () => {
@@ -140,7 +211,7 @@ it("detail_actor: a stale page cannot read another organization's request with t
 });
 
 it("request_account: a stale card cannot accept another organization's request with the same id", async () => {
-  const request = { ...waiting, about: { plan: "doc_plan" } };
+  const request = { ...waiting, offer: "plan" as const, about: { plan: "doc_plan" } };
   const chat = {
     state: { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [] },
     messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request],
@@ -226,7 +297,7 @@ it("UC-53 the sender of a supervisor's request deletes it from its card (F-inbox
   const { client } = live(sent);
   render(<WorkRequestCard client={client} request="wr_sent" title="Check the generation" navigate={() => undefined} />);
   const card = await screen.findByTestId("work-request");
-  fireEvent.click(within(card).getByRole("button", { name: /delete/i }));
+  fireEvent.click(within(card).getByRole("button", { name: "Withdraw" }));
   await waitFor(() => expect(client.chatAct).toHaveBeenCalledWith("wr_sent", { action: "delete" }));
   await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("canceled"));
 });

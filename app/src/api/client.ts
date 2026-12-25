@@ -2446,7 +2446,7 @@ export class DaemonClient {
 
   /* Ask a teammate (UC-48): a request to take Library plan `doc`, sent to `to` (a sub) in conversation `conv`. */
   chatAskTeammate(conv: string, ask: { to: string; doc: string; title: string; text?: string; client_id: string }, account?: ChatAccount) {
-    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/ask-teammate`, ask, expectedAccount(account));
+    return this.post<ChatPostResult>(`${chatConvPath(conv)}/ask-teammate`, ask, expectedAccount(account));
   }
 
   /* A Library document as a chat message shows it: title and kind, its stage, and whether this person may open it. */
@@ -2519,8 +2519,8 @@ export class DaemonClient {
     return this.patch<ChatConvDTO>(chatConvPath(conv), change, expectedAccount(account));
   }
 
-  chatMembers(conv: string, account?: ChatAccount) {
-    return this.get<{ members: ChatMemberDTO[]; teams?: ChatChannelTeamDTO[] }>(`${chatConvPath(conv)}/members`, expectedAccount(account));
+  chatMembers(conv: string, account?: ChatAccount, plan?: string) {
+    return this.get<{ members: ChatMemberDTO[]; teams?: ChatChannelTeamDTO[] }>(`${chatConvPath(conv)}/members`, { ...expectedAccount(account), plan });
   }
 
   chatChannelPlans(conv: string, account: ChatAccount) {

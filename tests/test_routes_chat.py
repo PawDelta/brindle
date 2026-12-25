@@ -389,6 +389,11 @@ def test_ask_resend_keeps_refused_request_until_recipient_returns_or_request_is_
         return {"members": [jon]}
 
     api.members = members
+
+    def offline_delivery(*args):
+        raise chat_link.ChatError(503, "unavailable")
+
+    api.outbox_send = offline_delivery
     db = DB()
     synced(db, "c_general", [first])
     client = TestClient(Starlette(routes=CHAT_ROUTES))
@@ -398,6 +403,10 @@ def test_ask_resend_keeps_refused_request_until_recipient_returns_or_request_is_
     assert queued.status_code == 202
     assert queued.json() == {"client_id": K1, "conv": "c_general", "state": "waiting"}
     doc = f"{ORG}/c_general"
+    assert plan_outbox.chat_row_in_doc(db, api.sub, doc, K1)["body"] == {
+        "to": {"sub": "usr_jon"}, "title": "Billing plan", "text": "Details",
+        "about": {"plan": "doc_plan"}, "offer": "plan",
+    }
     plan_outbox.queue_chat(db, api.sub, doc, (K2, "/requests/r1/act", {"action": "reject"}), kind="request")
 
     def pending():
@@ -439,6 +448,10 @@ def test_ask_recipient_removed_since_the_form_loaded_queues_nothing_new(monkeypa
     jon = {"sub": "usr_jon", "name": "Jon"}
     api.members = lambda conv: {"members": [dict(jon)]}
 
+    def offline_delivery(*args):
+        raise chat_link.ChatError(503, "unavailable")
+
+    api.outbox_send = offline_delivery
     def ask(key):
         return client.post(f"{channel}/ask-teammate", json={
             "client_id": key, "to": "usr_jon", "doc": "doc_plan", "title": "Billing plan"})
@@ -472,6 +485,65 @@ def test_ask_recipient_removed_since_the_form_loaded_queues_nothing_new(monkeypa
 
     api.members = removed_while_the_same_key_lands
     assert (ask(K2).status_code, queued()) == (202, [K1, K2])
+
+
+def test_plan_member_eligibility_is_scoped_to_the_requested_plan(monkeypatch):
+    api = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    api.members = chat_link.ChatApi.members.__get__(api)
+
+    def read(method, path):
+        if path.endswith("?plan=doc_plan"):
+            return {"members": [
+                {"sub": "usr_jon", "can_open_plan": True, "can_take_plan": False},
+                {"sub": "usr_kai", "can_open_plan": True, "can_take_plan": True},
+                {"sub": "usr_ana"},
+            ]}
+        if path.endswith("?plan=doc_private"):
+            raise chat_link.ChatError(404, "not_found")
+        return {"members": [{"sub": "usr_jon"}]}
+
+    api._call = read
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/members"
+    members = {m["sub"]: m for m in client.get(path, params={"plan": "doc_plan"}).json()["members"]}
+    assert members["usr_jon"]["can_open_plan"] is True and members["usr_jon"]["can_take_plan"] is False
+    assert members["usr_kai"]["can_take_plan"] is True
+    assert "can_open_plan" not in members["usr_ana"] and "can_take_plan" not in members["usr_ana"]
+    private = client.get(path, params={"plan": "doc_private"})
+    assert (private.status_code, private.json()["error"]["code"]) == (404, "not_found")
+    ordinary, = client.get(path).json()["members"]
+    assert ordinary["sub"] == "usr_jon" and "can_take_plan" not in ordinary
+
+
+@pytest.mark.parametrize("status,code", [
+    (403, "no_plan_access"),
+    pytest.param(422, "invalid_request", marks=pytest.mark.variant("A synchronous non-access refusal keeps its own status and does not appear queued")),
+])
+def test_ask_passes_on_plan_offer_refusal(monkeypatch, status, code):
+    api = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    api.members = lambda conv: {"members": [{"sub": "usr_jon"}]}
+    allowed = False
+
+    def send(conv, tail, body):
+        assert tail == "/requests" and body["about"] == {"plan": "doc_plan"}
+        assert body["offer"] == "plan"
+        if not allowed:
+            raise chat_link.ChatError(status, code)
+        return {"request": {"request": "r_1"}}
+
+    api.outbox_send = send
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/ask-teammate"
+    body = {
+        "client_id": K1, "to": "usr_jon", "doc": "doc_plan", "title": "Billing plan",
+    }
+    reply = client.post(path, json=body)
+    assert (reply.status_code, reply.json()["error"]["code"]) == (status, code)
+    allowed = True
+    sent = client.post(path, json=body)
+    assert (sent.status_code, sent.json()["state"]) == (200, "sent")
 
 
 def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monkeypatch):

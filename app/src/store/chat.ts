@@ -225,7 +225,7 @@ export interface ChatPrincipalDTO {
   ai?: boolean;           // @brindle
 }
 
-export type ChatMemberDTO = ChatPrincipalDTO;
+export type ChatMemberDTO = ChatPrincipalDTO & { can_open_plan?: boolean; can_take_plan?: boolean };
 
 /* A checkout on this machine and its chat address (host/owner/name), from GET /chat/repos (UC-70). */
 export interface ChatRepoDTO {
@@ -278,7 +278,7 @@ export interface ChatRequestDTO {
   kind?: "work" | "proposal";
   state?: string;
   from?: ChatBy;
-  to?: { sub: string };
+  to?: { sub: string; name?: string | null; handle?: string | null };
   conv?: string;
   seq?: number;
   title?: string;
@@ -295,9 +295,11 @@ export interface ChatRequestDTO {
   pending_decision?: "accept" | "reject" | null;
   refused_action?: string | null;            // this account's act the server refused, and why
   refused_code?: string | null;
+  refused_detail?: string | null;
   actions?: string[];
   session?: string | null;
   via?: string | null;                       // "brindle": it passed the request on
+  offer?: "plan" | null;
 }
 
 export type ChatGrantLevel = "none" | "read" | "propose";

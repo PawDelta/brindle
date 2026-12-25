@@ -612,11 +612,13 @@ export interface ChatRequestDTO {
   from?: ChatPartyDTO;
   kind?: string;
   mine?: ("assignee" | "sender") | null;
+  offer?: "plan" | null;
   open_question?: boolean;
   pending_decision?: ("accept" | "reject") | null;
   preset?: string | null;
   refused_action?: string | null;
   refused_code?: string | null;
+  refused_detail?: string | null;
   request: string;
   seq?: number;
   session?: string | null;
@@ -912,6 +914,7 @@ export interface ChatInboxDTO {
   count?: number;
   id?: string | null;
   key: string;
+  offer?: "plan" | null;
   org: string;
   request?: string | null;
   root?: number | null;

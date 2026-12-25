@@ -390,6 +390,17 @@ def _named_refusal(exc):
     return "forbidden" if status == 404 else named or f"http_{status}"
 
 
+PLAN_OFFER_STOP_CODES = frozenset({"taken", "not_approved", "claimed", "shipped", "not_found"})
+
+
+def _plan_offer_accept(body):
+    return body.get("offer") == "plan" and body.get("action") == "accept"
+
+
+def stopped_plan_offer(row):
+    return bool(row and _plan_offer_accept(row["body"]) and row["code"] in PLAN_OFFER_STOP_CODES)
+
+
 def chat_rows(db, owner, doc):
     """The doc's chat rows still to show the person (waiting or refused), in order."""
     rows = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind!='plan' "
@@ -484,6 +495,16 @@ def refused_act(db, owner, doc, request):
     return _chat_row(db.conn.execute(
         "SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='refused' "
         "AND tail IN (?,?) ORDER BY seq DESC LIMIT 1", (owner, doc, *_act_tails(request))).fetchone())
+
+
+def clear_stopped_plan_offer(db, owner, row):
+    """Clear the receipt we observed without clearing a newer refusal for the same offer."""
+    return db.conn.execute(
+        "DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND state='refused' "
+        "AND json_extract(payload, '$.offer')='plan' AND json_extract(payload, '$.action')='accept' "
+        "AND json_extract(payload, '$.offer_attempt') IS ?",
+        (owner, row["doc"], row["client_id"], row["body"].get("offer_attempt")),
+    ).rowcount == 1
 
 
 def discard_refused_acts(db, owner, doc, request):
@@ -700,6 +721,9 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 reply = send(row["tail"], body) or {}
             except Exception as exc:
                 code = _named_refusal(exc)
+                plan_accept = _plan_offer_accept(body)
+                if plan_accept and getattr(exc, "status", None) == 404:
+                    code = "not_found"
                 if code is None:
                     if network_error(exc) or isinstance(getattr(exc, "status", None), int):
                         break
@@ -713,10 +737,28 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                     break
                 conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "
                              "AND state='waiting'", (code, row["seq"], row["client_id"]))
+                if (plan_accept and getattr(exc, "status", None) == 409
+                        and code not in PLAN_OFFER_STOP_CODES and code not in ("conflict", "request_settled")):
+                    reply = getattr(exc, "reply", None)
+                    description = reply.get("error_description") if isinstance(reply, dict) else None
+                    if isinstance(description, str) and description.strip():
+                        conn.execute("UPDATE plan_outbox SET payload=json_set(payload, '$.refused_detail', ?) "
+                                     "WHERE seq=? AND state='refused'", (mask(description.strip())[:1000], row["seq"]))
+                if plan_accept and code in ("taken", "claimed"):
+                    reply = getattr(exc, "reply", None)
+                    holder = reply.get("holder") if isinstance(reply, dict) else None
+                    if isinstance(holder, dict) and isinstance(holder.get("id"), str):
+                        name = holder.get("name")
+                        conn.execute("UPDATE plan_outbox SET payload=json_set(payload, '$.holder', json(?)) WHERE seq=?",
+                                     (json.dumps({"id": holder["id"], "name": name if isinstance(name, str) else None}), row["seq"]))
                 if row["kind"] == "request" and (act := _ACT_TAIL.fullmatch(row["tail"])):
                     # The server has no event for an act it refused: an open card reads it again from this.
                     org, _, conv = doc.partition("/")
                     bus.publish(db, "chat.changed", org=org, what="request", request=act[1] or act[2], conv=conv)
+                    if plan_accept and code in PLAN_OFFER_STOP_CODES:
+                        from brindle import inbox_team
+
+                        bus.publish(db, inbox_team.CHANGED)
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
                 continue

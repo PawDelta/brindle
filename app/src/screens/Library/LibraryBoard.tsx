@@ -385,7 +385,9 @@ function Board({ docs, unavailable, localIds, queue, records: read, folderOf, on
   const parts = (d: AnalysisDoc) => {
     const got: { owner?: ReactNode; mine?: boolean; footer?: ReactNode } = owned(d);
     if (!ask || !asksTeammate(d, stageOf(d.id, queue, records.get(d.id)), records.get(d.id))) return got;
-    const asking = <AskTeammate key={`ask-${d.id}-${ask.account.gen}`} {...ask} docId={d.id} title={d.title || "Untitled"} />;
+    const holder = records.get(d.id)?.design?.ownership?.owner?.id;
+    if (holder && holder !== ask.account.sub) return got;
+    const asking = <AskTeammate key={`ask-${d.id}-${ask.account.gen}`} {...ask} docId={d.id} title={d.title || "Untitled"} onShare={() => onOpen(d.id)} />;
     return { ...got, footer: got.footer ? <div className="flex flex-wrap items-center gap-1.5">{got.footer}{asking}</div> : asking };
   };
   const sorted = newestFirst(latestRows(docs.filter((d) => !d.archived), records));

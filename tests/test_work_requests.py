@@ -64,6 +64,8 @@ class RequestsApi(FakeApi):
         row["state"] = {"accept": "working", "reject": "rejected", "fail": "failed", "delete": "canceled",
                         "complete": "completed"}[action]
         if action == "accept":
+            if row.get("offer") == "plan" and not row.get("via"):
+                row["state"] = "completed"
             if row["from"]["kind"] == "agent":
                 row["preset"] = "restricted"
             # The server's exchange names who acted, from the authenticated caller (chat._by).
@@ -179,26 +181,35 @@ def test_withdrawn_write_during_request(accepting, monkeypatch, during):
 
 
 def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing(accepting):
-    """UC-49: a request about a Library plan (Ask a teammate, D-88) is the message only: Accept needs no
-    checkout and starts no session; the server holds the answer."""
+    """An explicit handover settles once, without a checkout or a session."""
     api, launched, client, _repo = accepting
-    api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, **{"from": {"kind": "person", "sub": "usr_maya"}})
-    accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted"})
+    api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, offer="plan",
+                                 **{"from": {"kind": "person", "sub": "usr_maya"}})
+    path = "/v1/chat/requests/req_1/act"
+    body = {"action": "accept", "expect": "submitted"}
+    accepted = client.post(path, json=body)
     assert accepted.status_code == 200, accepted.text
-    assert accepted.json()["request"]["state"] == "working" and accepted.json().get("session") is None
+    assert accepted.json()["request"]["state"] == "completed" and accepted.json().get("session") is None
+    assert accepted.json()["request"]["offer"] == "plan"
+    assert client.post(path, json=body).json() == accepted.json()
     assert launched == [] and api.acts == [("req_1", {"action": "accept", "expect": "submitted"})]
 
 
-@pytest.mark.variant("A request @brindle passed on that names a plan is answered as an ask to take the plan, starting nothing")
-def test_l1_a_work_request_via_brindle_that_names_a_plan_starts_a_session(accepting):
-    """``via: "brindle"`` is a work request about a plan, not an ask to take it: Accept starts the work."""
+@pytest.mark.variant("Legacy person and outside-agent requests record only an answer, while a passed request starts work")
+@pytest.mark.parametrize("sender,marker", [
+    ({"kind": "person", "sub": "usr_maya"}, {}),
+    ({"kind": "agent", "agent": "planner-bot"}, {}),
+    ({"kind": "person", "sub": "usr_maya"}, {"via": "brindle", "offer": "plan"}),
+], ids=["legacy-person", "legacy-agent", "passed"])
+def test_l1_a_work_request_that_names_a_plan_preserves_its_dispatch(accepting, sender, marker):
     api, launched, client, repo = accepting
-    api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, via="brindle",
-                                 **{"from": {"kind": "person", "sub": "usr_maya"}})
-    accepted = client.post("/v1/chat/requests/req_1/act",
-                           json={"action": "accept", "expect": "submitted", "repo": repo})
+    api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, **marker,
+                                 **{"from": sender})
+    checkout = {"repo": repo} if marker else {}
+    accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", **checkout})
     assert accepted.status_code == 200, accepted.text
-    assert accepted.json()["session"] and len(launched) == 1
+    assert bool(accepted.json()["session"]) == bool(launched) == bool(marker)
+    assert accepted.json()["request"]["state"] == "working"
 
 
 def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_the_assignee_cannot(accepting):
@@ -271,6 +282,82 @@ def test_a_queued_answer_the_server_refuses_later_says_why_and_can_be_given_agai
     again = client.post(path + "/act", json=body)          # reaches the server, not the old refused row
     assert again.status_code == 200, again.text
     assert again.json()["request"]["state"] == "rejected" and not again.json()["request"].get("refused_action")
+
+
+@pytest.mark.parametrize("queued,code", [
+    (False, "taken"),
+    pytest.param(True, "taken", marks=pytest.mark.variant("An offline accept keeps the refusal returned by a later drain")),
+    pytest.param(False, "shipped", marks=pytest.mark.variant("A shipped plan stops waiting even without a holder")),
+    pytest.param(False, "not_approved", marks=pytest.mark.variant("An approved sender-owned plan can be handed over even though ordinary Take is unavailable")),
+    pytest.param(True, "offer_unavailable", marks=pytest.mark.variant("A queued nonterminal 409 keeps the Library explanation without dropping the Inbox count")),
+])
+def test_refused_plan_offer_stops_waiting_in_inbox(accepting, monkeypatch, queued, code):
+    from brindle.pro import review_queue
+
+    api, launched, client, _repo = accepting
+    view = api.requests["req_1"]
+    view.update(offer="plan", about={"plan": "doc_plan"}, **{"from": {"kind": "person", "sub": "usr_maya"}})
+    feed = {"kind": "work_request", "item_key": "chat-req:req_1", "request": "req_1",
+            "org": ORG, "conv": CONV, "offer": "plan", "waiting": True}
+    monkeypatch.setattr(inbox_team, "_seen", {api.sub: inbox_team._rows({"items": [feed]})})
+    db = DB()
+    assert inbox_team.items(api.sub, db)[0].chat.waiting
+    path = "/v1/chat/requests/req_1"
+    accept = api.act
+    available = False
+
+    def offline(*args):
+        raise chat_link.ChatError(503, "unavailable")
+
+    holder = {"id": "usr_jon", "name": "Jon"}
+    detail = "This plan can't be handed over because the sender left."
+
+    def refuse(*args):
+        if available:
+            return accept(*args)
+        raise chat_link.ChatError(409, code, reply={"holder": holder} if code == "taken" else {"error_description": detail})
+
+    monkeypatch.setattr(api, "act", offline if queued else refuse)
+    reply = client.post(f"{path}/act", json={"action": "accept"})
+    if queued:
+        assert reply.status_code == 202 and reply.json()["request"]["pending_decision"] == "accept"
+        monkeypatch.setattr(api, "act", refuse)
+        asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    else:
+        assert reply.status_code == 409 and reply.json()["error"]["code"] == code
+        assert reply.json()["error"].get("holder") == (holder if code == "taken" else None)
+    shown = client.get(path).json()
+    assert (shown["state"], shown["refused_code"], shown["pending_decision"]) == ("submitted", code, None)
+    item, = inbox_team.items(api.sub, db)
+    if code == "offer_unavailable":
+        assert shown["refused_detail"] == detail
+        assert item.chat.waiting and not launched
+        return
+    assert not item.chat.waiting and item.inbox_group == inbox_team.FROM_TEAM
+    assert not launched
+    if code != "shipped":
+        class Library:
+            def call(self, method, path, body, *, token):
+                if path == inbox_team.FEED:
+                    return 200, {"items": [feed]}
+                assert path == "/analysis-docs/doc_plan/design"
+                if code == "not_approved":
+                    return 200, {"rev": 3, "latest_version": 1,
+                                 "versions": [{"version": 1, "rev": 3, "state": "approved" if available else "asking"}],
+                                 "ownership": {"owner": {"id": "usr_maya"}, "can": {"take": False}}}
+                owner = None if available else holder
+                return 200, {"ownership": {"owner": owner, "can": {"take": available}}}
+
+        monkeypatch.setattr(review_queue, "account", lambda *_: (Library(), api.sub, "test-token"))
+        inbox_team.poll(db)
+        assert not inbox_team.items(api.sub, db)[0].chat.waiting
+        available = True
+        assert inbox_team.poll(db)
+        assert inbox_team.items(api.sub, db)[0].chat.waiting
+        assert client.get(path).json()["refused_code"] is None
+        again = client.post(f"{path}/act", json={"action": "accept"})
+        assert again.status_code == 200 and again.json()["request"]["state"] == "completed"
+        assert not inbox_team.items(api.sub, db) and not launched
 
 
 @pytest.mark.parametrize("start_fails", [

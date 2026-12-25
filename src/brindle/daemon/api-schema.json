@@ -2288,6 +2288,19 @@
               "default": null,
               "title": "Mine"
             },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
+            },
             "open_question": {
               "default": false,
               "title": "Open Question",
@@ -2344,6 +2357,18 @@
               ],
               "default": null,
               "title": "Refused Code"
+            },
+            "refused_detail": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Detail"
             },
             "request": {
               "title": "Request",
@@ -4043,6 +4068,19 @@
         "key": {
           "title": "Key",
           "type": "string"
+        },
+        "offer": {
+          "anyOf": [
+            {
+              "const": "plan",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offer"
         },
         "org": {
           "title": "Org",
@@ -7111,6 +7149,19 @@
           "default": null,
           "title": "Mine"
         },
+        "offer": {
+          "anyOf": [
+            {
+              "const": "plan",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offer"
+        },
         "open_question": {
           "default": false,
           "title": "Open Question",
@@ -7167,6 +7218,18 @@
           ],
           "default": null,
           "title": "Refused Code"
+        },
+        "refused_detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused Detail"
         },
         "request": {
           "title": "Request",
@@ -7433,6 +7496,19 @@
               "default": null,
               "title": "Mine"
             },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
+            },
             "open_question": {
               "default": false,
               "title": "Open Question",
@@ -7489,6 +7565,18 @@
               ],
               "default": null,
               "title": "Refused Code"
+            },
+            "refused_detail": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Detail"
             },
             "request": {
               "title": "Request",
@@ -9964,6 +10052,19 @@
             "key": {
               "title": "Key",
               "type": "string"
+            },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
             },
             "org": {
               "title": "Org",

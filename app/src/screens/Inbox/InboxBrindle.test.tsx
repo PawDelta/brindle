@@ -1,6 +1,6 @@
 /* @brindle in the Inbox: its own messages, the requests it passes on, and old supervisors' rows. */
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
@@ -30,6 +30,16 @@ it.each([
   render(<ChatRows row={rowOf("chat_answer", { sender })} {...props} />);
   expect(screen.getByTestId("chat-row").getAttribute("aria-label")).toBe(name);
   expect(!!screen.queryByTestId("ai-badge")).toBe(ai);
+});
+
+it("opens a collapsed plan offer from the request listing without a separate read", async () => {
+  const onToggle = vi.fn();
+  render(<WorkRequestRow row={rowOf("chat_work_request", { request: "wr_plan", sender: { kind: "person", handle: "maya" } })}
+    {...props} offerListed open={false} onToggle={onToggle} />);
+  const open = await screen.findByRole("button", { name: "Open" });
+  expect(screen.getByTestId("chat-row").getAttribute("aria-label")).toContain("asks you to take this plan");
+  fireEvent.click(open);
+  expect(onToggle).toHaveBeenCalled();
 });
 
 it("a row for a request @brindle passed on says it came through @brindle", () => {

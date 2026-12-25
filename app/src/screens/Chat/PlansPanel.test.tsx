@@ -68,6 +68,24 @@ function mount({ otherPlanInFirst = false, withTeam = false, prepare }: {
   return { client, daemon, sharedDesign, store, showChannel };
 }
 
+it("places the handover picker between Build and Release for an owned plan in the panel", async () => {
+  mount({ prepare(client) {
+    const meta = client.meta.bind(client);
+    vi.spyOn(client, "meta").mockImplementation(async () => ({ ...await meta(), api_version: "1.1" }));
+    vi.spyOn(client, "account").mockResolvedValue({ subject: "me", org_id: "acme" } as Awaited<ReturnType<DaemonClient["account"]>>);
+    vi.mocked(client.doc).mockResolvedValue({ ...firstPlan, files: [], mentions: [], shared_with: [],
+      verdict: { approved: true }, design: { rev: 1, ownership: {
+        author: { id: "me" }, owner: { id: "me" }, can: { build: true, assign: true, release: true },
+      } } });
+  } });
+  const panel = within(screen.getByTestId("plans-panel"));
+  fireEvent.click(await panel.findByRole("button", { name: firstPlan.title }));
+  await panel.findByRole("button", { name: "Build" });
+  const controls = screen.getByTestId("plans-panel").querySelector<HTMLElement>('[data-field="ownership-actions"]')!;
+  expect(within(controls).getAllByRole("button").map((control) => control.textContent))
+    .toEqual(["Build", "Ask a teammate", "Release"]);
+});
+
 it("opens the channel's Plans on the Board and clears the channel through All plans", async () => {
   const repo = "/repo/search";
   const channel = { ...first, name: "Search", links: [{ kind: "repo", address: "example/search", repo_root: repo }] };

@@ -329,6 +329,7 @@ class ChatInboxDTO(_DTO):
     waiting: bool = False
     request: str | None = None   # a work_request row's request
     via: str | None = None       # a work_request sent through @brindle: "brindle"
+    offer: Literal["plan"] | None = None
     session: str | None = None   # a permission row's session
     id: str | None = None        # a permission row's request id in that session's hold
 
@@ -2292,6 +2293,7 @@ class ChatRequestDTO(_DTO):
     exchange: list[ChatExchangeDTO] = []
     version: int | None = None
     via: str | None = None      # "brindle": the sender asked @brindle to send it
+    offer: Literal["plan"] | None = None
     preset: str | None = None
     mine: Literal["assignee", "sender"] | None = None
     actions: list[Literal["accept", "reject", "delete"]] = []
@@ -2299,6 +2301,7 @@ class ChatRequestDTO(_DTO):
     # This account's latest act on the request that the server refused, with its code.
     refused_action: str | None = None
     refused_code: str | None = None
+    refused_detail: str | None = None
     session: str | None = None
 
     def to_json(self) -> dict[str, Any]:

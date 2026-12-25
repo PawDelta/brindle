@@ -4,14 +4,15 @@
    under the restricted preset, whose first message is brindle's own (spec.md 5.12). */
 
 import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
+import { DaemonError, type AnalysisDocDetail, type DaemonClient, type SharedDesign } from "../../api/client";
 import { CHAT_CHANGED } from "../../api/events";
 import { ReasonForm } from "../../components/ReasonForm";
-import { main, quiet, field, alert, notice, pill } from "../../components/ui";
+import { button, main, quiet, field, alert, notice, pill } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { StoreContext } from "../../store/useStore";
+import { stageOf } from "../Library/libraryStages";
 import { personName, useChatFeature, usePerson } from "./people";
 
 export interface WorkRequestProps {
@@ -50,6 +51,15 @@ const SAID: Record<string, string> = {
   summary: "reports",
 };
 
+const offerStops = new Map([
+  ["taken", "Someone else has the plan."],
+  ["not_approved", "The plan is no longer approved."],
+  ["claimed", "The plan is already being built."],
+  ["shipped", "The plan has shipped."],
+  ["not_found", "The plan can't be opened."],
+]);
+const refreshOffer = new Set(["conflict", "request_settled", "pending_decision"]);
+
 async function sessionCheckout(client: DaemonClient, session: string): Promise<string | undefined> {
   // The daemon may have learned about a checkout since the card was opened.
   const repos = await client.repos();
@@ -67,9 +77,16 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [queued, setQueued] = useState<ChatRequestDTO | null>(null);
-  const state = request.state ?? "submitted";
+  const [answer, setAnswer] = useState<{ before: ChatRequestDTO; after: ChatRequestDTO }>();
+  const [refusal, setRefusal] = useState<{ before: ChatRequestDTO; code: string; holder?: string }>();
+  const plan = request.offer === "plan" && !request.via;
+  const answered = answer?.before === request ? answer.after : request;
+  const code = refusal?.before === request ? refusal.code : answered.refused_action === "accept" ? answered.refused_code : null;
+  const stopped = plan && answered.state === "submitted" && code ? offerStops.get(code) : undefined;
+  const state = stopped ? "unavailable" : answered.state ?? "submitted";
+  const settledPlan = plan && state !== "submitted";
   const pending = state === "submitted" && (!!request.pending_decision || queued === request);
-  const actions = pending ? [] : request.actions ?? [];
+  const actions = pending || settledPlan ? [] : answered.actions ?? [];
   /* A request @brindle passed on: it goes to the person named, and only they can answer it, since their
      session would run the work. */
   const passed = request.via === "brindle";
@@ -84,31 +101,52 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
   const from = usePerson(request.from?.sub);
   const sender = (shown && personName(from)) || senderName(request.from);
   const decision = state === "rejected" ? "rejected" : ["accepted", "working", "completed", "failed"].includes(state) ? "accepted" : null;
-  const decidedAt = decision && request.exchange?.find((e) => e.type === decision)?.at;
+  const decidedAt = decision && answered.exchange?.find((e) => e.type === decision)?.at;
   const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
   const no = "Decline";
   const why = "Why are you declining it?";
-  /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
-     starts no session, so there is no checkout to pick and no preset to explain. What @brindle passes on is
-     work, whichever plan it is about. */
   const planId = typeof request.about?.plan === "string" && request.about.plan ? request.about.plan : null;
-  const plan = !passed ? planId : null;
+  const legacyPlan = request.offer == null && !request.via && !!planId;
+  const [details, setDetails] = useState<{ request: ChatRequestDTO; design?: SharedDesign; doc?: AnalysisDocDetail }>();
+  const design = details?.request === request ? details.design : undefined;
+  useEffect(() => {
+    if (!plan || !planId || typeof client.sharedDesign !== "function") return;
+    let live = true;
+    void Promise.all([client.sharedDesign(planId).catch(() => undefined), typeof client.doc === "function" ? client.doc(planId).catch(() => undefined) : undefined]).then(([design, doc]) => {
+      if (live && (!store || (account && chatAccountFresh(store.getState().chat, account)))) setDetails({ request, design, doc });
+    });
+    return () => { live = false; };
+  }, [client, plan, planId, request, account, store]);
+  const noEdit = plan && state === "submitted" && code === "forbidden";
+  const doc = details?.request === request ? details.doc : undefined;
+  const ownership = doc?.design?.ownership;
+  const owner = ownership?.owner;
+  const ownerName = personName(usePerson(owner?.id));
+  const holder = refusal?.before === request && refusal.holder
+    || (owner?.id !== request.from?.sub ? owner?.name || ownerName : null);
+  const phase = design?.phase ?? (doc && stageOf(doc, new Map(), doc));
+  const stage = phase === "shipped" ? "Shipped"
+    : ownership?.build || phase === "building" ? "Building"
+      : phase === "approved" || (!phase && design?.state === "approved") ? "Approved" : null;
+  const planLine = [stage, design && `${design.split.length} ${design.split.length === 1 ? "step" : "steps"}`,
+    ownership ? owner ? owner.id === me ? "yours" : `with ${owner.name || ownerName || "a teammate"}` : "nobody has it" : null].filter(Boolean).join(", ");
   const viewPlan = planId && navigate ? () => {
-    if (fresh(generation.current)) navigate({ screen: "shared-design", doc: planId, workRequest: request.request });
+    if (fresh(generation.current)) navigate({ screen: "shared-design", doc: planId, workRequest: request.request,
+      ...(plan && { planOffer: true }) });
   } : undefined;
   // An explicit checkout overrides the daemon's lookup of the sender's repository.
-  const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
-  const chooseCheckout = !plan && !target;
+  const target = !plan && !legacyPlan && typeof request.about?.repo === "string" ? request.about.repo : null;
+  const chooseCheckout = !plan && !legacyPlan && !target;
   const showState = (inboxShowsBrindle === undefined || state !== "submitted") && (!decision || state === "failed" || state === "completed" || (!mine && !status))
     && (!passed || mine || state !== "submitted");
-  const showSender = inboxShowsBrindle === undefined || !!plan;
+  const showSender = inboxShowsBrindle === undefined || legacyPlan;
   const showVia = shown && !inboxShowsBrindle;
   const canAnswer = actions.includes("accept") && (!passed || mine);
   const canAccept = canAnswer && !rejecting;
   const canDelete = actions.includes("delete");
   const waitingForYou = compact && inboxShowsBrindle === undefined && state === "submitted" && (mine || actions.includes("accept"));
-  const open = waitingForYou || request.session ? undefined : onOpen;
-  const title = request.title || "A work request";
+  const open = plan || waitingForYou || request.session ? undefined : onOpen;
+  const title = design?.title || request.title || "A work request";
   const checkout = repos.includes(repo) ? repo : repos[0];
 
   /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
@@ -125,6 +163,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
     holdInboxRow?.(true);
     setBusy(true);
     setError(null);
+    setRefusal(undefined);
     const result = account ? client.chatAct(request.request, body, account) : client.chatAct(request.request, body);
     result.then(async (acted) => {
       if (!fresh(current)) return;
@@ -135,12 +174,28 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         if (!fresh(current)) return;
       }
       setQueued(acted.pending ? request : null);
+      if (plan && !acted.pending) setAnswer({ before: request, after: acted.request });
       setRejecting(false);
       if (acted.session && checkout) onStarted?.(acted.session, checkout);
-      if (!acted.session || checkout) holdInboxRow?.(false);
+      if ((!plan || acted.request.state !== "completed") && (!acted.session || checkout)) holdInboxRow?.(false);
       if (!acted.pending) onDone();
     }, (e: unknown) => {
-      if (fresh(current)) setError(e instanceof Error ? e.message : String(e));
+      if (!fresh(current)) return;
+      if (plan && body.action === "accept" && e instanceof DaemonError) {
+        if (offerStops.has(e.code) || e.code === "forbidden") {
+          setRefusal({ before: request, code: e.code, holder: e.holder?.name ?? undefined });
+        } else if (e.status === 409 && refreshOffer.has(e.code)) {
+          onDone();
+        } else if (e.status === 409) {
+          const prefix = `${e.code} (HTTP 409)`;
+          const reason = e.message.startsWith(prefix) ? e.message.slice(prefix.length).replace(/^: /, "") : e.message;
+          setError(reason || "This plan can't be handed over.");
+        } else {
+          setError(e.message);
+        }
+      } else {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     }).finally(() => { if (fresh(current)) setBusy(false); });
   };
 
@@ -159,28 +214,49 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
     else setError("Couldn't find the session's checkout on this Mac.");
   };
 
-  return (
-    <article className={compact ? `grid gap-[3px]${inboxShowsBrindle === undefined && canAnswer ? " rounded-md bg-surface-2 px-4 py-3" : ""}` : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
+  const planOutcome = state === "completed" ? `Accepted by ${mine ? "you" : to}${at}. ${mine ? "The plan is yours" : `${to} has the plan`}`
+    : state === "rejected" ? `Declined by ${mine ? "you" : to}${at}` : STATES[state];
+  const blockedPlan = code === "taken" && holder ? `${holder} has the plan.`
+    : code === "claimed" && holder ? `${holder} is building the plan.` : stopped || "You need edit access to accept this plan.";
+  const noteAbove = plan && compact;
+  const note = !settledPlan && request.text && <blockquote data-remote="request-text" className={noteAbove
+    ? "mb-2 whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]"
+    : "whitespace-pre-wrap break-words text-sm text-ink-2"}>{request.text}</blockquote>;
+  return <>
+    {noteAbove && note}
+    <article className={plan ? canAnswer ? "grid gap-2 rounded-md bg-surface-2 px-4 py-3" : "grid gap-[3px]"
+      : compact ? `grid gap-[3px]${inboxShowsBrindle === undefined && canAnswer ? " rounded-md bg-surface-2 px-4 py-3" : ""}` : "grid gap-3"} data-testid="work-request" data-kind={plan ? "plan" : "work"} data-request={request.request} data-state={state}>
       <header className="grid gap-[3px]">
-        {!waitingForYou && (showSender || showVia || showState) && (
+        {!plan && !waitingForYou && (showSender || showVia || showState) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-3">
             {(showSender || showVia) && <span>
-              {showSender && <><b className="font-semibold text-ink-2">{sender}</b> {plan ? "asks you to take a plan" : "asks for work"}</>}
+              {showSender && <><b className="font-semibold text-ink-2">{sender}</b> {legacyPlan ? "asks you to take a plan" : "asks for work"}</>}
               {showVia && <span data-via="brindle">{showSender && " · "}via @brindle</span>}
             </span>}
             {showState && <span className={pill} data-request-state={state}>{STATES[state] ?? state}</span>}
           </div>
         )}
-        {(inboxTitle === undefined || (request.title && request.title !== inboxTitle)) && <h3 className="break-words text-sm font-semibold text-ink">{waitingForYou && onOpen
+        {plan ? <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="break-words text-sm font-semibold text-ink">{viewPlan
+              ? <button type="button" className="text-left underline decoration-line underline-offset-2" onClick={viewPlan}>{title}</button> : title}</h3>
+            {canAnswer && planLine && <p className="text-xs text-ink-3">{planLine}</p>}
+          </div>
+          {viewPlan && canAnswer && <button type="button" className={`${button} shrink-0 px-2 py-0.5 text-xs`} onClick={viewPlan}>View the plan</button>}
+        </div> : (inboxTitle === undefined || (request.title && request.title !== inboxTitle)) && <h3 className="break-words text-sm font-semibold text-ink">{waitingForYou && onOpen
           ? <button type="button" className="max-w-full break-words text-left hover:underline" onClick={onOpen}>{title}</button>
           : title}</h3>}
         {target && !canAnswer && inboxShowsBrindle === undefined && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}
       </header>
-      {request.text && (
-        <blockquote className="whitespace-pre-wrap break-words text-sm text-ink-2" data-remote="request-text">{request.text}</blockquote>
-      )}
-      {request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
-      {!compact && !!request.exchange?.length && (
+      {!noteAbove && !stopped && note}
+      {plan && canAnswer && design?.lede && <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{design.lede}</p>}
+      {plan && !pending && (stopped || noEdit) && <p role="status" className="text-xs text-ink-2" data-state="refused" data-code={code}>
+        {blockedPlan}
+      </p>}
+      {plan && !pending && !stopped && (state !== "submitted" || (!canAnswer && !noEdit)) &&
+        <p className="text-xs text-ink-2" data-request-state={state}>{settledPlan ? planOutcome : `Waiting for ${to}`}</p>}
+      {!settledPlan && request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
+      {!settledPlan && !compact && !!request.exchange?.length && (
         <ol className="grid gap-1.5" data-testid="request-exchange">
           {request.exchange.map((e, i) => (
             <li key={i} className="text-[13px]" data-exchange={e.type}>
@@ -191,16 +267,17 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
           ))}
         </ol>
       )}
-      {request.session && <p className="text-xs text-ink-2" data-testid="request-session">{onStarted
+      {!settledPlan && request.session && <p className="text-xs text-ink-2" data-testid="request-session">{onStarted
         ? <button type="button" className="text-ink underline" disabled={busy} onClick={() => void openSession(request.session!)}>Open the session</button>
         : "A session on this machine works on it."}</p>}
       {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
-      {!pending && request.refused_action && (
+      {!settledPlan && !pending && request.refused_action && !noEdit && !(plan && code && refreshOffer.has(code)) && (
         <p className={alert} role="alert" data-state="refused" data-code={request.refused_code ?? undefined}>
-          The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.
+          {plan && request.refused_action === "accept" ? request.refused_detail || "This plan can't be handed over."
+            : <>The server refused your {request.refused_action}{request.refused_code ? ` (${request.refused_code})` : ""}: it did not happen.</>}
         </p>
       )}
-      {error && <p className={alert} role="alert">{error}</p>}
+      {error && !settledPlan && <p className={alert} role="alert">{error}</p>}
       {!waitingForYou && status && state === "submitted" && (
         <p className="flex gap-1 text-xs text-ink-2" data-state="waiting-for"><span aria-hidden="true" className="text-ink-3">↳</span>
           <span>Waiting for {to}, whose session would run the work · it does not expire</span></p>
@@ -211,12 +288,13 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
             : `Accepted by ${to}${at}${state === "working" ? ` · it starts as a session of theirs · @brindle tells ${sender} how it goes` : ""}`}</span>
         </p>
       )}
-      {decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
+      {!plan && decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
       {canAnswer && <p className="mt-2 break-words text-xs text-ink-3">{plan
-        ? "Accepting sends your answer. The plan's owner does not change."
+        ? "Accept makes the plan yours. Nothing starts until you build it."
+        : legacyPlan ? "Accepting sends your answer. The plan's owner does not change."
         : <>Accept starts an agent on your Mac, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {!request.allow?.write_files && "It can use local Git and run configured checks, but can’t edit files directly. "}It never pushes or merges.</>}
       </p>}
-      {(canAccept || canDelete || open || viewPlan) && (
+      {(canAccept || canDelete || open || (!plan && viewPlan)) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {canAccept && (
             <>
@@ -225,15 +303,16 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
                   {repos.map((r) => <option key={r} value={r}>{r}</option>)}
                 </select>
               )}
-              <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || (chooseCheckout && !checkout)}
+              <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || noEdit || (chooseCheckout && !checkout)}
                 onClick={() => act(chooseCheckout ? { action: "accept", repo: checkout } : { action: "accept" })}>Accept</button>
-              {actions.includes("reject") && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={() => setRejecting(true)}>{no}</button>}
+              {actions.includes("reject") && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy}
+                onClick={() => plan ? act({ action: "reject" }) : setRejecting(true)}>{no}</button>}
             </>
           )}
-          {viewPlan && <button type="button" className="ml-1 shrink-0 text-xs text-ink underline underline-offset-2" onClick={viewPlan}>View the plan</button>}
+          {!plan && viewPlan && <button type="button" className="ml-1 shrink-0 text-xs text-ink underline underline-offset-2" onClick={viewPlan}>View the plan</button>}
           {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
           {canDelete && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} data-action="request-delete"
-            onClick={() => act({ action: "delete" })}>Delete the request</button>}
+            onClick={() => act({ action: "delete" })}>Withdraw</button>}
           {open && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={open}>{openLabel}</button>}
           {canAccept && showVia && !waitingForYou && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
@@ -247,7 +326,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
         </div>
       )}
     </article>
-  );
+  </>;
 }
 
 const noSubscribe = () => () => undefined;
@@ -275,7 +354,7 @@ function useInConversation(conv: string | undefined): boolean {
 /* The request read and kept fresh, with this machine's checkouts to start in. What is read belongs to the
    account it was read for: when access goes (the account changes, chat goes off) or a read is refused, the
    request is dropped at once, and an answer to a read begun under an earlier account is never shown. */
-export function useWorkRequest(client: DaemonClient, request: string | null | undefined) {
+export function useWorkRequest(client: DaemonClient, request: string | null | undefined, loadRepos = true) {
   const store = useContext(StoreContext);
   const access = useRequestAccess();
   const [read, setRead] = useState<{ key: string; turn: number; dto: ChatRequestDTO } | null>(null);
@@ -320,10 +399,11 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     });
   }, [client, request, got?.conv, mayBePending]);
   useEffect(() => {
+    if (!loadRepos) return;
     let live = true;
     client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);
     return () => { live = false; };
-  }, [client]);
+  }, [client, loadRepos]);
   return { request: got, repos, error: error?.key === key ? error.message : null, reload: () => setTurn((t) => t + 1) };
 }
 

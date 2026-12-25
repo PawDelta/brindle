@@ -20,6 +20,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { DaemonClient, LibraryPerson } from "../../api/client";
+import { CHAT_CHANGED } from "../../api/events";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
@@ -309,6 +310,46 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     return () => { active = false; };
   }, [account, client, hasChatSenders, store]);
   const knownNames = chatNames?.client === client && chatAccountFresh(chat, chatNames.account) ? chatNames.names : undefined;
+  const unmarkedRequests = JSON.stringify(items.flatMap((item) => {
+    const row = item.chat;
+    return item.kind === "chat_work_request" && row?.request && row.org === org && !row.via && !row.offer
+      && (row.sender?.kind ?? row.sender_kind ?? "person") === "person" ? [[row.request, row.waiting === true]] : [];
+  }).sort());
+  const [listedOffers, setListedOffers] = useState<{ client: DaemonClient; account: ChatAccount; ids: Set<string> }>();
+  useEffect(() => {
+    if (!account || unmarkedRequests === "[]") return;
+    const candidates = new Map<string, boolean>(JSON.parse(unmarkedRequests));
+    const open = [...candidates.values()].every(Boolean);
+    let generation = 0;
+    const read = async () => {
+      // A feed can omit the offer marker. Identify these rows from one assignee
+      // listing, keeping individual reads for the cards the person opens.
+      const current = ++generation;
+      const missing = new Set(candidates.keys());
+      const ids = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await client.chatRequests({ role: "assignee", open, cursor }, account);
+        if (current !== generation || !chatAccountFresh(store.getState().chat, account)) return;
+        for (const request of page.requests) {
+          if (missing.delete(request.request) && request.offer === "plan" && !request.via) ids.add(request.request);
+        }
+        const next = page.more && page.cursor ? page.cursor : undefined;
+        if (next === cursor) break;
+        cursor = next;
+      } while (cursor && missing.size);
+      setListedOffers({ client, account, ids });
+    };
+    const reread = () => { void read().catch(() => undefined); };
+    const unsubscribe = client.onBus((event) => {
+      const { org, what, request } = event.payload;
+      if (event.kind === "resnapshot" || (event.kind === CHAT_CHANGED && org === account.org && what === "request"
+        && (typeof request !== "string" || candidates.has(request)))) reread();
+    });
+    reread();
+    return () => { generation++; unsubscribe(); };
+  }, [account, client, store, unmarkedRequests]);
+  const offerIds = listedOffers?.client === client && chatAccountFresh(chat, listedOffers.account) ? listedOffers.ids : undefined;
   const directory = members?.client === client ? members.people : [];
   const namedPerson = (person: PersonDTO | null | undefined) => {
     if (!person) return person;
@@ -367,7 +408,17 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const heldItem = heldWork && heldWork.client === client && heldWork.row.key === openKey && heldConv
     && chatAccountFresh(chat, heldWork.account) && chatCreationFresh(chat, heldWork.rejoins, heldConv)
     ? heldWork.row.items[0] : null;
-  const queueItems = heldItem ? [...items.filter((item) => itemKey(item) !== openKey), heldItem] : items;
+  let queueItems = items;
+  if (heldItem) {
+    const heldChat = heldItem.chat;
+    if (heldChat?.offer === "plan" && !heldChat.via) {
+      if (!items.some((item) => itemKey(item) === openKey)) {
+        queueItems = [...items, { ...heldItem, inbox_group: "from_team", chat: { ...heldChat, waiting: false }, read: true }];
+      }
+    } else {
+      queueItems = [...items.filter((item) => itemKey(item) !== openKey), heldItem];
+    }
+  }
   const [picked, setPicked] = useState(() => ({ person, from: inboxFilter(person) }));
   const from = picked.person === person ? picked.from : inboxFilter(person);
   const [hint, setHint] = useState(() => !chatHintDismissed());
@@ -550,9 +601,14 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     return out.map((x) => ("row" in x
       ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
         ? <WorkRequestRow key={x.row.key} row={x.row} client={client} open={openKey === x.row.key} onToggle={() => toggle(x.row)}
+          offerListed={x.row.items[0].chat.org === org && offerIds?.has(x.row.items[0].chat.request)}
           navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)}
-          hold={(hold) => {
-            if (hold && account) setHeldWork({ client, account, row: x.row, rejoins: chat.rejoins });
+          hold={(hold, offer) => {
+            if (hold && account) {
+              const item = x.row.items[0];
+              const row = offer && item.chat ? { ...x.row, items: [{ ...item, chat: { ...item.chat, offer } }] } : x.row;
+              setHeldWork({ client, account, row, rejoins: chat.rejoins });
+            }
             else if (!hold) setHeldWork((current) => current?.row.key === x.row.key ? null : current);
           }} />
         : x.row.items[0].chat

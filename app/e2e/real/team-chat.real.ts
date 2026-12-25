@@ -281,17 +281,17 @@ step(2, "UC-31, UC-42 [inbox, a2a] an outside agent's work request reaches the m
   const title = `Add a changelog entry ${tag()}`;
   const { request } = await drive<{ request: string }>("work-request", { conv: made.conv, title });
 
-  // The member's Inbox: the request's row; in the channel, its card with Accept and Reject.
+  // The member's Inbox: the request's row; in the channel, its card with Accept and Decline.
   const member = page("member");
   await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
   await expect(member.locator('[data-testid="chat-row"][data-kind="chat_work_request"]').filter({ hasText: title })).toHaveCount(1);
   await sidebarRow("member", made.conv!).click();
   const card = member.locator(`[data-testid="work-request"][data-request="${request}"]`);
   await expect(card).toHaveAttribute("data-state", "submitted");
-  await card.getByRole("button", { name: "Reject" }).click();
+  await card.getByRole("button", { name: "Decline" }).click();
   const reason = `Not this sprint ${tag()}`;
   await card.getByTestId("request-reject").getByRole("textbox").fill(reason);
-  await card.getByTestId("request-reject").getByRole("button", { name: "Reject" }).click();
+  await card.getByTestId("request-reject").getByRole("button", { name: "Decline" }).click();
   await expect(card).toHaveAttribute("data-state", "rejected");
 
   // The owner's screen: the request's page, rejected, with the member's reason.
