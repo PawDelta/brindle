@@ -2052,7 +2052,9 @@ export interface MediaReleaseLink {
 
 export type GithubConnect = { route: "gh" } | { route: "token"; token: string };
 
-export type MediaServerSession = { available: boolean; connected: boolean };
+/* `store` is the daemon's opaque name for the store Media uses now, and `enabled` that store's own switch: null when it
+   can't say. An older daemon sends neither, or only the store. */
+export type MediaServerSession = { available: boolean; connected: boolean; store?: string; enabled?: boolean | null; saved?: string };
 
 /* A server's refusal (api/errors.ts). */
 export { DaemonError };
@@ -3847,8 +3849,9 @@ export class DaemonClient {
     return this.get<{ enabled: boolean; available: boolean }>("/media/switch");
   }
 
-  setMediaSwitch(enabled: boolean) {
-    return this.put<{ enabled: boolean }>("/media/switch", { enabled });
+  // Sign-in on an older engine can enable its confirmed new store while other writes are still held.
+  setMediaSwitch(enabled: boolean, switchStore?: string) {
+    return this.put<{ enabled: boolean }>("/media/switch", { enabled }, undefined, switchStore);
   }
 
   mediaReleaseLink() {
@@ -3875,8 +3878,8 @@ export class DaemonClient {
     return this.get<MediaServerSession>("/media/server/session");
   }
 
-  exchangeMediaSession(code: string, verifier: string) {
-    return this.post<MediaServerSession>("/media/server/session", { code, code_verifier: verifier });
+  exchangeMediaSession(code: string, verifier: string, enable: boolean) {
+    return this.post<MediaServerSession>("/media/server/session", { code, code_verifier: verifier, enable });
   }
 
   disconnectMediaServer() {
@@ -4440,12 +4443,12 @@ export class DaemonClient {
     });
   }
 
-  private put<T>(path: string, body: unknown, query?: Query): Promise<T> {
+  private put<T>(path: string, body: unknown, query?: Query, switchStore?: string): Promise<T> {
     return this.request<T>(this.url(path, query), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
+    }, switchStore);
   }
 
   private patch<T>(path: string, body: unknown, query?: Query): Promise<T> {
@@ -4456,11 +4459,10 @@ export class DaemonClient {
     });
   }
 
-  private async request<T>(url: string, init: RequestInit): Promise<T> {
-    const routed = mediaServerUrl(url);
+  private async request<T>(url: string, init: RequestInit, switchStore?: string): Promise<T> {
+    const routed = mediaServerUrl(url, switchStore);
     // Store-bound actions can also come from an editor continuation or a browser callback.
-    if ((init.method ?? "GET") !== "GET" && routed !== url && mediaStoreChanging(this) &&
-        new URL(url).pathname !== "/v1/media/switch") {
+    if ((init.method ?? "GET") !== "GET" && routed !== url && !switchStore && mediaStoreChanging(this)) {
       throw new DaemonError("media_store_changing", "Encore is changing stores.", 409);
     }
     const label = libraryReadLabel(url, init.method);

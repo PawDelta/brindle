@@ -2,6 +2,10 @@
 
 ``GET /v1/media/switch`` returns ``{"enabled": bool, "available": bool}``.
 ``PUT /v1/media/switch`` takes ``{"enabled": bool}``.
+``GET|POST|DELETE /v1/media/server/session`` answer ``{"available": bool,
+"connected": bool, "store": str, "enabled": bool | null}``: the store Media uses
+and that store's own switch, null when the store can't say. The POST's optional
+``enable`` turns Media on for the team it connects.
 ``GET /v1/media/today`` (today's agenda),
 ``GET|POST /v1/media/sources``, ``PUT /v1/media/sources/{id}/rule`` (``{"rule":
 "<the person's words>"}``) and ``GET /v1/media/accounts``. For staff who turn
@@ -95,20 +99,20 @@ def dismiss_release_link_failure(db: DB, params: dict, body: dict) -> Any:
 
 
 def get_server_session(db: DB, params: dict, body: dict) -> Any:
-    return server_client.status()
+    return server_client.current()
 
 
 def exchange_server_session(db: DB, params: dict, body: dict) -> Any:
-    code, verifier = body.get("code"), body.get("code_verifier")
-    if not isinstance(code, str) or not isinstance(verifier, str):
+    code, verifier, enable = body.get("code"), body.get("code_verifier"), body.get("enable")
+    if not isinstance(code, str) or not isinstance(verifier, str) or not isinstance(enable, bool | None):
         raise ServiceError("invalid", "The Media sign-in response is invalid.")
-    server_client.exchange_session(code, verifier)
-    return server_client.status()
+    saved = server_client.exchange_session(code, verifier, enable)
+    return {**server_client.current(), "saved": saved}      # another sign-in may have replaced it by now
 
 
 def delete_server_session(db: DB, params: dict, body: dict) -> Any:
     server_client.disconnect()
-    return server_client.status()
+    return server_client.current()
 
 
 def start_connect(db: DB, params: dict, body: dict) -> Any:
