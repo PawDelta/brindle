@@ -952,7 +952,10 @@ def session_root(db: DB, cwd: str) -> str:
 
 def handover(db: DB, cwd: str, to: str, note: str | None = None) -> Handed:
     """Hand this repo's session to a new supervisor on the branch or worktree ``to``."""
+    from brindle import session_switch
+
     root_id = session_root(db, cwd)
+    session_switch.check_may_move(db, root_id)      # before a checkout is made for it
     dest = workspaces.checkout_for_target(db, cwd, to)
     h = sessions_mod.handover_to(db, root_id, dest, note)
     cull_detached(dest.repo_root)
