@@ -384,9 +384,12 @@ body {
    with StateMark for session and milestone status. The handle resizes the
    split between the context and the tree. */
 .side-handle { cursor: row-resize; }
-.side-context { flex-shrink: 1; min-height: 100px; max-height: 55%; }
-/* The context gives way first when the window is short, however tall its split was dragged. */
-.side-sessions { flex-basis: 80px; flex-shrink: 0; }
+.side-context { flex-shrink: 4; min-height: 100px; max-height: 55%; }
+/* The context, then Team chat's list, gives way when the window is short, however tall the split was dragged,
+   so the sessions keep a few rows and the foot stays in view. */
+.side-chat { flex-shrink: 1; min-height: 0; }
+.side-sessions { flex-basis: 148px; flex-shrink: 0; }
+@media (max-height: 640px) { .side-sessions { flex-basis: 80px; } }
 .side > .contents > [data-testid="inbox-link"] { flex-shrink: 0; }
 @media (max-height: 500px) {
   .side { gap: 4px; padding-top: 8px; padding-bottom: 8px; }

@@ -221,6 +221,7 @@ def test_archived_goals_are_never_evicted_by_later_ones(monkeypatch):
 
 @pytest.mark.parametrize("how, private", [
     pytest.param("switched", True, marks=pytest.mark.variant("The person had made the deleted session private")),
+    pytest.param("unrecorded", True, marks=pytest.mark.variant("An archive from before it recorded privacy")),
     pytest.param("older", True, marks=pytest.mark.variant("Chat came on after the session was deleted")),
     pytest.param("public", False, marks=pytest.mark.variant("An ordinary session's goal leaves the new one public")),
 ])
@@ -232,9 +233,11 @@ def test_a_deleted_private_sessions_goal_stays_private_when_taken_back(db, repo,
     chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": []})
     chat_cache.set_person(db, "org_1", "on_since", 1.0)
     ws = _session_with_goal(db, repo, on_main=True)
-    if how == "switched":
+    if how in ("switched", "unrecorded"):
         session_log.set_private(db, "c497329d", True)
     agents.kill(db, "c497329d")
+    if how == "unrecorded":
+        db.conn.execute("UPDATE goal_archives SET goal=json_remove(goal, '$.private')")
     if how == "older":
         chat_cache.set_person(db, "org_1", "on_since", time.time())
     _supervisor(db, ws, "reopened")
