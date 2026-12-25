@@ -117,15 +117,15 @@ def _code_start(db: DB, root: Agent | None, plan_id: str, repo_root: str) -> str
     from its worktree's record or the one kept when it was removed. None when neither says."""
     ws = db.get_workspace(root.workspace_id) if root else None
     if ws is not None:
-        branch, tip = ws.branch, disk.kept_tip(repo_root, ws.branch)
+        tip = disk.kept_tip(repo_root, ws.branch)
     else:
-        kept = db.conn.execute("SELECT branch, tip FROM retained_plan_refs WHERE plan_id=?", (plan_id,)).fetchone()
-        branch, tip = (kept["branch"], kept["tip"]) if kept else (None, None)
+        kept = db.conn.execute("SELECT tip FROM retained_plan_refs WHERE plan_id=?", (plan_id,)).fetchone()
+        tip = kept["tip"] if kept else None
     if tip is None or not git.ok(["cat-file", "-e", f"{tip}^{{commit}}"], repo_root):
         return None
     default = session_sync.fresh_start(repo_root)
-    merged = (git.ok(["merge-base", "--is-ancestor", tip, default], repo_root) or disk.applied(repo_root, tip, default)
-              or disk.landed_by_pr(db, branch, tip))
+    # Only git says so: a merged PR's record doesn't name the branch it was merged into.
+    merged = git.ok(["merge-base", "--is-ancestor", tip, default], repo_root) or disk.applied(repo_root, tip, default)
     return default if merged else tip
 
 
