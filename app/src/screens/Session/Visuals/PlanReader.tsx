@@ -1868,7 +1868,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (!hasFeedback) return startRequest();
     await reviewSend(() => request(requestRevision, { kind: "section", section: LEDE }, "Please address my feedback on this revision."));
   };
-  const requestChanges = teammate && canComment && source.requestChanges && open && (designDoc ? (
+  const requestChanges = teammate && canComment && source.requestChanges && open && gate?.state !== "closed" && (designDoc ? (
     <button type="button" className={button} disabled={busy || !!historical || !!ownRequestActive} aria-expanded={!!railDraft} data-testid="plan-request-changes"
       title={draft && !railDraft ? "The comment you are writing is sent first" : undefined} onClick={() => void requestWithDraft()}>Request changes</button>
   ) : !railDraft &&
