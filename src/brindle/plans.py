@@ -3349,11 +3349,12 @@ def comparison_standing(db: DB, p) -> dict | None:
 
 def comparison_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
     """The Inbox's comparison rows (InboxItemDTO) for the plans of account ``me``, one a plan at
-    most: ``plan_compare`` while differences or an updated plan wait on the person, and a
+    most: ``plan_compare`` while differences, the update or an updated plan wait on the person, and a
     ``plan_compared`` notice when the code matches or the plan was updated to as-built by itself
     (its history has ``as_built:<rev>``; one the person approved tells nobody). A shared plan
-    somebody else owns has none. ``request_id`` (``<version>:<turn>``) is what a dismissal is
+    somebody else owns, or one handed to them, has none. ``request_id`` (``<version>:<turn>``) is what a dismissal is
     kept under, so a later turn shows again."""
+    from brindle.plan_ownership import TAKEN
     from brindle.service.dto import InboxItemDTO
 
     if not visuals.enabled():
@@ -3362,7 +3363,8 @@ def comparison_inbox_items(db: DB, repo_root: str | None, me: str | None) -> lis
     for r in db.conn.execute(
             "SELECT DISTINCT p.id, p.root_id, p.created_at, v.title, s.owner FROM plan_comparisons c"
             " JOIN plans p ON p.id=c.plan_id JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
-            " WHERE p.id NOT IN (SELECT plan_id FROM plan_archives) ORDER BY p.created_at, p.id").fetchall():
+            " WHERE p.state!=? AND p.id NOT IN (SELECT plan_id FROM plan_archives) ORDER BY p.created_at, p.id",
+            (TAKEN,)).fetchall():
         root = db.get_agent(r["root_id"])
         ws = db.get_workspace(root.workspace_id) if root else None
         if ws is None or (repo_root and ws.repo_root != repo_root) or r["owner"] not in (None, me):
@@ -3373,6 +3375,8 @@ def comparison_inbox_items(db: DB, repo_root: str | None, me: str | None) -> lis
         kind, version, n = COMPARE_KIND, at["version"], at["undecided"]
         if at["turn_of"] == "person" and at["state"] == "review" and n:
             reason = f"{n} difference{'s' * (n != 1)} from the code to decide"
+        elif at["turn_of"] == "person" and at["state"] == "review":
+            reason = "Ready to update the plan"      # the fixes are in, and the rest was accepted
         elif at["turn_of"] == "person" and at["state"] == "proposed":
             reason = "An updated plan is ready to read"
         elif at["state"] == "review" and at["turn_of"] is None:

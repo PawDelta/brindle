@@ -196,8 +196,11 @@ def dto(db: DB, p: dict, versions: list[dict]) -> dict | None:
 
 def _require_comparable(c: sqlite3.Connection, p: dict, n: int) -> dict:
     """Plan ``p``'s version ``n``, refused unless it is the latest (``not_latest``), no draft is
-    open on it (``draft_open``) and it was approved (``not_approved``)."""
+    open on it (``draft_open``), it was approved (``not_approved``) and nobody else took the plan
+    (``taken``)."""
     v = plans._latest_of(c, p, n)
+    if p["state"] == plan_ownership.TAKEN:
+        raise ServiceError("taken", "Somebody else has this plan now, so it is theirs to compare with the code.", 409)
     if plans._draft_open(p, v):
         raise ServiceError("draft_open", f"A new draft is open on version {n}. Discard it, or approve the next "
                            "version, before comparing the plan with the code.", 409)

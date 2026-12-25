@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from brindle import agents, cli, mcp_server, plan_as_built, plans
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
+from brindle.approval_sources import PERSON_IN_APP
 from brindle.service.errors import ServiceError
 from test_plan_as_built import building, BUILDING_1, compared, comparison, messages, states
 from test_plan_build_cli import daemon, person  # noqa: F401 - fixtures
@@ -175,6 +176,8 @@ def why(state, items, then, expected, id, variant=None):
 @pytest.mark.parametrize("state,items,then,expected", [
     why("review", [("a", "open"), ("b", "accepted")], None, ("plan_compare", 1, "needs_you"), "to-decide",
         "the main row: an open difference waits on the person"),
+    why("review", [("a", "fixed"), ("b", "accepted")], None, ("plan_compare", 1, "needs_you"), "to-update",
+        "review: nobody told the person their fixes were in, and the update waited"),
     why("proposed", [], hold_text, ("plan_compare", 1, "needs_you"), "to-read"),
     why("review", [("a", "fixed")], None, ("plan_compared", 1, "from_team"), "matches"),
     why("comparing", [("a", "to_fix")], None, None, "sessions-turn",
@@ -210,6 +213,18 @@ def test_inbox_row_of_a_shared_plan_is_its_owners(db, pid, session, monkeypatch,
     monkeypatch.setattr(inbox, "_my_sub", lambda: "u_me")
 
     assert len(rows(db)) == shown
+
+
+def test_inbox_has_no_row_for_a_plan_somebody_took_and_it_cant_be_compared(db, pid, session):  # noqa: F811
+    build_version_1(db, pid)
+    compared(db, pid, "review", [("a", "open")])
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='taken' WHERE id=?", (pid,))
+
+    assert rows(db) == []
+    with pytest.raises(ServiceError) as refused:
+        plan_as_built.compare(db, pid, 1, 2, approval=PERSON_IN_APP)
+    assert refused.value.code == "taken"
 
 
 def test_inbox_row_dismissed_stays_away_until_the_next_turn(db, pid, session):  # noqa: F811
