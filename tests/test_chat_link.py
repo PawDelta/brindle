@@ -163,6 +163,7 @@ def test_offline_mute_survives_reconnect_and_delivery(monkeypatch):
     assert not chat_cache.conv_row(db, ORG, "c_general")["muted"]
 
 
+@pytest.mark.variant("A device with older messages cached must read only past them, once, and refetch nothing it has")
 def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     log = [message("c_general", n, f"line {n}") for n in range(1, 6)]
     api = FakeApi(convs={"c_general": log})
