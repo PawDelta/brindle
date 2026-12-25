@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../../App";
@@ -7,9 +8,13 @@ import { ONBOARDED_KEY } from "../../api/providers";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { connectDaemon, renderApp } from "../../test/harness";
 import { MEDIA_KEY, mediaEnabled, setMediaEnabled, syncMediaEnabled } from "../enabled";
+import { disconnectMediaServer, signInToMediaServer } from "../serverSignIn";
 import { handleMediaConnectLink, resetOfficialConnect } from "./officialConnect";
 
 vi.mock("../../components/PtyTerminal", () => import("../../test/panes"));
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), isTauri: vi.fn(() => false),
+}));
 vi.mock("../../api/open", async (original) => ({ ...await original<typeof import("../../api/open")>(), openExternal: vi.fn() }));
 vi.mock("../../api/loopback", async (original) => ({
   ...await original<typeof import("../../api/loopback")>(),
@@ -20,6 +25,7 @@ afterEach(() => {
   cleanup();
   resetOfficialConnect();
   vi.clearAllMocks();
+  vi.mocked(isTauri).mockReturnValue(false);
   localStorage.clear();
 });
 
@@ -33,12 +39,13 @@ const hostedPost = "Post from the hosted store";
 const localPost = "Winter Blend is back";
 const phase = (value: string) => document.querySelector(`[data-connect-state="${value}"]`);
 
-async function open(view: "accounts" | "setup" | "insights" | "today" | "settings", outcome?: "signed-out" | "queue" | "expired" | "forbidden" | "same-store" | "connected-replacement" | "load-expired" | "already-enabled" | "hosted-on" | "refused-off" | "refused-on", exchangeGate?: Promise<void>) {
+async function open(view: "accounts" | "setup" | "insights" | "today" | "settings", outcome?: "signed-out" | "queue" | "expired" | "forbidden" | "same-store" | "connected-replacement" | "load-expired" | "already-enabled" | "hosted-on" | "refused-off" | "refused-on" | "disconnect-refused", exchangeGate?: Promise<void>) {
   localStorage.setItem(ONBOARDED_KEY, "1");
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = new FakeDaemon({ repos: [], sessions: [], workspaces: [] });
   daemon.mediaOn = true;
   daemon.mediaNoAccounts = true;
+  if (view === "today") daemon.mediaToday = { ...daemon.mediaToday, posts: [], issues: [{ kind: "drafting" }] };
   daemon.mediaOfficial = [];
   daemon.mediaSetup = { ...daemon.mediaSetup, done: !!exchangeGate, accounts: [{ id: "local", platform: "bluesky", handle: "@local" }] };
   if (outcome === "same-store") {
@@ -46,7 +53,7 @@ async function open(view: "accounts" | "setup" | "insights" | "today" | "setting
     daemon.mediaOfficial = [{ ...account, handle: "@local", status: "needs_reconnect" }];
   }
   let exchanges = 0;
-  let saved = false;
+  let saved = outcome === "disconnect-refused";
   let refuseHostedWrite = outcome === "refused-off" || outcome === "refused-on";
   let enabledDuringExchange: boolean | undefined;
   const networks: string[] = [];
@@ -59,6 +66,10 @@ async function open(view: "accounts" | "setup" | "insights" | "today" | "setting
     if (outcome === "load-expired" && !saved &&
       ["/v1/media/accounts", "/v1/media/setup", "/v1/media/calendar", "/v1/media/insights", "/v1/media/today"].includes(new URL(String(url)).pathname)) return signedOut();
     if (String(url).endsWith("/v1/media/server/session")) {
+      if (init?.method === "DELETE") {
+        await exchangeGate;
+        return Response.json({ error: { code: "unavailable" } }, { status: 503 });
+      }
       if (init?.method !== "POST") return Response.json({ available: true, connected: saved });
       exchanges++;
       if (exchangeGate) await exchangeGate;
@@ -328,6 +339,81 @@ it("offers the Encore switch in Settings when sign-in saves a session but enabli
   expect(openExternal).toHaveBeenCalledOnce();
 });
 
+it("reports a refused enable when connecting from Settings with Encore on", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  const flow = await open("settings", "refused-on");
+  fireEvent.click(await screen.findByRole("button", { name: "Connect to Encore" }));
+  await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  await flow.answer();
+
+  expect((await flow.client.mediaServerSession()).connected).toBe(true);
+  expect(screen.getByRole("switch", { name: "Encore" }).getAttribute("aria-checked")).toBe("false");
+  expect(document.querySelector('[data-media-switch-failure][role="alert"]')).toBeTruthy();
+});
+
+it("blocks Today's old draft action after the daemon changes stores and while the switch read is pending", async () => {
+  const flow = await open("today", "hosted-on");
+  const posts = within(await screen.findByRole("region", { name: "Posts" }));
+  const rerun = posts.getByRole("button", { name: "Try again" });
+  let finishRead!: () => void;
+  const readGate = new Promise<void>((resolve) => { finishRead = resolve; });
+  const read = flow.client.mediaSwitch.bind(flow.client);
+  const pendingRead = vi.spyOn(flow.client, "mediaSwitch").mockImplementationOnce(async () => {
+    await readGate;
+    return read();
+  });
+  const signingIn = signInToMediaServer(flow.client, new AbortController().signal);
+  await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
+  await flow.answer();
+  expect((await flow.client.mediaServerSession()).connected).toBe(true);
+  try {
+    expect(pendingRead).toHaveBeenCalledOnce();
+    await act(async () => fireEvent.click(rerun));
+    expect(flow.daemon.mediaToday.issues).toEqual([{ kind: "drafting" }]);
+    expect(screen.queryByRole("region", { name: "Posts" })).toBeNull();
+    expect(document.querySelector('[data-screen-state][role="status"]')).toBeTruthy();
+  } finally {
+    await act(async () => { finishRead(); await signingIn; });
+  }
+});
+
+it("restores unsaved Calendar writing after a disconnect fails", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const flow = await open("today", "disconnect-refused", gate);
+  fireEvent.click(screen.getByRole("button", { name: /^Calendar/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Write a post" }));
+  const words = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Post text for Bluesky" });
+  fireEvent.change(words, { target: { value: "Unsaved calendar writing" } });
+  const done = disconnectMediaServer(flow.client).catch((error) => error);
+  try {
+    await act(async () => {});
+    expect(screen.queryByRole("textbox", { name: "Post text for Bluesky" })).toBeNull();
+    expect(document.querySelector('[data-screen-state][role="status"]')).toBeTruthy();
+  } finally {
+    await act(async () => { release(); await done; });
+  }
+  expect(await done).toMatchObject({ code: "unavailable" });
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Post text for Bluesky" }).value).toBe("Unsaved calendar writing");
+});
+
+it("loads Sources when opened during a disconnect that fails", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const flow = await open("today", "disconnect-refused", gate);
+  flow.daemon.mediaRules.s4 = "Keep the source rule from the current store";
+  const done = disconnectMediaServer(flow.client).catch((error) => error);
+  try {
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sources" })));
+  } finally {
+    await act(async () => { release(); await done; });
+  }
+
+  expect(await done).toMatchObject({ code: "unavailable" });
+  expect(screen.queryByRole<HTMLInputElement>("textbox", { name: "Rule" })?.value).toBe(flow.daemon.mediaRules.s4);
+});
+
 it("shows a refused switch press from Settings and keeps the engine's reported state", async () => {
   const flow = await open("settings", "already-enabled");
   const toggle = screen.getByRole("switch", { name: "Encore" });
@@ -343,6 +429,16 @@ it("completes a submitted session exchange after navigation without opening the 
   let release!: () => void;
   const exchangeGate = new Promise<void>((resolve) => { release = resolve; });
   const flow = await open("setup", undefined, exchangeGate);
+  let finishOldRead!: () => void;
+  const oldRead = new Promise<void>((resolve) => { finishOldRead = resolve; });
+  const read = flow.client.mediaCalendar.bind(flow.client);
+  const pendingRead = vi.spyOn(flow.client, "mediaCalendar").mockImplementationOnce(async () => {
+    const old = await read();
+    await oldRead;
+    return old;
+  });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Set up" })));
+  expect(pendingRead).toHaveBeenCalledOnce();
   const start = screen.getByRole<HTMLButtonElement>("button", { name: /Start drafting/ });
   expect(start.disabled).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: /Continue with Bluesky/ }));
@@ -352,16 +448,8 @@ it("completes a submitted session exchange after navigation without opening the 
   expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   expect(start.disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: /^Calendar/ }));
-  expect(await screen.findByText(localPost)).toBeTruthy();
-  let finishOldRead!: () => void;
-  const oldRead = new Promise<void>((resolve) => { finishOldRead = resolve; });
-  const read = flow.client.mediaCalendar.bind(flow.client);
-  const pendingRead = vi.spyOn(flow.client, "mediaCalendar").mockImplementationOnce(async () => {
-    const old = await read();
-    await oldRead;
-    return old;
-  });
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Calendar/ })));
+  expect(document.querySelector('[data-screen-state][role="status"]')).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Write a post" })).toBeNull();
   expect(pendingRead).toHaveBeenCalledOnce();
   await act(async () => release());
   expect(screen.getByText(hostedPost)).toBeTruthy();
@@ -385,7 +473,8 @@ it("refreshes Calendar after leaving a submitted sign-in from an expired screen"
   await flow.answer();
   expect(flow.exchanges()).toBe(1);
   fireEvent.click(screen.getByRole("button", { name: /^Calendar/ }));
-  expect(await screen.findByRole("button", { name: "Sign in to Encore" })).toBeTruthy();
+  expect(document.querySelector('[data-screen-state][role="status"]')).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Sign in to Encore" })).toBeNull();
   await act(async () => release());
   expect(screen.getByText(hostedPost)).toBeTruthy();
   expect(openExternal).toHaveBeenCalledOnce();

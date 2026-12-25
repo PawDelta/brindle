@@ -8,6 +8,7 @@ export const MEDIA_KEY = "brindle.media.on";
 
 const listeners = new Set<() => void>();
 const switchFailures = new WeakMap<DaemonClient, boolean>();
+const changingStores = new WeakSet<DaemonClient>();
 
 /* Whether the engine offers Media to this person at all (staff only, for now). Not until it says so. */
 let offered = false;
@@ -28,7 +29,11 @@ function remember(on: boolean, available = true): void {
   } catch {
     // No storage: Media stays off.
   }
-  for (const l of listeners) l();
+  publish();
+}
+
+function publish() {
+  for (const listener of listeners) listener();
 }
 
 /* A write is the person's own act and its answer wins. A read that began while a write was pending, or that a
@@ -39,26 +44,52 @@ let reads = 0;
 const intents = new WeakMap<DaemonClient, { on: boolean }>();
 const switchWrites = new WeakMap<DaemonClient, Promise<boolean>>();
 
+export function captureMediaSwitchIntent(client: DaemonClient) {
+  const before = intents.get(client);
+  // A sign-in carries an On preference. Turning a team off takes an explicit switch action.
+  const initial = switchWrites.has(client) ? before?.on : mediaEnabled() || undefined;
+  return () => {
+    const latest = intents.get(client);
+    return latest !== before ? latest?.on : initial;
+  };
+}
+
+export function mediaStoreChanging(client: DaemonClient | null | undefined): boolean {
+  return !!client && changingStores.has(client);
+}
+
+export function useMediaStoreChanging(client: DaemonClient | null | undefined): boolean {
+  return useSyncExternalStore(subscribe, () => mediaStoreChanging(client));
+}
+
 /* Hold background reads during a store change. An explicit switch action may have reached the old store,
    so apply the latest intent to the new store before readers see it. */
-export async function withMediaSwitchWrite<T>(client: DaemonClient, change: () => Promise<T>, enable?: (result: T) => boolean) {
+export async function withMediaSwitchWrite<T>(client: DaemonClient, change: () => Promise<T>, options: {
+  intent?: (result: T) => boolean | undefined;
+  onConfirmed: () => void;
+}) {
   const before = intents.get(client);
   writing++;
   writes++;
+  changingStores.add(client);
   try {
+    publish();
     const result = await change();
     let intent: ReturnType<typeof intents.get>;
     let on: boolean | undefined;
     let applied: boolean;
     do {
       intent = intents.get(client);
-      on = intent !== before ? intent?.on : enable?.(result) ? true : undefined;
+      on = intent !== before ? intent?.on : options.intent?.(result);
       applied = await applyMediaSwitch(on, client, true);
     } while (intent !== intents.get(client));
     const switchState = on === undefined ? undefined : !applied ? "failed" : on ? "on" : "off";
+    options.onConfirmed();
     return { result, switchState } as const;
   } finally {
     writing--;
+    changingStores.delete(client);
+    publish();
   }
 }
 
@@ -125,7 +156,7 @@ async function applyMediaSwitch(on: boolean | undefined, client: DaemonClient, r
       else switchFailures.set(client, on);
     }
     if (current) remember(current.available === true && current.enabled, current.available === true);
-    else for (const listener of listeners) listener();
+    else publish();
     return applied;
   }
 }

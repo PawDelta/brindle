@@ -161,7 +161,6 @@ async function networkFailed(attempt: Attempt, error: unknown) {
   show("signing-in");
   try {
     const { session, switchState } = await signInToMediaServer(attempt.client, signIn.signal, {
-      enable: true,
       onExchange: () => show("saving-session"),
     });
     if (pending !== attempt || signIn.signal.aborted) return;

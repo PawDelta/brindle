@@ -1,17 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { createHash } from "node:crypto";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { tauriClient } from "../api/tauri";
+import { MEDIA_KEY, mediaEnabled } from "./enabled";
 import { signInToMedia } from "./serverSignIn";
 import { MediaServerSetting } from "./settings/MediaServerSetting";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), isTauri: () => true }));
+afterEach(() => localStorage.removeItem(MEDIA_KEY));
 
 it("connects Media through the system browser and exchanges the loopback code with its PKCE verifier", async () => {
   const port = 5199;
   let opened: URL | undefined;
   let connected = false;
+  let enabled = false;
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "oauth_listen") return port;
     if (command === "open_url") {
@@ -34,12 +37,17 @@ it("connects Media through the system browser and exchanges the loopback code wi
         opened.searchParams.get("code_challenge") === expected && submitted.code === "code-from-browser";
       if (!connected) return { status: 403, body: "{}" };
     }
-    return { status: 200, body: JSON.stringify({ available: true, connected, enabled: false }) };
+    if (path.startsWith("/v1/media/switch") && method === "PUT") {
+      enabled = (JSON.parse(body) as { enabled: boolean }).enabled;
+    }
+    return { status: 200, body: JSON.stringify({ available: true, connected, enabled }) };
   });
 
+  localStorage.removeItem(MEDIA_KEY);
   render(<MediaServerSetting client={tauriClient()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Connect to Encore" }));
   expect(await screen.findByRole("button", { name: "Disconnect" })).toBeTruthy();
+  expect(mediaEnabled()).toBe(false);
 });
 
 it("rejects a loopback callback for a different sign-in and releases the listener", async () => {

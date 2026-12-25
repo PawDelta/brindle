@@ -1,10 +1,25 @@
 import { Component, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../api/client";
 import { PageHeader } from "../components/PageHeader";
+import { useMediaStoreChanging } from "./enabled";
 import { button, CARD, EMPTY, PAGE_HEAD } from "./parts";
 import { isEncoreSignedOut, signInToMediaServer } from "./serverSignIn";
 
 export type LoadFailure = { error: unknown };
+
+export function MediaStoreBoundary({ client, title, progress, children }: {
+  client?: DaemonClient | null; title?: string; progress?: ReactNode; children: ReactNode;
+}) {
+  const changing = useMediaStoreChanging(client);
+  const message = "Updating your Encore connection…";
+  return <>
+    {changing && (title
+      ? <ScreenState title={title} loading lead={progress}>{message}</ScreenState>
+      : <p role="status" className="px-s2 py-2 text-sm text-ink-3">{message}</p>)}
+    {/* Preserve unsaved edits if the connection change fails. */}
+    <div className={changing ? "hidden" : "contents"} hidden={changing} inert={changing}>{children}</div>
+  </>;
+}
 
 /* What a Media screen shows in place of its content, so none is ever a blank canvas: loading, nothing to show, or a
    load that failed. */
@@ -22,7 +37,7 @@ export function ScreenState({ title, failure, loading, onAgain, client, lead, ch
             <RenewSignIn key={title} client={client} />
           ) : (
             <>
-              <p>{failure ? "This didn't load." : loading ? "Loading…" : children}</p>
+              <p>{failure ? "This didn't load." : children ?? (loading ? "Loading…" : undefined)}</p>
               {failure && onAgain && <button type="button" className={button} onClick={onAgain}>Try again</button>}
             </>
           )}
@@ -50,7 +65,6 @@ function RenewSignIn({ client }: { client: DaemonClient }) {
     setPhase("waiting");
     try {
       const { session } = await signInToMediaServer(client, attempt.signal, {
-        enable: true,
         onExchange: () => setPhase("saving"),
       });
       if (pending.current !== attempt || attempt.signal.aborted) return;

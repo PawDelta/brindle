@@ -3,6 +3,7 @@ import { ChevronRightIcon } from "../components/icons";
 import { setMediaEnabled, useMediaEnabled, useMediaOffered } from "./enabled";
 import { useMediaAutomation } from "./outreach/useMediaData";
 import { CARD } from "./parts";
+import { MediaStoreBoundary } from "./ScreenState";
 import "./palette.css";
 import { Switch } from "./setup/controls";
 import { AnonymousResultsSetting } from "./settings/AnonymousResultsSetting";
@@ -18,14 +19,16 @@ export function MediaSetting({ client, active, onAutomation }: { client?: Daemon
   if (client && !offered) return null;
   return (
     <div data-media-root className={`${CARD} m-s2 p-1`}>
-      <div className="flex items-center justify-between gap-s3 px-s2 py-s2">
-        <div>
-          <div>Encore</div>
-          <p className="text-sm text-ink-3">Show brindle Encore in the sidebar: Today, Replies, Sources and Accounts.</p>
+      <MediaStoreBoundary client={client}>
+        <div className="flex items-center justify-between gap-s3 px-s2 py-s2">
+          <div>
+            <div>Encore</div>
+            <p className="text-sm text-ink-3">Show brindle Encore in the sidebar: Today, Replies, Sources and Accounts.</p>
+          </div>
+          <Switch on={on} label="Encore" onChange={(next) => void setMediaEnabled(next, client)} />
         </div>
-        <Switch on={on} label="Encore" onChange={(next) => void setMediaEnabled(next, client)} />
-      </div>
-      {on && active && <AnonymousResultsSetting client={client} />}
+        {on && active && <AnonymousResultsSetting client={client} />}
+      </MediaStoreBoundary>
       {active && client && <MediaServerSetting key={`server-${client.baseUrl}`} client={client} />}
       {active && client && <ReleaseLinkSetting key={client.baseUrl} client={client} />}
       {on && onAutomation && (

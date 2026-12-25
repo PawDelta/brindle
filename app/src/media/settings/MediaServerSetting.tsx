@@ -1,12 +1,14 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DaemonClient, MediaServerSession } from "../../api/client";
+import { useMediaStoreChanging } from "../enabled";
 import { disconnectMediaServer, mediaSessionRevision, signInToMediaServer, useMediaSessionRevision } from "../serverSignIn";
 
 const button = "rounded border border-line px-s2 py-1 disabled:opacity-50";
 
 export function MediaServerSetting({ client }: { client: DaemonClient }) {
   const revision = useMediaSessionRevision(client);
+  const changing = useMediaStoreChanging(client);
   const [loaded, setLoaded] = useState<{ client: DaemonClient; revision: number; session: MediaServerSession } | null>(null);
   const [phase, setPhase] = useState<"idle" | "browser" | "saving">("idle");
   const [error, setError] = useState<string>();
@@ -66,9 +68,9 @@ export function MediaServerSetting({ client }: { client: DaemonClient }) {
           <p className="text-sm text-ink-3">{session.connected ? "Connected" : "Using the local Encore engine."}</p>
         </div>
         <div className="flex flex-wrap gap-s2">
-          {session.available && <button type="button" className={button} disabled={phase !== "idle"}
+          {session.available && <button type="button" className={button} disabled={changing || phase !== "idle"}
             onClick={() => void update(false)}>{session.connected ? "Reconnect" : "Connect to Encore"}</button>}
-          {session.connected && <button type="button" className={button} disabled={phase !== "idle"}
+          {session.connected && <button type="button" className={button} disabled={changing || phase !== "idle"}
             onClick={() => void update(true)}>Disconnect</button>}
           {phase === "browser" && <button type="button" className={button} onClick={() => attempt.current?.abort()}>Cancel</button>}
         </div>

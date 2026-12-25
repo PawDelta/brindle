@@ -11,6 +11,7 @@ import { activePing, reportFunnelStep, sendActivePingOnUse } from "./activePing"
 import { fromBase64, toBase64 } from "./base64";
 import type { MediaAccount, SourcesData, TodayData } from "../media/types";
 import { mediaServerUrl } from "../media/serverClient";
+import { mediaStoreChanging } from "../media/enabled";
 import type { MissedData } from "../media/missed/types";
 import type { PauseState, SavedSetup, TeamData } from "../media/setup/types";
 import type { MediaReviewData, ReviewDecision, ReviewDecisionResult } from "../media/review/types";
@@ -4047,11 +4048,17 @@ export class DaemonClient {
   }
 
   private async request<T>(url: string, init: RequestInit): Promise<T> {
+    const routed = mediaServerUrl(url);
+    // Store-bound actions can also come from an editor continuation or a browser callback.
+    if ((init.method ?? "GET") !== "GET" && routed !== url && mediaStoreChanging(this) &&
+        new URL(url).pathname !== "/v1/media/switch") {
+      throw new DaemonError("media_store_changing", "Encore is changing stores.", 409);
+    }
     const label = libraryReadLabel(url, init.method);
     const started = label ? performance.now() : 0;
     let response: Response;
     try {
-      response = await this.fetchImpl(mediaServerUrl(url), {
+      response = await this.fetchImpl(routed, {
         ...init,
         headers: { ...init.headers, Authorization: `Bearer ${this.token}`, Accept: "application/json" },
       });

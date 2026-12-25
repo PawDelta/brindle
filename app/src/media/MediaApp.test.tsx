@@ -8,6 +8,7 @@ import { FakeDaemon } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
 import { MEDIA_KEY } from "./enabled";
 import { handleMediaConnectLink } from "./connect/officialConnect";
+import { disconnectMediaServer } from "./serverSignIn";
 import { automationData, automationOffer as OFFER } from "../test/mediaOutreach";
 
 vi.mock("../components/PtyTerminal", () => import("../test/panes"));
@@ -28,8 +29,8 @@ function mediaDaemon() {
   return daemon;
 }
 
-function show(route: Parameters<typeof App>[0]["initialRoute"], daemon = mediaDaemon()) {
-  const { client, store, sync } = connectDaemon(daemon);
+function show(route: Parameters<typeof App>[0]["initialRoute"], daemon = mediaDaemon(), client = daemon.client()) {
+  const { store, sync } = connectDaemon(daemon, client);
   renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={route} />);
   return daemon;
 }
@@ -477,9 +478,10 @@ it("shows the newest answer about the engine's switch whatever order the answers
 async function offerCard() {
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = mediaDaemon();
-  show({ screen: "inbox" }, daemon);
+  const client = daemon.client();
+  show({ screen: "inbox" }, daemon, client);
   fireEvent.click(await screen.findByRole("tab", { name: /Encore/ }));
-  return { card: within(await screen.findByRole("article", { name: OFFER.title })), daemon };
+  return { card: within(await screen.findByRole("article", { name: OFFER.title })), daemon, client };
 }
 /* Settings, on its Automation tab: the Settings rail has it open, and its page is the one showing. */
 async function inSettingsAutomation() {
@@ -499,9 +501,21 @@ it("opens Automation from the Inbox offer's link, and the offer's rule is not th
 });
 
 it("allows the Inbox offer: it is dismissed for good, its rule joins Automation, and the count follows", async () => {
-  const { card, daemon } = await offerCard();
+  const { card, daemon, client } = await offerCard();
   const total = automationData.rules.length;
   await waitFor(() => expect(card.getByRole("button", { name: /Automation/ }).textContent).toContain(String(total)));
+  const disconnect = held<void>();
+  vi.spyOn(client, "disconnectMediaServer").mockImplementationOnce(async () => {
+    await disconnect.promise;
+    throw new Error("Disconnect was refused");
+  });
+  const done = disconnectMediaServer(client).catch(() => undefined);
+  try {
+    await act(async () => {});
+    expect(screen.queryByRole("article", { name: OFFER.title })).toBeNull();
+  } finally {
+    await act(async () => { disconnect.release(); await done; });
+  }
   fireEvent.click(card.getByRole("button", { name: "Allow" }));
   await waitFor(() => expect(offerRow()).toBeNull());
   expect((await daemon.client().mediaAutomation()).offers).toEqual([]);

@@ -3,7 +3,7 @@ import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
 import { openExternal } from "../api/open";
 import type { DaemonClient } from "../api/client";
 import { DaemonError } from "../api/errors";
-import { withMediaSwitchWrite } from "./enabled";
+import { captureMediaSwitchIntent, withMediaSwitchWrite } from "./enabled";
 
 const shell = { ...oauthLoopback, openUrl: openExternal };
 let signingIn = false;
@@ -34,18 +34,19 @@ export function isEncoreSignedOut(error: unknown): boolean {
 
 export async function signInToMediaServer(client: DaemonClient, signal: AbortSignal, options: {
   onExchange?: () => void;
-  enable?: boolean;
 } = {}) {
   if (signingIn) throw new Error("An Encore sign-in is already in progress.");
   signingIn = true;
   try {
+    const intent = captureMediaSwitchIntent(client);
     return await signInToMedia(async (code, verifier) => {
       signal.throwIfAborted();
       options.onExchange?.();
-      const { result: session, switchState } = await withMediaSwitchWrite(client,
-        () => client.exchangeMediaSession(code, verifier), (result) => options.enable === true && result.connected);
-      // Navigation can cancel browser continuation after submission. Readers still need the saved session.
-      publishSession(client, signal);
+      const { result: session, switchState } = await withMediaSwitchWrite(client, () => client.exchangeMediaSession(code, verifier), {
+        intent: (result) => result.connected ? intent() : undefined,
+        // Navigation can cancel browser continuation after submission. Readers still need the saved session.
+        onConfirmed: () => publishSession(client, signal),
+      });
       return { session, switchState };
     }, signal);
   } finally {
@@ -57,8 +58,9 @@ export async function disconnectMediaServer(client: DaemonClient) {
   if (signingIn) throw new Error("An Encore sign-in is already in progress.");
   signingIn = true;
   try {
-    const { result } = await withMediaSwitchWrite(client, () => client.disconnectMediaServer());
-    publishSession(client);
+    const { result } = await withMediaSwitchWrite(client, () => client.disconnectMediaServer(), {
+      onConfirmed: () => publishSession(client),
+    });
     return result;
   } finally {
     signingIn = false;

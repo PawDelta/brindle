@@ -4,6 +4,8 @@ import type { MediaView } from "../routes";
 import { StoreContext } from "../store/useStore";
 import { ACCOUNTS, SOURCES, TODAY } from "./fixtures";
 import { AccountsView } from "./AccountsView";
+import { ConnectStatus } from "./connect/ConnectStatus";
+import { useMediaStoreChanging } from "./enabled";
 import { accountIdentity, connectedLoginAccount, enterOfficialConnectView, leaveOfficialConnectView, officialAccountsListed, startOfficialConnect, useOfficialConnect, type ConnectTarget, type OfficialAccount } from "./connect/officialConnect";
 import { MediaReplies } from "./outreach/RepliesView";
 import { ReviewView } from "./review/ReviewView";
@@ -13,7 +15,7 @@ import { CalendarArea } from "./calendar/CalendarArea";
 import type { CalendarState } from "./calendar/state";
 import { SourcesView } from "./SourcesView";
 import { TodayView } from "./TodayView";
-import { ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
+import { MediaStoreBoundary, ScreenBoundary, ScreenState, type LoadFailure } from "./ScreenState";
 import { isEncoreSignedOut, useMediaSessionRevision } from "./serverSignIn";
 import { SuggestedTopics } from "./topics/SuggestedTopics";
 import { MissedReportCard } from "./missed/MissedReportCard";
@@ -340,7 +342,8 @@ type MediaProps = { client?: DaemonClient; calendar?: CalendarState; view?: Medi
 export function MediaScreen(props: MediaProps & { enabled: boolean }) {
   // kept here so what was done in the review outlasts a visit to another view
   const [review, dispatch] = useReview();
-  if (!props.enabled) return null;
+  const changing = useMediaStoreChanging(props.client);
+  if (!props.enabled && !changing) return null;
   return <MediaBody {...props} review={review} dispatch={dispatch} />;
 }
 
@@ -368,13 +371,17 @@ function MediaBody(props: BodyProps) {
       return () => leaveOfficialConnectView(client, connectView);
     }
   }, [client, connectView]);
+  const progress = connect.phase === "saving-session" && connect.target?.view === connectView
+    ? <ConnectStatus login={connect} /> : undefined;
   return (
     <div data-media data-media-root className="flex min-h-0 flex-1">
-      {/* The loaders and editors in Screens all belong to one store. */}
-      {/* Back never opens the screen that failed: the calendar stands in for Today. */}
-      <ScreenBoundary key={sessionRevision} resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
-        <Screens {...props} connect={connect} />
-      </ScreenBoundary>
+      <MediaStoreBoundary client={client} title={view === "calendar" ? "Calendar" : view === "drafts" ? "Drafts" : "Encore"} progress={progress}>
+        {/* The loaders and editors in Screens all belong to one store. */}
+        {/* Back never opens the screen that failed: the calendar stands in for Today. */}
+        <ScreenBoundary key={sessionRevision} resetKey={`${view}:${visit}`} onBack={() => onView?.((view ?? "today") === "today" ? "calendar" : "today")}>
+          <Screens {...props} connect={connect} />
+        </ScreenBoundary>
+      </MediaStoreBoundary>
     </div>
   );
 }
