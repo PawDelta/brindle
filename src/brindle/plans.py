@@ -1260,6 +1260,12 @@ def library_progress(db: DB, p: dict) -> dict:
                       for w in board]}
 
 
+def nothing_to_build(version: int | None = None) -> ServiceError:
+    """The refusal to build a version that records the plan as built (plan_as_built)."""
+    named = "this version" if version is None else f"version {version}"
+    return ServiceError("as_built", f"{named} is the plan as the code has it: there is nothing to build", 409)
+
+
 def unbuildable(db: DB, p: dict) -> bool:
     """Whether plan ``p`` is as the code has it and was never built: its state is ``approved``,
     but no build started or is to come (plan_as_built._finish), so its review isn't closed."""
@@ -3041,7 +3047,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
 
     if db.conn.execute("SELECT 1 FROM plan_versions WHERE plan_id=? AND version=? AND state<>?"
                        " AND as_built_commit IS NOT NULL", (p["id"], n, V_BUILDING)).fetchone():
-        raise ServiceError("as_built", f"version {n} is the plan as the code has it: there is nothing to build", 409)
+        raise nothing_to_build(n)
     plan_ownership.claim_at_build(db, p["id"], n, expected_hold=expected_hold)  # the Library's claim first (use case 19)
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Validate and claim under the write lock: a draft, ask or another Build may have landed meanwhile.
