@@ -220,8 +220,12 @@ describe("NewSession", () => {
     // Branch and session name wait behind Options; so does privacy, only with Team chat on.
     fireEvent.click(screen.getByRole("button", { name: /Options/ }));
     expect(screen.queryByLabelText("Autopilot")).toBeNull();
-    if (chatOn) fireEvent.click(screen.getByRole("checkbox", { name: /private/i }));
-    else expect(screen.queryByRole("checkbox", { name: /private/i })).toBeNull();
+    if (chatOn) {
+      fireEvent.click(screen.getByRole("checkbox", { name: /private/i }));
+      // The server turns out to have no Team chat: the box goes, the choice made is still sent.
+      act(() => store.dispatch({ type: "chat_state", state: { on: true, link: "unavailable", org: "o_team" } }));
+    }
+    expect(screen.queryByRole("checkbox", { name: /private/i })).toBeNull();
     fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "feat/cache" } });
     await startButton();
     // sup1 is running here: the chevron's other way pauses it and starts here, in this checkout, whatever Branch says.

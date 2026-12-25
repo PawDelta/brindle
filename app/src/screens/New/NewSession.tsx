@@ -345,7 +345,8 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     const ok = await start(
       {
         autopilot: true,
-        ...(chatOn && chatPrivate ? { chat_private: true } : {}),
+        // A choice made stays made, even if chat went away before Start.
+        ...(chatPrivate ? { chat_private: true } : {}),
         prompt: prompt.trim() || undefined,
         // Pause it and start here means this checkout: a Branch given in Options would start elsewhere.
         branch: how === "p" ? undefined : branch.trim() || undefined,
