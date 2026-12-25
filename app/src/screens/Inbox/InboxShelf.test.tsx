@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
-import { teamNews, waitingCount } from "../../store/appUpdates";
+import { waitingCount } from "../../store/appUpdates";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { atPhase } from "../../test/planSteps";
@@ -149,7 +149,6 @@ it("moves a handed-off plan out of the queue, keeps it on a failed read, and sho
   expect(document.querySelector(".inbox-shelf-flight")).toBeNull();
   expect(screen.queryByTestId("inbox-team")).toBeNull();
   expect(waitingCount(store.getState())).toBe(0);
-  expect(teamNews(store.getState())).toBe(false);
 
   queue.scrollTop = 75;
   const toggle = within(shelf).getByRole("button", { name: /sent to teammates/i });

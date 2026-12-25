@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
 import type { ChatStateDTO } from "../../store/chat";
-import { teamNews, waitingCount } from "../../store/appUpdates";
+import { waitingCount } from "../../store/appUpdates";
 import { createAppStore } from "../../store/store";
 import { READY_TITLE, tauriSink, watchInbox } from "./notify";
 
@@ -19,7 +19,6 @@ it("keeps an outstanding approval quiet when the feed gains one", () => {
     }] });
 
     expect(waitingCount(store.getState())).toBe(0);
-    expect(teamNews(store.getState())).toBe(false);
     expect(notify).not.toHaveBeenCalled();
   } finally {
     stop();

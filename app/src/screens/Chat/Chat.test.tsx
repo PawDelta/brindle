@@ -113,7 +113,7 @@ describe("Chat", () => {
       expect(section.hidden).toBe(true);
 
       const sidebar = within(screen.getByRole("complementary", { name: "Sidebar" }));
-      const pick = surface === "chat" ? sidebar.getByRole("button", { name: "general" }) : sidebar.getByTestId("inbox-link");
+      const pick = surface === "chat" ? sidebar.getByRole("button", { name: /^general/ }) : sidebar.getByTestId("inbox-link");
       fireEvent.click(pick);
       expect(screen.queryByTestId("request-plan-panel")).toBeNull();
       expect(section.hidden).toBe(false);
@@ -1310,12 +1310,19 @@ describe("Chat screens", () => {
     expect(screen.getAllByTestId("pending-row")).toHaveLength(1);
   });
 
-  it("a server without Team chat leaves no empty chat groups in the sidebar", async () => {
+  it("a server without Team chat leaves no chat groups, Notifications tab or Team rules", async () => {
     const { store } = chatApp();
     const groups = () => document.querySelector('[data-testid="chat-groups"]');
     await waitFor(() => expect(groups()).toBeTruthy());
     act(() => store.dispatch({ type: "chat_state", state: { on: true, link: "unavailable", org: "o_acme" } }));
     expect(groups()).toBeNull();
+    fireEvent.click(screen.getByTestId("profile-pill"));
+    const rail = await screen.findByRole("tablist", { name: "Settings" });
+    expect(within(rail).queryByRole("tab", { name: "Notifications" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "← Sessions" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Library/ }));
+    expect(await screen.findByRole("button", { name: /Drafting/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Team rules/ })).toBeNull();
   });
 
   it("an open channel left earlier is joined again from the Channels page and opens", async () => {

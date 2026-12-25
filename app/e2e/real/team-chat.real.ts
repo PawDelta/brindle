@@ -169,10 +169,10 @@ step(1, "UC-35 [dm] the owner starts a direct conversation with the member; it i
   const said = `just between us ${tag()}`;
   await send(owner, said);
 
-  // The member's Direct messages: the conversation, marked for them, with the message in it.
+  // The member's Direct messages: the conversation, its name bold, with the message in it.
   const member = page("member");
   const row = member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${made.dm}"]`);
-  await expect(row).toHaveAttribute("data-mark", "mention");
+  await expect(row).toHaveAttribute("data-mark", "unread");
   await row.click();
   await expect(messageRow(member, said)).toHaveCount(1);
   await expect(row).toHaveAttribute("data-mark", "none");

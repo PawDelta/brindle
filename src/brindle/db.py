@@ -3768,6 +3768,12 @@ class DB:
         self._move_agent_roles()
         if "merged_at" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(session_prs)")}:
             self.conn.execute("ALTER TABLE session_prs ADD COLUMN merged_at REAL")
+        # Older versions recorded a PR under the reviewer reading it: never its own (session_review.open_pr_for_head).
+        reviewers = "WHERE root_id IN (SELECT id FROM agents WHERE mode = 'review')"
+        if self.conn.execute(f"SELECT 1 FROM session_prs {reviewers}").fetchone():
+            with self.tx() as c:
+                c.execute(f"DELETE FROM session_pr_heads {reviewers}")
+                c.execute(f"DELETE FROM session_prs {reviewers}")
         health_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(launch_health)")}
         if "token" not in health_cols:
             self.conn.execute("ALTER TABLE launch_health ADD COLUMN token TEXT NOT NULL DEFAULT ''")
@@ -7100,6 +7106,8 @@ class DB:
         """Copy the goal of each session in ``kept`` (root -> its extras) into
         goal_archives, milestones and their results included, inside the
         caller's transaction: the rows they come from are deleted in it."""
+        from brindle.pro import session_log
+
         c = self.conn
         for root_id, extra in kept.items():
             ap = self.get_autopilot(root_id)
@@ -7109,7 +7117,7 @@ class DB:
                 "goal": ap.goal, "detail": ap.detail, "summary": ap.summary, "state": ap.state,
                 "goal_sha": ap.goal_sha, "audit_sha": ap.audit_sha, "audit_ok": ap.audit_ok,
                 "audit_history": ap.audit_history, "plan_offer": ap.plan_offer,
-                "offer_goal_at": ap.offer_goal_at,
+                "offer_goal_at": ap.offer_goal_at, "private": session_log.private_here(self, root_id),
                 "milestones": [{**{k: getattr(m, k) for k in _ARCHIVED_MILESTONE},
                                 "push_marks": after_push_marks(self, m)} for m in self.milestones(root_id)],
             }
@@ -7139,9 +7147,12 @@ class DB:
         milestones with their results, in one transaction that also marks the
         archive taken. False, with nothing changed, when another session took
         it first, its own session is still there (archived ahead of a removal
-        that then didn't happen), or ``root_id`` has a goal of its own."""
+        that then didn't happen), or ``root_id`` has a goal of its own.
+        A private session's goal makes ``root_id`` private too."""
+        from brindle.pro import session_log
+
         with self.tx() as c:
-            row = c.execute(f"SELECT goal FROM goal_archives WHERE root_id=? AND {self._ARCHIVE_FREE}",
+            row = c.execute(f"SELECT goal, archived_at FROM goal_archives WHERE root_id=? AND {self._ARCHIVE_FREE}",
                             (archived_root,)).fetchone()
             own = c.execute("SELECT goal FROM autopilot WHERE root_id=?", (root_id,)).fetchone()
             if row is None or own is None or own["goal"]:
@@ -7149,6 +7160,8 @@ class DB:
             c.execute("UPDATE goal_archives SET restored_by=?, restored_at=? WHERE root_id=?",
                       (root_id, time.time(), archived_root))
             g = json.loads(row["goal"])
+            if session_log.goal_private(self, archived_root, bool(g.get("private")), row["archived_at"]):
+                session_log.start_private(c, root_id)     # with the goal, so neither is ever offered
             fields: dict[str, object] = {
                 "goal": g["goal"], "detail": g.get("detail"), "summary": g.get("summary"),
                 # A finished goal stays finished; anything in flight starts over.

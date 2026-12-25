@@ -151,11 +151,12 @@ it("@brindle's name in Members opens its card, which offers no direct message", 
 
 // The daemon reports no features while Team chat is off, so the settings alone decide.
 it.each([
-  ["a server with both settings", { team_chat: true, brindle_in_channels: true, brindle_web_search: true }, true, true],
-  ["a server with neither setting", { team_chat: true }, false, false],
-  ["an older server with @brindle off", { team_chat: true, brindle_in_channels: false }, true, false],
-  ["Team chat off, with @brindle on and web search off", { team_chat: false, brindle_in_channels: true, brindle_web_search: false }, true, true],
-])("Organization shows the settings sent by %s", async (_when, chat, brindleShown, searchShown) => {
+  ["a server with all settings", { team_chat: true, brindle_in_channels: true, brindle_web_search: true, brindle_restricted_plans: true }, true, true, true],
+  ["a server with no optional settings", { team_chat: true }, false, false, false],
+  ["an older server with @brindle off", { team_chat: true, brindle_in_channels: false }, true, false, false],
+  ["a server with web search only", { team_chat: true, brindle_in_channels: true, brindle_web_search: true }, true, true, false],
+  ["Team chat off, with @brindle on and both switches off", { team_chat: false, brindle_in_channels: true, brindle_web_search: false, brindle_restricted_plans: false }, true, true, true],
+])("Organization shows the settings sent by %s", async (_when, chat, brindleShown, searchShown, restrictedPlansShown) => {
   const settings = { org_id: "o_acme", actor_sub: "u_me", can_edit_org: true, can_edit_groups: true, policy: { switches: {}, groups: {} },
     chat: { available: true, version: 1, settings: chat } } as unknown as OrgSettings;
   render(<Organization client={{ orgSettings: async () => settings, setOrgSetting: vi.fn() }} />, { wrapper: within_(chatStore([])) });
@@ -164,6 +165,9 @@ it.each([
   const search = screen.queryByTestId("org-setting-brindle_web_search");
   expect(!!search).toBe(searchShown);
   if (search) expect((within(search).getByRole("button") as HTMLButtonElement).disabled).toBe(!chat.team_chat);
+  const restrictedPlans = screen.queryByTestId("org-setting-brindle_restricted_plans");
+  expect(!!restrictedPlans).toBe(restrictedPlansShown);
+  if (restrictedPlans) expect((within(restrictedPlans).getByRole("button") as HTMLButtonElement).disabled).toBe(!chat.team_chat);
 });
 
 /* A request @brindle passed on is work for the person it names, whichever plan it is about. */

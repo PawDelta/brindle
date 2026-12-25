@@ -1255,9 +1255,9 @@ export type ProviderUpdateMode = "automatic" | "ask" | "off";
 export type ProviderUpdatePolicy = { mode: ProviderUpdateMode; locked: boolean };
 export type OrgSettingName = DocSwitchName | "share_links" | "provider_cli_updates" | ChatSettingName;
 /* Team chat r2: the chat switches and admin limits (the server's chat settings, saved for everyone). */
-export type ChatSwitchName = "team_chat" | "brindle_in_channels" | "brindle_web_search" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
+export type ChatSwitchName = "team_chat" | "brindle_in_channels" | "brindle_restricted_plans" | "brindle_web_search" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
 export type ChatSettingName = ChatSwitchName | "create_channels";
-export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "brindle_in_channels", "brindle_web_search", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
+export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "brindle_in_channels", "brindle_restricted_plans", "brindle_web_search", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
 export const isChatSetting = (name: string): name is ChatSettingName => (CHAT_SETTING_NAMES as readonly string[]).includes(name);
 export const DISK_EXCEPTIONS = "agent_disk_access_exceptions";
 export const DISK_POLICY = "agent_disk_policy";
@@ -2052,7 +2052,9 @@ export interface MediaReleaseLink {
 
 export type GithubConnect = { route: "gh" } | { route: "token"; token: string };
 
-export type MediaServerSession = { available: boolean; connected: boolean };
+/* `store` is the daemon's opaque name for the store Media uses now, and `enabled` that store's own switch: null when it
+   can't say. An older daemon sends neither, or only the store. */
+export type MediaServerSession = { available: boolean; connected: boolean; store?: string; enabled?: boolean | null; saved?: string };
 
 /* A server's refusal (api/errors.ts). */
 export { DaemonError };
@@ -2826,6 +2828,15 @@ export class DaemonClient {
   async visuals(root: string): Promise<VisualDTO[]> {
     const got = await this.get<VisualDTO[] | { visuals?: VisualDTO[] }>(`${this.sessionPath(root)}/visuals`);
     return Array.isArray(got) ? got : (got.visuals ?? []);
+  }
+
+  /* One revision's page, as the engine serves it: the list leaves pages out. */
+  async visualPage(id: string, rev: number): Promise<string> {
+    const response = await this.fetchImpl(this.url(`/visuals/${encodeURIComponent(id)}/r/${rev}`), {
+      headers: { Authorization: `Bearer ${this.token}` },
+    });
+    if (!response.ok) throw new DaemonError("not_found", response.statusText, response.status);
+    return response.text();
   }
 
   visualOffer(root: string) {
@@ -3833,8 +3844,9 @@ export class DaemonClient {
     return this.get<{ enabled: boolean; available: boolean }>("/media/switch");
   }
 
-  setMediaSwitch(enabled: boolean) {
-    return this.put<{ enabled: boolean }>("/media/switch", { enabled });
+  // Sign-in on an older engine can enable its confirmed new store while other writes are still held.
+  setMediaSwitch(enabled: boolean, switchStore?: string) {
+    return this.put<{ enabled: boolean }>("/media/switch", { enabled }, undefined, switchStore);
   }
 
   mediaReleaseLink() {
@@ -3861,8 +3873,8 @@ export class DaemonClient {
     return this.get<MediaServerSession>("/media/server/session");
   }
 
-  exchangeMediaSession(code: string, verifier: string) {
-    return this.post<MediaServerSession>("/media/server/session", { code, code_verifier: verifier });
+  exchangeMediaSession(code: string, verifier: string, enable: boolean) {
+    return this.post<MediaServerSession>("/media/server/session", { code, code_verifier: verifier, enable });
   }
 
   disconnectMediaServer() {
@@ -4426,12 +4438,12 @@ export class DaemonClient {
     });
   }
 
-  private put<T>(path: string, body: unknown, query?: Query): Promise<T> {
+  private put<T>(path: string, body: unknown, query?: Query, switchStore?: string): Promise<T> {
     return this.request<T>(this.url(path, query), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
+    }, switchStore);
   }
 
   private patch<T>(path: string, body: unknown, query?: Query): Promise<T> {
@@ -4442,11 +4454,10 @@ export class DaemonClient {
     });
   }
 
-  private async request<T>(url: string, init: RequestInit): Promise<T> {
-    const routed = mediaServerUrl(url);
+  private async request<T>(url: string, init: RequestInit, switchStore?: string): Promise<T> {
+    const routed = mediaServerUrl(url, switchStore);
     // Store-bound actions can also come from an editor continuation or a browser callback.
-    if ((init.method ?? "GET") !== "GET" && routed !== url && mediaStoreChanging(this) &&
-        new URL(url).pathname !== "/v1/media/switch") {
+    if ((init.method ?? "GET") !== "GET" && routed !== url && !switchStore && mediaStoreChanging(this)) {
       throw new DaemonError("media_store_changing", "Encore is changing stores.", 409);
     }
     const label = libraryReadLabel(url, init.method);

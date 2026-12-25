@@ -198,7 +198,7 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
     plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("legacy", "/library", {"title": "Decision: old",
                                                                                "text": "# old"}), kind="decision")
     plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("proposal-r1", "/library", {
-        "title": "Backlog", "text": "# Backlog", "name": "backlog_item.md"}), kind="decision")
+        "title": "Backlog", "text": "# Backlog", "name": "proposal.md"}), kind="decision")
     guard = knowledge._privacy_guard
 
     def unlink_then_guard(session):
@@ -243,7 +243,7 @@ def test_decisions_wait_for_channel_links_to_be_read_again(db, monkeypatch, remo
     kept, _ = knowledge.record_decision(db, keep, "cache", "Use Redis", session="lead")
     dropped, _ = knowledge.record_decision(db, remove, "ledger", "Use Postgres", session="lead")
     plan_outbox.queue_chat(db, owner, doc, ("proposal", "/library", {
-        "title": "Backlog", "text": "# Backlog", "name": "backlog_item.md"}), kind="decision")
+        "title": "Backlog", "text": "# Backlog", "name": "proposal.md"}), kind="decision")
     assert [r["client_id"] for r in plan_outbox.chat_rows(db, owner, doc)] == [
         kept["id"], dropped["id"], "proposal"]
 
@@ -303,7 +303,7 @@ def test_private_decision_queued_before_the_switch_never_leaves(db, monkeypatch,
     _mcp_process(monkeypatch, ("org_a", "usr_me"))
     _link_channel(db, "org_a", ["github.com/acme/search"])
     plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("proposal-r1", "/library", {
-        "title": "Backlog", "text": "# Backlog", "name": "backlog_item.md"}), kind="decision")
+        "title": "Backlog", "text": "# Backlog", "name": "proposal.md"}), kind="decision")
     made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis", session="lead")
     assert [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", "org_a/library")] == ["proposal-r1", made["id"]]
 

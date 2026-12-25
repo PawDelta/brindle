@@ -62,10 +62,10 @@ import type {
 } from "../api/schema";
 import { LOGIN_PROVIDERS } from "../api/client";
 import type { ChatAgentDTO, ChatConvDTO, ChatGrantsDTO, ChatMeDTO, ChatMemberDTO, ChatOrderDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatSendDTO, ChatSessionDTO, ChatStateDTO } from "../store/chat";
-import { stageOf, type DesignRecord } from "../screens/Library/libraryStages";
+import { isPlanDoc, stageOf, type DesignRecord } from "../screens/Library/libraryStages";
 import { threadKey } from "../store/chat";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
-import type { ChatSlackState, DocFormat, DocFormatView, TeamRulesDTO } from "../api/client";
+import type { AnalysisDoc, ChatSlackState, DocFormat, DocFormatView, TeamRulesDTO } from "../api/client";
 import type { AccountInfo, ConnectionReady, Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, NativeLead, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
 
 export const BASE_URL = "http://127.0.0.1:47321";
@@ -83,7 +83,8 @@ export interface DaemonData {
   /* Optional hosted library fixtures, independent of the local KB. */
   docScopes?: import("../api/client").DocScope[];
   /* The Library's designs as the server lists them (doc_id) with each one's `design` review state; none: not entitled. */
-  libraryDocs?: { doc_id: string; title: string; kind?: string; updated_at?: number; design?: object }[];
+  libraryDocs?: (Pick<AnalysisDoc, "source" | "plan_repo" | "draft" | "latest_version">
+    & { doc_id: string; title: string; kind?: string; updated_at?: number; design?: object })[];
   knowledgeMap?: import("../api/client").KnowledgeMap;
   kbDocuments?: import("../api/client").MapNode[];
   profiles: ProfileDTO[];
@@ -3232,6 +3233,9 @@ export class FakeDaemon {
       }
       return json(method === "PUT" ? { enabled: this.mediaOn } : { enabled: this.mediaOn, available: true });
     }
+    if (method === "GET" && path === "/media/server/session") {
+      return json({ available: false, connected: false, enabled: this.mediaOn });      // names no store
+    }
     if (method === "GET" && path === "/media/release-link") {
       return json({ available: true, connected: false, baseUrl: "https://encore.getbrindle.io",
         repos: [], failure: null, failureKind: null, keychainFailed: false });
@@ -4390,16 +4394,23 @@ export class FakeDaemon {
       const snapshot = cached().flatMap(({ message }) => message.library ?? []).find((l) => l.doc === doc);
       if (!snapshot) return json({ links: [] });
       const readable = this.data.libraryDocs?.find((d) => d.doc_id === doc);
-      const design = readable?.design as DesignRecord["design"];
-      const stage = readable ? stageOf(doc, new Map(), { design } as DesignRecord) : snapshot.stage;
+      if (!readable) {
+        return json({ links: [{ doc, title: snapshot.title ?? null, kind: snapshot.kind ?? null, access: false }] });
+      }
+      const design = readable.design as DesignRecord["design"];
+      const record = { design } as DesignRecord;
+      const stage = stageOf(doc, new Map(), record);
       const rev = design?.rev;
       const review = rev === undefined ? undefined : {
         rev,
         reviewers: (design?.reviewers ?? []).map((r) => ({ sub: r.sub, required: r.required !== false })),
         sign_offs: (design?.sign_offs ?? []).map((s) => ({ sub: s.sub, rev: s.rev ?? rev })),
       };
-      return json({ links: [{ doc, title: readable?.title || snapshot.title || null, kind: readable?.kind || snapshot.kind || null,
-        stage: stage ?? null, access: !!readable }], review });
+      const kind = readable.kind || snapshot.kind || null;
+      const plan = kind === "plan" || (kind !== "decision" && kind !== "backlog_item"
+        && (!!review || stage !== "drafting" || isPlanDoc({ ...readable, id: doc }, record)));
+      return json({ links: [{ doc, title: readable.title || snapshot.title || null, kind: plan ? "plan" : kind,
+        stage: plan || stage !== "drafting" ? stage : null, access: true }], review });
     }
     // r2: the outside agents' Library proposals still waiting on a person, newest first (UC-84).
     const settled = (id: string) => this.chatDecisions.some((d) => d.suggestion === id)
