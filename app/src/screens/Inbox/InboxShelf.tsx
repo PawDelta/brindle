@@ -132,7 +132,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     row?.scrollIntoView?.({ block: "nearest" });
   }, [open, selectedKey]);
 
-  if (!items.length && !selected) return <p className="inbox-shelf-empty">Nothing is with a teammate right now</p>;
+  if (!items.length && !selected) return <p className="inbox-shelf-empty">Nothing sent to teammates right now</p>;
 
   // A feed update can arrive before an action's response. Keep the same keyed
   // detail mounted so it can show the response even after its row has left the feed.
