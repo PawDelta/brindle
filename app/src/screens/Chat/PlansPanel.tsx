@@ -10,7 +10,7 @@ import { useAppState, useStore } from "../../store/useStore";
 import { itemKey } from "../Inbox/items";
 import { useInboxActions } from "../Inbox/useInboxActions";
 import { useBoardOrder } from "../Library/LibraryBoard";
-import { useOwnership } from "../Library/PlanOwnership";
+import { refusalText, useOwnership } from "../Library/PlanOwnership";
 import { cardMove, changedAgo, docQueue, orderedColumn, stageOf, type DesignRecord } from "../Library/libraryStages";
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { seedDraftText } from "../Session/Chat/Composer";
@@ -51,7 +51,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const changes = useLibraryChanges();
   const { denied, teamIds, openableIds, titles: titleOnly } = useChannelPlanFeed(client, channel.conv, chat);
   const active = !denied;
-  const { docs, records: read } = useLibraryDocs(client, active && !!client.docs && !!client.doc, changes);
+  const { docs, records: read, failed } = useLibraryDocs(client, active && !!client.docs && !!client.doc, changes);
   const means = useOwnership(client, undefined, (id) => read.get(id)?.design?.ownership);
   const board = useBoardOrder(chat, active && typeof client.chatOrder === "function" && typeof client.chatPutOrder === "function"
     ? { conv: channel.conv, client } : null);
@@ -136,6 +136,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
           <button type="button" className={railIconButton} aria-label="Hide plans" onClick={onClose}><CloseIcon size={13} /></button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-7 text-sm [mask-image:linear-gradient(black_calc(100%-20px),transparent)]">
+          {failed && <p role="alert" className="mx-3 mt-2 text-xs text-ink-2">Couldn't read the plans.</p>}
           {groups.waiting.length > 0 && <PlanGroup title="Waiting on you" yours>
             <div className={`divide-y divide-line rounded-md ${planTint}`}>
               {groups.waiting.map((doc) => {
@@ -191,7 +192,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
                   : ownership?.can?.take && means && <button type="button" data-action="take" disabled={!!request?.busy}
                     className="shrink-0 text-xs text-ink underline underline-offset-2"
                     onClick={() => means.run(doc.id, "take", () => client.takePlan(doc.id))}>Take it</button>}
-                {request?.refused && <p role="alert" className="basis-full text-xs text-ink-2">Couldn't take {planTitle(doc)}.</p>}
+                {request?.refused && <p role="alert" className="basis-full text-xs text-ink-2">{refusalText(request.refused)}</p>}
               </div>;
             })}
           </PlanGroup>}

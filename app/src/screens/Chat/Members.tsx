@@ -1,10 +1,12 @@
 /* A conversation's members, from Members in its header (Team chat card c1; docs/design/team-chat/spec.md,
-   section 5.8; UC-12, UC-35): who is in it, adding a person or a team (any member may), taking someone off,
-   and for a channel the repositories linked to it. A member of a kind this app does not know (a role, an
-   author) is listed by name, generically. A change of links that lost to another member's shows what
-   changed and is not sent again. */
+   section 5.8; UC-12, UC-35): who is in it, who was (Former), adding a person or a team (any member may),
+   taking someone off, messaging one of them, and for a channel the repositories linked to it. Leaving is in
+   the header's channel menu. The company channel holds the whole organization, so nobody is added or removed,
+   and no repository is linked.
+   A member of a kind this app does not know (a role, an author) is listed by name, generically. A change
+   of links that lost to another member's shows what changed and is not sent again. */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient, Repo } from "../../api/client";
 import { LoadingButton } from "../../components/LoadingButton";
 import { PersonAvatar } from "../../components/PersonAvatar";
@@ -13,11 +15,13 @@ import { Sheet } from "../../components/Sheet";
 import { button, quiet } from "../../components/ui";
 import type { ChatConvDTO, ChatMemberDTO, Who } from "../../store/chat";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { SessionsContext } from "../../store/sessions";
 import { useAppState, useStore } from "../../store/useStore";
 import { ConflictNote, conflictOf } from "./conflict";
 import { AiBadge, countMembers, memberCountLabel, useChatFeature } from "./people";
 import { MessagePerson, PersonCard } from "./PersonCard";
 import { directMembersChanged } from "./sidebarPeople";
+import { useRepoChannels } from "./useRepoChannels";
 import type { Route } from "../../routes";
 
 export interface MembersProps {
@@ -54,6 +58,7 @@ function useSourceRow(client: DaemonClient, conv: string) {
 export function Members({ client, conv, onClose, onGroup, navigate }: MembersProps): ReactElement {
   const store = useStore();
   const channel = conv.type === "channel";
+  const company = !!conv.company;
   // The person card open from a name, and the name it sits under.
   const [card, setCard] = useState<{ sub: string; name: string; handle?: string; ai?: boolean; at: HTMLElement } | null>(null);
   const named = (who: Omit<NonNullable<typeof card>, "at">) => (
@@ -109,6 +114,8 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
   const brindle = useChatFeature("brindle");
   // @brindle is in every channel (never a direct conversation), and is listed only where the server has it.
   const current = (members ?? []).filter((m) => m.member !== false && (!m.ai || (channel && brindle)));
+  // Who has left, or was taken off: the server keeps their rows.
+  const former = (members ?? []).filter((m) => m.member === false && !m.ai);
   // A group from a direct conversation: everyone in it and the people added, as one new conversation (the
   // server answers the one that exists for that set of people).
   const group = () => {
@@ -130,10 +137,23 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
     return got;
   }, (got) => applyRoster(got.members));
   const openChat = (route: Route) => { onClose(); navigate?.(route); };
+  // Who added someone, by their first name; nothing where it was themselves or a name this list hasn't got.
+  const addedBy = (m: ChatMemberDTO) => {
+    if (!m.added_by || m.added_by === m.sub) return null;
+    if (m.added_by === account?.sub) return "you";
+    const who = members?.find((p) => p.sub === m.added_by);
+    return who?.name?.trim().split(/\s+/)[0] || who?.handle || (m.added_by === "brindle" ? "brindle" : null);
+  };
+  const channelName = `# ${conv.name ?? conv.conv}`;
   return (
     <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
       <div className="grid gap-5">
-        {active && <section className="grid gap-2">
+        {channel && !company && <p className="text-[13px] text-ink-2">
+          Anyone can create a channel and choose who is in it, and any member can add people.
+          {conv.visibility === "private" && ` ${channelName} is private: only its members can read it.`}
+          {conv.visibility === "open" && conv.state !== "archived" && ` ${channelName} is an open channel: everyone in your organization can find it and join.`}
+        </p>}
+        {active && !company && <section className="grid gap-2">
           <PrincipalPicker label={channel ? "Add people or teams" : "Add people"} value={adding} onChange={setAdding} load={load} kinds={channel ? ["person", "team"] : ["person"]} quietAvatars inline />
           {adding.length > 0 && (
             <div>{channel ? (
@@ -147,10 +167,10 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
             )}</div>
           )}
         </section>}
-        {active && channel && brindle && <p className="text-xs text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
+        {active && channel && !company && brindle && <p className="text-xs text-ink-3">Adding someone lets them read this channel's messages and history, and ask @brindle about the plans on its Library board. @brindle names a plan they cannot open but does not link it or say what is in it.</p>}
         {active && error && <p role="alert" className="text-xs text-sap">{error}</p>}
         {active && members === null && !error && <p role="status" data-state="loading" className="text-xs text-ink-3">Loading members…</p>}
-        {channel && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
+        {channel && !company && <Links key={`${generation}:${conv.conv}`} client={client} conv={conv} />}
         {active && members !== null && (
           <section>
             <h3 className={sectionLabel}>{memberCountLabel(countMembers(current))}</h3>
@@ -170,6 +190,7 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
                   );
                 }
                 const you = m.sub === account.sub;
+                const by = addedBy(m);
                 return (
                   <li key={`${kind}:${m.sub ?? name}`} data-kind={KNOWN.has(kind) ? kind : "other"} className={memberRow}>
                     <PersonAvatar name={m.name || m.handle || ""} sub={m.sub} quiet you={you} />
@@ -180,14 +201,36 @@ export function Members({ client, conv, onClose, onGroup, navigate }: MembersPro
                           : <span className="truncate font-semibold">{name}</span>}
                         {m.name && m.handle && <span className="truncate font-mono text-xs text-ink-3">@{m.handle}</span>}
                       </span>
-                      <small className="block text-xs text-ink-3">{you ? "you" : kind === "person" ? "member" : kind}</small>
+                      <small className="block text-xs text-ink-3">{you ? "you" : kind !== "person" ? kind : by ? `added by ${by}` : "member"}</small>
                     </span>
-                    {m.sub && KNOWN.has(kind) && (
+                    {!company && m.sub && KNOWN.has(kind) && !(channel && you) && (
                       <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
                         onClick={() => remove(m.sub!)}>Remove</button>
                     )}
                     {kind === "person" && m.sub && navigate && <MessagePerson client={client} sub={m.sub}
                       onOpen={(conv) => openChat({ screen: "chat", conv })} />}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+        {active && former.length > 0 && (
+          <section>
+            <h3 className={sectionLabel}>Former</h3>
+            <ul className="divide-y divide-line" aria-label="Former">
+              {former.map((m) => {
+                const name = principalName(m);
+                return (
+                  <li key={`${m.kind ?? "person"}:${m.sub ?? name}`} className={memberRow}>
+                    <PersonAvatar name={m.name || m.handle || ""} sub={m.sub} quiet />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-baseline gap-x-1.5">
+                        <span className="truncate font-semibold">{name}</span>
+                        {m.name && m.handle && <span className="truncate font-mono text-xs text-ink-3">@{m.handle}</span>}
+                      </span>
+                      <small className="block text-xs text-ink-3">Can no longer read {channel ? `# ${conv.name ?? conv.conv}` : "this conversation"}; the messages they wrote stay.</small>
+                    </span>
                   </li>
                 );
               })}
@@ -220,6 +263,26 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
     client.repos().then((got) => setRepos(got.filter((r) => !r.demo)), () => setRepos([]));
   }, [client]);
   const others = (conv.links ?? []).filter((l) => !l.repo_root);
+  const links = conv.links ?? [];
+  const feed = useContext(SessionsContext);
+  const { addresses, knows } = useRepoChannels(feed && links.length ? client : null, repos.map((r) => r.repo_root));
+  const convs = useAppState((s) => s.chat.convs);
+  // The other channels that link the same repository.
+  const also = (address: string) => {
+    const elsewhere = Object.values(convs).filter((c) => c.type === "channel" && c.conv !== conv.conv && !c.company && !c.ended_at && c.state !== "archived"
+      && c.links?.some((l) => l.address === address)).map((c) => `# ${c.name ?? c.conv}`);
+    return elsewhere.length ? ` · also linked to ${elsewhere.join(", ")}` : "";
+  };
+  // Your own sessions in it, over every checkout of the address on this machine.
+  const sessions = (link: { address: string; repo_root?: string | null }) => {
+    if (!feed?.repos) return "";
+    const count = feed.repos.filter((r) => r.repo_root === link.repo_root || addresses[r.repo_root] === link.address)
+      .reduce((n, r) => n + (feed.sessions[r.repo_root]?.length ?? 0), 0);
+    if (count) return ` · ${count} ${count === 1 ? "session" : "sessions"} of yours`;
+    // "None" only once every checkout with a session has had its address read.
+    const known = feed.repos.every((r) => r.demo || !feed.sessions[r.repo_root]?.length || knows(r.repo_root));
+    return known ? " · no sessions of yours yet" : "";
+  };
   // Without a version the daemon would use its latest snapshot for this replacement.
   const editable = !saving && !!account && !!(draft?.was ?? conv).version;
   const toggle = (root: string, checked: boolean) => {
@@ -269,23 +332,27 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   };
   return (
     <section className="grid gap-2" aria-label="Linked repositories">
-      <h3 className={sectionLabel}>Linked repositories</h3>
+      <h3 className={sectionLabel}>{links.length ? `${links.length} linked ${links.length === 1 ? "repository" : "repositories"}` : "Linked repositories"}</h3>
       {brindle && <p className="text-xs text-ink-3">Linking a repository puts its plans on the Library board, where @brindle looks for answers.</p>}
       {repos.length === 0 && <p className="text-xs text-ink-3">No projects on this machine to link.</p>}
       <ul className="divide-y divide-line">
-        {repos.map((r) => (
-          <li key={r.repo_root} className="py-2.5">
-            <label className="flex items-center gap-2 font-mono text-sm text-ink">
-              <input type="checkbox" checked={chosen.includes(r.repo_root)} disabled={!editable}
-                onChange={(e) => toggle(r.repo_root, e.target.checked)} />
-              {r.name}
-            </label>
-          </li>
-        ))}
+        {repos.map((r) => {
+          const link = links.find((l) => l.repo_root === r.repo_root);
+          return (
+            <li key={r.repo_root} className="py-2.5">
+              <label className="flex items-center gap-2 font-mono text-sm text-ink">
+                <input type="checkbox" checked={chosen.includes(r.repo_root)} disabled={!editable}
+                  onChange={(e) => toggle(r.repo_root, e.target.checked)} />
+                {r.name}
+              </label>
+              {link && <small className="block text-xs text-ink-3">Linked{sessions(link)}{also(link.address)}</small>}
+            </li>
+          );
+        })}
         {others.map((l) => (
           <li key={l.address} className="py-2.5">
             <span className="break-words font-mono text-sm text-ink">{l.address}</span>
-            <small className="block text-xs text-ink-3">Linked · not on this machine</small>
+            <small className="block text-xs text-ink-3">Linked · not on this machine{also(l.address)}</small>
           </li>
         ))}
       </ul>

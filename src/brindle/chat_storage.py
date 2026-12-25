@@ -6,6 +6,7 @@ Even a live policy allow can authorize only a scoped daemon read, never raw path
 
 from __future__ import annotations
 
+import errno
 import os
 import sqlite3
 import stat
@@ -128,13 +129,21 @@ def _is_storage(path: str | os.PathLike[str]) -> bool:
                 key = paths.match_key(candidate).casefold()
                 if any(key == base or key.startswith(base + "/") for base in bases):
                     return True
-        try:
-            info = os.stat(name)
-        except (FileNotFoundError, NotADirectoryError):
-            # A missing component or a non-directory parent leaves no file
-            # to compare. Protected names were already denied above.
-            return False
-        return protected_link(info)
+        # A name too long to stat is a long shell argument, or a padded path to a file: what it
+        # resolves to tells the second, which may be a hard link to storage.
+        for written in (name, candidates[1]):
+            try:
+                info = os.stat(written)
+            except (FileNotFoundError, NotADirectoryError):
+                # A missing component or a non-directory parent leaves no file
+                # to compare. Protected names were already denied above.
+                return False
+            except OSError as e:
+                if e.errno != errno.ENAMETOOLONG:
+                    raise
+                continue
+            return protected_link(info)
+        return False
     except (OSError, ValueError):
         return True
 

@@ -6,10 +6,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DaemonClient, type SharedDesign } from "../../api/client";
 import type { Route } from "../../routes";
 import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
+import { libraryChangeCount } from "../../store/libraryReader";
 import { createAppStore } from "../../store/store";
 import { libraryChanged, PLAN_EVENTS_SETTLE_MS } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { FakeDaemon } from "../../test/fakeDaemon";
+import { datedTime } from "./messageTime";
+import { OutsideRow, OutsideSessions } from "./OutsideSessions";
 import { RequestPlanPanel } from "./PlanDetail";
 import { WorkRequest, WorkRequestCard, WorkRequestPage } from "./WorkRequest";
 
@@ -63,6 +66,10 @@ it("keeps an offered plan during a refresh and connection loss, then clears it w
   } finally {
     vi.useRealTimers();
   }
+
+  read.mockResolvedValueOnce(updated);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(updated.lede)).toBeTruthy();
 });
 
 function mount(request: ChatRequestDTO, repos = ["/w/search", "/w/search-2"]) {
@@ -93,6 +100,83 @@ it("UC-49 a plan offer can be accepted without a checkout or declined in one cli
   expect(within(rejecting.card).queryByRole("textbox")).toBeNull();
 });
 
+it("a request @brindle passed on is declined in one click, and an outside agent's needs no reason", async () => {
+  const passed = mount({ ...waiting, from: { kind: "person", sub: "u_maya" }, via: "brindle" });
+  fireEvent.click(within(passed.card).getByRole("button", { name: "Decline" }));
+  await waitFor(() => expect(passed.chatAct).toHaveBeenCalledWith("wr_live", { action: "reject" }));
+  cleanup();
+
+  const outside = mount(waiting);
+  fireEvent.click(within(outside.card).getByRole("button", { name: "Decline" }));
+  fireEvent.click(outside.card.querySelector<HTMLButtonElement>("[data-action=request-reject-confirm]")!);
+  await waitFor(() => expect(outside.chatAct).toHaveBeenCalledWith("wr_live", { action: "reject", reason: "" }));
+});
+
+it("an outside request's session is stopped after a confirm, from its page and from its tagged sidebar row", async () => {
+  const working: ChatRequestDTO = { ...waiting, state: "working", session: "s_1", actions: ["stop"] };
+  const page = mount(working);
+  fireEvent.click(page.card.querySelector<HTMLButtonElement>("[data-action=request-stop]")!);
+  expect(page.chatAct).not.toHaveBeenCalled();
+  fireEvent.click(page.card.querySelector<HTMLButtonElement>("[data-action=request-stop-confirm]")!);
+  await waitFor(() => expect(page.chatAct).toHaveBeenCalledWith("wr_live", { action: "stop", expect: "working" }));
+  cleanup();
+
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [] } });
+  const chatRequests = vi.fn(async () => ({ requests: [working], more: false }));
+  const chatAct = vi.fn(async () => { chatRequests.mockResolvedValue({ requests: [], more: false }); return { request: working }; });
+  const client = { chatRequests, chatAct, onBus: () => () => undefined } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={store}><OutsideSessions client={client}><OutsideRow root="s_1" /><OutsideRow root="s_other" /></OutsideSessions></StoreContext.Provider>);
+  const row = await screen.findByTestId("session-restricted");        // that session's row only
+  fireEvent.click(row.querySelector<HTMLButtonElement>("[data-action=request-stop]")!);
+  fireEvent.click(row.querySelector<HTMLButtonElement>("[data-action=request-stop-confirm]")!);
+  await waitFor(() => expect(chatAct).toHaveBeenCalledWith("wr_live", { action: "stop", expect: "working" }, expect.anything()));
+  await waitFor(() => expect(screen.queryByTestId("session-restricted")).toBeNull());
+});
+
+/* The sidebar's read of the open requests, from a daemon whose reads can fail, with the bus to read again. */
+function sidebar(read: (role: string) => Promise<ChatRequestDTO[]>) {
+  const store = createAppStore();
+  const link = (to: "offline" | "live") => act(() => {
+    store.dispatch({ type: "chat_state", state: { on: true, link: to, org: "o_acme", me: { sub: "u_me" }, conversations: [] } });
+  });
+  link("offline");
+  const listeners = new Set<(e: { kind: string; payload: Record<string, unknown> }) => void>();
+  const client = {
+    chatRequests: async ({ role }: { role: string }) => ({ requests: await read(role), more: false }),
+    onBus: (l: (e: { kind: string; payload: Record<string, unknown> }) => void) => { listeners.add(l); return () => void listeners.delete(l); },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={store}><OutsideSessions client={client}><OutsideRow root="s_1" /></OutsideSessions></StoreContext.Provider>);
+  const changed = () => act(async () => { for (const l of [...listeners]) l({ kind: "chat.changed", payload: { org: "o_acme", what: "request" } }); });
+  return { link, changed };
+}
+
+it("the restricted tag comes back once the chat link is live, whatever became of the other role's read", async () => {
+  const working: ChatRequestDTO = { ...waiting, state: "working", session: "s_1", actions: ["stop"] };
+  let up = false;
+  const t = sidebar(async (role) => {
+    if (!up || role === "sender") throw new Error("library_offline");
+    return [working];
+  });
+  await act(async () => undefined);
+  expect(screen.queryByTestId("session-restricted")).toBeNull();
+  up = true;
+  t.link("live");
+  expect(await screen.findByTestId("session-restricted")).not.toBeNull();
+});
+
+it("a request about a plan leaving the open list has the Library read its owner again", async () => {
+  let sent: ChatRequestDTO[] = [{ ...waiting, request: "wr_take", about: { plan: "doc_tokenizer" }, mine: "sender", actions: ["delete"] }];
+  const t = sidebar(async (role) => (role === "sender" ? sent : []));
+  await act(async () => undefined);
+  const before = libraryChangeCount();
+  await t.changed();                 // still open: nothing moved
+  expect(libraryChangeCount()).toBe(before);
+  sent = [];                         // a teammate accepted it
+  await t.changed();
+  await waitFor(() => expect(libraryChangeCount()).toBe(before + 1));
+});
+
 /* A daemon serving one request as the server now has it, and the bus that says when it changed. */
 function live(request: ChatRequestDTO) {
   let now = request;
@@ -117,11 +201,28 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
+it("puts each time of an outside agent's request where it belongs", async () => {
+  const created = 1765238400, accepted = created + 3600;
+  const request = { ...waiting, created_at: created, conv: "c_general" };
+  const { client, change } = live(request);
+  render(<WorkRequestPage client={client} request={request.request} navigate={() => undefined} />);
+  const card = await screen.findByTestId("work-request");
+  expect(within(card).getByTestId("request-since").querySelector("time")!.dateTime).toBe(new Date(created * 1000).toISOString());
+
+  await change({ ...request, state: "working", actions: ["stop"], exchange: [{ at: accepted, by: { kind: "person", sub: "u_me" }, type: "accepted" }] });
+  await waitFor(() => expect(within(card).queryByTestId("request-since")).toBeNull());
+  const clock = (at: number) => datedTime(new Date(at * 1000), true);
+  expect([...within(card).getByTestId("request-steps").querySelectorAll("li")].map((li) => [li.dataset.step, li.querySelector("time")!.textContent]))
+    .toEqual([["did", clock(created)], ["did", clock(accepted)], ["now", clock(accepted)], ["next", "–"]]);
+  expect(within(card).getByTestId("request-exchange").querySelector("time")!.textContent).toBe(clock(accepted));
+});
+
 it.each([agent, { kind: "person", sub: "u_maya" }] as const)("answers an old plan request from %j without a checkout or a handover card", async (from) => {
   const request: ChatRequestDTO = { ...waiting, from, about: { plan: "doc_index" } };
   const { card, chatAct } = mount(request);
   expect(card.dataset.kind).toBe("work");
   expect(within(card).queryByRole("combobox")).toBeNull();
+  expect(within(card).queryByTestId("request-allowed")).toBeNull();     // no session starts, so it has no limits to list
   fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
   await waitFor(() => expect(chatAct).toHaveBeenCalledWith(request.request, { action: "accept" }));
 });

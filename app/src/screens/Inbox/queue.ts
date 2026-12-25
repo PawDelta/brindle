@@ -41,6 +41,7 @@ const rank = (item: InboxItemDTO) => {
 /* The Inbox kinds a Team chat row has (inbox_team.CHAT_KINDS, and the daemon's own `chat_unsent`); a chat
    permission keeps `permission`. */
 export const CHAT_KINDS = ["chat_mention", "chat_direct", "chat_thread_reply", "chat_question", "chat_answer", "chat_told", "chat_work_request",
+  "chat_rule_suggestion",
   "chat_unsent"];
 export const isChat = (item: InboxItemDTO) => !!item.chat;
 

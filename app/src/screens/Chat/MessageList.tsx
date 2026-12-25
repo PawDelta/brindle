@@ -3,7 +3,7 @@
    docs/design/team-chat/spec.md, section 5.8). It stays at the foot while new rows arrive if the person was
    there, and says when they reach the end (`onEnd`, which c2 turns into a read marker). */
 
-import { useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { quiet } from "../../components/ui";
 import type { ChatBy, ChatPendingDTO, ChatPostDTO } from "../../store/chat";
 import { dayLabel } from "./messageTime";
@@ -68,6 +68,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
   const oldest = messages[0]?.seq ?? 0;
   const hasIntro = !!intro;
   const shownAt = useRef<Chosen | undefined>(undefined);
+  const [lit, setLit] = useState<Chosen>(); // the chosen message, highlighted until its animation ends
   // A fill of a gap brings `at` in between rows without moving either end: it is scrolled to once it is there.
   const atLoaded = !!at && messages.some((m) => m.seq === at.seq);
   const firstUnread = !thread && openingUnread ? messages.find((m) => m.seq > openingUnread.after
@@ -94,6 +95,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
       const row = el.querySelector(`[data-message-entry] [data-seq="${at.seq}"]`);
       if (!row) return onEnd(null);
       shownAt.current = at;
+      setLit(at);
       lastFootTop.current = null;
       row.scrollIntoView?.({ block: "center" });
       // The message may be at the end, with nothing to scroll: that is read too (c2).
@@ -145,7 +147,8 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
           const pause = !!previous?.at && !!m.at && Math.abs(m.at - previous.at) >= RUN_GAP_SECONDS;
           const unread = m.seq === firstUnread;
           const continued = gap === undefined && !divider && !unread && !pause && sameSender(previous?.by, m.by);
-          return <div key={m.seq} data-message-entry className={`flex flex-col ${continued ? "mt-1" : pause && !divider ? "mt-6" : spacing}`}>
+          return <div key={m.seq} data-message-entry data-lit={lit?.seq === m.seq || undefined} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setLit(undefined); }}
+            className={`flex flex-col ${continued ? "mt-1" : pause && !divider ? "mt-6" : spacing}`}>
             {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
             {divider && <div className="mb-3">{divider}</div>}
             {unread && <div role="separator" aria-label="New" className="mb-3 flex items-center gap-3 text-xs font-medium text-ink-2">

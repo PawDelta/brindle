@@ -33,6 +33,8 @@ export interface ChatBoxProps {
   onChanged?(): void | Promise<void>;
   /** Who the message goes to, as the empty box says it ("Message brindle"). */
   recipient?: string;
+  /** The empty box's whole line, in place of "Message <recipient>". */
+  placeholder?: string;
   /** The CLI's short name, for the line that says a busy one queues. */
   provider?: string;
   /** Files are being dragged over the session: the empty box says where they land. */
@@ -49,7 +51,7 @@ export interface ChatBoxProps {
   native?: boolean;
 }
 
-export function ChatBox({ client, activityClient, agentId, busy, queue, droppedFiles, onFilesConsumed, onChanged, recipient = "Claude Code", provider = "Claude", dropping = false, typing, agent, asking = false, onStop, native = false }: ChatBoxProps) {
+export function ChatBox({ client, activityClient, agentId, busy, queue, droppedFiles, onFilesConsumed, onChanged, recipient = "Claude Code", provider = "Claude", dropping = false, typing, agent, asking = false, onStop, native = false, placeholder }: ChatBoxProps) {
   const [text, setText] = useDraftText(agentId);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -153,7 +155,7 @@ export function ChatBox({ client, activityClient, agentId, busy, queue, droppedF
       onText={setText}
       onSend={send}
       busy={busy}
-      placeholder={`Message ${recipient}`}
+      placeholder={placeholder ?? `Message ${recipient}`}
       draftKey={agentId}
       dropping={dropping}
       droppedFiles={droppedFiles}

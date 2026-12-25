@@ -944,6 +944,10 @@ def test_wrapped_git_still_guarded(tmp_path, bare, wrapped):
     pytest.param(("mcp__github__create_issue", {"title": "x"}), False, None, False, "deny", id="other-mcp"),
     # An MCP call PreToolUse doesn't stop is left to the CLI, which runs brindle's own tools unasked.
     pytest.param(("mcp__brindle__kb_search", {"query": "x"}), False, None, False, None, id="own-mcp"),
+    pytest.param(("mcp__brindle__team_request_status", {"id": "request:req_1"}), False, None, False, None, id="own-report",
+                 marks=pytest.mark.variant("the request's page says it sends questions and its result back unasked")),
+    pytest.param("git reset --hard", True, None, False, "deny", id="destructive",
+                 marks=pytest.mark.variant("the request's page says some actions are refused outright")),
     pytest.param("some-tool --run", False, None, False, "ask", id="unknown-command",
                  marks=pytest.mark.variant("what no rule covers asks, where the person's preset runs it")),
     pytest.param("git commit -m wip", False, None, False, "allow", id="local-git",

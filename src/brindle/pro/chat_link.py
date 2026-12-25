@@ -398,6 +398,9 @@ class ChatApi:
     def open_channels(self) -> dict:
         return self._call("GET", "/conversations?scope=open")
 
+    def threads(self) -> dict:
+        return self._call("GET", "/threads")
+
     def conversation(self, conv: str) -> dict:
         """``{"conversation": Conv, "members": n}``: the one read that gives a conversation's
         ``version``, which a change to it must name (``if_version``)."""
@@ -605,11 +608,16 @@ class ChatApi:
         """A review's grouped findings (at most 50): ``{"counted", "suggested"}`` (section 5.17)."""
         return self._call("POST", "/findings", {"repo": repo, "findings": list(findings)[:50]})
 
+    def suggestion(self, suggestion: str, conv: str) -> dict:
+        """What a channel decided on a suggestion card: ``{"decision", "rule", "waiting"}``."""
+        path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}"
+        return self._call("GET", f"{path}?{urllib.parse.urlencode({'conv': conv})}")
+
     def decide(self, suggestion: str, body: dict) -> dict:
         """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
-        fields = ("action", "scope", "text", "conv")
-        return self._call("POST", f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide",
-                          {k: body[k] for k in fields if body.get(k) is not None})
+        path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide"
+        fields = ("action", "scope", "text", "conv", "expect_undecided", "expect")
+        return self._call("POST", path, {k: body[k] for k in fields if body.get(k) is not None})
 
     # a3
     def requests(self, role: str | None = None, open_only: bool = False, cursor: str | None = None) -> dict:
@@ -1053,7 +1061,7 @@ class ChatLink:
                 got = self.api.set_photo(queued["image"])
             except ChatError as e:
                 # Servers without the photo routes keep the existing local-only experience.
-                if e.status in (400, 413, 415, 422):
+                if e.status in (400, 413, 415, 422) or (e.status == 404 and e.code != "http_404"):
                     status = "team_unshared"
                 elif e.status not in (404, 405, 501):
                     return "team_pending"
@@ -1950,6 +1958,21 @@ class ChatLink:
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
             self._publish(db, "message", conv=conv, seq=row.get("have"))
+            # ``@here`` writes no Inbox row (the client notifies), so each new one is said. History is what was
+            # there before the person joined, or before chat came on here (a wiped cache reads it all again);
+            # with no join date, so is all of a first read (``have`` 0).
+            joined = json.loads(before.get("row") or "{}").get("joined_at")
+            since = max(joined or 0, chat_cache.person(db, self.org, "on_since") or 0)
+            for e in new if have or joined is not None else ():
+                by = e.get("by") if isinstance(e.get("by"), dict) else {}
+                if by.get("sub") == self.me.get("sub") or e.get("deleted") or (e.get("at") or 0) < since:
+                    continue
+                if e.get("t") == "thread" and e.get("here") is True and isinstance(e.get("thread_seq"), int):
+                    self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"),
+                                  root=e.get("root"), reply=e["thread_seq"])
+                elif e.get("t") == "message" and any(isinstance(to, dict) and to.get("here") is True
+                                                     for to in e.get("to") or []):
+                    self._publish(db, "here", conv=conv, seq=e["seq"], at=e.get("at"))
             # A request's card shows in its channel to everyone there, not only its two parties, whose
             # person log names it too: the conversation's own event is what tells everyone else's open card.
             for request in dict.fromkeys(e.get("request") for e in new if e.get("t") == "request"):
@@ -2399,6 +2422,13 @@ def active() -> ChatLink | None:
     """The daemon's running chat link, for the local chat routes (``daemon/routes_chat.py``): None
     until an account is signed in, and outside the daemon."""
     return _active
+
+
+def unchecked() -> bool:
+    """The daemon's monitor has not yet said who is signed in (it just started, or is switching): no link
+    then is not the same as signed out."""
+    monitor = _monitor
+    return monitor is not None and monitor._identity is _UNCHECKED
 
 
 def recheck_account() -> None:
