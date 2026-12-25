@@ -273,21 +273,12 @@ const NETWORKS: Platform[] = ["x", "bluesky", "linkedin", "instagram", "facebook
    be asked again (`stale`), the accounts it last listed stay, but not as connected: only `justConnected` are sure. */
 function withOfficialAccounts(accounts: MediaAccount[], listed: OfficialAccount[] | null, justConnected: OfficialAccount[], stale: boolean): MediaAccount[] {
   const older = (listed ?? []).filter((a) => !justConnected.some((c) => c.account_id === a.account_id));
-  const official = [...older, ...justConnected];
-  const known = new Map(official.map((a) => [a.account_id, a]));
-  const claimed = new Set(accounts.map((a) => a.serverId));
+  const known = new Map([...older, ...justConnected].map((a) => [a.account_id, a]));
   const state = (a: OfficialAccount): MediaAccount["state"] =>
     stale && !justConnected.includes(a) ? "unknown" : a.status === "connected" ? "connected" : "reconnect";
   const merged = accounts.map((a): MediaAccount => {
-    let match = a.serverId == null ? undefined : known.get(a.serverId);
-    if (a.serverId == null) {
-      const identity = accountIdentity(a.platform, a.handle);
-      const namesakes = official.filter((o) => accountIdentity(o.platform, o.handle) === identity);
-      if (namesakes.length === 1 && !claimed.has(namesakes[0].account_id) &&
-          accounts.filter((local) => accountIdentity(local.platform, local.handle) === identity).length === 1) {
-        match = known.get(namesakes[0].account_id);
-      }
-    }
+    // By the server's id alone: accounts can share a handle, and the Mac's own rows, which have no id, are never the server's.
+    const match = a.serverId ? known.get(a.serverId) : undefined;
     if (!match) return { ...a, state: a.state === "invited" ? "invited" : listed === null || stale ? "unknown" : "not-connected" };
     known.delete(match.account_id);
     // Paused here is the person's own pause, which Resume ends. Paused on the server alone is the network locking

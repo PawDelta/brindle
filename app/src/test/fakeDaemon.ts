@@ -2936,6 +2936,13 @@ export class FakeDaemon {
           settings: [{ label: "Posts", value: this.mediaSetup.approve ? "After your OK" : "Straight away" }],
         }))
       : this.mediaNoAccounts ? [] : MEDIA_ACCOUNTS;
+    // The server links a row to the account that logged in with its handle, and keeps that link once it's made.
+    for (const o of this.mediaOfficial ?? []) {
+      if (Object.values(this.mediaServerIds).includes(o.account_id)) continue;
+      const row = accounts.find((a) => !this.mediaServerIds[a.id] && a.platform === o.platform
+        && a.handle.replace(/^@/, "").toLowerCase() === o.handle.replace(/^@/, "").toLowerCase());
+      if (row) this.mediaServerIds[row.id] = o.account_id;
+    }
     return accounts.map((a) => ({ ...a, serverId: this.mediaServerIds[a.id] ?? a.serverId,
       state: this.mediaPauses[a.id] ? "paused" as const : a.state }));
   }

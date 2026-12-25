@@ -15,7 +15,9 @@ export function ConnectStatus({ login, compact, inline, handle }: { login: Conne
     expired: `${network} login expired. Connect again.`,
     refused: `${network} refused the login.`,
     unavailable: `${network} can't be connected yet.`,
-    "signed-out": `Log in to the Encore server to connect ${network}.`,
+    // No session with the Encore server. It isn't running yet, so there is nothing to log in to. Once it is, this should
+    // send people to Settings to connect to it.
+    "signed-out": `${network} can't be connected yet. Encore's server isn't running.`,
     connect_forbidden: `An owner or admin must connect ${network}.`,
     account_limit: `Your team has reached its account limit for connecting ${network}.`,
     connect_conflict: `The ${network} account changed or your team reached its account limit.`,
