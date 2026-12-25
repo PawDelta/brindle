@@ -65,6 +65,13 @@
     "types": [
      "array"
     ]
+   },
+   "teams": {
+    "items": null,
+    "optional": false,
+    "types": [
+     "array"
+    ]
    }
   },
   "types": [

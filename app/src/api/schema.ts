@@ -27,6 +27,9 @@ export interface ApiSchema {
   ChatAgentsDTO: ChatAgentsDTO;
   ChatAttachmentDTO: ChatAttachmentDTO;
   ChatByDTO: ChatByDTO;
+  ChatChannelOpenPlanDTO: ChatChannelOpenPlanDTO;
+  ChatChannelPlanTitleDTO: ChatChannelPlanTitleDTO;
+  ChatChannelTeamDTO: ChatChannelTeamDTO;
   ChatConvDTO: ChatConvDTO;
   ChatConvLinkDTO: ChatConvLinkDTO;
   ChatCreateAgentDTO: ChatCreateAgentDTO;
@@ -728,6 +731,33 @@ export interface ChatByDTO {
   name?: string | null;
   session?: string | null;
   sub?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelOpenPlanDTO".
+ */
+export interface ChatChannelOpenPlanDTO {
+  can_open: true;
+  id: string;
+  stage: "drafting" | "in_review" | "approved" | "building" | "shipped";
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelPlanTitleDTO".
+ */
+export interface ChatChannelPlanTitleDTO {
+  can_open: false;
+  id: string;
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelTeamDTO".
+ */
+export interface ChatChannelTeamDTO {
+  id: string;
+  name: string;
 }
 /**
  * A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``

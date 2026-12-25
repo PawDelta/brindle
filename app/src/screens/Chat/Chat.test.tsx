@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DaemonClient, DaemonError } from "../../api/client";
+import { DaemonClient, DaemonError, type SharedDesign } from "../../api/client";
 import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
@@ -181,8 +181,17 @@ describe("Chat", () => {
   it.each([true, false])("replaces the conversation with either rail in a narrow window (wide Plans preference: %s)", async (wideOpen) => {
     savePlansPanelOpen(wideOpen);
     vi.stubGlobal("innerWidth", 959);
+    clearChatDrafts();
     try {
-      const { client } = fakeChat([message(1, "a question", { replies: 1 })]);
+      const plan = { id: "stuck-plan", title: "Rebuild indexes", kind: "plan", scope: { kind: "org", id: "org_a" },
+        updated_at: Date.now() / 1000 - 4 * 86_400 };
+      const dm = { conv: "c_maya", type: "dm", name: "Maya" };
+      const { client } = fakeChat([message(1, "a question", { replies: 1, library: [{ doc: plan.id, access: true }] })]);
+      client.docs = async () => ({ docs: [plan] });
+      client.doc = async () => ({ ...plan, files: [], mentions: [], shared_with: [], design: { reviewers: [{ sub: "u_maya" }] } });
+      client.chatLibraryLinks = async () => ({ links: [{ doc: plan.id, access: true }] });
+      client.sharedDesign = async () => ({ split: [], threads: [], teammate_names: { u_maya: "Maya" } } as unknown as SharedDesign);
+      client.chatCreate = async () => dm;
       const navigate = vi.fn();
       const { rerender } = render(<ChannelView client={client} conv="c_general" navigate={navigate} />);
       const opener = await screen.findByTestId("reply-box");
@@ -199,6 +208,15 @@ describe("Chat", () => {
       expect(screen.queryByTestId("plans-panel")).toBeNull();
       expect(conversation.hidden).toBe(false);
       expect(document.activeElement).toBe(plans);
+      expect(plansPanelOpen()).toBe(wideOpen);
+
+      fireEvent.click(plans);
+      fireEvent.click(await within(screen.getByTestId("plans-panel")).findByRole("button", { name: new RegExp(plan.title) }));
+      const messageMaya = await within(screen.getByTestId("plans-panel")).findByRole("button", { name: "Message Maya" });
+      await act(async () => { fireEvent.click(messageMaya); });
+      expect(navigate).toHaveBeenCalledWith({ screen: "chat", conv: dm.conv });
+      expect(screen.queryByTestId("plans-panel")).toBeNull();
+      expect(conversation.hidden).toBe(false);
       expect(plansPanelOpen()).toBe(wideOpen);
 
       fireEvent.click(opener);
@@ -218,7 +236,13 @@ describe("Chat", () => {
       vi.stubGlobal("innerWidth", 1024);
       act(() => window.dispatchEvent(new Event("resize")));
       expect(!!screen.queryByTestId("plans-panel")).toBe(wideOpen);
+
+      rerender(<ChannelView client={client} conv={dm.conv} navigate={navigate} />);
+      const draft = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Message Maya" });
+      expect(draft.value).toContain(plan.title);
     } finally {
+      cleanup();
+      clearChatDrafts();
       vi.unstubAllGlobals();
     }
   });
