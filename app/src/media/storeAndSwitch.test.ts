@@ -22,7 +22,7 @@ function gate() {
 /* A daemon by its own rules: the store it uses, each store's switch (null: can't be read), and a write that names
    another store refused. `on` takes a call first, and may change the store under it. */
 function engine(store: string, switches: Record<string, boolean | null>, on: (call: Call) => Promise<unknown> | void = () => undefined) {
-  const daemon = { store, switches, names: true, writes: [] as string[] };
+  const daemon = { store, switches, names: true, loseWriteReply: false, writes: [] as string[] };
   const reply = (data: unknown, status = 200) => ({ status, body: JSON.stringify(data) });
   const session = () => ({
     available: true, connected: daemon.store !== "local", store: daemon.store,
@@ -48,7 +48,8 @@ function engine(store: string, switches: Record<string, boolean | null>, on: (ca
     if (call.method === "PUT") {
       if (named !== null && named !== daemon.store) return reply({ error: { code: "media_store_changing" } }, 409);
       daemon.switches[daemon.store] = (JSON.parse(call.body) as { enabled: boolean }).enabled;
-      daemon.writes.push(daemon.store);
+      daemon.writes.push(named ?? "");
+      if (daemon.loseWriteReply) throw new Error("The reply was lost");
     }
     const enabled = daemon.switches[daemon.store];
     return enabled === null ? reply({ error: { code: "unavailable" } }, 503) : reply({ enabled, available: true });
@@ -248,4 +249,80 @@ it("publishes a replacement store and its own switch together when a change's re
   stop();
   expect(published.mock.results.map(({ value }) => value)).toEqual([["replacement", true]]);
   expect(mediaStoreChanging(client)).toBe(false);
+});
+
+it("fails a queued switch press when neither the exchange nor the recovery read answers", async () => {
+  const exchanging = gate();
+  const reply = gate();
+  let readable = true;
+  const daemon = engine("team-a", { "team-a": false }, async ({ method, path }) => {
+    if (path !== "/v1/media/server/session") return;
+    if (method === "POST") {
+      exchanging.open();
+      await reply.opened;
+      readable = false;
+    }
+    if (!readable) throw new Error("The daemon didn't answer");
+  });
+  const client = tauriClient();
+  await syncMediaStore(client);
+  const exchange = signInToMediaServer(client, new AbortController().signal).catch((error) => error);
+  await exchanging.opened;
+  let applied: boolean | undefined;
+  const press = setMediaEnabled(true, client).then((result) => { applied = result; return result; });
+  reply.open();
+  try {
+    expect(await exchange).toMatchObject({ code: "unreachable" });
+    expect(mediaStoreChanging(client)).toBe(true);
+    expect(applied).toBe(false);
+  } finally {
+    readable = true;
+    await syncMediaStore(client);
+    await press;
+  }
+  expect(daemon.writes).toEqual([]);
+  expect(mediaEnabled()).toBe(false);
+});
+
+it.each([true, false])("carries On into a replacement team on an old engine (write reply received: %s)", async (received) => {
+  const daemon = engine("team-a", { "team-a": true, "team-b": false }, ({ method }) => {
+    if (method === "POST") daemon.store = "team-b";
+  });
+  daemon.names = false;
+  daemon.loseWriteReply = !received;
+  const client = tauriClient();
+  await syncMediaStore(client);
+  expect(mediaEnabled()).toBe(true);
+
+  const { session, switchState } = await signInToMediaServer(client, new AbortController().signal);
+  expect(switchState).toBe("on");
+  expect(session).toMatchObject({ store: "team-b", enabled: true });
+  expect(mediaEnabled()).toBe(true);
+  expect(daemon.writes).toEqual(["team-b"]);
+});
+
+it("keeps the confirmed result of a switch write sent before a failed store check", async () => {
+  const sent = gate();
+  const reply = gate();
+  let readable = true;
+  engine("team-a", { "team-a": false }, async ({ method, path }) => {
+    if (method === "PUT") {
+      sent.open();
+      await reply.opened;
+    }
+    if (path !== "/v1/media/server/session") return;
+    if (method === "DELETE") readable = false;
+    if (!readable) throw new Error("The daemon didn't answer");
+  });
+  const client = tauriClient();
+  await syncMediaStore(client);
+  const press = setMediaEnabled(true, client);
+  await sent.opened;
+  try {
+    await expect(disconnectMediaServer(client)).rejects.toMatchObject({ code: "unreachable" });
+  } finally {
+    reply.open();
+  }
+  expect(await press).toBe(true);
+  expect(mediaEnabled()).toBe(true);
 });

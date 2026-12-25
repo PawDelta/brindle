@@ -15,14 +15,14 @@ export function holdMediaStore(client: DaemonClient, store: string | undefined):
 }
 
 /** Let the daemon choose the Media store while it keeps the session in the keychain. */
-export function mediaServerUrl(url: string): string {
+export function mediaServerUrl(url: string, switchStore?: string): string {
   const target = new URL(url);
   const path = target.pathname;
   if (path.startsWith("/v1/media/") &&
       path !== "/v1/media/server/session" &&
       path !== "/v1/media/release-link" && !path.startsWith("/v1/media/release-link/")) {
     target.searchParams.set("_media_source", "server-if-connected");
-    const store = stores.get(target.origin);
+    const store = switchStore ?? stores.get(target.origin);
     if (store !== undefined) target.searchParams.set("_media_store", store);
     return target.href;
   }

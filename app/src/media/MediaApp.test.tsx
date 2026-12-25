@@ -523,8 +523,12 @@ it.each([
   expect(writes).toEqual([]);
   await act(async () => {
     answer.release(Response.json({ available: true, connected: !!store, store }));
-    await flipped;
+    expect(await flipped).toBe(!failsFirst);
   });
+  if (failsFirst) {
+    expect(writes).toEqual([]);
+    await act(async () => { expect(await setMediaEnabled(true, client)).toBe(true); });
+  }
   expect(writes).toEqual([["/v1/media/switch", store ?? null]]);
 });
 

@@ -19,6 +19,7 @@ type Media = {
   reads: number;
   writes: number;
   revision: number;
+  failedChecks: number;
   /* The newest press of the switch, until it is applied. */
   click?: Click;
   clicks: Promise<unknown>;
@@ -34,7 +35,7 @@ let offered = false;
 function mediaOf(client: DaemonClient): Media {
   let media = clients.get(client);
   if (!media) {
-    media = { known: heldMediaStore(client) !== undefined, reads: 0, writes: 0, revision: 0, clicks: Promise.resolve() };
+    media = { known: heldMediaStore(client) !== undefined, reads: 0, writes: 0, revision: 0, failedChecks: 0, clicks: Promise.resolve() };
     clients.set(client, media);
   }
   return media;
@@ -119,7 +120,12 @@ async function complete(client: DaemonClient, session: MediaServerSession): Prom
 }
 
 function hold(client: DaemonClient, held: Media["held"]): void {
-  mediaOf(client).held = held;
+  const media = mediaOf(client);
+  media.held = held;
+  if (held === "unconfirmed") {
+    media.failedChecks++;
+    if (media.click) media.click.failed = true;
+  }
   publish();
 }
 
@@ -169,8 +175,11 @@ export async function changeMediaStore(
   media.reads++;
   hold(client, "changing");
   let session: MediaServerSession;
+  let legacy = false;
   try {
-    session = await complete(client, await send(enable));
+    const reply = await send(enable);
+    session = await complete(client, reply);
+    legacy = reply.enabled === undefined;
   } catch (error) {
     // The change may have gone through all the same. Only the store's name tells.
     writes = media.writes;
@@ -183,6 +192,26 @@ export async function changeMediaStore(
     if (held === undefined || session.store === held) {
       settle(client, session, { overtaken: writes !== media.writes });
       throw error;
+    }
+  }
+  const stillOn = enable && (!media.click || media.click.failed || media.click.on);
+  if (signIn && legacy && stillOn && session.connected && session.store && session.enabled === false) {
+    try {
+      const { enabled } = await client.setMediaSwitch(true, session.store);
+      session = { ...session, enabled };
+    } catch (error) {
+      if (error instanceof DaemonError && error.code === "media_store_changing") {
+        const current = await readSession(client).catch(() => undefined);
+        if (!current) {
+          hold(client, "unconfirmed");
+          throw error;
+        }
+        session = { ...current, enabled: null };
+      } else {
+        // The switch may have been saved even if its reply was lost.
+        const current = await readSession(client).then((answer) => complete(client, answer)).catch(() => undefined);
+        if (current) session = current.store === session.store ? current : { ...current, enabled: null };
+      }
     }
   }
   const carried = media.click === click;
@@ -207,7 +236,9 @@ export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boo
     return Promise.resolve(true);
   }
   const media = mediaOf(client);
-  const click: Click = { on };
+  const click: Click = { on, failed: media.held === "unconfirmed" };
+  // A failed check also invalidates presses still queued behind an earlier write.
+  const failedChecks = media.failedChecks;
   const pressed = media.known ? media.revision : undefined;
   media.click = click;
   const write = media.clicks.then(() => apply(client));
@@ -215,10 +246,13 @@ export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boo
   return write;
 
   async function apply(daemon: DaemonClient): Promise<boolean> {
-    while (mediaStoreChanging(daemon)) await waitForMediaStoreChange(daemon);
+    const canApply = () => !click.failed && failedChecks === media.failedChecks;
+    while (canApply() && mediaStoreChanging(daemon)) {
+      await waitForMediaStoreChange(daemon, () => !canApply());
+    }
     const { revision } = media;
     let own: boolean | undefined;
-    if (pressed === undefined || pressed === revision) {
+    if (canApply() && (pressed === undefined || pressed === revision)) {
       try {
         const { enabled } = await daemon.setMediaSwitch(on);      // names the store on show: nothing ran in between
         media.writes++;
@@ -235,7 +269,7 @@ export function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<boo
       remember(own);
     }
     // One that wasn't sent, or failed, may still find the switch as it asked.
-    const applied = (own ?? media.session?.enabled) === on;
+    const applied = own !== undefined ? own === on : canApply() && media.session?.enabled === on;
     if (media.click === click) media.click = applied ? undefined : { on, failed: true };
     publish();
     return applied;
@@ -246,10 +280,10 @@ export function mediaStoreChanging(client: DaemonClient | null | undefined): boo
   return !!client && !!clients.get(client)?.held;
 }
 
-export function waitForMediaStoreChange(client: DaemonClient): Promise<void> {
+export function waitForMediaStoreChange(client: DaemonClient, stop = () => false): Promise<void> {
   return new Promise((resolve) => {
     const check = () => {
-      if (mediaStoreChanging(client)) return;
+      if (mediaStoreChanging(client) && !stop()) return;
       listeners.delete(check);
       resolve();
     };

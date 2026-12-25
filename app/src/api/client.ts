@@ -3446,8 +3446,9 @@ export class DaemonClient {
     return this.get<{ enabled: boolean; available: boolean }>("/media/switch");
   }
 
-  setMediaSwitch(enabled: boolean) {
-    return this.put<{ enabled: boolean }>("/media/switch", { enabled });
+  // Sign-in on an older engine can enable its confirmed new store while other writes are still held.
+  setMediaSwitch(enabled: boolean, switchStore?: string) {
+    return this.put<{ enabled: boolean }>("/media/switch", { enabled }, switchStore);
   }
 
   mediaReleaseLink() {
@@ -4039,12 +4040,12 @@ export class DaemonClient {
     });
   }
 
-  private put<T>(path: string, body: unknown): Promise<T> {
+  private put<T>(path: string, body: unknown, switchStore?: string): Promise<T> {
     return this.request<T>(this.url(path), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
+    }, switchStore);
   }
 
   private patch<T>(path: string, body: unknown): Promise<T> {
@@ -4055,10 +4056,10 @@ export class DaemonClient {
     });
   }
 
-  private async request<T>(url: string, init: RequestInit): Promise<T> {
-    const routed = mediaServerUrl(url);
+  private async request<T>(url: string, init: RequestInit, switchStore?: string): Promise<T> {
+    const routed = mediaServerUrl(url, switchStore);
     // Store-bound actions can also come from an editor continuation or a browser callback.
-    if ((init.method ?? "GET") !== "GET" && routed !== url && mediaStoreChanging(this)) {
+    if ((init.method ?? "GET") !== "GET" && routed !== url && !switchStore && mediaStoreChanging(this)) {
       throw new DaemonError("media_store_changing", "Encore is changing stores.", 409);
     }
     const label = libraryReadLabel(url, init.method);

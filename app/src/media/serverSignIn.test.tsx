@@ -55,7 +55,7 @@ it("connects Media through the system browser and exchanges the loopback code wi
   expect(mediaEnabled()).toBe(false);
 });
 
-it("blocks writes when a disconnect's outcome can't be read, until trying again finds the new store", async () => {
+it.each(["local", "team"])("blocks writes until a failed disconnect is checked again and finds %s", async (confirmedStore) => {
   let store = "team";
   let readable = true;
   let storeReads = 0;
@@ -64,7 +64,7 @@ it("blocks writes when a disconnect's outcome can't be read, until trying again 
     const { method, path } = args as { method: string; path: string };
     if (path === "/v1/media/server/session") {
       if (method === "DELETE") {
-        store = "local";
+        store = confirmedStore;
         readable = false;
         throw new Error("The reply was lost");
       }
@@ -86,7 +86,10 @@ it("blocks writes when a disconnect's outcome can't be read, until trying again 
 
   const tryAgain = () => within(screen.getByRole("alert")).getByRole<HTMLButtonElement>("button");
   await waitFor(() => expect(document.querySelector("[data-store-unconfirmed]")).toBeTruthy());
+  let accepted: boolean | undefined;
+  const reply = queued.acceptReply().then((keep) => { accepted = keep; });
   await act(async () => tryAgain().click());      // still no answer
+  const acceptedWhileUnconfirmed = accepted;
   const beforeLocalRefusal = storeReads;
   await act(async () => {
     await expect(client.addMediaSource("example.com")).rejects.toMatchObject({ code: "media_store_changing" });
@@ -96,10 +99,12 @@ it("blocks writes when a disconnect's outcome can't be read, until trying again 
   readable = true;
   await act(async () => tryAgain().click());
   await waitFor(() => expect(document.querySelector("[data-store-unconfirmed]")).toBeNull());
-  expect(await queued.acceptReply()).toBe(false);
-  expect(mediaEnabled()).toBe(false);
+  await reply;
+  expect(acceptedWhileUnconfirmed).toBeUndefined();
+  expect(accepted).toBe(confirmedStore === "team");
+  expect(mediaEnabled()).toBe(confirmedStore === "team");
   await client.addMediaSource("example.com");
-  expect(saved).toEqual(["local"]);
+  expect(saved).toEqual([confirmedStore]);
 });
 
 it.each([
