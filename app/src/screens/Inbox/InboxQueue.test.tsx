@@ -480,10 +480,30 @@ describe("the Inbox queue", () => {
     expect([notice.dataset.kind, notice.dataset.new, notice.dataset.read]).toEqual(["plan_moved", "true", undefined]);
     expect(notice.querySelector<HTMLElement>("[data-ownership-by]")?.dataset.ownershipBy).toBe("u_ana");
     expect(notice.querySelector<HTMLElement>("[data-ownership-to]")?.dataset.ownershipTo).toBe("u_chen");
-    fireEvent.click(within(await opened("plan_moved")).getByTestId("row-go"));
+    await opened("plan_moved");
+    fireEvent.keyDown(window, { key: "Enter" });
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ screen: "shared-design", doc: "ad_9" }));
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toEqual([{ item_keys: ["ownership:ad_9"] }]));
     await waitFor(() => expect(row("plan_moved").dataset.read).toBe("true"));
+  });
+
+  it.each(["click", "J"])("Enter runs the notice action after opening the row with %s", async (openWith) => {
+    const notice: InboxItemDTO = { kind: "org_notice", reason: "Policy updated", notice_id: "n1" };
+    const { daemon } = mount(openWith === "J" ? [asked, notice] : [notice]);
+    await waitFor(() => expect(row("org_notice")).toBeTruthy());
+    expandTeam();
+    const summary = within(row("org_notice")).getByTestId("row-summary");
+    if (openWith === "J") {
+      const previous = within(await opened("question")).getByTestId("row-summary");
+      previous.focus();
+      fireEvent.keyDown(previous, { key: "j" });
+      expect(document.activeElement).toBe(summary);
+    } else {
+      summary.focus();
+      fireEvent.click(summary);
+    }
+    fireEvent.keyDown(summary, { key: "Enter" });
+    await waitFor(() => expect(posts(daemon, "/inbox/n1/read")).toHaveLength(1));
   });
 
   it("opens a thread row inline with the Library's thread and posts a reply to that thread", async () => {
@@ -996,8 +1016,10 @@ describe("the Inbox queue", () => {
     const group = await screen.findByTestId("inbox-quiet-threads");
     expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
     expandThreads();
-    fireEvent.click(within(group).getByTestId("row-summary"));
-    fireEvent.click(within(group).getByRole("button", { name: "Open" }));
+    const summary = within(group).getByTestId("row-summary");
+    summary.focus();
+    fireEvent.click(summary);
+    fireEvent.keyDown(summary, { key: "Enter" });
     expect(open).toHaveBeenCalledWith("c_general", 9);
     hold = true;
     act(() => store.dispatch({ type: "chat_state", state: { ...state, link: "connecting" } as typeof state }));
@@ -1008,19 +1030,38 @@ describe("the Inbox queue", () => {
     expect(screen.queryByTestId("inbox-quiet-threads")).toBeNull();
   });
 
-  async function mountThread() {
+  it("shows an unread followed reply and marks it read with the fold closed", async () => {
+    const { daemon, client, store } = mountThreadInbox();
+    mountSidebar(client, store);
+    const fold = await screen.findByTestId<HTMLDetailsElement>("inbox-quiet-threads");
+    expect(fold.open).toBe(false);
+    const unread = within(fold).getByTestId("threads-summary").querySelector('[data-state="dot"]');
+    expect(unread).toBeTruthy();
+    expect(screen.queryByTestId("inbox-badge")).toBeNull();
+    fireEvent.click(screen.getByTestId("mark-all-read"));
+    await waitFor(() => expect(unread?.isConnected).toBe(false));
+    expect(fold.open).toBe(false);
+    expect(posts(daemon, "/inbox/read")).toHaveLength(1);
+  });
+
+  function mountThreadInbox() {
     const key = "chat-thread:c_general:2";
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const { daemon, store, sync } = mount([{
+    const { daemon, client, store, sync } = mount([{
       kind: "chat_thread_reply", reason: "reply", inbox_group: "from_team", item_key: key, read: false,
       chat: { key, org: state.org, conv: "c_general", root: 2 },
     }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { ...state.me } } }));
+    return { daemon, client, store, sync, state };
+  }
+
+  async function mountThread() {
+    const inbox = mountThreadInbox();
     await screen.findByTestId("inbox-quiet-threads");
     expandThreads();
     fireEvent.click(within(await screen.findByTestId("chat-row")).getByTestId("row-summary"));
     const unfollow = await screen.findByTestId("row-unfollow");
-    return { daemon, store, sync, state, unfollow };
+    return { ...inbox, unfollow };
   }
 
   it("read_actor keeps the unfollowing person on the read when only the daemon has switched", async () => {

@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { ChevronRightIcon, CommentIcon } from "../../components/icons";
+import { StateMark } from "../../components/StateMark";
 import { alert, quiet } from "../../components/ui";
 import type { ChatFollowedThread } from "../../store/chat";
 import { chatAccountFresh, type ChatAccount } from "../../store/chatAccount";
@@ -11,16 +12,17 @@ import { useAppState, useStore } from "../../store/useStore";
 
 const key = (conv: string, root: number) => `${conv}:${root}`;
 
-export function QuietThreads({ client, account, shown, stacked, open, replyCount = 0, children, onExpanded }: {
+export function QuietThreads({ client, account, shown, stacked, open, replyCount = 0, unreadReplies, expanded, showQuiet = true, actions, children, onExpanded }: {
   client: DaemonClient; account: ChatAccount;
   /* The threads the reply rows above already show, as `conv:root`. */
   shown: string; stacked: boolean; open(conv: string, root: number): void;
-  replyCount?: number; children?: ReactNode; onExpanded?(expanded: boolean): void;
+  replyCount?: number; unreadReplies?: boolean; expanded?: boolean; showQuiet?: boolean;
+  actions?: ReactNode; children?: ReactNode; onExpanded?(expanded: boolean): void;
 }): ReactElement | null {
   const store = useStore();
   const [threads, setThreads] = useState<ChatFollowedThread[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [unread, setUnread] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const [unfollowed, setUnfollowed] = useState(0);
   const [selected, setSelected] = useState<string>();
   const read = useRef(0);       // the newest list asked for; an unfollow makes every earlier one too old
@@ -30,19 +32,20 @@ export function QuietThreads({ client, account, shown, stacked, open, replyCount
   // when one is unfollowed here (a list asked for before that would bring it back), and when the chat
   // link comes back.
   useEffect(() => {
-    if (typeof client.chatThreads !== "function") return;
+    if (!showQuiet || typeof client.chatThreads !== "function") return;
     const mine = ++read.current;
     const live = () => mine === read.current && fresh();
-    client.chatThreads(account).then((got) => { if (live()) { setThreads(got.threads ?? []); setUnread(null); } },
+    client.chatThreads(account).then((got) => { if (live()) { setThreads(got.threads ?? []); setListError(null); } },
       (e: unknown) => {
-        if (live()) setUnread(e instanceof DaemonError && e.status === 404 ? null : e instanceof Error ? e.message : String(e));
+        if (live()) setListError(e instanceof DaemonError && e.status === 404 ? null : e instanceof Error ? e.message : String(e));
       });
     return () => { read.current += 1; };
-  }, [client, shown, link, unfollowed]);
+  }, [client, shown, link, unfollowed, showQuiet]);
 
   const above = new Set(shown.split(" "));
-  const rows = threads.filter((t) => !above.has(key(t.conv, t.root)));
-  if (rows.length === 0 && replyCount === 0 && !unread) return null;
+  const rows = showQuiet ? threads.filter((t) => !above.has(key(t.conv, t.root))) : [];
+  const problem = showQuiet ? error ?? listError : null;
+  if (rows.length === 0 && replyCount === 0 && !problem) return null;
   const unfollow = (t: ChatFollowedThread) => {
     if (!fresh()) return;
     setError(null);
@@ -57,9 +60,11 @@ export function QuietThreads({ client, account, shown, stacked, open, replyCount
     );
   };
   return (
-    <details className="iq-fold" data-testid="inbox-quiet-threads" onToggle={(event) => onExpanded?.(event.currentTarget.open)}>
-      <summary data-testid="threads-summary"><ChevronRightIcon /><b>Threads you follow</b> {rows.length + replyCount}</summary>
-      {(error ?? unread) && <p className={alert} role="alert">{error ?? unread}</p>}
+    <div className="iq-thread-fold">
+    <details className="iq-fold" data-testid="inbox-quiet-threads" open={expanded} onToggle={(event) => onExpanded?.(event.currentTarget.open)}>
+      <summary data-testid="threads-summary"><ChevronRightIcon /><b>Threads you follow</b> {rows.length + replyCount}
+        {unreadReplies && <StateMark mark="waiting" shape="dot" label="Unread threads" className="size-1.5!" />}
+      </summary>
       {children}
       {rows.map((t) => {
         const id = key(t.conv, t.root);
@@ -71,7 +76,8 @@ export function QuietThreads({ client, account, shown, stacked, open, replyCount
             onKeyDown={(event) => {
               if (event.key !== "Enter" && event.key !== " ") return;
               event.preventDefault();
-              toggle();
+              if (expanded && event.key === "Enter") open(t.conv, t.root);
+              else toggle();
             }}>
             <span className="iq-u" />
             <span className="iq-av"><CommentIcon /></span>
@@ -92,5 +98,8 @@ export function QuietThreads({ client, account, shown, stacked, open, replyCount
         );
       })}
     </details>
+    {actions && <div className="iq-sec-h iq-thread-actions">{actions}</div>}
+    {problem && <p className={alert} role="alert">{problem}</p>}
+    </div>
   );
 }

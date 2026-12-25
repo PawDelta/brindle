@@ -66,6 +66,7 @@ export function WorkRequestRow({ row, client, navigate, open, stacked, offerList
       <div className="iq-r" data-testid="row-summary" role="button" tabIndex={0} aria-expanded={open} onClick={onToggle}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
+          if (event.key === "Enter" && open) return;
           event.preventDefault();
           onToggle();
         }}>

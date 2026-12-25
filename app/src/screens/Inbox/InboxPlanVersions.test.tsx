@@ -35,7 +35,7 @@ it.each<[string, InboxItemDTO, string | null]>([
   expect(within(row).queryByRole("button", { name: /^(build|approve|ask for approval)$/i })).toBeNull();
   const open = within(row).getByRole<HTMLButtonElement>("button", { name: "Open plan" });
   await waitFor(() => expect(open.disabled).toBe(false));
-  fireEvent.click(open);
+  fireEvent.keyDown(window, { key: "Enter" });
   expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "plan_1" });
   expect(daemon.requests.filter((r) => r.method !== "GET" && /\/plans\/plan_1\/(versions|draft|decide)/.test(r.path))).toEqual([]);
   expect(screen.queryByTestId("plan-build")).toBeNull();

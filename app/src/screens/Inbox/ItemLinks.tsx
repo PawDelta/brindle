@@ -7,11 +7,12 @@ export interface ItemLinksProps {
   item: InboxItemDTO;
   ctx: Pick<QueueContext, "goTo" | "repo" | "sessionTitle" | "onNavigate" | "openUrl"> & Partial<Pick<QueueContext, "review" | "sessionRoot">>;
   showDocument?: boolean;
+  primary?: boolean;
   onOpenDocument?(): void;
 }
 
 /** Context links at the start of an open row, using the screen's navigation. */
-export function ItemLinks({ item, ctx, showDocument = true, onOpenDocument }: ItemLinksProps) {
+export function ItemLinks({ item, ctx, showDocument = true, primary, onOpenDocument }: ItemLinksProps) {
   const links: { target: string; label: string; open(): void; testId?: string }[] = [];
   const navigate = ctx.onNavigate;
   const openUrl = ctx.openUrl;
@@ -52,6 +53,7 @@ export function ItemLinks({ item, ctx, showDocument = true, onOpenDocument }: It
   return links.length > 0 && (
     <div className="iq-links" role="group" aria-label="Item context">
       {links.slice(0, 2).map(({ target, label, open, testId }) => <ItemActionLink key={target} label={label} onOpen={open} testId={testId}
+        primary={primary && (target === "plan" || target === "document")}
         icon={target === "session" ? TerminalIcon : target === "pr" || target === "changes" ? BranchIcon : FileIcon} />)}
     </div>
   );
@@ -62,8 +64,8 @@ function isPullRequest(url: InboxItemDTO["url"]): url is string {
 }
 
 /** Context links already shown alongside the row's actions. */
-export function ItemActionLink({ label, onOpen, testId, icon: Icon = FileIcon }: {
-  label: string; onOpen(): void; testId?: string; icon?: typeof FileIcon;
+export function ItemActionLink({ label, onOpen, testId, primary, icon: Icon = FileIcon }: {
+  label: string; onOpen(): void; testId?: string; primary?: boolean; icon?: typeof FileIcon;
 }) {
-  return <button type="button" className="iq-link" data-testid={testId} onClick={onOpen}><Icon size={14} /><span>{label}</span></button>;
+  return <button type="button" className="iq-link" data-testid={testId} data-primary={primary || undefined} onClick={onOpen}><Icon size={14} /><span>{label}</span></button>;
 }

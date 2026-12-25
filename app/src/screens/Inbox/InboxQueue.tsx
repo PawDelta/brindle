@@ -396,9 +396,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const [lines, setLines] = useState<Line[]>([]);
   const [menu, setMenu] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
-  const [teamExpanded, setTeamExpanded] = useState(false);
-  const [threadsExpanded, setThreadsExpanded] = useState(false);
+  const [teamExpanded, setTeamExpanded] = useState(place.teamExpanded);
+  const [threadsExpanded, setThreadsExpanded] = useState(place.threadsExpanded);
   const container = useRef<HTMLDivElement>(null);
+  const keyboardFocus = useRef<string>(undefined);
   const [stacked, setStacked] = useState(true);
   useLayoutEffect(() => {
     // Measure the available width outside .iq, which caps the line length at 920px.
@@ -505,6 +506,17 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const order = [...waitingRows, ...ownRows, ...(teamExpanded ? otherNews : []), ...(threadsExpanded ? threadRows : [])];
   const visibleOrder = useRef(order);
   useLayoutEffect(() => { visibleOrder.current = order; }, [order]);
+  useLayoutEffect(() => {
+    if (keyboardFocus.current === undefined) return;
+    const row = [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
+      .find((node) => node.dataset.key === keyboardFocus.current);
+    keyboardFocus.current = undefined;
+    row?.querySelector<HTMLElement>("[data-testid=row-summary]")?.focus();
+  }, [shownOpenKey]);
+  useLayoutEffect(() => {
+    place.teamExpanded = teamExpanded;
+    place.threadsExpanded = threadsExpanded;
+  }, [place, teamExpanded, threadsExpanded]);
   const extraHere = showPermissions || !kinds || kinds.includes("permission");
   // A row that is back drops its line.
   const rowKeys = new Set(order.map((r) => r.key));
@@ -679,7 +691,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const key = e.key.toLowerCase();
     if (key === "j" || key === "k") {
       const next = order[at < 0 ? 0 : Math.min(Math.max(at + (key === "j" ? 1 : -1), 0), order.length - 1)];
-      if (next && rowPlace(next) !== openKey) toggle(next);
+      if (next && rowPlace(next) !== openKey) {
+        keyboardFocus.current = next.key;
+        toggle(next);
+      }
     } else if (key === "e" && row && canDone(row)) {
       done(row);
     } else if (key === "h" && row && !rowSending(row, actions)) {
@@ -753,9 +768,14 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   const waitCount = waitingRows.length - (missingPlan ? 1 : 0) + (extraHere ? waitingExtraCount : 0);
   const newTeam = otherNews.filter(isNew);
-  const unreadTeam = otherNews.filter(unread);
+  const unreadTeam = newsRows.filter(unread);
+
   const ownLines = drawnLines.some((l) => l.part === "own");
   const teamLines = drawnLines.some((l) => l.part === "team");
+  const hasTeamFold = otherNews.length > 0 || teamLines;
+  const markAllRead = unreadTeam.length > 0 && waitCount === 0
+    ? <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>
+    : null;
   const deferred = laterRows(queueItems, prefs).filter(({ row }) => byKind(row) && shown(row));
   const doneToday = triageState().done.filter((d) => !drawnLines.some((l) => l.key === d.key && l.entry.what === d.what));
   const clear = synced && !missingPlan && waitCount === 0 && teamRows.length === 0 && ownRows.length === 0 && drawnLines.length === 0;
@@ -842,7 +862,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           </>
         )}
         <LaterRows entries={deferred} onBack={back} />
-        {(otherNews.length > 0 || teamLines) && (
+        {hasTeamFold && (
           <section aria-label="From the team" data-testid="inbox-team">
             <h2 className="iq-sec-h">
               <button type="button" className="iq-team-toggle" aria-expanded={teamExpanded}
@@ -850,15 +870,16 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
                 <ChevronRightIcon />From the team <span className="text-ink-3">{otherNews.length}</span>
               </button>
               {newTeam.length > 0 && <span className="n" data-testid="team-count"><StateMark mark="waiting" label={`${newTeam.length} new`} /></span>}
-              {unreadTeam.length > 0 && waitCount === 0 &&
-                <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>}</h2>
+              {markAllRead}</h2>
             <div hidden={!teamExpanded}>
               {withLines(otherNews, "team")}
             </div>
           </section>
         )}
         {account && (threadRows.length > 0 || (from === "all" && !kinds)) && (
-          <QuietThreads key={JSON.stringify(account)} client={client} account={account} stacked={stacked} replyCount={threadRows.length} onExpanded={setThreadsExpanded}
+          <QuietThreads key={JSON.stringify(account)} client={client} account={account} stacked={stacked} replyCount={threadRows.length}
+            unreadReplies={threadRows.some(unread)} expanded={threadsExpanded} onExpanded={setThreadsExpanded}
+            showQuiet={from === "all" && !kinds} actions={!hasTeamFold ? markAllRead : null}
             shown={threadRows.flatMap((r) => r.items.map((i) => `${i.chat?.conv}:${i.chat?.root}`)).join(" ")}
             open={(conv, root) => ctx.onNavigate?.({ screen: "chat", conv, thread: root })}>
             {threadRows.length > 0 && <div data-testid="inbox-threads">{threadRows.map(chatRow)}</div>}
@@ -979,6 +1000,7 @@ function QueueRow(props: RowProps & { stacked: boolean; relatedAccount: string }
         role="button" tabIndex={0} aria-expanded={open} onClick={onToggle}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
+          if (event.key === "Enter" && open) return;
           event.preventDefault();
           onToggle();
         }}>
@@ -1101,9 +1123,11 @@ function RowBody(props: RowProps & { title: string; related: RelatedInfoProps["r
       if (row.part === "wait") markRead();
       nav(sharedDesignRoute(item, ctx));
     } : undefined;
+  const primaryLink = OWNERSHIP_KINDS.includes(row.kind) || ["doc", "signed_off", "changes_requested"].includes(row.kind)
+    || (opensVisual(item) && (isPlan(item) || PLAN_CARD_KINDS.includes(row.kind)));
   return (
     <div className="iq-body" data-testid="row-body">
-      <ItemLinks item={item} ctx={ctx} showDocument={row.kind !== "org_notice" && (row.kind !== "review_requested" || row.items.length === 1)} onOpenDocument={planLink} />
+      <ItemLinks item={item} ctx={ctx} primary={primaryLink} showDocument={row.kind !== "org_notice" && (row.kind !== "review_requested" || row.items.length === 1)} onOpenDocument={planLink} />
       {row.kind === "question" && <RelatedInfo results={related} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
     </div>
