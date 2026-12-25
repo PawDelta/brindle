@@ -32,13 +32,14 @@ import { lastConv } from "../../store/storage";
 import { StoreContext } from "../../store/useStore";
 import { LibraryList, type LibraryListClient } from "../Library/LibraryList";
 import { LibraryBoard, localCardIds } from "../Library/LibraryBoard";
+import type { TaskClient } from "../Library/BoardTaskWindow";
 import { useOwnership } from "../Library/PlanOwnership";
 import { useAskTeammate } from "../Library/AskTeammate";   // l2
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { channelBoardRows, channelPlanLinks } from "../Chat/channelPlans";
 import { useChatWindow } from "../Chat/useChat";
 
-export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient
+export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient & TaskClient
   & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>
   & Partial<Pick<DaemonClient, "chatMembers" | "chatAskTeammate" | "chatMessages">>;   // l2: Ask a teammate
 
@@ -77,6 +78,8 @@ export interface DocsViewProps {
   conv?: string;
   channelPlans?: string;
   onPickChannel?(conv: string | undefined): void;
+  onOpenTaskLink?(url: string): void;
+  refresh?(): Promise<void>;
   card?: string;
   /* What the sidebar picked: a stage, a folder (libraryStages.folderKey) or a repo (its root). */
   stage?: LibraryStage;
@@ -524,7 +527,7 @@ function ChannelBoardWindow({ client, conv }: { client: DaemonClient; conv: stri
   return null;
 }
 
-function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, channelPlans, onPickChannel, card: focusCard, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
+function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, stage, archived, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, channelPlans, onPickChannel, onOpenTaskLink, refresh, card: focusCard, signIn }: DocsViewProps & { signIn: ReturnType<typeof useLibrarySignIn> }) {
   // Opened from a channel (its header) or for a card (a source): its board, whatever was last picked.
   // Archived plans are a list only.
   const [layout, setLayout] = useState<Layout>(() => (archived ? "list" : channelPlans || conv || focusCard ? "board" : readLayout()));
@@ -894,6 +897,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       )}
       {boardShown && (
         <LibraryBoard docs={shown} unavailable={channelRows?.unavailable.filter(({ title }) => !q || title.toLowerCase().includes(q))} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
+          taskClient={client} taskRepo={(id) => inRepo ?? placements.get(id)?.repo ?? undefined} onOpenTaskLink={onOpenTaskLink} refresh={refresh}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={chat && boardChannelOf && (onPickChannel || "chatOrder" in client) ? boardChannelOf : null}
           proposals={!channelPlans && ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}

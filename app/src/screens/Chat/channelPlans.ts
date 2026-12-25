@@ -1,4 +1,5 @@
 import type { AnalysisDoc, DocHistoryEntry } from "../../api/client";
+import type { InboxItemDTO } from "../../api/schema";
 import type { ChatConvDTO, ChatPostDTO } from "../../store/chat";
 import { isPlanDoc, latestRows, needsYou, newestFirst, signOffs, stageOf, type DesignRecord, type Queue } from "../Library/libraryStages";
 
@@ -91,6 +92,24 @@ export function waitingReason(doc: AnalysisDoc, queue: Queue, record: DesignReco
     && signOffs(record?.design)?.people.some((person) => person.sub === me && person.required && !person.signed) ? "review" : null;
 }
 
+export function planQuestions(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord>, inbox: InboxItemDTO[], me: string) {
+  const questions = new Map<string, InboxItemDTO>();
+  for (const item of inbox) {
+    if (item.kind !== "question" || item.chat) continue;
+    const candidates = docs.filter((doc) => {
+      if (item.doc != null) return String(item.doc) === doc.id;
+      if (item.visual_id) return item.visual_id === doc.source?.ref || item.visual_id === doc.local_plan_id;
+      const ownership = records.get(doc.id)?.design?.ownership;
+      const session = item.root_id ?? item.agent_id;
+      if (!session || !me) return false;
+      if (ownership?.build) return ownership.build.by.id === me && ownership.build.session === session;
+      return (ownership?.author.id ?? doc.created_by) === me && doc.source?.session === session;
+    });
+    if (candidates.length === 1 && !questions.has(candidates[0].id)) questions.set(candidates[0].id, item);
+  }
+  return questions;
+}
+
 export function stuckPlan(doc: AnalysisDoc, input: Pick<ChannelPlansInput, "records" | "queue" | "history" | "now">): StuckPlan | undefined {
   const { records, queue, history, now } = input;
   const record = records.get(doc.id);
@@ -125,7 +144,7 @@ export function stuckPlan(doc: AnalysisDoc, input: Pick<ChannelPlansInput, "reco
 }
 
 export function groupChannelPlans(input: ChannelPlansInput): ChannelPlanGroups {
-  const { records, queue, questionDocIds, now } = input;
+  const { records, queue, questionDocIds } = input;
   const groups: ChannelPlanGroups = { waiting: [], stuck: [], building: [], review: [], approved: [], drafting: [], shipped: 0, unavailable: [] };
   const stuck = new Map<string, number>();
   const { visible, unavailable } = channelBoardRows(input);

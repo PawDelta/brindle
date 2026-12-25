@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AnalysisDoc, DaemonClient, DocHistoryEntry } from "../../api/client";
-import type { InboxItemDTO } from "../../api/schema";
 import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { useLibraryDocs } from "../../components/useLibraryDocs";
@@ -16,7 +15,7 @@ import { cardMove, changedAgo, docQueue, orderedColumn, stageOf, type DesignReco
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { seedDraftText } from "../Session/Chat/Composer";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
-import { channelPlanLinks, channelPlanRows, groupChannelPlans, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
+import { channelPlanLinks, channelPlanRows, groupChannelPlans, planQuestions, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
 
@@ -224,24 +223,6 @@ function usePlanHistory(client: DaemonClient, ids: string, records: Map<string, 
     return () => { live = false; };
   }, [client, ids, records]);
   return read?.ids === ids && read.records === records ? read.history : NO_HISTORY;
-}
-
-function planQuestions(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord>, inbox: InboxItemDTO[], me: string) {
-  const questions = new Map<string, InboxItemDTO>();
-  for (const item of inbox) {
-    if (item.kind !== "question" || item.chat) continue;
-    const candidates = docs.filter((doc) => {
-      if (item.doc != null) return String(item.doc) === doc.id;
-      if (item.visual_id) return item.visual_id === doc.source?.ref || item.visual_id === doc.local_plan_id;
-      const ownership = records.get(doc.id)?.design?.ownership;
-      const session = item.root_id ?? item.agent_id;
-      if (!session || !me) return false;
-      if (ownership?.build) return ownership.build.by.id === me && ownership.build.session === session;
-      return (ownership?.author.id ?? doc.created_by) === me && doc.source?.session === session;
-    });
-    if (candidates.length === 1 && !questions.has(candidates[0].id)) questions.set(candidates[0].id, item);
-  }
-  return questions;
 }
 
 function PlanGroup({ title, yours, note, children }: { title: string; yours?: boolean; note?: string; children: ReactNode }) {

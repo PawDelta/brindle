@@ -77,7 +77,7 @@ import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
-import { useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
+import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
 import { isPaused } from "./store/overview";
 import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
 import { OpenSessionContext, PanesReadyContext, type PanesReady, type VerifiedWorkerTarget } from "./store/panes";
@@ -225,6 +225,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           onBackToSession={docsFrom && (() => navigate({ screen: "session", root: docsFrom.root, repo: docsFrom.repo, agent: docsFrom.root }))}
           conv={route.conv} card={route.card} channelPlans={route.channelPlans}
           onPickChannel={(channelPlans) => navigate({ ...route, channelPlans })}
+          onOpenTaskLink={(url) => navigate(deepLinkRoute(url, route))}
         />
       );
     case "shared-design":
