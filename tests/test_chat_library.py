@@ -382,7 +382,7 @@ def test_teammates_text_cannot_close_the_data_wrapper_of_a_library_search_reques
         assert text.rstrip().endswith(chat_verbs.DATA_CLOSE), verb
 
 
-def test_l2_a_member_without_access_gets_title_and_kind_only(db, monkeypatch):
+def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "the plan",
             "library": {"doc": "doc_plan", "title": "Billing plan", "kind": "plan"}}
     api = LibraryApi(convs={CONV: [plan]})
@@ -396,6 +396,21 @@ def test_l2_a_member_without_access_gets_title_and_kind_only(db, monkeypatch):
     assert shown["access"] is False
     assert (shown["title"], shown["kind"]) == ("Billing plan", "plan")       # from the message's snapshot
     assert set(shown) <= {"doc", "title", "kind", "stage", "access"}          # title and kind, no content
+    assert links.json().get("review") is None
+
+    review = {"rev": 2, "reviewers": [{"sub": api.sub, "required": True}],
+              "sign_offs": [{"sub": "u_maya", "rev": 1, "at": 1}]}
+    monkeypatch.setattr(analysis_docs, "api", lambda *_args, **_kwargs: {
+        "title": "Billing plan", "kind": "plan", "design": review,
+    })
+    allowed = client.get("/v1/chat/library/doc_plan/links").json()
+    assert allowed["links"][0]["access"] is True
+    assert allowed["review"]["reviewers"] == review["reviewers"]
+    assert allowed["review"]["sign_offs"] == [{"sub": "u_maya", "rev": 1}]
+    review["can_sign_off"] = None
+    denied = client.get("/v1/chat/library/doc_plan/links").json()
+    assert denied["review"]["can_sign_off"] is False
+    assert allowed["review"]["can_sign_off"] is True
 
 
 def test_team_rules_cache_is_for_viewing_only(monkeypatch):

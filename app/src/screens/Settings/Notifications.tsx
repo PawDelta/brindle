@@ -13,7 +13,7 @@ import { h2, quiet } from "../../components/ui";
 import { chatConvs, type ChatMeDTO, type ChatState } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
-import { convTitle } from "../Chat/ChannelHeader";
+import { useConvTitle } from "../Chat/sidebarPeople";
 
 export interface NotificationsProps {
   client: DaemonClient;
@@ -67,6 +67,7 @@ export function Notifications({ client }: NotificationsProps): ReactElement {
 
 function AccountNotifications({ client, chat, account }: NotificationsProps & { chat: ChatState; account: ChatAccount }): ReactElement {
   const store = useStore();
+  const titleOf = useConvTitle();
   const { me } = chat;
   const inbox = useAppState((s) => s.inbox);
   const [busy, setBusy] = useState<string | null>(null);
@@ -127,7 +128,7 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
 
   return (
     <div className="flex flex-col gap-s3" data-testid="notifications" data-state="on">
-      {error && <p role="alert" className="text-sm text-sap">{error}</p>}
+      {error && <p role="alert" className="text-sm text-fail">{error}</p>}
       <Part id="notify-pause" title="Pause" blurb="Holds notifications and sounds. The Inbox number and the sidebar's marks still update.">
         <div className="flex flex-wrap items-center gap-2 py-1" data-state={pausedUntil ? "paused" : "on"} data-testid="pause-state">
           {pausedUntil ? (
@@ -172,7 +173,7 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
               <li key={c.conv} className="flex items-center gap-2 text-sm">
                 <label className="flex flex-1 items-center gap-2 text-ink">
                   <input type="checkbox" checked={!!c.muted} data-conv={c.conv} disabled={busy !== null} onChange={(e) => mute(c.conv, e.target.checked)} />
-                  {c.type === "channel" ? `#${convTitle(c)}` : convTitle(c)}
+                  {c.type === "channel" ? "#" : ""}{titleOf(c)}
                 </label>
               </li>
             ))}

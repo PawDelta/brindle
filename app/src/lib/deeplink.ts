@@ -20,6 +20,7 @@
    malformed link to a supported destination opens the "couldn't open this link" page. */
 
 import { useEffect, useRef } from "react";
+import { handleMediaConnectLink } from "../media/connect/officialConnect";
 import type { Route } from "../routes";
 
 /* A plan a link names. `org`, `team` and `plan`: the link's slugs, for reading only. */
@@ -48,7 +49,6 @@ export type DeepLink = PlanLink | OrgLink | DocLink;
 const PREFIX = "brindle://plan/";
 const ORG_PREFIX = "brindle://org/";
 const DOC_PREFIX = "brindle://doc/";
-const MEDIA_CONNECT_LINK = "brindle://media/connect";
 /* An org id, as the engine takes one (brindle.pro.auth ORG_ID_RE). */
 const ORG_ID = /^[A-Za-z0-9_-]{1,64}(?![\s\S])/;
 /* A Library design id (brindle.pro.shared_reader.DOC_ID). */
@@ -69,7 +69,7 @@ export function parseOrgLink(raw: unknown): OrgLink | null {
   return ORG_ID.test(org) ? { kind: "org", org } : null;
 }
 
-function parseDocLink(raw: unknown): DocLink | null {
+export function parseDocLink(raw: unknown): DocLink | null {
   if (typeof raw !== "string" || raw.length > MAX_LENGTH || !raw.startsWith(DOC_PREFIX)) return null;
   const [doc, query, extra] = raw.slice(DOC_PREFIX.length).split("?");
   if (extra !== undefined || !DOC_ID.test(doc)) return null;
@@ -132,11 +132,6 @@ export function deepLinkRoute(raw: unknown, from: Route | null): Route {
 export interface DeepLinkSource {
   take(): Promise<string[]>;
   subscribe(nudge: () => void): Promise<unknown>;
-}
-
-function handleMediaConnectLink(raw: string): boolean {
-  // OAuth completion is wired when hosted account connection ships.
-  return raw === MEDIA_CONNECT_LINK || raw.startsWith(`${MEDIA_CONNECT_LINK}?`);
 }
 
 /* The app's one owner of the shell's links, for as long as the page lives: it listens once, and

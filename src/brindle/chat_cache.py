@@ -21,7 +21,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator, Literal
 
 from brindle import paths
 from brindle.db import DB
@@ -796,10 +796,11 @@ def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:
 CONV_FIELDS = ("name", "topic", "state", "visibility", "links", "slack", "slack_channel", "version")
 
 
-def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
+def keep_conv(db: DB, org: str, conv: str, got: dict, *, settles: list[int] | None = None) -> bool:
     """A ``Conv`` the server answered (after a ``conv`` event, or a Slack link changed, card b2), kept on
     the cached row. A field it names replaces the cached one, and a null one is removed. Returns
-    whether the answer was applied to a cached conversation."""
+    whether the answer was applied to a cached conversation. If it names links, settle the supplied
+    conversation reads in the same write."""
     fields = {k: got[k] for k in CONV_FIELDS if k in got}
     if not fields:
         return False
@@ -810,20 +811,22 @@ def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
                          "WHERE org=? AND conv=? AND (? IS NULL OR json_extract(row, '$.version') IS NULL "
                          "OR json_extract(row, '$.version') <= ?)",
                          (json.dumps(fields), org, conv, version, version)).rowcount > 0
+        if kept and settles and "links" in got:
+            settle_conv_rereads(c, org, conv, settles)
         retired = _retire_offers(c, org, addresses, conv) if kept else []
     _finish_retired(db, org, retired)
     return kept
 
 
 def keep_created(db: DB, org: str, conv: dict) -> bool:
-    """A conversation the person just created, from the server's ``Conv`` in the create reply: cached at
-    once, so its creator can send to it or link it before the server's member event arrives. A row already
-    there (the event came first) is left as the bootstrap wrote it; the event's refresh then replaces this one."""
+    """Cache a newly created or joined conversation from the server's ``Conv`` before its member event.
+    If the event arrived first, keep the row the bootstrap wrote."""
     if not isinstance(conv.get("conv"), str):
         return False
-    return db.conn.execute("INSERT INTO chat_convs (org, conv, type, row) VALUES (?, ?, ?, ?) "
+    return db.conn.execute("INSERT INTO chat_convs (org, conv, type, row, head, floor) VALUES (?, ?, ?, ?, ?, ?) "
                            "ON CONFLICT (org, conv) DO NOTHING",
-                           (org, conv["conv"], str(conv.get("type") or ""), json.dumps(conv))).rowcount > 0
+                           (org, conv["conv"], str(conv.get("type") or ""), json.dumps(conv),
+                            int(conv.get("head") or 0), int(conv.get("floor") or 0))).rowcount > 0
 
 
 def _set(c: sqlite3.Connection, org: str, name: str, value: Any) -> None:
@@ -862,21 +865,25 @@ def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
     name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address.
     A channel owed a read since a ``conv`` event (``CONV_REREAD``) is left out: its links may have changed
     and the cached ones are unknown until the read succeeds, a restart included."""
+    return sorted(conv for conv, owed in _matching_channels(db, org, address) if not owed)
+
+
+def _matching_channels(db: DB, org: str, address: str | None) -> Iterator[tuple[str, bool]]:
     if not address or not ADDRESS.match(address):
-        return []
-    owed = {r[0] for r in db.conn.execute("SELECT DISTINCT conv FROM chat_rereads WHERE org=? AND root=?",
-                                          (org, CONV_REREAD))}
-    found = []
-    for conv in convs(db, org):
-        if not active_channel(conv) or conv["conv"] in owed:
+        return
+    rows = db.conn.execute("SELECT c.*, EXISTS (SELECT 1 FROM chat_rereads r "
+                           "WHERE r.org=c.org AND r.conv=c.conv AND r.root=?) AS owed "
+                           "FROM chat_convs c WHERE c.org=?", (CONV_REREAD, org))
+    for row in rows:
+        conv = dict(row)
+        if not active_channel(conv):
             continue
         try:
             links = json.loads(conv.get("row") or "{}").get("links") or []
         except (ValueError, AttributeError):
             continue
         if isinstance(links, list) and address in links:
-            found.append(conv["conv"])
-    return sorted(found)
+            yield conv["conv"], bool(conv["owed"])
 
 
 def repo_linked(db: DB, org: str | None, address: str | None) -> bool:
@@ -885,14 +892,27 @@ def repo_linked(db: DB, org: str | None, address: str | None) -> bool:
     for ``org`` and signed in as someone (``on_since`` and ``me``), and a live channel of ``org`` the person
     is in whose links name ``address``. A link in another org, a channel linking another repository, or
     anything unknown is no link. Local reads only: never asks the server or the sign-in."""
+    return repo_link_state(db, org, address) == "linked"
+
+
+def repo_link_state(db: DB, org: str | None, address: str | None, *,
+                    owner: str | None = None) -> Literal["linked", "pending", "unlinked"]:
+    """A matching cached channel with a conversation read owed is pending. A confirmed link in any
+    matching channel takes precedence. If supplied, owner must match the cached account."""
     if not org:
-        return False
+        return "unlinked"
     try:
-        if person(db, org, "on_since") is None or not (person(db, org, "me") or {}).get("sub"):
-            return False
-        return bool(linked_channels(db, org, address))
+        sub = (person(db, org, "me") or {}).get("sub")
+        if not sub or (owner is not None and owner != sub) or person(db, org, "on_since") is None:
+            return "unlinked"
+        state = "unlinked"
+        for _, owed in _matching_channels(db, org, address):
+            if not owed:
+                return "linked"
+            state = "pending"
+        return state
     except (sqlite3.Error, ValueError, AttributeError):
-        return False
+        return "unlinked"
 
 
 class _Reads:
@@ -955,6 +975,25 @@ def set_person(db: DB, org: str, name: str, value: Any) -> None:
         _set(c, org, name, value)
         if name == "me":
             _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
+
+
+def replace_pending_photo(db: DB, photo: str | None, account: tuple[str, str] | None) -> None:
+    """A local edit supersedes any queued edit of the machine's single profile photo."""
+    with db.tx() as c:
+        c.execute("DELETE FROM chat_person WHERE name IN ('photo_pending', 'photo_unshared')")
+        if account is not None:
+            org, sub = account
+            _set(c, org, "photo_pending", {"sub": sub, "image": photo})
+
+
+def finish_photo(db: DB, org: str, me: dict | None = None, *, refused_sub: str | None = None) -> None:
+    with db.tx() as c:
+        if me is not None:
+            _set(c, org, "me", me)
+            _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
+        c.execute("DELETE FROM chat_person WHERE org=? AND name='photo_pending'", (org,))
+        if refused_sub is not None:
+            _set(c, org, "photo_unshared", refused_sub)
 
 
 def advance_local_read(db: DB, org: str, conv: str, seq: int) -> int | None:

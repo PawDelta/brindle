@@ -29,7 +29,7 @@ it("connects Media through the system browser and exchanges the loopback code wi
     if (path === "/v1/media/server/session" && method === "POST") {
       const submitted = JSON.parse(body) as { code: string; code_verifier: string };
       const expected = createHash("sha256").update(submitted.code_verifier).digest("base64url");
-      connected = opened?.origin === "https://media.getbrindle.io" &&
+      connected = opened?.origin === "https://encore.getbrindle.io" &&
         opened.pathname === "/auth/signin/brindle" && opened.searchParams.get("code_challenge_method") === "S256" &&
         opened.searchParams.get("code_challenge") === expected && submitted.code === "code-from-browser";
       if (!connected) return { status: 403, body: "{}" };
@@ -38,7 +38,7 @@ it("connects Media through the system browser and exchanges the loopback code wi
   });
 
   render(<MediaServerSetting client={tauriClient()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Connect to Media" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connect to Encore" }));
   expect(await screen.findByRole("button", { name: "Disconnect" })).toBeTruthy();
 });
 

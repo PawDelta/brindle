@@ -1,62 +1,52 @@
 import type { HTMLAttributes, ReactNode } from "react";
 import type { Platform, PostSlot } from "./types";
 import { PLATFORM_NAMES } from "./types";
+import facebook from "./connect/brand/facebook.png";
+import instagram from "./connect/brand/instagram.png";
+import linkedin from "./connect/brand/linkedin.png";
+import tiktok from "./connect/brand/tiktok-button-black.svg?raw";
+import youtube from "./connect/brand/youtube.svg";
 
 /* Small pieces the three Media views share. */
 
-/* The X and Bluesky marks are the paths from simple-icons (CC0, https://simpleicons.org), drawn in the ink
-   colour, never a brand colour. LinkedIn keeps a placeholder "in" tile until its own mark is settled. */
-const X_PATH = "M14.234 10.162 22.977 0h-2.072l-7.591 8.824L7.251 0H.258l9.168 13.343L.258 24H2.33l8.016-9.318L16.749 24h6.993zm-2.837 3.299-.929-1.329L3.076 1.56h3.182l5.965 8.532.929 1.329 7.754 11.09h-3.182z";
+/* Each network's rules allow its logo only as supplied, so these are never tinted with the ink colours. LinkedIn,
+   Facebook, Instagram and YouTube are their own files. X, TikTok and Bluesky are pure black or white (--m-mark):
+   Bluesky asks for that beside other networks' icons. The X and Bluesky paths are simple-icons' (CC0,
+   https://simpleicons.org); TikTok's is the glyph in its supplied button. */
+export const X_PATH = "M14.234 10.162 22.977 0h-2.072l-7.591 8.824L7.251 0H.258l9.168 13.343L.258 24H2.33l8.016-9.318L16.749 24h6.993zm-2.837 3.299-.929-1.329L3.076 1.56h3.182l5.965 8.532.929 1.329 7.754 11.09h-3.182z";
 const BLUESKY_PATH = "M5.202 2.857C7.954 4.922 10.913 9.11 12 11.358c1.087-2.247 4.046-6.436 6.798-8.501C20.783 1.366 24 .213 24 3.883c0 .732-.42 6.156-.667 7.037-.856 3.061-3.978 3.842-6.755 3.37 4.854.826 6.089 3.562 3.422 6.299-5.065 5.196-7.28-1.304-7.847-2.97-.104-.305-.152-.448-.153-.327 0-.121-.05.022-.153.327-.568 1.666-2.782 8.166-7.847 2.97-2.667-2.737-1.432-5.473 3.422-6.3-2.777.473-5.899-.308-6.755-3.369C.42 10.04 0 4.615 0 3.883c0-3.67 3.217-2.517 5.202-1.026";
+
+const TIKTOK_PATH = tiktok.match(/<path fill-rule="evenodd" clip-rule="evenodd" d="([^"]+)"/)![1];
+// The letters in LinkedIn's file are see-through. White behind them, inside the tile, keeps them white in dark.
+const LINKEDIN_LETTERS = "linear-gradient(#fff, #fff) 25% 50% / 68% 68% no-repeat";
+const LOGO_FILES: Partial<Record<Platform, string>> = { linkedin, facebook, instagram, youtube };
 
 /* An email goes out through the customer's own email tool, not a network, but it sits in the same slots. */
 export type MarkKind = Platform | "email";
 export const PREVIEWED = "Previewed";
 
 export function PlatformMark({ platform, size = 16 }: { platform: MarkKind; size?: number }) {
-  return (
-    <svg role="img" aria-label={platform === "email" ? "Email" : PLATFORM_NAMES[platform]} data-platform={platform} width={size} height={size} viewBox="0 0 24 24" className="shrink-0 text-ink-2">
-      {platform === "email" && (
+  if (platform === "email") {
+    return (
+      <svg role="img" aria-label="Email" data-platform="email" width={size} height={size} viewBox="0 0 24 24" className="shrink-0 text-ink-2">
         <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
           <rect x="3" y="5.500" width="18" height="13" rx="2.500" />
           <path d="m3.500 7.500 8.500 6.500 8.500-6.500" />
         </g>
-      )}
-      {platform === "x" && <path fill="currentColor" d={X_PATH} />}
-      {platform === "bluesky" && <path fill="currentColor" d={BLUESKY_PATH} />}
-      {platform === "linkedin" && (
-        <>
-          {/* Inset to 20px so its solid tile weighs the same as the X and Bluesky marks; the letters are drawn, not set in a font. */}
-          <rect x="2" y="2" width="20" height="20" rx="4" fill="currentColor" />
-          <g fill="var(--canvas)">
-            <rect x="6.4" y="9.8" width="2.6" height="7.6" rx=".4" />
-            <circle cx="7.7" cy="7.2" r="1.5" />
-            <path d="M10.9 9.8h2.5v1.1c.5-.8 1.400-1.300 2.600-1.300 1.900 0 2.800 1.200 2.800 3.300v4.500h-2.600v-4.100c0-1-.4-1.600-1.300-1.600-.9 0-1.400.6-1.400 1.600v4.100h-2.600z" />
-          </g>
-        </>
-      )}
-      {platform === "instagram" && (
-        <g fill="none" stroke="currentColor" strokeWidth="1.6">
-          <rect x="3" y="3" width="18" height="18" rx="5.5" />
-          <circle cx="12" cy="12" r="4.2" />
-          <circle cx="17.2" cy="6.8" r=".6" fill="currentColor" />
-        </g>
-      )}
-      {platform === "facebook" && (
-        <>
-          <rect width="24" height="24" rx="5" fill="currentColor" />
-          <path d="M13.4 21v-7.2h2.4l.4-2.8h-2.8V9.3c0-.8.3-1.4 1.4-1.4h1.5V5.4c-.3 0-1.2-.1-2.2-.1-2.1 0-3.600 1.300-3.600 3.700V11H8v2.800h2.500V21z" fill="var(--canvas)" />
-        </>
-      )}
-      {platform === "youtube" && (
-        <>
-          <rect x="1.5" y="4.5" width="21" height="15" rx="4.5" fill="currentColor" />
-          <path d="M10 8.800v6.400l5.400-3.200z" fill="var(--canvas)" />
-        </>
-      )}
-      {platform === "tiktok" && (
-        <path fill="currentColor" d="M16.600 3c.3 2.300 1.600 3.700 3.900 3.800v3c-1.400.1-2.600-.3-3.900-1.100v6.200c0 5.500-6 7.200-8.500 3.300-1.600-2.500-.6-6.900 4.100-7.100v3.200c-.4.100-.8.200-1.200.400-1.100.4-1.700 1.200-1.500 2.400.3 2.400 4.700 3.100 4.300-1.600V3z" />
-      )}
+      </svg>
+    );
+  }
+  const file = LOGO_FILES[platform];
+  if (file) {
+    return <img src={file} alt={PLATFORM_NAMES[platform]} data-platform={platform} width={size} height={size} className="shrink-0 object-contain"
+      style={{ width: size, height: size, background: platform === "linkedin" ? LINKEDIN_LETTERS : undefined }} />;
+  }
+  return (
+    <svg role="img" aria-label={PLATFORM_NAMES[platform]} data-platform={platform} width={size} height={size}
+      viewBox={platform === "tiktok" ? "14.16 10.92 20 20" : "0 0 24 24"} fill="var(--m-mark)" className="shrink-0">
+      {platform === "x" && <path d={X_PATH} />}
+      {platform === "bluesky" && <path d={BLUESKY_PATH} />}
+      {platform === "tiktok" && <path fillRule="evenodd" clipRule="evenodd" d={TIKTOK_PATH} />}
     </svg>
   );
 }

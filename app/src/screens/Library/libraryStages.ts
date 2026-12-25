@@ -106,7 +106,7 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
 
 /* The plan's documents collapsed to one, the one at its latest version (the newest when tied); a
    document that is not a plan stays as it is. Order is kept. */
-export function latestRows(docs: AnalysisDoc[], records: Map<string, DesignRecord> = new Map()): AnalysisDoc[] {
+export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
   const version = (d: AnalysisDoc) => versionLine(d, records.get(d.id)).latest ?? 0;
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();
@@ -256,7 +256,7 @@ export function signOffRows(design?: DesignReview | null): { sub: string; role: 
 
 /* A row's sign-offs: each reviewer once (signed on the revision on screen or not), and how many of
    the required ones have signed. Null for a design with no reviewers. */
-export function signOffs(design?: DesignReview | null): { people: { sub: string; signed: boolean; required: boolean }[]; signed: number; required: number } | null {
+export function signOffs(design?: Pick<DesignReview, "rev" | "reviewers" | "sign_offs"> | null): { people: { sub: string; signed: boolean; required: boolean }[]; signed: number; required: number } | null {
   const reviewers = design?.reviewers ?? [];
   if (!design || reviewers.length === 0) return null;
   const signedNow = (sub: string) => (design.sign_offs ?? []).some((s) => s.sub === sub && (s.rev === undefined || s.rev === design.rev));

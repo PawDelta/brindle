@@ -13,7 +13,8 @@
    4 / 8 / 12 / 16 (inside a turn) / 32 (between turns). */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon } from "../../../components/icons";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from "../../../components/icons";
+import { StateMark } from "../../../components/StateMark";
 import Logo from "../../../components/Logo";
 import { button, main, quiet } from "../../../components/ui";
 import { hunksOf, type FileDiff } from "../../Branch/parseDiff";
@@ -253,8 +254,7 @@ function Words({ reply, ctx }: { reply: Said; ctx: Ctx }) {
 function CreditLine({ credit }: { credit: Credit }) {
   return (
     <div className="flex items-center gap-1.5 text-[12px] leading-[19px] text-ink-3" data-testid="credit">
-      <span className="size-1.5 shrink-0 rounded-full bg-pass" aria-hidden />
-      <span className="text-ink-2">{credit.who}</span>
+      <span className="text-pass">{credit.who}</span>
       <span className="min-w-0 truncate">
         {credit.branch && `on ${credit.branch}`}
         {credit.branch && credit.seconds !== null && " · "}
@@ -367,7 +367,7 @@ function MessageView({ message, acknowledgement }: { message: Message; acknowled
     return (
       <details className="group px-1 py-1 text-[12px] leading-[19px] text-ink-2" data-testid="notice">
         <summary className="flex cursor-pointer list-none items-baseline gap-1.5 rounded-ctl [&::-webkit-details-marker]:hidden">
-          <span className="size-1.5 shrink-0 -translate-y-px rounded-full bg-ink-3" aria-hidden />
+          <span className="w-1.5 shrink-0" aria-hidden />
           <span className="line-clamp-2 min-w-0 break-words">{activity.text}</span>
           {time}
           <span className="ml-auto shrink-0 pl-2 text-ink-3 group-hover:text-ink">
@@ -500,8 +500,8 @@ function WorkerState({ worker, now }: { worker: Worker; now: number | null }) {
   const done = worker.finished !== null;
   const time = workerTime(worker, now);
   return (
-    <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink-2" data-testid="worker-state" data-state={done ? "finished" : "working"}>
-      {done ? <CheckIcon size={13} className="text-pass" /> : <span className="size-1.5 rounded-full bg-branch" />}
+    <span className={`flex shrink-0 items-center gap-1.5 text-[12.5px] ${done ? "text-pass" : "text-work"}`} data-testid="worker-state" data-state={done ? "finished" : "working"}>
+      <StateMark mark={done ? "done" : "working"} label={done ? "Finished" : "Working"} />
       {done ? "finished" : "working"}
       {time && <span className="ml-1.5 min-w-[38px] text-right font-mono text-[12px] text-ink-3">{time}</span>}
     </span>
@@ -516,9 +516,9 @@ function WorkerLine({ worker, now }: { worker: Worker; now: number | null }) {
   return (
     <details className="group px-1 text-[13px] leading-[20px] text-ink-2" data-testid="worker-line" data-state={done ? "finished" : "working"}>
       <summary className={`flex list-none items-center gap-2 rounded-ctl [&::-webkit-details-marker]:hidden ${summary ? "cursor-pointer" : "cursor-default"}`} onClick={(e) => !summary && e.preventDefault()}>
-        {done ? <CheckIcon size={13} className="shrink-0 text-pass" /> : <span className="mx-[3.5px] size-1.5 shrink-0 rounded-full bg-branch" aria-hidden />}
+        <StateMark mark={done ? "done" : "working"} label={done ? "Finished" : "Working"} />
         <span className="min-w-0 truncate">
-          <span className="text-ink">{worker.who} {done ? "finished" : "working"}</span>
+          <span className="text-ink">{worker.who}</span>{" "}<span className={done ? "text-pass" : "text-work"}>{done ? "finished" : "working"}</span>
           {worker.branch && ` on ${worker.branch}`}
         </span>
         {time && <span className="shrink-0 font-mono text-[12px] text-ink-3">{time}</span>}
@@ -624,22 +624,22 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
       );
     case "fail":
       return (
-        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-fail" data-outcome="fail">
-          <CloseIcon size={12} />
+        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink" data-outcome="fail">
+          <StateMark mark="stopped" label="Failed" />
           {outcome.text}
         </span>
       );
     case "running":
       return (
-        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink-2" data-outcome="running">
-          <span className="size-1.5 rounded-full bg-branch" />
+        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-work" data-outcome="running">
+          <StateMark mark="working" label="Running" />
           running
         </span>
       );
     case "asked":
       return (
-        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-sap">
-          <span className="size-1.5 rounded-full bg-sap" />
+        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink">
+          <StateMark mark="waiting" label="Waiting" />
           waiting
         </span>
       );
@@ -695,7 +695,7 @@ function DiffWell({ lines, start }: { lines: string[]; start: number | null }) {
 
 /* The reply still arriving: a soft caret after its text. */
 function Caret() {
-  return <span className="ml-0.5 inline-block h-[14px] w-[7px] translate-y-[2px] rounded-[2px] bg-branch/70" aria-hidden />;
+  return <span className="ml-0.5 inline-block h-[14px] w-[7px] translate-y-[2px] rounded-[2px] bg-ink/70" aria-hidden />;
 }
 
 /* ---------- the permission ---------- */
@@ -744,9 +744,9 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
   const diff = diffOf(step);
   const off = !port || busy;
   return (
-    <div className="rounded-card bg-sap-soft p-3" data-testid="permission" data-state="waiting">
+    <div className="rounded-card bg-here-block p-3" data-testid="permission" data-state="waiting">
       <div className="flex items-center gap-2 px-1 text-[13px]">
-        <span className="size-1.5 shrink-0 rounded-full bg-sap" />
+        <StateMark mark="waiting" label="Waiting for permission" />
         <span className="font-medium text-ink">{asking(step, agent)}</span>
         <span className="flex-1" />
         {where && <span className="truncate text-[12px] text-ink-2">in {where}</span>}
@@ -804,7 +804,7 @@ function Retrying({ resending, onResendNow }: { resending: Resending; onResendNo
     : `Resending, ${attempt}`;
   return (
     <div className={`flex items-center gap-2.5 rounded-card ${soft} py-1.5 pl-3.5 pr-1.5 text-[13px]`} data-testid="resending" data-state={release ?? "resending"}>
-      <span className="size-1.5 shrink-0 rounded-full bg-sap" />
+      <StateMark mark={release === "failed" ? "stopped" : "waiting"} label={release === "failed" ? "Failed" : "Waiting"} />
       <span className="min-w-0 flex-1 truncate">
         <span className="text-ink">{resending.route} {limited ? "is rate limiting requests" : "answered with an error"}</span>
         {resending.status != null && <span className="ml-2 font-mono text-[12px] text-ink-3">{resending.status}</span>}
@@ -833,7 +833,7 @@ function Stopped({ failure, onContinue, continuing }: { failure: Failure; onCont
   return (
     <div className="rounded-card bg-fail-soft p-3" data-testid="stopped" data-state={credentials ? "credentials" : "stopped"}>
       <div className="flex items-center gap-2 px-1 text-[13px]">
-        <CloseIcon size={12} className="text-fail" />
+        <StateMark mark="stopped" label="Stopped" />
         <span className="font-medium text-ink">{title}</span>
       </div>
       {credentials ? (

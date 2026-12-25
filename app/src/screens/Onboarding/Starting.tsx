@@ -4,14 +4,14 @@
    bar; nothing to do. When the asking fails, what went wrong and Retry. */
 
 import Logo from "../../components/Logo";
-import { alert, button } from "../../components/ui";
+import { notice, button } from "../../components/ui";
 
 export function Starting({ error, onRetry }: { error?: string | null; onRetry?(): void }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-s2 bg-canvas px-s3 text-ink" data-testid="starting" role={error ? undefined : "status"} aria-label="Starting brindle">
+    <div className="ink-controls flex h-full flex-col items-center justify-center gap-s2 bg-canvas px-s3 text-ink" data-testid="starting" role={error ? undefined : "status"} aria-label="Starting brindle">
       <Logo className="text-2xl" />
       {error ? (
-        <div className={`${alert} flex max-w-md flex-wrap items-center gap-s2`} role="alert" data-testid="starting-failed">
+        <div className={`${notice} flex max-w-md flex-wrap items-center gap-s2`} role="alert" data-testid="starting-failed">
           <span className="min-w-0 flex-1">Couldn't ask the engine what's set up: {error}</span>
           {onRetry && (
             <button type="button" className={button} onClick={onRetry}>

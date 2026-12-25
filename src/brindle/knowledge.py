@@ -346,10 +346,9 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> str:
     """With Team chat on (brindle Pro): ``decision`` queued for the organization's Library (outbox kind
     ``decision``, doc ``<org>/library``), so a teammate's ``team_search`` of the Library finds it from
     their machine (Team chat card l2). Never for a private session's decision, and only for a repository
-    a live channel of the org links (``chat_cache.repo_linked``), named by its address, never a local
-    path: any other decision stays on this machine alone. The chat link checks the link again when it
-    sends the row. Returns why a decision that should have been shared was not, else "" (it was queued,
-    or it is one that is never shared)."""
+    a live channel of the org links, named by its address, never a local path. A cached link with a
+    conversation read owed can queue, and must be confirmed before delivery. Returns why a decision
+    that should have been shared was not, else ""."""
     from brindle import chat_cache, plan_outbox
     from brindle.pro import chat_link, session_log
 
@@ -377,7 +376,7 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> str:
         try:
             account = chat_link.signed_in_account()
         except RuntimeError:
-            if any(chat_cache.repo_linked(db, org, address)
+            if any(chat_cache.repo_link_state(db, org, address) != "unlinked"
                    and not (session and _session_withheld(db, session, org)) for org in on):
                 return "brindle couldn't read or confirm your sign-in"
             return ""
@@ -386,7 +385,7 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> str:
         org, sub = account
         if org not in on:
             return ""
-    if not sub or not chat_cache.repo_linked(db, org, address):
+    if not sub or chat_cache.repo_link_state(db, org, address, owner=sub) == "unlinked":
         return ""
     lines = [f"# {decision['topic']}", "", decision["body"], ""]
     if decision.get("rationale"):
@@ -398,14 +397,13 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> str:
         "title": f"Decision: {decision['topic']}", "text": "\n".join(lines),
         "ref": f"decision {decision['id'][:8]}", "repo": address})
     with _privacy_guard(session), db.tx():
-        # The daemon can make the session private, switch chat off and drop the cache, or drop the
-        # channel that links the repository, while the sign-in was read: what the checks above saw is
-        # stale, so they are read again with the write.
+        # Privacy, chat activation, the cached account and channel links can change before queueing.
+        # Read them again with the write.
         if session and _session_withheld(db, session, org):
             return ""
-        if link is None and org not in chat_cache.chat_on_orgs(db):
+        if link is not None and link.off:
             return ""
-        if not chat_cache.repo_linked(db, org, address):
+        if chat_cache.repo_link_state(db, org, address, owner=sub) == "unlinked":
             return ""
         # The row carries the decision's id alone: which session made it stays in this machine's decisions.
         plan_outbox.queue_chat(db, str(sub), f"{org}/library", item, kind="decision")

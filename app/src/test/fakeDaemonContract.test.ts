@@ -73,6 +73,7 @@ function seeded(): FakeDaemon {
       threads: { [threadKey("c_general", 1)]: [message(2, "a reply", { root: 1 })] },
       pending: [],
       members: { c_general: [{ kind: "person", sub: "u_me", member: true }, { kind: "person", sub: "u_maya", member: true }] },
+      channelTeams: { c_general: [] },
       people: PEOPLE,
       files: { f_notes: "contract notes\n" },
       requests: REQUESTS,
@@ -135,6 +136,7 @@ it("the fake daemon's answers to the Team chat routes", async () => {
   await call("chatPatch", "PATCH", `/chat/conversations/${made.conv}`, { topic: "the contract run", if_version: made.version });
   await call("chatLinks", "PUT", `/chat/conversations/${conv}/links`, { repos: [search] });
   await call("chatMembers", "GET", `/chat/conversations/${conv}/members`);
+  await call("chatChannelPlans", "GET", `/chat/conversations/${conv}/plans`);
   await call("chatAddMembers", "POST", `/chat/conversations/${conv}/members`, { add: [{ kind: "person", id: "u_jon" }] });
   await call("chatCreate", "POST", "/chat/conversations", { type: "dm", members: [{ kind: "person", id: "u_maya" }] });
   daemon.chatJoin();

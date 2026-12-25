@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { ChevronDownIcon, ChevronRightIcon, CheckIcon, CloseIcon, PlusIcon } from "../../components/icons";
+import { ConnectStatus } from "../connect/ConnectStatus";
+import { NetworkButton } from "../connect/NetworkButton";
+import { connectedLoginAccount, type ConnectSnapshot } from "../connect/officialConnect";
 import { countText } from "../emoji/count";
 import { EmojiButton } from "../emoji/EmojiButton";
 import { ReturnIcon } from "../icons";
@@ -28,40 +31,29 @@ export interface SetupResult {
   approve: boolean;
 }
 
-/* `typed` rows keep a place for "Add another", so connected rows line up whether or not they offer it. */
-function AccountRow({ account, on, typed: own, focus, onConnect, onAnother }: { account: SetupAccount; on: boolean; typed?: boolean; focus?: boolean; onConnect(handle: string): void; onAnother?(): void }) {
-  const [typed, setTyped] = useState("");
+function AccountRow({ account, focus, busy, anotherSlot, onConnect, onAnother, login }: { account: SetupAccount; focus?: boolean; busy?: boolean; anotherSlot?: boolean; onConnect(): void; onAnother?(): void; login?: ConnectSnapshot }) {
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (focus) row.current?.scrollIntoView?.({ block: "nearest" });
   }, [focus]);
   const network = PLATFORM_NAMES[account.platform];
-  // no handle of its own yet: the person types theirs, then connects
-  const asks = !on && !account.handle;
-  const connect = <button type={asks ? "submit" : "button"} className={button} disabled={asks && !typed.trim()} aria-label={`Connect ${network}`} onClick={asks ? undefined : () => onConnect(account.handle)}>Connect</button>;
+  const statusHandle = login?.phase === "connected" || (!account.connected && login?.target?.accountId === account.id)
+    ? account.handle : undefined;
   return (
-    <li ref={row} className="flex items-center gap-s2 border-t border-line px-s2 py-[13px] first:border-t-0">
-      <PlatformMark platform={account.platform} size={20} />
-      <span className="w-28 shrink-0 truncate text-sm font-medium">{account.name}</span>
-      {asks ? (
-        <form className="flex min-w-0 flex-1 items-center gap-s1" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) onConnect(typed.trim()); }}>
-          <input aria-label={`${network} handle or page name`} placeholder="Handle or page name" value={typed} onChange={(e) => setTyped(e.target.value)} className={FIELD} />
-          {connect}
-        </form>
-      ) : (
-        <>
-          <span className="min-w-0 flex-1 truncate text-sm text-ink-2">{account.handle || typed.trim()}</span>
-          {on ? (
-            <span data-state="connected" className="flex items-center gap-2 text-[13px] text-pass">
-              <span aria-hidden className="size-1.5 rounded-full bg-pass" />Connected
-            </span>
-          ) : connect}
-          {own && (
-            <span className="flex h-[38px] w-28 shrink-0 items-center justify-end">
-              {on && onAnother && <button type="button" className={quiet} aria-label={`Add another ${network} account`} onClick={onAnother}>Add another</button>}
-            </span>
-          )}
-        </>
+    <li ref={row} className={`flex min-h-[65px] items-center gap-s2 border-t border-line px-s2 first:border-t-0 ${login ? "py-1" : "py-[13px]"}`}>
+      {login ? <ConnectStatus login={login} compact handle={statusHandle} /> : account.connected ? <>
+        <span className="w-28 shrink-0 truncate text-sm font-medium">{account.name}</span>
+        <span className="min-w-0 flex-1 truncate text-sm text-ink-2">{account.handle}</span>
+      </> : <span className="min-w-0 flex-1 wrap-anywhere text-sm font-medium">{account.handle || network}</span>}
+      {account.connected ? (
+        <span data-state="connected" className="flex shrink-0 items-center gap-2 text-[13px] text-pass">
+          <span aria-hidden className="size-1.5 rounded-full bg-pass" />Connected
+        </span>
+      ) : <NetworkButton platform={account.platform} compact disabled={busy} onClick={onConnect} />}
+      {account.connected && anotherSlot && (!login || onAnother) && (
+        <span className={`flex h-[38px] shrink-0 items-center justify-end ${login ? "" : "w-28"}`}>
+          {onAnother && <button type="button" className={quiet} disabled={busy} aria-label={`Add another ${network} account`} onClick={onAnother}>Add another</button>}
+        </span>
       )}
     </li>
   );
@@ -184,17 +176,17 @@ function Preview({ preview: p, voice, own, platform, onPlatform, onOwn, onEdit }
 
 /* `saved` is what the engine already holds from an earlier Set up: it starts the choices where they were left. `onFinish`
    resolves once the engine has saved the result; until then nothing is shown as done, and a refusal stays on the page. */
-export function SetupView({ data, saved, focusAccount, onFinish, onLater }: { data: SetupData; saved?: SavedSetup; focusAccount?: string; onFinish(result: SetupResult): Promise<void>; onLater(): void }) {
+export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConnect, connecting, login, connectionWarning }: { data: SetupData; saved?: SavedSetup; focusAccount?: string; onFinish(result: SetupResult): Promise<void>; onLater(): void; onConnect?(account: SetupAccount): void; connecting?: boolean; login?: ConnectSnapshot; connectionWarning?: React.ReactNode }) {
   const kept = saved?.done ? saved : undefined;
-  const [connected, setConnected] = useState<string[]>(
-    data.accounts.filter((a) => a.connected || kept?.accounts.some((k) => k.platform === a.platform && k.handle === a.handle)).map((a) => a.id),
-  );
-  const [handles, setHandles] = useState<Record<string, string>>({});
-  // blank rows for a second handle, each listed under the ones its network already has
-  const [more, setMore] = useState<SetupAccount[]>([]);
-  const accounts = data.accounts.flatMap((a, i) =>
-    data.accounts.slice(i + 1).some((b) => b.platform === a.platform) ? [a] : [a, ...more.filter((m) => m.platform === a.platform)]);
-  const addRow = (a: SetupAccount) => setMore((m) => [...m, { ...a, id: `more-${m.length}`, handle: "", connected: false }]);
+  const [demoConnected, setDemoConnected] = useState<string[]>([]);
+  const accounts = data.accounts.map((a) => !onConnect && demoConnected.includes(a.id) ? { ...a, connected: true } : a);
+  const connected = accounts.filter((a) => a.connected);
+  const loginTarget = login?.target?.view === "setup" ? login.target : undefined;
+  const loginNetwork = loginTarget && accounts.filter((a) => a.platform === loginTarget.platform);
+  const loginRow = loginTarget && (login?.account ? connectedLoginAccount(accounts, login.account)
+    : loginNetwork?.find((a) => a.id === loginTarget.accountId)
+      ?? loginNetwork?.find((a) => !a.connected));
+  const detachedLogin = loginTarget && !login?.account && !loginRow;
   // a typed set up lists only what the engine already holds, so all of it is added
   const [added, setAdded] = useState<string[]>(data.sources.filter((s) => data.typed || kept?.sources.some((k) => k.name === s.name)).map((s) => s.id));
   const [mine, setMine] = useState<SetupSource[]>([]);
@@ -227,7 +219,8 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater }: { da
   const [failed, setFailed] = useState(false);
 
   // "Write your own" needs words: an empty box must not quietly save the preset instead
-  const ready = connected.length > 0 && !saving && !(useOwn && !ownText.trim());
+  const canSave = connected.length > 0 || !!kept;
+  const ready = canSave && !saving && !connecting && !(useOwn && !ownText.trim());
   const addSample = () => {
     const text = paste.trim();
     if (!text) return;
@@ -256,8 +249,7 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater }: { da
     const written = useOwn ? ownText.trim() : "";
     const sounds = written ? [{ id: "own-first", text: written, platform, date: "Now" }, ...samples] : samples;
     try {
-      const chosen = accounts.filter((a) => connected.includes(a.id)).map((a) => ({ ...a, handle: handles[a.id] ?? a.handle }));
-      await onFinish({ accounts: chosen, sources: sources.filter((s) => added.includes(s.id)), voice, samples: sounds, neverSay, approve });
+      await onFinish({ accounts: connected, sources: sources.filter((s) => added.includes(s.id)), voice, samples: sounds, neverSay, approve });
     } catch {
       setFailed(true);
     } finally {
@@ -270,7 +262,7 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater }: { da
       <div className={PAGE_HEAD}>
         <PageHeader title="Set up">
           <button type="button" className={quiet} onClick={onLater}>Later</button>
-          <button type="button" className={`${mainTone} px-4 py-2`} disabled={!ready} title={ready || saving ? undefined : connected.length === 0 ? "Add an account first" : "Write your first post first"} onClick={finish}>
+          <button type="button" className={`${mainTone} px-4 py-2`} disabled={!ready} title={ready || saving || connecting ? undefined : !canSave ? "Add an account first" : "Write your first post first"} onClick={finish}>
             Start drafting <ReturnIcon size={14} />
           </button>
         </PageHeader>
@@ -280,11 +272,20 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater }: { da
         <div className="space-y-s4 px-10 pb-s4 pt-7 min-[1280px]:overflow-y-auto">
           <section aria-label="Accounts">
             <SectionHead>Accounts</SectionHead>
+            {connectionWarning}
+            {detachedLogin && login && <ConnectStatus login={login} compact />}
             <ul className={`${CARD} mt-s2 overflow-hidden`}>
               {accounts.map((a, i) => (
-                <AccountRow key={a.id} account={a} on={connected.includes(a.id)} typed={data.typed} focus={a.id === focusAccount}
-                  onConnect={(handle) => { setHandles((h) => ({ ...h, [a.id]: handle })); setConnected((c) => [...c, a.id]); if (PLATFORMS.includes(a.platform)) setPlatform(a.platform); }}
-                  onAnother={data.typed && accounts[i + 1]?.platform !== a.platform ? () => addRow(a) : undefined} />
+                <AccountRow key={a.id} account={a} busy={connecting || saving || (login?.phase === "waiting" &&
+                  (a === loginRow || (detachedLogin && a.platform === loginTarget.platform)))} anotherSlot={data.typed} focus={a.id === focusAccount}
+                  login={a === loginRow ? login : undefined}
+                  onConnect={() => {
+                    if (onConnect) onConnect(a);
+                    else setDemoConnected((current) => [...current, a.id]);
+                    if (PLATFORMS.includes(a.platform)) setPlatform(a.platform);
+                  }}
+                  onAnother={a.connected && onConnect && !accounts.slice(i + 1).some((b) => b.platform === a.platform && b.connected)
+                    ? () => onConnect(a) : undefined} />
               ))}
             </ul>
           </section>

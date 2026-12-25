@@ -27,6 +27,9 @@ export interface ApiSchema {
   ChatAgentsDTO: ChatAgentsDTO;
   ChatAttachmentDTO: ChatAttachmentDTO;
   ChatByDTO: ChatByDTO;
+  ChatChannelOpenPlanDTO: ChatChannelOpenPlanDTO;
+  ChatChannelPlanTitleDTO: ChatChannelPlanTitleDTO;
+  ChatChannelTeamDTO: ChatChannelTeamDTO;
   ChatConvDTO: ChatConvDTO;
   ChatConvLinkDTO: ChatConvLinkDTO;
   ChatCreateAgentDTO: ChatCreateAgentDTO;
@@ -41,12 +44,16 @@ export interface ApiSchema {
   ChatHitDTO: ChatHitDTO;
   ChatInboxDTO: ChatInboxDTO;
   ChatLibraryLinkDTO: ChatLibraryLinkDTO;
+  ChatLibraryLinksDTO: ChatLibraryLinksDTO;
+  ChatLibraryReviewDTO: ChatLibraryReviewDTO;
+  ChatLibrarySignOffDTO: ChatLibrarySignOffDTO;
   ChatLinksDTO: ChatLinksDTO;
   ChatLogDTO: ChatLogDTO;
   ChatMeDTO: ChatMeDTO;
   ChatMemberDTO: ChatMemberDTO;
   ChatMentionDTO: ChatMentionDTO;
   ChatMessageDTO: ChatMessageDTO;
+  ChatOpenChannelDTO: ChatOpenChannelDTO;
   ChatOrderColumnsDTO: ChatOrderColumnsDTO;
   ChatOrderDTO: ChatOrderDTO;
   ChatPageDTO: ChatPageDTO;
@@ -605,11 +612,13 @@ export interface ChatRequestDTO {
   from?: ChatPartyDTO;
   kind?: string;
   mine?: ("assignee" | "sender") | null;
+  offer?: "plan" | null;
   open_question?: boolean;
   pending_decision?: ("accept" | "reject") | null;
   preset?: string | null;
   refused_action?: string | null;
   refused_code?: string | null;
+  refused_detail?: string | null;
   request: string;
   seq?: number;
   session?: string | null;
@@ -724,6 +733,33 @@ export interface ChatByDTO {
   name?: string | null;
   session?: string | null;
   sub?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelOpenPlanDTO".
+ */
+export interface ChatChannelOpenPlanDTO {
+  can_open: true;
+  id: string;
+  stage: "drafting" | "in_review" | "approved" | "building" | "shipped";
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelPlanTitleDTO".
+ */
+export interface ChatChannelPlanTitleDTO {
+  can_open: false;
+  id: string;
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelTeamDTO".
+ */
+export interface ChatChannelTeamDTO {
+  id: string;
+  name: string;
 }
 /**
  * A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
@@ -878,6 +914,7 @@ export interface ChatInboxDTO {
   count?: number;
   id?: string | null;
   key: string;
+  offer?: "plan" | null;
   org: string;
   request?: string | null;
   root?: number | null;
@@ -910,6 +947,43 @@ export interface ChatLibraryLinkDTO {
   kind?: string | null;
   stage?: string | null;
   title?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibraryLinksDTO".
+ */
+export interface ChatLibraryLinksDTO {
+  links: ChatLibraryLinkDTO[];
+  review?: ChatLibraryReviewDTO | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibraryReviewDTO".
+ */
+export interface ChatLibraryReviewDTO {
+  can_sign_off?: boolean | null;
+  rev: number;
+  reviewers: PlanDraftReviewerDTO[];
+  sign_offs: ChatLibrarySignOffDTO[];
+}
+/**
+ * A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
+ * person asks for approval, not before.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanDraftReviewerDTO".
+ */
+export interface PlanDraftReviewerDTO {
+  required: boolean;
+  sub: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibrarySignOffDTO".
+ */
+export interface ChatLibrarySignOffDTO {
+  rev: number;
+  sub: string;
 }
 /**
  * ``PUT …/links``: local checkouts, each turned into its address by the daemon. ``if_version``:
@@ -946,6 +1020,7 @@ export interface ChatMeDTO {
   name?: string | null;
   notify?: string | null;
   pause_until?: number | null;
+  photo?: string | number | null;
   sub?: string | null;
   told_notify?: string | null;
 }
@@ -959,6 +1034,7 @@ export interface ChatMemberDTO {
   kind?: "person" | "team";
   member?: boolean | null;
   name?: string | null;
+  photo?: string | number | null;
   size?: number | null;
   sub?: string | null;
 }
@@ -981,6 +1057,17 @@ export interface ChatMentionDTO {
 export interface ChatMessageDTO {
   attachments?: ChatAttachmentDTO[];
   text: string;
+}
+/**
+ * The discoverable fields of a server ``Conv``. The server list has no count or activity timestamp.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatOpenChannelDTO".
+ */
+export interface ChatOpenChannelDTO {
+  conv: string;
+  name: string;
+  topic: string;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1144,6 +1231,7 @@ export interface ChatPrincipalDTO {
   kind?: "person" | "team";
   member?: boolean | null;
   name?: string | null;
+  photo?: string | number | null;
   size?: number | null;
   sub?: string | null;
 }
@@ -2408,17 +2496,6 @@ export interface PlanOptionDTO {
   label: string;
   pros?: string[];
   touches?: string[];
-}
-/**
- * A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
- * person asks for approval, not before.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanDraftReviewerDTO".
- */
-export interface PlanDraftReviewerDTO {
-  required: boolean;
-  sub: string;
 }
 /**
  * A shared plan's build gate (brindle.plans.gate). ``reason``: why it

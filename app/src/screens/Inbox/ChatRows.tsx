@@ -1,13 +1,11 @@
-/* The Inbox rows for chat: mentions, direct messages, followed threads and requests to join
-   (Team chat card c2; docs/design/team-chat/spec.md, sections 5.8 and 5.9). Each is one line (who, where,
-   the message's words) until opened with Show; its one action opens what it is about: the message, the
-   direct conversation or the thread. A row someone is stopped on (an open question, a work request, a
-   permission) reads as waiting. Opening it, or Show, marks it read on every machine (`onRead`). */
+/* Chat Inbox rows show the message first and mark it read when opened. Followed threads
+   reveal both opening the conversation and managing the follow in their expanded row. */
 
 import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
 import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAvatar";
+import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
@@ -23,13 +21,17 @@ export interface ChatRowsProps {
   onRead(keys: string[]): void;
 }
 
-/* Who sent it, as the row names them: @handle, a teammate's session (an earlier message), or brindle. */
+function senderName(item: InboxItemDTO): string {
+  const sender = item.chat?.sender;
+  if (sender?.kind === "brindle") return "brindle";
+  return item.from_person?.name || (sender?.handle ? `@${sender.handle}` : "");
+}
+
+/* Who sent it, as the row names them: a person, their session, or brindle. */
 export function senderOf(item: InboxItemDTO): string {
-  const s = item.chat?.sender;
-  if (!s) return "Someone";
-  if (s.kind === "brindle") return "brindle";
-  if (s.kind === "supervisor") return s.handle ? `@${s.handle}'s session` : "A session";
-  return s.handle ? `@${s.handle}` : "Someone";
+  const name = senderName(item);
+  if (item.chat?.sender?.kind === "supervisor") return name ? `${name}'s session` : "A session";
+  return name || "Someone";
 }
 
 /* Where the row opens (spec.md 5.9's "Opens"). A told message, a work request and a permission open the
@@ -48,6 +50,26 @@ export function routeOf(item: InboxItemDTO): Route | null {
 }
 
 const AVATAR = new Set(["person", "supervisor", "agent", "slack", "brindle"]);
+
+export function ChatSenderAvatar({ item }: { item: InboxItemDTO }): ReactElement {
+  const sender = item.chat?.sender;
+  const kind = sender?.kind && AVATAR.has(sender.kind) ? sender.kind as PersonAvatarProps["kind"] : "person";
+  return <PersonAvatar name={senderName(item) || senderOf(item)} sub={sender?.sub ?? undefined} kind={kind} quiet />;
+}
+
+/* The Inbox feed carries excerpts without mention spans. Match stand-alone handles outside links and email addresses. */
+function excerptWithMentions(text: string) {
+  const tokens = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@+.-])(@[\p{L}\p{N}_][\p{L}\p{N}_.-]*)(?![\p{L}\p{N}_.@-])/giu;
+  const parts = [];
+  let last = 0;
+  for (const match of text.matchAll(tokens)) {
+    if (!match[1]) continue;
+    const handle = match[1].replace(/\.+$/, "");
+    parts.push(text.slice(last, match.index), <span className="font-medium text-pass" data-mention key={match.index}>{handle}</span>);
+    last = match.index + handle.length;
+  }
+  return last ? [...parts, text.slice(last)] : text;
+}
 
 type ThreadProps = { client: DaemonClient; chat: NonNullable<InboxItemDTO["chat"]>; read(): void };
 
@@ -109,38 +131,38 @@ function MessageRow({ row, client, navigate, onRead }: ChatRowsProps): ReactElem
     if (isUnread && keys.length) onRead(keys);
   };
   const go = routeOf(item);
-  const kind = (chat.sender?.kind && AVATAR.has(chat.sender.kind) ? chat.sender.kind : "person") as PersonAvatarProps["kind"];
   const count = chat.count && chat.count > 1 ? chat.count : 0;
   const passed = useChatFeature("brindle") && chat.via === "brindle";
+  const followed = item.kind === "chat_thread_reply" && !!chat.root;
+  const openMessage = go && (
+    <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
+      onClick={() => { read(); navigate(go); }}>{item.kind === "chat_mention" ? "Reply" : "Open"}</button>
+  );
   return (
     <div className={`iq-item${isUnread ? " new" : " read"}${open ? " open" : ""}`} data-testid="chat-row" data-kind={item.kind} data-key={row.key}
       data-part={row.part} data-state={waiting ? "waiting" : isUnread ? "unread" : "read"} data-from={chat.sender_kind ?? "person"}
       aria-label={`${who}${where ? ` in ${where}` : ""}`}>
       <div className="iq-r">
-        <span className="iq-u" />
-        <PersonAvatar name={chat.sender?.handle || who} sub={chat.sender?.sub ?? undefined} kind={kind} />
+        <span className="iq-u">{(waiting || isUnread) && <StateMark mark="waiting" label={waiting ? "Waiting on you" : "Unread"} />}</span>
+        <ChatSenderAvatar item={item} />
         <div className="iq-tx">
-          <div className="iq-t" data-field="title">
-            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span className="text-ink-2">{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via @brindle</span>}</span>{where && <> in <b>{where}</b></>}
+          <div className="iq-t whitespace-pre-wrap" data-field="title">{item.excerpt ? excerptWithMentions(item.excerpt) : item.reason}</div>
+          <div className="iq-m">
+            <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
             {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
           </div>
-          {!open && item.excerpt && <div className="iq-m truncate" data-field="excerpt">{item.excerpt}</div>}
         </div>
         <div className="iq-end">
-          {waiting && <span className="iq-pill" data-state="waiting">waiting</span>}
           <span className="iq-age">{ageOf(Date.now() - seenAt(item))}</span>
-          {item.excerpt && (
-            <button type="button" className="btn btn-quiet sm iq-x text-xs" aria-expanded={open} data-testid="chat-row-show"
-              onClick={() => { setOpen((o) => !o); read(); }}>{open ? "Hide" : "Show"}</button>
-          )}
-          {item.kind === "chat_thread_reply" && chat.root && <Unfollow client={client} chat={chat} read={read} />}
-          {go && (
-            <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
-              onClick={() => { read(); navigate(go); }}>Open</button>
-          )}
+          {followed ? (
+            <button type="button" className="btn btn-secondary iq-go text-xs" aria-expanded={open} data-testid="chat-row-show"
+              onClick={() => setOpen((o) => !o)}>{open ? "Hide" : "Show"}</button>
+          ) : openMessage}
         </div>
       </div>
-      {open && item.excerpt && <p className="iq-body whitespace-pre-wrap px-[46px] pb-2 text-[13.5px] text-ink" data-field="body">{item.excerpt}</p>}
+      {followed && open && <div className="iq-body flex gap-2 px-[46px] pb-2" data-field="body">
+        {openMessage}<Unfollow client={client} chat={chat} read={read} />
+      </div>}
     </div>
   );
 }

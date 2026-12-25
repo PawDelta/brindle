@@ -134,6 +134,7 @@ def _chat_row(r: dict) -> dict | None:
                              handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
         waiting=r.get("waiting") is True, request=request,
+        offer="plan" if request and r.get("offer") == "plan" and not r.get("via") else None,
         via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm)
     return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
             "at": _int(r.get("at")) or _int(r.get("created_at")),
@@ -196,6 +197,7 @@ def poll(db: DB, *, client=None, store=None) -> bool:
     may be in flight: a read begun before one already kept is older than it,
     and dropped."""
     global _polls_begun
+    from brindle import plan_outbox
     from brindle.pro import review_queue
 
     try:
@@ -214,6 +216,8 @@ def poll(db: DB, *, client=None, store=None) -> bool:
     if status != 200:
         return False
     rows = _rows(body)
+    reopened = _resolved_offer_refusals(db, sub, rows, client, token)
+    cleared = []
     with _lock:
         # A late feed must not undo a read acknowledgement or restore a removed conversation.
         if version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
@@ -231,9 +235,63 @@ def poll(db: DB, *, client=None, store=None) -> bool:
                               ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
         changed = previous != rows
         _seen[sub] = rows
+        for chat, receipt in reopened:
+            if plan_outbox.clear_stopped_plan_offer(db, sub, receipt):
+                cleared.append(chat)
+    for chat in cleared:
+        bus.publish(db, "chat.changed", org=chat["org"], conv=chat["conv"], what="request", request=chat["request"])
+    changed = changed or bool(cleared)
     if changed:
         bus.publish(db, CHANGED)
     return changed
+
+
+def _resolved_offer_refusals(db: DB, sub: str, rows: list[dict], client, token) -> list[tuple[dict, dict]]:
+    """Recheck blocked offers on the existing Library refresh, under the feed's account."""
+    from brindle import plan_outbox
+    from brindle.pro import shared_docs
+
+    availability = {}
+    resolved = []
+    for row in rows:
+        if row["kind"] != "work_request" or not (chat := row.get("chat")) or not chat["request"] or chat["via"]:
+            continue
+        receipt = plan_outbox.refused_act(db, sub, f"{chat['org']}/{chat['conv']}", chat["request"])
+        if not plan_outbox.stopped_plan_offer(receipt):
+            continue
+        if not chat["waiting"]:
+            resolved.append((chat, receipt))
+            continue
+        plan = receipt["body"].get("plan")
+        if not isinstance(plan, str) or not plan:
+            continue
+        key = chat["org"], plan
+        if key not in availability:
+            try:
+                status, design = client.call("GET", shared_docs._path(plan), None, token=token)
+            except Exception:  # noqa: BLE001 - keep the refusal when the Library couldn't be read
+                status, design = None, {}
+            block = design.get("ownership") if status == 200 and isinstance(design, dict) else None
+            eligible_owner = None
+            can = block.get("can") if isinstance(block, dict) else None
+            owner = block.get("owner") if isinstance(block, dict) else None
+            if isinstance(owner, dict) and not block.get("build") and not block.get("awaiting_owner_sync"):
+                latest, rev = design.get("latest_version"), design.get("rev")
+                versions = design.get("versions")
+                # Ordinary Take covers unowned plans. For an owned plan, require the
+                # current approved revision and the offer's own sender below.
+                if (type(latest) is int and type(rev) is int and isinstance(versions, list)
+                        and any(isinstance(version, dict) and version.get("version") == latest
+                                and version.get("rev") == rev and version.get("state") == "approved"
+                                for version in versions)):
+                    eligible_owner = owner.get("id")
+            can_take = isinstance(block, dict) and "owner" in block and owner is None and not block.get("build") \
+                and isinstance(can, dict) and can.get("take") is True
+            availability[key] = can_take, eligible_owner
+        can_take, eligible_owner = availability[key]
+        if can_take or (eligible_owner and eligible_owner == receipt["body"].get("sender")):
+            resolved.append((chat, receipt))
+    return resolved
 
 
 def _message_chat(row: dict) -> dict | None:
@@ -423,9 +481,26 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
     for r in rows:
         if "chat" in r:
             chat = ChatInboxDTO.model_validate(r["chat"])
+            if r["kind"] == "work_request" and chat.request and db is not None and not chat.via:
+                from brindle import plan_outbox
+
+                refused = plan_outbox.refused_act(db, sub, f"{chat.org}/{chat.conv}", chat.request)
+                if plan_outbox.stopped_plan_offer(refused):
+                    chat = chat.model_copy(update={"offer": "plan", "waiting": False})
+            # The Library feed can lag a locally delivered answer. The outbox receipt
+            # belongs to this account and conversation and survives a daemon restart.
+            if r["kind"] == "work_request" and chat.request and db is not None and db.conn.execute(
+                "SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
+                "AND tail=? AND client_id IN (?, ?, ?) AND launch IS NULL "
+                "AND (json_extract(payload, '$.launch_recorded') IS NOT 1 OR json_extract(payload, '$.launch_finished') = 1)",
+                (sub, f"{chat.org}/{chat.conv}", f"/requests/{chat.request}/act", f"act-accept-{chat.request}",
+                 f"act-reject-{chat.request}", f"act-delete-{chat.request}"),
+            ).fetchone():
+                continue
             sender = chat.sender
             out.append((r["created_at"], InboxItemDTO(
-                kind=CHAT_KINDS[r["kind"]], reason=CHAT_REASON[r["kind"]], inbox_group=group(r["kind"], chat=chat),
+                kind=CHAT_KINDS[r["kind"]], reason="Asked you to take this plan" if chat.offer == "plan" else CHAT_REASON[r["kind"]],
+                inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
                 read=r["read"], excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))
             continue

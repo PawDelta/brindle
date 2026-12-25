@@ -329,6 +329,7 @@ class ChatInboxDTO(_DTO):
     waiting: bool = False
     request: str | None = None   # a work_request row's request
     via: str | None = None       # a work_request sent through @brindle: "brindle"
+    offer: Literal["plan"] | None = None
     session: str | None = None   # a permission row's session
     id: str | None = None        # a permission row's request id in that session's hold
 
@@ -1903,6 +1904,7 @@ class ChatMeDTO(_DTO):
     sub: str | None = None
     handle: str | None = None
     name: str | None = None
+    photo: str | int | None = None
     notify: str | None = None
     pause_until: float | None = None
     told_notify: str | None = None
@@ -1943,6 +1945,13 @@ class ChatConvDTO(_DTO):
     version: int | None = None
     unread: bool = False
     behind: bool = False
+
+
+class ChatOpenChannelDTO(_DTO):
+    """The discoverable fields of a server ``Conv``. The server list has no count or activity timestamp."""
+    conv: str
+    name: str
+    topic: str
 
 
 class ChatStateDTO(_DTO):
@@ -1991,6 +2000,23 @@ class ChatLibraryLinkDTO(_DTO):
     kind: str | None = None
     stage: str | None = None
     access: bool | None = None
+
+
+class ChatLibrarySignOffDTO(_DTO):
+    sub: str
+    rev: int
+
+
+class ChatLibraryReviewDTO(_DTO):
+    rev: int
+    reviewers: list[PlanDraftReviewerDTO]
+    sign_offs: list[ChatLibrarySignOffDTO]
+    can_sign_off: bool | None = None
+
+
+class ChatLibraryLinksDTO(_DTO):
+    links: list[ChatLibraryLinkDTO]
+    review: ChatLibraryReviewDTO | None = None
 
 
 class ChatSourceDTO(_DTO):
@@ -2152,6 +2178,7 @@ class ChatPrincipalDTO(_DTO):
     sub: str | None = None
     handle: str | None = None
     name: str | None = None
+    photo: str | int | None = None
     member: bool | None = None
     size: int | None = None
     ai: bool = False
@@ -2159,6 +2186,24 @@ class ChatPrincipalDTO(_DTO):
 
 class ChatMemberDTO(ChatPrincipalDTO):
     pass
+
+
+class ChatChannelTeamDTO(_DTO):
+    id: str
+    name: str
+
+
+class ChatChannelPlanTitleDTO(_DTO):
+    id: str
+    title: str
+    can_open: Literal[False]
+
+
+class ChatChannelOpenPlanDTO(_DTO):
+    id: str
+    title: str
+    can_open: Literal[True]
+    stage: Literal["drafting", "in_review", "approved", "building", "shipped"]
 
 
 class ChatRepoDTO(_DTO):
@@ -2248,6 +2293,7 @@ class ChatRequestDTO(_DTO):
     exchange: list[ChatExchangeDTO] = []
     version: int | None = None
     via: str | None = None      # "brindle": the sender asked @brindle to send it
+    offer: Literal["plan"] | None = None
     preset: str | None = None
     mine: Literal["assignee", "sender"] | None = None
     actions: list[Literal["accept", "reject", "delete"]] = []
@@ -2255,6 +2301,7 @@ class ChatRequestDTO(_DTO):
     # This account's latest act on the request that the server refused, with its code.
     refused_action: str | None = None
     refused_code: str | None = None
+    refused_detail: str | None = None
     session: str | None = None
 
     def to_json(self) -> dict[str, Any]:

@@ -7,7 +7,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
-import { FileIcon } from "../../components/icons";
+import type { ChatLibraryReviewDTO } from "../../api/schema";
 import type { Route } from "../../routes";
 import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -71,17 +71,16 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
       if (cancel.current === abort) finish();
     }
   };
+  const fileSize = size(file.size);
+  const fileName = file.name || "file";
   return (
-    <li className="flex items-center gap-2 text-[12.5px]" data-testid="chat-file" data-file={file.file}>
+    <li className="mt-0.5 text-xs leading-5 text-ink-3 [overflow-wrap:anywhere]" data-testid="chat-file" data-file={file.file}>
       <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
-        className="inline-flex max-w-[360px] items-center gap-1.5 rounded-md border border-line px-2 py-1 text-ink hover:bg-surface-2"
-        onClick={download}>
-        <FileIcon className="flex-none text-ink-3" />
-        <span className="truncate">{file.name || "file"}</span>
-        <span className="text-ink-3">{size(file.size)}</span>
-      </button>
-      {file.masked && <span className="text-ink-3" data-field="masked">secrets masked</span>}
-      {error && <span role="alert" className="text-sap">{error}</span>}
+        aria-label={`Download ${fileName}`} className="mr-2 max-w-full text-left text-ink underline underline-offset-[3px] disabled:opacity-50"
+        onClick={download}>{fileName}</button>
+      {fileSize && <span className="whitespace-nowrap">{fileSize}</span>}
+      {file.masked && <span data-field="masked">{fileSize && " · "}secrets masked</span>}
+      {error && <p role="alert" className="text-fail">{error}</p>}
     </li>
   );
 }
@@ -91,35 +90,22 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
   const store = useContext(StoreContext);
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const generation = useLibraryDocChanges(doc);
-  const [details, setDetails] = useState<ChatLibraryLinkDTO>();
-  const link = { ...shown, ...details };
-  const [asked, setAsked] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [details, setDetails] = useState<{ link: ChatLibraryLinkDTO; generation: number; review?: ChatLibraryReviewDTO | null }>();
+  const link = { ...shown, ...details?.link };
   useEffect(() => {
     let live = true;
-    setDetails(undefined);
+    setDetails((previous) => previous?.link.access === false ? previous : undefined);
     if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
-      if (live && chatAccountFresh(store.getState().chat, account)) setDetails(got.links.find((l) => l.doc === doc));
+      if (!live || !chatAccountFresh(store.getState().chat, account)) return;
+      const link = got.links.find((l) => l.doc === doc);
+      setDetails({ link: link ?? { doc, access: false }, generation, review: link?.access ? got.review : undefined });
     }, () => undefined);
     return () => { live = false; };
   }, [client, doc, generation, store, account]);
-  const ask = () => {
-    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
-    setAsked(true);
-    setError(null);
-    client.writeSharedDesign(link.doc, "access-requests", { role: "comment" }, account).catch((e: unknown) => {
-      if (!chatAccountFresh(store.getState().chat, account)) return;
-      setAsked(false);
-      setError(e instanceof Error ? e.message : String(e));
-    });
-  };
   return (
-    <>
-      <LibraryCard link={link} asked={asked} onAsk={ask}
-        onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
-      {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
-    </>
+    <LibraryCard link={link} me={account?.sub} review={details?.generation === generation ? details.review : undefined}
+      onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
 }
 
@@ -129,7 +115,7 @@ export function MessageAttachments({ message, client, navigate }: MessageAttachm
   if (!files.length && !library.length) return null;
   return (
     <div data-testid="message-attachments">
-      {files.length > 0 && <ul className="mt-1.5 grid gap-1">{files.map((f) => <FileChip key={f.file} client={client}
+      {files.length > 0 && <ul>{files.map((f) => <FileChip key={f.file} client={client}
         file={{ ...f, masked: f.masked || noted(message.text, f.name) }} />)}</ul>}
       {library.map((l) => <Library key={l.doc} shown={l} client={client} navigate={navigate} />)}
     </div>

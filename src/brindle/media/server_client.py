@@ -5,13 +5,14 @@ from __future__ import annotations
 import http.client
 import json
 import re
+from base64 import urlsafe_b64decode
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from io import BytesIO
 from shutil import copyfileobj
 from typing import BinaryIO
 from urllib.parse import quote, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from brindle import airgap, filelock, keystore, private_file
 from brindle.media import entry, settings
@@ -92,29 +93,33 @@ def set_session(token: str, *, locked_store: MediaStore | None = None) -> None:
             raise ServiceError("media_server", "The server returned an invalid Media response.", 502)
     marker = settings.server_session_path()
     local = _local_runner() if locked_store is None else nullcontext(locked_store)
-    with local as store, filelock.locked(marker.with_suffix(".lock")), ExitStack() as stack:
-        if store.exists():
-            stack.enter_context(store.transaction())
-            _require_empty_local_queue(store)
+    with local as store, filelock.locked(marker.with_suffix(".lock")):
         enabled = store.switch_allows_media()
-        store.set_switch(False)
-        vault, previous = _vault(), None
-        try:
-            if marker.exists():
-                with keystore.uncached_reading():
-                    previous = vault.load()
-            revision = uuid4().hex
-            vault.save({"token": token, "revision": revision})
-            private_file.write_text(marker, revision)
-        except Exception as exc:
-            if previous is not None:        # the marker still names the session before: keep that one working
-                with suppress(keystore.CredentialError):
-                    vault.save(previous)
-            if enabled and not marker.exists():
-                store.set_switch(True)
-            if isinstance(exc, keystore.CredentialError):
-                raise ServiceError("unavailable", "Could not save the Media session in the OS keychain.", 503) from None
-            raise
+        enable_hosted = enabled and not marker.exists() and not data["enabled"]
+        with store.transaction() if store.exists() else nullcontext():
+            _require_empty_local_queue(store)
+            store.set_switch(False)
+            vault, previous = _vault(), None
+            try:
+                if marker.exists():
+                    with keystore.uncached_reading():
+                        previous = vault.load()
+                revision = uuid4().hex
+                vault.save({"token": token, "revision": revision})
+                private_file.write_text(marker, revision)
+            except Exception as exc:
+                if previous is not None:        # the marker still names the session before: keep that one working
+                    with suppress(keystore.CredentialError):
+                        vault.save(previous)
+                if enabled and not marker.exists():
+                    store.set_switch(True)
+                if isinstance(exc, keystore.CredentialError):
+                    raise ServiceError("unavailable", "Could not save the Media session in the OS keychain.", 503) from None
+                raise
+        if enable_hosted:
+            # The saved session can still be used to enable hosted Media if this request fails.
+            with BytesIO(b'{"enabled": true}') as body, BytesIO() as output, suppress(ServiceError):
+                client.request("PUT", "/media/switch", "", body, "application/json", output)
 
 
 def exchange_session(code: str, verifier: str) -> None:
@@ -158,8 +163,18 @@ def disconnect() -> None:
 
 
 class MediaServerClient:
-    def __init__(self, token: str):
+    def __init__(self, token: str, *, revision: str = ""):
         self._token = token
+        self._revision = revision
+
+    def posting_identity(self) -> tuple[str, str]:
+        # The claim only supplies the URL's team. The server verifies the signed token and membership.
+        try:
+            claims = self._token.split(".")[1]
+            team = str(UUID(json.loads(urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["team"]))
+        except (ValueError, IndexError, KeyError, TypeError, AttributeError, RecursionError):
+            raise ServiceError("signed_out", "Sign in to the Encore server first.", 403) from None
+        return team, self._revision
 
     @classmethod
     def connected(cls) -> MediaServerClient | None:
@@ -182,7 +197,7 @@ class MediaServerClient:
                 record = {}
             token = record.get("token")
             if record.get("revision") == revision and isinstance(token, str) and token:
-                return cls(token)
+                return cls(token, revision=revision)
             raise ServiceError("unavailable", "The Media session is unavailable in the OS keychain.", 503)
 
     def request(
@@ -192,7 +207,23 @@ class MediaServerClient:
         if any(segment in (".", "..") for segment in path.split("/")):
             raise ServiceError("invalid", "Invalid Media resource path.")
 
-        target = "/api" + quote(path, safe="/")
+        return self._authenticated_request(method, "/api" + quote(path, safe="/"), query, body, content_type,
+                                           output, model_backed=model_backed)
+
+    def posting_request(self, method: str, path: str, body: dict | None) -> tuple[int, dict]:
+        with ExitStack() as stack, BytesIO() as output:
+            payload = stack.enter_context(BytesIO(json.dumps(body).encode())) if body is not None else None
+            http_status, _ = self._authenticated_request(method, path, "", payload, "application/json", output)
+            try:
+                data = json.load(output)
+            except (ValueError, RecursionError):
+                data = None
+            return http_status, data if isinstance(data, dict) else {}
+
+    def _authenticated_request(
+        self, method: str, target: str, query: str, body: BinaryIO | None, content_type: str, output: BinaryIO,
+        *, model_backed: bool = False,
+    ) -> tuple[int, str]:
         if query:
             target += "?" + query
         headers = {"Authorization": f"Bearer {self._token}"}

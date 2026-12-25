@@ -110,13 +110,13 @@ fn set_inbox_count(app: AppHandle, count: u32) -> Result<(), String> {
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(format!("refusing to open {url}: not an http(s) address"));
+        return Err("refusing to open a non-HTTP address".into());
     }
     if !url
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
     {
-        return Err(format!("refusing to open {url}: not a plain URL"));
+        return Err("refusing to open an invalid URL".into());
     }
     let mut command = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
@@ -138,7 +138,7 @@ fn open_url(url: String) -> Result<(), String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("couldn't open {url}: {e}"))
+        .map_err(|e| format!("couldn't open the URL: {e}"))
 }
 
 /// Open a local Knowledge file or folder with its platform application.

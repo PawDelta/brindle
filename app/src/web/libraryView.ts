@@ -27,6 +27,8 @@ const list = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : []);
 const at = (raw: unknown): number => (typeof raw === "number" ? raw : 0);
 const subs = (raw: unknown): raw is string[] => Array.isArray(raw) && raw.every(str);
 const who = (sub: unknown, me: string): string => (sub === me ? PERSON : String(sub));
+/* The author's profile name the Library sends on a thread or reply (shared_docs.written_name). */
+const writtenName = (raw: unknown): string | null => (str(raw) && mask(raw.trim()).slice(0, 200)) || null;
 
 function anchor(raw: unknown): Record<string, unknown> | null {
   if (!isObj(raw) || !ANCHOR_KINDS.includes(raw.kind as string)) return null;
@@ -40,9 +42,9 @@ function thread(t: unknown, me: string): PlanThreadDTO | null {
   const where = anchor(t.anchor);
   if (!where) return null;
   const replies = list(t.replies).flatMap((r) => isObj(r) && isInt(r.id) && str(r.author)
-    ? [{ id: r.id, author: who(r.author, me), text: str(r.text) ? mask(r.text) : "", at: at(r.at), from_supervisor: r.from_supervisor === true }] : []);
+    ? [{ id: r.id, author: who(r.author, me), author_name: writtenName(r.author_name), text: str(r.text) ? mask(r.text) : "", at: at(r.at), from_supervisor: r.from_supervisor === true }] : []);
   return {
-    id: t.id, kind: t.kind, rev: isInt(t.rev) ? t.rev : 0, author: who(t.author, me), text: str(t.text) ? mask(t.text) : "",
+    id: t.id, kind: t.kind, rev: isInt(t.rev) ? t.rev : 0, author: who(t.author, me), author_name: writtenName(t.author_name), text: str(t.text) ? mask(t.text) : "",
     anchor: where, status: t.status, at: at(t.at), question: t.question === true, replies,
     ...(t.kind === "suggestion" ? { before: str(where.quote) ? where.quote : "", after: str(t.after) ? mask(t.after) : "" } : {}),
   } as unknown as PlanThreadDTO;
@@ -236,9 +238,11 @@ export function sharedDesign(docId: string, view: View, me: string, names?: Reco
   const history = list(view.revisions).filter((r): r is View => isObj(r) && isInt(r.rev) && REVISION_SOURCES.includes(r.source as string));
   const author = history.length ? history[0].author : view.author;
   const threads = list(view.threads).flatMap((t) => thread(t, me) ?? []);
+  const written: Record<string, string> = {};     // the names the Library wrote win over the directory's
   for (const t of threads) {
     for (const row of [t, ...(t.replies ?? [])] as { author: string; author_name?: string | null }[]) {
-      row.author_name = row.author === PERSON ? null : names?.[row.author] ?? "A teammate";
+      if (row.author !== PERSON && row.author_name) written[row.author] = row.author_name;
+      row.author_name = row.author === PERSON ? null : row.author_name ?? names?.[row.author] ?? "A teammate";
     }
   }
   const signOffs = list(view.sign_offs).flatMap((s) => isObj(s) && str(s.sub) && isInt(s.rev)
@@ -249,7 +253,7 @@ export function sharedDesign(docId: string, view: View, me: string, names?: Reco
     markdown: body.markdown, lede: body.lede, sections: body.sections, decisions, split: [], queued: 0,
     created_at: history.length ? at(history[0].at) : 0, reference: str(view.reference) ? mask(view.reference) : null,
     revisions: history.map((r) => ({ rev: r.rev as number, author: who(r.author, me), source: r.source, title: str(r.title) ? mask(r.title) : null, changed: list(r.changed), at: at(r.at) })),
-    threads, teammate_names: names ?? {}, gate: gate(view, me), me,
+    threads, teammate_names: { ...names, ...written }, gate: gate(view, me), me,
     author: str(author) ? who(author, me) : null,
     can_edit: can(view, me, "can_edit"), can_comment: can(view, me, "can_comment"), can_suggest: can(view, me, "can_suggest"),
     can_sign_off: canSign(view, me, author), sign_off: signOff, sign_offs: signOffs,

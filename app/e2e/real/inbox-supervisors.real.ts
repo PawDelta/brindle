@@ -506,12 +506,12 @@ step(4, "UC-31 [inbox, a2a] planner-bot's work request is the member's Inbox car
   await expect(row).toHaveAttribute("data-state", "waiting");
   await expect(row).toHaveAttribute("data-from", "agent");
   await expect(row).toContainText(title);
-  await row.getByTestId("chat-row-show").click();
+  await row.locator("button[aria-expanded]").click();
   const card = row.getByTestId("work-request");
   await expect(card).toHaveAttribute("data-state", "submitted");
   await expect(card).toContainText("--dry-run");
   await expect(card.getByRole("button", { name: "Accept" })).toHaveCount(1);
-  await expect(card.getByRole("button", { name: "Reject" })).toHaveCount(1);
+  await expect(card.getByRole("button", { name: "Decline" })).toHaveCount(1);
   const owner = await toInbox("owner");
   await expect(requestRow(owner, request)).toHaveCount(0);
 });
@@ -523,12 +523,12 @@ step(4, "UC-42 [a2a, inbox] Reject asks why; the reason goes back to planner-bot
   const member = await toConv("member", conv);
   const card = requestCard(member, request);
   await expect(card).toHaveAttribute("data-state", "submitted");
-  await card.getByRole("button", { name: "Reject" }).click();
+  await card.getByRole("button", { name: "Decline" }).click();
   const form = card.getByTestId("request-reject");
   await expect(form).toBeVisible();
   const reason = `Not this sprint ${tag()}`;
   await form.getByRole("textbox").fill(reason);
-  await form.getByRole("button", { name: "Reject" }).click();
+  await form.getByRole("button", { name: "Decline" }).click();
   await expect(card).toHaveAttribute("data-state", "rejected");
   // The exchange list, on the request's page.
   await messageRow(member, title).getByRole("button", { name: "Open" }).click();
@@ -555,7 +555,7 @@ step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows 
   await reopen("member");
   await toConv("member", conv);
   await expect(card).toHaveAttribute("data-state", "canceled");
-  await expect(card.getByRole("button", { name: /^(Accept|Reject)$/ })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: /^(Accept|Decline)$/ })).toHaveCount(0);
   await messageRow(member, title).getByRole("button", { name: "Open" }).click();
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="deleted"]')).toHaveCount(1);
 });
@@ -567,7 +567,7 @@ step(4, "UC-44 [a2a] the member's clarifying question and planner-bot's answer s
   const question = `Which version: 2.4 or 3.0? ${tag()}`;
   await drive("request-act", { who: "member", request, action: "question", text: question });
   const member = await toConv("member", conv);
-  await messageRow(member, title).getByRole("button", { name: "Open" }).click();
+  await messageRow(member, title).getByRole("button", { name: title, exact: true }).click();
   const shown = member.getByTestId("work-request-page");
   await expect(shown.getByTestId("request-open-question")).toBeVisible();
   await expect(shown.getByTestId("request-exchange").locator('[data-exchange="question"]')).toContainText(question);
@@ -582,7 +582,7 @@ step(4, "UC-44 [a2a] the member's clarifying question and planner-bot's answer s
   await expect.soft(shown.getByTestId("request-exchange").locator('[data-exchange="answer"]')).toContainText(answer);
   await reopen("member");
   await toConv("member", conv);
-  await messageRow(member, title).getByRole("button", { name: "Open" }).click();
+  await messageRow(member, title).getByRole("button", { name: title, exact: true }).click();
   await expect(shown.getByTestId("request-exchange").locator('[data-exchange="answer"]')).toContainText(answer);
   await expect(shown.getByTestId("request-open-question")).toHaveCount(0);
 });
@@ -594,7 +594,7 @@ step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the 
   const title = `Add a changelog entry ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title, to: "owner" });
   const owner = await toConv("owner", conv);
-  await messageRow(owner, title).getByRole("button", { name: "Open" }).click();
+  await requestCard(owner, request).getByRole("button", { name: title, exact: true }).click();
   const accept = owner.getByTestId("work-request-page").getByTestId("work-request").getByRole("button", { name: "Accept" });
   await expect(accept).toBeEnabled();
   // Accept starts the session from origin/main as just fetched. The checkout's origin is
@@ -634,11 +634,11 @@ step(4, "UC-53 [channel] the owner asks the member to take two plans; the member
   // The member rejects the second with a reason; the owner's card reads it.
   const member = await toConv("member", conv);
   const theirs = requestCard(member, two.request);
-  await theirs.getByRole("button", { name: "Reject" }).click();
+  await theirs.getByRole("button", { name: "Decline" }).click();
   await absent(member, "supervisor-chip");
   const reason = `I'm on the parser this sprint ${tag()}`;
   await theirs.getByTestId("request-reject").getByRole("textbox").fill(reason);
-  await theirs.getByTestId("request-reject").getByRole("button", { name: "Reject" }).click();
+  await theirs.getByTestId("request-reject").getByRole("button", { name: "Decline" }).click();
   await expect(theirs).toHaveAttribute("data-state", "rejected");
   const owner = await toConv("owner", conv);
   await expect(requestCard(owner, two.request)).toHaveAttribute("data-state", "rejected");
@@ -656,7 +656,7 @@ step(4, "UC-53 [channel] the owner deletes their work request to the member from
   const member = await toConv("member", conv);
   await expect(requestCard(member, one.request)).toHaveAttribute("data-state", "submitted");
   const owner = await toConv("owner", conv);
-  const del = requestCard(owner, one.request).getByRole("button", { name: /delete/i });
+  const del = requestCard(owner, one.request).locator('[data-action="request-delete"]');
   await expect(del).toHaveCount(1);
   await del.click();
   await expect(requestCard(member, one.request)).toHaveAttribute("data-state", "canceled");

@@ -10,6 +10,7 @@ import { sendActivePingOnUse } from "../../../api/activePing";
 import { DaemonError, type DaemonClient } from "../../../api/client";
 import type { ChatMessageDTO, QueuedChatMessageDTO } from "../../../api/schema";
 import { ClockIcon, CloseIcon } from "../../../components/icons";
+import { StateMark } from "../../../components/StateMark";
 import { button } from "../../../components/ui";
 import { Composer, lineCount, plural, removeClass, said, useDraftText, type ChatBoxTyping, type ComposerSend } from "./Composer";
 
@@ -171,13 +172,13 @@ export function ChatBox({ client, activityClient, agentId, busy, queue, droppedF
       )}
       notice={asking ? (
         <p className="flex items-center gap-2 truncate text-ink-3" data-testid="chat-waiting">
-          <span className="size-1.5 shrink-0 rounded-full bg-sap" aria-hidden />
-          Waiting on your answer above. Send adds your message to the queue.
+          <StateMark mark="waiting" label="Waiting" />
+          <span><span className="text-ink">Waiting on your answer above.</span> Send adds your message to the queue.</span>
         </p>
       ) : busy ? (
         <p className="flex items-center gap-2 truncate text-ink-3" data-testid="chat-busy">
-          <span className="size-1.5 shrink-0 rounded-full bg-branch" aria-hidden />
-          {agent ?? provider} is working. Send adds your message to the queue.
+          <StateMark mark="working" label="Working" />
+          <span>{agent ?? provider} is <span className="text-work">working</span>. Send adds your message to the queue.</span>
         </p>
       ) : null}
       actions={busy && onStop && (
@@ -217,7 +218,7 @@ function QueueChip({ message, busy, unanswered, onSendNow, onRemove }: { message
       {lines > 1 && <span className="shrink-0 font-mono text-xs text-ink-3">+{plural(lines - 1, "line")}</span>}
       {attached.length > 0 && !!first && <span className="shrink-0 font-mono text-xs text-ink-3">{plural(attached.length, "file")}</span>}
       {unanswered && (
-        <span role="status" data-testid="queue-note" data-state="permission-pending" className="min-w-0 shrink truncate text-xs text-sap">
+        <span role="status" data-testid="queue-note" data-state="permission-pending" className="min-w-0 shrink truncate text-xs text-ink">
           Answer {unanswered}'s permission request first
         </span>
       )}

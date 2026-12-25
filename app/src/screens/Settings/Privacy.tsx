@@ -3,9 +3,9 @@ import { needsCountConsent, saveActivePingSettings, subscribeToActivePingSetting
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import type { OpenUrl } from "../../api/open";
+import { PrivacyPolicyLink } from "../../components/PrivacyPolicyLink";
 import { button, card, h2 } from "../../components/ui";
 import { privacyPolicy } from "../../content/privacyPolicy";
-import { PrivacyPolicy } from "./PrivacyPolicy";
 
 const offReasons: Readonly<Record<string, string>> = {
   ci: "Continuous integration (CI) blocks sending.",
@@ -33,7 +33,7 @@ const forgetBlocks: Readonly<Record<string, string>> = {
 };
 const forgetInTerminal = new Set(["ci", "repo_unreadable", "login_profile_unread", "login_profile_off"]);
 
-export function Privacy({ client, openUrl, policyOpenRequest }: { client: DaemonClient; openUrl?: OpenUrl; policyOpenRequest?: number }) {
+export function Privacy({ client, openUrl }: { client: DaemonClient; openUrl?: OpenUrl }) {
   const [status, setStatus] = useState<ActivePingStatus | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -156,8 +156,8 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
         </div>
       )}
       {!status && !error && <p className="text-sm text-ink-3">Loading…</p>}
-      {error && <p role="alert" className="text-sm text-sap">{error}</p>}
-      <PrivacyPolicy key={policyOpenRequest ?? "default"} initiallyOpen={policyOpenRequest !== undefined} openUrl={openUrl} />
+      {error && <p role="alert" className="text-sm text-fail">{error}</p>}
+      <p className="text-sm"><PrivacyPolicyLink openUrl={openUrl}>Privacy policy</PrivacyPolicyLink> <span className="text-ink-3">getbrindle.io/privacy</span></p>
     </section>
   );
 }

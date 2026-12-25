@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from brindle import agents, handover, provider_switch, session_switch, workspaces
+from brindle import agents, handover, profiles, provider_switch, session_switch, workspaces
 from test_session_switch import NOW, REAL_SPAWN, _send, launch, move_paused_workers, setup, world  # noqa: F401
 
 
@@ -128,8 +128,23 @@ def test_worker_pane_keeps_billing_selectors_checked_before_stop(db, setup, worl
     assert pane["OPENAI_API_KEY"] == "approved-test-key" and "CODEX_API_KEY" not in pane
 
 
+@pytest.mark.variant("The claim must not reuse profiles read for the preview, even inside a caller's read")
+def test_a_profile_edit_after_the_preview_is_seen_at_the_claim(db, repo, setup, world):
+    with profiles.reading():    # one request holding a read across the preview and the claim
+        target = next(t for t in session_switch.targets(db, "boss", NOW) if t["provider"] == "codex")
+        assert target["available"] and not target["per_token"]
+        roles = repo / ".brindle" / "agents"
+        roles.mkdir(parents=True, exist_ok=True)
+        (roles / "supervisor.md").write_text("---\nname: supervisor\nauth: api_key\n---\nSupervise.\n")
+        with pytest.raises(agents.AgentError):      # the supervisor now needs an API key
+            session_switch.switch(db, "boss", "codex", NOW, expected_per_token=False,
+                                  billing_revision=target["billing_revision"])
+    assert not db.conn.execute("SELECT * FROM session_switches").fetchall()     # refused before any claim
+
+
 @pytest.mark.variant("A worker in an attached repo can bill differently from the supervisor's checkout")
-def test_switch_checks_worker_billing_at_preview_claim_and_stop(db, repo, setup, world, monkeypatch):
+def test_switch_checks_worker_billing_at_preview_claim_and_stop(db, repo, setup, world, monkeypatch,
+                                                               pane_env_without_probes):
     _, launches, task, _ = setup
     attached = workspaces.adopt_root(db, str(shutil.copytree(repo, repo.parent / "attached")))
     db.add_agent(replace(db.get_agent("w1"), id="attached-worker", workspace_id=attached.id))

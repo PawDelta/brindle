@@ -17,12 +17,13 @@ const OPEN_INLINE = /(?<![\\`])`+(?!`)(?<code>[\s\S]*)$|(?<![\\*])\*\*(?!\*)(?<s
 const PARTIAL_INLINE = new RegExp(`${INLINE.source}|${OPEN_INLINE.source}`, "g");
 
 /* `codeClass`: how `code` looks, for a view with its own (the drawn session view's 13px code beside 15px prose). */
-export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-surface-2 px-1`, partial = false): ReactNode[] {
+export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-surface-2 px-1`, partial = false,
+  renderText: (text: string, key: string) => ReactNode = (text) => text): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let n = 0;
   for (const m of text.matchAll(partial ? PARTIAL_INLINE : INLINE)) {
-    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m.index > last) out.push(renderText(text.slice(last, m.index), `${key}.text${n}`));
     const k = `${key}.${n++}`;
     const code = m[2] ?? m.groups?.code;
     const strong = m[7] ?? m[8] ?? m.groups?.strong;
@@ -39,17 +40,17 @@ export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-
     } else if (m[6] !== undefined) {
       out.push(
         <span key={k} className="underline decoration-line-strong" title={m[6]}>
-          {inline(m[5], k, codeClass)}
+          {inline(m[5], k, codeClass, false, renderText)}
         </span>,
       );
     } else if (strong !== undefined) {
-      out.push(<strong key={k}>{inline(strong, k, codeClass, m.groups?.strong !== undefined)}</strong>);
+      out.push(<strong key={k}>{inline(strong, k, codeClass, m.groups?.strong !== undefined, renderText)}</strong>);
     } else {
-      out.push(<em key={k}>{inline(m[9] ?? m[10] ?? m.groups?.em, k, codeClass, m.groups?.em !== undefined)}</em>);
+      out.push(<em key={k}>{inline(m[9] ?? m[10] ?? m.groups?.em, k, codeClass, m.groups?.em !== undefined, renderText)}</em>);
     }
     last = m.index + m[0].length;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) out.push(renderText(text.slice(last), `${key}.text${n}`));
   return out;
 }
 
@@ -166,7 +167,7 @@ export function Markdown({ text }: { text: string }) {
       const quoted: string[] = [];
       for (; i < lines.length && lines[i].trimStart().startsWith(">"); i++) quoted.push(lines[i].trimStart().replace(/^>\s?/, ""));
       blocks.push(
-        <blockquote key={key()} className="border-l-2 border-sap pl-s1 text-ink-2">
+        <blockquote key={key()} className="border-l-2 border-line-strong pl-s1 text-ink-2">
           {inline(quoted.join(" "), key())}
         </blockquote>,
       );

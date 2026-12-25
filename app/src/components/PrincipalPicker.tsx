@@ -13,6 +13,8 @@ export interface PrincipalPickerProps {
   load(q: string): Promise<ChatPrincipalDTO[]>;
   kinds: ("person" | "team")[];
   label: string;
+  quietAvatars?: boolean;
+  inline?: boolean;
 }
 
 export interface PrincipalGroup {
@@ -45,7 +47,7 @@ const whoKey = (w: Who) => `${w.kind}:${w.id}`;
 /* Search, choose from the grouped list, Add; the chosen show as chips that can be taken off. A list that
    answers for a search the person has since changed is dropped. @brindle is in every channel already, so it
    is never offered here. */
-export function PrincipalPicker({ value, onChange, load, kinds, label }: PrincipalPickerProps): ReactElement {
+export function PrincipalPicker({ value, onChange, load, kinds, label, quietAvatars, inline }: PrincipalPickerProps): ReactElement {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<ChatPrincipalDTO[] | null>(null);
   const [picked, setPicked] = useState("");
@@ -83,23 +85,23 @@ export function PrincipalPicker({ value, onChange, load, kinds, label }: Princip
 
   return (
     <div className="grid gap-2" data-testid="principal-picker">
-      <div className="flex flex-wrap items-center gap-2">
-        <input className={`${field} min-w-40 flex-1`} type="search" value={q} aria-label={`${label}: search`} placeholder="Search people and teams"
+      <div className={`flex items-center gap-2 ${inline ? "" : "flex-wrap"}`}>
+        <input className={`${field} flex-1 ${inline ? "min-w-0" : "min-w-40"}`} type="search" value={q} aria-label={`${label}: search`} placeholder="Search people and teams"
           onChange={(e) => { setPicked(""); setQ(e.target.value); }} />
-        <select className={`${field} min-w-44 flex-1`} aria-label={label} disabled={!rows} value={selected ? picked : ""} onChange={(e) => setPicked(e.target.value)}>
+        <select className={`${field} flex-1 ${inline ? "min-w-0" : "min-w-44"}`} aria-label={label} disabled={!rows} value={selected ? picked : ""} onChange={(e) => setPicked(e.target.value)}>
           <option value="">{offered.length ? "Choose…" : "Nobody to add"}</option>
           <PrincipalOptions groups={groups} />
         </select>
-        <button type="button" className={button} disabled={!candidate} onClick={add}>Add</button>
+        <button type="button" className={inline ? `${button} shrink-0 px-2 text-xs` : button} disabled={!candidate} onClick={add}>Add</button>
       </div>
-      {failed && <p role="status" data-state="failed" className="text-xs text-sap">Couldn't list people just now.</p>}
+      {failed && <p role="status" data-state="failed" className="text-xs text-fail">Couldn't list people just now.</p>}
       {value.length > 0 && (
         <ul className="flex flex-wrap gap-1.5" aria-label={`${label}: chosen`}>
           {value.map((w) => {
             const name = names.current.get(whoKey(w)) ?? w.id;
             return (
               <li key={whoKey(w)} data-kind={w.kind} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-2 py-0.5 pl-1 pr-1.5 text-[12.5px]">
-                <PersonAvatar name={name} sub={w.id} size="sm" kind="person" />
+                <PersonAvatar name={name} sub={w.id} size="sm" quiet={quietAvatars} />
                 {w.kind === "team" ? `team ${name}` : name}
                 <button type="button" className={`${quiet} px-1`} aria-label={`Remove ${name}`} onClick={() => onChange(value.filter((x) => whoKey(x) !== whoKey(w)))}>✕</button>
               </li>

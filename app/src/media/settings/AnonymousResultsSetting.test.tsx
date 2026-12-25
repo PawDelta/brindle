@@ -42,9 +42,9 @@ it("shows nothing of Media in Settings until the engine offers it to this person
   client.mediaSwitch = async () => ({ enabled: false, available: false });
   await syncMediaEnabled(client);
   render(<MediaSetting client={client} active />);
-  expect(screen.queryByRole("switch", { name: "Media" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "Encore" })).toBeNull();
 
   client.mediaSwitch = answer;
   await act(() => syncMediaEnabled(client));
-  expect(screen.getByRole("switch", { name: "Media" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "Encore" }).getAttribute("aria-checked")).toBe("false");
 });

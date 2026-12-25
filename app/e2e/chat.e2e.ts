@@ -53,7 +53,7 @@ test("b2 a channel linked to Slack carries the mark and its pop-up, and a messag
   // Maya's message written in Slack shows under her name, tagged; Jon's, written here, is not (UC-63).
   const fromSlack = channel.locator('[data-testid="message-row"][data-seq="2"]');
   await expect(fromSlack.getByTestId("via-slack")).toBeVisible();
-  await expect(fromSlack).toContainText("@maya");
+  await expect(fromSlack).toContainText("Maya");
   await expect(channel.locator('[data-testid="message-row"][data-seq="1"]').getByTestId("via-slack")).toHaveCount(0);
 
   // A channel that is not linked has no mark.

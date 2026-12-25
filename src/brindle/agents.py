@@ -445,14 +445,18 @@ _reading_environment: ContextVar[dict | None] = ContextVar("reading_launch_envir
 
 
 @contextmanager
-def reading_launch_environment():
+def reading_launch_environment(*, join: bool = False):
     """Read provider/model readiness without preparing a worker's git identity.
 
     Settings diagnostics and routing inspect the launch credentials, but do
     not need the author/committer fallback that runs git for every profile.
     Candidates in the same tmux session also share its inherited environment
-    for this read; a later request or real launch reads it again.
+    for this read; a later request or real launch reads it again. With
+    ``join``, a read already open is kept.
     """
+    if join and _reading_environment.get() is not None:
+        yield
+        return
     token = _reading_environment.set({})
     try:
         yield
@@ -1783,7 +1787,7 @@ def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | 
     home = provider_homes.decide(profile.provider)
     candidate = Agent("preflight", ws.id, profile.name, profile.provider, parent_id, mode,
                       "starting", "", None, time.time(), config_home=home)
-    with provider_homes.using(profile.provider, home), reading_launch_environment():
+    with provider_homes.using(profile.provider, home), reading_launch_environment(join=True):
         resolved = _with_default_model(profile, ws, candidate, m)
         if profile.provider == "claude" and resolved.model in CLAUDE_FLOATING_ALIASES:
             return _claude_launch_model(resolved, ws, agent=candidate, m=m)
@@ -9220,12 +9224,17 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
 
             processes.detach([*brindle_invocation(), "_flush", agent_id, "--delay",
                           str(get_provider(agent.provider).ready_delay)])
-        from brindle import wake
+        if agent.provider == "claude":
+            from brindle import memory_index, wake
 
-        if agent.provider == "claude" and wake.pokeable(agent):
-            # Watched for the session's FileChanged waiter hook (wake.poke).
-            return {"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                           "watchPaths": [str(wake.poke_path(agent_id))]}}
+            output = {"hookEventName": "SessionStart"}
+            if wake.pokeable(agent):
+                # Watched for the session's FileChanged waiter hook (wake.poke).
+                output["watchPaths"] = [str(wake.poke_path(agent_id))]
+            if context := memory_index.hook_context(db, agent, payload):
+                output["additionalContext"] = context
+            if len(output) > 1:
+                return {"hookSpecificOutput": output}
     elif event == "prompt-submit":
         # Queued messages (worker results) are typed into an idle chat too;
         # only a prompt brindle didn't deliver is the user speaking.

@@ -349,12 +349,12 @@ function AnswerBar({ client, visual, picked, picks, onPick, onAnswered }: { clie
         }}>
           {!grouped && <div role="radiogroup" aria-label="Options" className="flex flex-wrap gap-1">
             {options.map((o, index) => (
-              <button key={o.id} type="button" role="radio" aria-checked={picked === o.id} title={o.detail} className={`${button} ${picked === o.id ? "border-branch bg-branch-soft" : ""}`} onClick={() => onPick(o.id)}>
+              <button key={o.id} type="button" role="radio" aria-checked={picked === o.id} title={o.detail} className={`${button} ${picked === o.id ? "border-line-strong bg-here" : ""}`} onClick={() => onPick(o.id)}>
                 {index < 9 && <kbd aria-hidden="true" className="mr-1 rounded-[3px] border border-line bg-surface-2 px-1 font-mono text-[10px] font-medium leading-4 text-ink-3">{index + 1}</kbd>}
                 {o.label}
               </button>
             ))}
-            <button type="button" role="radio" aria-checked={ownWords} className={`${button} ${ownWords ? "border-branch bg-branch-soft" : ""}`} onClick={() => { onPick(""); noteInput.current?.focus(); }}>
+            <button type="button" role="radio" aria-checked={ownWords} className={`${button} ${ownWords ? "border-line-strong bg-here" : ""}`} onClick={() => { onPick(""); noteInput.current?.focus(); }}>
               Something else…
             </button>
           </div>}
@@ -459,7 +459,7 @@ function AnswerBar({ client, visual, picked, picks, onPick, onAnswered }: { clie
         </ul>
       )}
       {error && (
-        <p role="alert" className="text-xs text-sap">
+        <p role="alert" className="text-xs text-fail">
           {error}
         </p>
       )}

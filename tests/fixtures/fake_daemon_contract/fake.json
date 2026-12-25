@@ -144,6 +144,15 @@
    }
   }
  ],
+ "chatChannelPlans": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "plans": []
+   }
+  }
+ ],
  "chatCreate": [
   {
    "status": 200,
@@ -396,7 +405,8 @@
       "size": null,
       "ai": false
      }
-    ]
+    ],
+    "teams": []
    }
   }
  ],

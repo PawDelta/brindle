@@ -33,6 +33,7 @@ export interface ChatMeDTO {
   sub?: string;
   handle?: string;
   name?: string;
+  photo?: string | number | null;
   notify?: "all" | "mentions" | "nothing";
   pause_until?: number | null;
   told_notify?: "always" | "asked";
@@ -77,14 +78,14 @@ export interface ChatStateDTO {
   features?: string[];
 }
 
-/* Where @brindle's answer came from. `linked: false`: the reader can't open it, so it is only named. A kind
-   the app doesn't know is ignored. */
+/* Where @brindle's answer came from. Plans and messages use `linked` to express the reader's access.
+   A `web` source carries its URL in `id` and site name in `detail`. Unknown kinds are ignored. */
 export interface ChatSourceDTO {
   kind: string;
   id: string;
   title: string;
   detail?: string | null;
-  linked: boolean;
+  linked?: boolean;
 }
 
 export interface ChatFileDTO {
@@ -224,7 +225,7 @@ export interface ChatPrincipalDTO {
   ai?: boolean;           // @brindle
 }
 
-export type ChatMemberDTO = ChatPrincipalDTO;
+export type ChatMemberDTO = ChatPrincipalDTO & { can_open_plan?: boolean; can_take_plan?: boolean };
 
 /* A checkout on this machine and its chat address (host/owner/name), from GET /chat/repos (UC-70). */
 export interface ChatRepoDTO {
@@ -277,7 +278,7 @@ export interface ChatRequestDTO {
   kind?: "work" | "proposal";
   state?: string;
   from?: ChatBy;
-  to?: { sub: string };
+  to?: { sub: string; name?: string | null; handle?: string | null };
   conv?: string;
   seq?: number;
   title?: string;
@@ -294,9 +295,11 @@ export interface ChatRequestDTO {
   pending_decision?: "accept" | "reject" | null;
   refused_action?: string | null;            // this account's act the server refused, and why
   refused_code?: string | null;
+  refused_detail?: string | null;
   actions?: string[];
   session?: string | null;
   via?: string | null;                       // "brindle": it passed the request on
+  offer?: "plan" | null;
 }
 
 export type ChatGrantLevel = "none" | "read" | "propose";
@@ -344,6 +347,7 @@ export interface ChatWindow {
   asked: number;                             // the newest seq a read in flight will cover
   named: number;                             // the newest seq a chat.changed named for it
   watermark: number;                         // the newest event (a message, an edit, a delete) a read of the foot covered
+  head?: number;                             // the remote log head from the latest read of the foot
   opened: number;                           // which opening this is (ChatState.opened when chat_open made it)
   unconfirmed: boolean;                      // a thread the server could not be asked about (ChatPageDTO.stale)
   /* The rows the person asked for, as inclusive seq ranges, ascending: an older page, a search hit, a fill of a
@@ -374,6 +378,7 @@ function withHeld(held: [number, number][], from: number, to: number): [number, 
 }
 
 export interface ChatState {
+  stateRead: "pending" | "ready" | "failed";
   on: boolean;
   whyOff: string | null;
   link: "live" | "connecting" | "offline" | "unavailable";
@@ -390,6 +395,7 @@ export interface ChatState {
   gen: number;                               // bumped on sign-out, org switch and chat off
   opened: number;                            // windows opened so far: each new window's `opened`
   reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
+  avatarRevision: number;                    // profile or connection state changed
   libraryDelivery: number;
 }
 
@@ -398,6 +404,7 @@ export interface ChatState {
    since been closed (left, or another thread opened), or closed and opened again, is dropped. */
 export type ChatAction =
   | { type: "chat_state"; state: ChatStateDTO }
+  | { type: "chat_state_failed" }
   | { type: "chat_conv"; conv: string; row: ChatConvDTO | null }
   | { type: "chat_open"; conv: string; root?: number }
   | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number; changed?: boolean;
@@ -418,11 +425,11 @@ export type ChatAction =
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
-  on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
+  stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, avatarRevision: 0, libraryDelivery: 0,
 };
 
-const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
+const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
   "chat_read", "chat_me"]);
 
 export function isChatAction(action: { type: string }): action is ChatAction {
@@ -596,6 +603,7 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
   return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, held, gaps,
+    head: through === undefined ? w.head : page.head ?? w.head,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 
@@ -678,10 +686,12 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const removed = org ? new Map([[org, lost]]) : reset ? initialChat.removed : state.removed;
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
-      return replaceWindows({ ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
+      return replaceWindows({ ...state, stateRead: "ready", on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, features: s.features ?? [], convs, removed, rejoins, order: sidebarOrder(rows),
         open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
     }
+    case "chat_state_failed":
+      return state.stateRead === "failed" ? state : { ...state, stateRead: "failed" };
     case "chat_conv": {
       const removed = new Map(state.removed);
       const lost = new Set(state.org ? removed.get(state.org) : undefined);
@@ -762,13 +772,14 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   if (m.type === "resnapshot") {
     if (m.reason === "reads_free") return state;
     const refreshed = m.reason === "events_lost" ? replaceWindows(state) : markStale(state, null, 0);
-    return { ...refreshed, reread: state.reread + 1 };
+    return { ...refreshed, reread: state.reread + 1, avatarRevision: state.avatarRevision + 1 };
   }
   if (m.type !== "event") return state;
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
   if (e.what === "pending" && e.conv === "library") return { ...state, libraryDelivery: state.libraryDelivery + 1 };
   const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
+  if (e.what === "state") return { ...reread, avatarRevision: state.avatarRevision + 1 };
   if (e.what === "conv" && e.removed && e.conv && e.org) {
     if (state.org === null) {
       const removed = new Map(state.removed);

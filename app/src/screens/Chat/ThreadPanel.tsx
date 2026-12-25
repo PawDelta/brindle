@@ -5,17 +5,16 @@
 
 import type { ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
-import { CloseIcon } from "../../components/icons";
+import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import { useAppState } from "../../store/useStore";
 import { chatDraftKey, chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
-import { RailShell } from "../Session/Visuals/ReviewRail";
+import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { LinkNotice, useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
-import { useChatFeature } from "./people";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { useChatWindow, useScrollTarget } from "./useChat";
 
@@ -33,7 +32,6 @@ export interface ThreadPanelProps {
 
 export function ThreadPanel({ client, conv, root, people, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
   const hold = useChatWindow(client, conv, root);
-  const brindle = useChatFeature("brindle");
   const scrollTarget = useScrollTarget(hold, at);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
   const me = useAppState((s) => s.chat.me?.sub ?? "");
@@ -42,26 +40,33 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
   const send = useChatSend(client, conv, root);
   const { requireAccount } = useAccountGuard(conv);
   const w = hold.window;
+  const count = first?.replies;
   // The thread's own marker (the root goes with it), kept apart from the channel's.
   const markRead = useReadMarker(client, { conv }, root);
   return (
-    <RailShell label="Thread" testId="thread-panel" folded={folded}>
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5">
-        <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">Thread</h2>
-        <button type="button" className="inline-flex size-7 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Close thread" onClick={onClose}>
+    <RailShell label="Thread" testId="thread-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
+      <div className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-line px-6">
+        {folded && <button type="button" className={railIconButton}
+          aria-label="Back to conversation" onClick={onClose}><ArrowLeftIcon size={16} /></button>}
+        <h2 className="text-sm font-semibold text-ink">Thread</h2>
+        {!folded && <button type="button" className={`ml-auto ${railIconButton}`} aria-label="Close thread" onClick={onClose}>
           <CloseIcon size={13} />
-        </button>
+        </button>}
       </div>
-      <LinkNotice conv={conv} />
+      <LinkNotice conv={conv} thread />
       {w?.unconfirmed && (
-        <p role="status" data-state="stale" className="shrink-0 border-b border-line bg-surface-2 px-4 py-1.5 text-[12.5px] text-ink-2">
+        <p role="status" data-state="stale" className="shrink-0 border-b border-line bg-surface-2 px-5 py-1.5 text-xs text-ink-2">
           These replies may be out of date: the server couldn't be asked just now.
         </p>
       )}
-      {hold.failed && <p role="alert" data-state="failed" className="shrink-0 px-4 py-1.5 text-[12.5px] text-sap">Couldn't read this thread just now.</p>}
-      {first && <div className="shrink-0 border-b border-line"><MessageRow message={first} me={me} client={client} navigate={navigate} compact /></div>}
+      {hold.failed && <p role="alert" data-state="failed" className="shrink-0 px-5 py-1.5 text-xs text-sap">Couldn't read this thread just now.</p>}
       <MessageList
         label="Replies"
+        thread
+        intro={first && <div>
+          <div className="border-b border-line pb-4"><MessageRow message={first} me={me} client={client} navigate={navigate} thread /></div>
+          {!!count && <p className="mt-3.5 text-xs text-ink-3">{count} {count === 1 ? "reply" : "replies"}</p>}
+        </div>}
         messages={w?.messages ?? []}
         pending={w?.pending ?? []}
         more={w?.more ?? false}
@@ -72,16 +77,16 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
         onEnd={markRead}
         watermark={w?.watermark}
         at={scrollTarget}
-        renderRow={(m) => (
-          <MessageRow message={m} me={me} client={client} navigate={navigate} compact
+        renderRow={(m, continued) => (
+          <MessageRow message={m} me={me} continued={continued} client={client} navigate={navigate} thread
             onEdit={(t) => client.chatEdit(conv, m.seq, t, root, requireAccount())}
             onDelete={() => client.chatDelete(conv, m.seq, root, requireAccount())} />
         )}
         renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
-        empty={w && !w.stale && <p className="px-4 py-3 text-[12.5px] text-ink-3" data-state="empty">No replies yet.</p>}
+        empty={w?.loaded && !w.stale && <p className="mt-3.5 text-xs text-ink-3" data-state="empty">No replies yet.</p>}
       />
-      <div className="shrink-0 px-3 pb-3">
-        <Composer value={text} onText={setText} onSend={send} people={people} placeholder={brindle ? "Reply in thread · @ works here too" : "Reply in thread"} draftKey={draftKey} attach={false} testId="thread-composer" />
+      <div className="shrink-0 px-6 pb-5 pt-2">
+        <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder="Reply" draftKey={draftKey} attach={false} autoFocus testId="thread-composer" />
       </div>
     </RailShell>
   );

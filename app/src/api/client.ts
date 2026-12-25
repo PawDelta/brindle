@@ -43,8 +43,13 @@ import type {
 } from "../store/chat";
 import type { ChatSessionDTO } from "../store/chat";   // s3
 import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
-import type { ChatAttachmentDTO } from "./schema";                                // l2
+import type { ChatAttachmentDTO, ChatLibraryReviewDTO } from "./schema";           // l2
+import type { ChatChannelOpenPlanDTO, ChatChannelPlanTitleDTO, ChatChannelTeamDTO } from "./schema";
 import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
+
+export interface ChatChannelPlansResponse {
+  plans: (ChatChannelOpenPlanDTO | ChatChannelPlanTitleDTO)[];
+}
 /* r2: a team rule in the org library, and where it applies. */
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
 export type TeamRuleScopeKind = "repo" | "channel" | "org";
@@ -911,6 +916,7 @@ interface WireListedDoc {
   created_at?: number;
   updated_at?: number;
   scope?: DocScope;
+  scopes?: DocScope[];
 }
 
 interface WireDoc extends Omit<WireListedDoc, "doc_id"> {
@@ -947,6 +953,7 @@ export interface AnalysisDoc {
   title?: string;
   kind?: string;
   scope?: DocScope;
+  scopes?: DocScope[];
   summary?: string;
   topics?: string[];
   /* A short label ("Security", "Desktop updates") the server's reader model
@@ -1242,9 +1249,9 @@ export type ProviderUpdateMode = "automatic" | "ask" | "off";
 export type ProviderUpdatePolicy = { mode: ProviderUpdateMode; locked: boolean };
 export type OrgSettingName = DocSwitchName | "share_links" | "provider_cli_updates" | ChatSettingName;
 /* Team chat r2: the chat switches and admin limits (the server's chat settings, saved for everyone). */
-export type ChatSwitchName = "team_chat" | "brindle_in_channels" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
+export type ChatSwitchName = "team_chat" | "brindle_in_channels" | "brindle_web_search" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
 export type ChatSettingName = ChatSwitchName | "create_channels";
-export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "brindle_in_channels", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
+export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "brindle_in_channels", "brindle_web_search", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
 export const isChatSetting = (name: string): name is ChatSettingName => (CHAT_SETTING_NAMES as readonly string[]).includes(name);
 export const DISK_EXCEPTIONS = "agent_disk_access_exceptions";
 export const DISK_POLICY = "agent_disk_policy";
@@ -2066,6 +2073,12 @@ function chatConvPath(conv: string): string {
   return `/chat/conversations/${encodeURIComponent(conv)}`;
 }
 
+export interface ChatOpenChannelDTO {
+  conv: string;
+  name: string;
+  topic: string;
+}
+
 type ChatAccount = { org: string; sub: string };
 
 function expectedAccount(account?: ChatAccount): Query {
@@ -2433,12 +2446,13 @@ export class DaemonClient {
 
   /* Ask a teammate (UC-48): a request to take Library plan `doc`, sent to `to` (a sub) in conversation `conv`. */
   chatAskTeammate(conv: string, ask: { to: string; doc: string; title: string; text?: string; client_id: string }, account?: ChatAccount) {
-    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/ask-teammate`, ask, expectedAccount(account));
+    return this.post<ChatPostResult>(`${chatConvPath(conv)}/ask-teammate`, ask, expectedAccount(account));
   }
 
   /* A Library document as a chat message shows it: title and kind, its stage, and whether this person may open it. */
   chatLibraryLinks(doc: string, account?: ChatAccount) {
-    return this.get<{ links: ChatLibraryLinkDTO[] }>(`/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
+    return this.get<{ links: ChatLibraryLinkDTO[]; review?: ChatLibraryReviewDTO | null }>(
+      `/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
   }
 
   /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
@@ -2491,14 +2505,26 @@ export class DaemonClient {
     return this.post<ChatConvDTO>("/chat/conversations", body, expectedAccount(account));
   }
 
+  chatOpenChannels(account: ChatAccount) {
+    return this.get<{ conversations: ChatOpenChannelDTO[] }>("/chat/conversations/open", expectedAccount(account));
+  }
+
+  chatJoin(conv: string, account: ChatAccount) {
+    return this.post<ChatConvDTO>(`${chatConvPath(conv)}/join`, {}, expectedAccount(account));
+  }
+
   /* `if_version`: the version the app was showing (ChatConvDTO.version); a 409 conflict carries the
      conversation as it is now (`conversation`). */
   chatPatch(conv: string, change: { name?: string; topic?: string; state?: "active" | "archived"; if_version?: number }, account?: ChatAccount) {
     return this.patch<ChatConvDTO>(chatConvPath(conv), change, expectedAccount(account));
   }
 
-  chatMembers(conv: string, account?: ChatAccount) {
-    return this.get<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`, expectedAccount(account));
+  chatMembers(conv: string, account?: ChatAccount, plan?: string) {
+    return this.get<{ members: ChatMemberDTO[]; teams?: ChatChannelTeamDTO[] }>(`${chatConvPath(conv)}/members`, { ...expectedAccount(account), plan });
+  }
+
+  chatChannelPlans(conv: string, account: ChatAccount) {
+    return this.get<ChatChannelPlansResponse>(`${chatConvPath(conv)}/plans`, expectedAccount(account));
   }
 
   chatAddMembers(conv: string, add: Who[], notifySeq?: number, account?: ChatAccount) {
@@ -2516,6 +2542,10 @@ export class DaemonClient {
 
   chatPeople(q: string, conv?: string, account?: ChatAccount) {
     return this.get<{ people: ChatPrincipalDTO[] }>("/chat/people", { q, conv, ...expectedAccount(account) });
+  }
+
+  chatPersonPhoto(sub: string, account: ChatAccount) {
+    return this.get<{ photo: string | null }>(`/chat/people/${encodeURIComponent(sub)}/photo`, expectedAccount(account));
   }
 
   /* This machine's checkouts with a chat address (UC-70: one suggested channel per address). */
@@ -3881,6 +3911,18 @@ export class DaemonClient {
     return this.get<{ accounts: MediaAccount[] }>("/media/accounts");
   }
 
+  mediaOfficialAccounts() {
+    return this.get<{ accounts: import("../media/connect/officialConnect").OfficialAccount[] }>("/media/connect/accounts");
+  }
+
+  startMediaConnect(platform: string) {
+    return this.post<{ authorize_url: string; expires_at: number; state: string; session: string }>(`/media/connect/${encodeURIComponent(platform)}`);
+  }
+
+  finishMediaConnect(body: { state: string; code: string; timezone: string; session: string }) {
+    return this.post<{ account: import("../media/connect/officialConnect").OfficialAccount }>("/media/connect/finish", body);
+  }
+
   /* Set up, saved whole: the reply is what the engine now holds, and `done` is true only once all of it is. */
   mediaSetup() {
     return this.get<SavedSetup>("/media/setup");
@@ -4129,16 +4171,16 @@ export class DaemonClient {
   }
 
   /* The person's profile photo, as a data URL (null: none), and keeping or removing it. */
-  profilePhoto() {
-    return this.get<{ photo: string | null }>("/profile/photo");
+  profilePhoto(account?: ChatAccount) {
+    return this.get<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", expectedAccount(account));
   }
 
-  saveProfilePhoto(image: string) {
-    return this.put<{ photo: string | null }>("/profile/photo", { image });
+  saveProfilePhoto(image: string, account?: ChatAccount) {
+    return this.put<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", { image }, expectedAccount(account));
   }
 
-  removeProfilePhoto() {
-    return this.delete<{ photo: string | null }>("/profile/photo", {});
+  removeProfilePhoto(account?: ChatAccount) {
+    return this.delete<{ photo: string | null; team_pending?: boolean; team_unshared?: boolean }>("/profile/photo", {}, expectedAccount(account));
   }
 
   doctor(repo?: string) {

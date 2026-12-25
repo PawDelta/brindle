@@ -4,11 +4,13 @@
 
 import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
+import { PersonAvatar } from "../../components/PersonAvatar";
 import { button, quiet } from "../../components/ui";
 import { chatDraftKey, chatWindow, sendChatPending, type ChatPendingDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
+import { personName, useChatPeople } from "./people";
 
 /* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
 export function newClientId(): string {
@@ -120,6 +122,8 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
    its conversation is gone (the Inbox's row), so it offers Copy in place of Send again. */
 export function PendingRow({ client, pending, me, removed = false }: { client: DaemonClient; pending: ChatPendingDTO; me: string; removed?: boolean }): ReactElement {
   const store = useStore();
+  const profile = useAppState((s) => me && s.chat.me?.sub === me ? s.chat.me : undefined);
+  const name = personName(useChatPeople()?.rows.get(me)) || personName(profile);
   const { fresh, requireAccount } = useAccountGuard(removed ? undefined : pending.conv);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -138,17 +142,18 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
     work().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
   };
   return (
-    <div className={`flex gap-3 px-4 py-2 ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined} data-operation={operation}>
-      <span className="size-6 flex-none" aria-hidden />
-      <div className="min-w-0 flex-1">
+    <div className={`grid items-start gap-3 ${removed ? "grid-cols-[24px_minmax(0,1fr)] px-4 py-2" : "grid-cols-[28px_minmax(0,1fr)]"} ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined} data-operation={operation}>
+      {removed && !me ? <span aria-hidden /> : <PersonAvatar name={name.replace(/^@/, "")} quiet you={!!me} />}
+      <div className="min-w-0">
+        {name && <p className="text-sm font-semibold text-ink">{name}</p>}
         {operation === "request" && <p className="text-[12.5px] font-medium text-ink-2">Work request</p>}
         {action && <p className="text-[12.5px] font-medium text-ink-2">
           {action} {root ? "reply" : "message"}{seq != null && ` #${seq}`}
         </p>}
-        {content && <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink">{content}</p>}
+        {content && <p className={`whitespace-pre-wrap text-sm text-ink [overflow-wrap:anywhere] ${removed ? "leading-[22px]" : "leading-[21px]"}`}>{content}</p>}
         {refused ? (
-          <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-sap">
-            <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
+          <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-xs text-sap">
+            <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-sap" />Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
             {removed ? (content && (
               <button type="button" className={`${button} px-2 py-0.5 text-xs`} data-testid="unsent-copy" disabled={busy}
                 onClick={() => act(() => navigator.clipboard.writeText(content))}>Copy</button>
@@ -164,8 +169,8 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
               store.dispatch({ type: "chat_pending", mode: "discard", pending });
             })}>Discard</button>
           </div>
-        ) : <p className="text-[11.5px] text-ink-3" data-state="waiting">Sending…</p>}
-        {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        ) : <p className="flex items-center gap-1.5 text-xs text-ink-3" data-state="waiting"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ink-3" />Sending…</p>}
+        {error && <p role="alert" className="text-xs text-sap">{error}</p>}
       </div>
     </div>
   );

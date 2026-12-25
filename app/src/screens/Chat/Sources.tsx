@@ -1,16 +1,11 @@
-/* Where @brindle's answer came from: a "Sources" link under the message that opens a sheet grouped by
-   kind. A linked plan opens the Library board with that plan lit; a linked message opens in its
-   conversation. A source the reader can't open is named, "Not shared with you", with no link. A kind
-   this app doesn't know is left out. */
+/* Where @brindle's answer came from. Internal links use the reader's access.
+   HTTPS web sources open in the system browser. */
 
-import { useState, type ReactElement } from "react";
-import { Sheet } from "../../components/Sheet";
-import { quiet } from "../../components/ui";
+import { Fragment, type ReactElement } from "react";
+import { openExternal } from "../../api/open";
 import type { Route } from "../../routes";
 import type { ChatSourceDTO } from "../../store/chat";
 import { planCardRoute } from "../Library/libraryStages";
-
-const KINDS = [["plan", "Plan", "Plans"], ["message", "Message", "Messages"]] as const;
 
 /* A message's id is `<conv>:<seq>`, a reply's `<conv>:<root>:<seq>`. */
 function messageRoute(id: string): Route {
@@ -18,41 +13,66 @@ function messageRoute(id: string): Route {
   return reply ? { screen: "chat", conv, thread: Number(first), at: Number(reply) } : { screen: "chat", conv, at: Number(first) };
 }
 
+const linkStyle = "max-w-full text-left text-ink underline underline-offset-[3px]";
+
+function httpsAddress(id: string): string | undefined {
+  try {
+    const url = new URL(id);
+    if (url.protocol === "https:") return url.href;
+  } catch {
+    // An invalid address is shown as plain text.
+  }
+}
+
+function WebSource({ source }: { source: ChatSourceDTO }) {
+  const href = httpsAddress(source.id);
+  return <>
+    {href ? <a href={href} target="_blank" rel="noopener noreferrer" className={linkStyle}
+      onClick={e => {
+        e.preventDefault();
+        void openExternal(href).catch(() => undefined);
+      }}>{source.title}</a> : <span>{source.title}</span>}
+    {source.detail && <span className="text-ink-3"> · {source.detail}</span>}
+  </>;
+}
+
 export function SourcesLink({ sources, conv, navigate }: { sources?: ChatSourceDTO[]; conv?: string; navigate(route: Route): void }): ReactElement | null {
-  const [open, setOpen] = useState(false);
-  const groups = KINDS.map(([kind, one, many]) => {
-    const rows = (sources ?? []).filter((s) => s.kind === kind);
-    return { kind, rows, heading: rows.length > 1 ? many : one };
-  }).filter((g) => g.rows.length > 0);
-  if (!groups.length) return null;
-  const go = (route: Route) => {
-    setOpen(false);
-    navigate(route);
-  };
+  const requests = sources?.filter(s => s.kind === "request") ?? [];
+  const rows = sources?.filter(s => ["plan", "message", "web", "doc", "rule", "learning"].includes(s.kind)) ?? [];
+  if (!requests.length && !rows.length) return null;
+
+  function title(source: ChatSourceDTO) {
+    const route = source.linked ? sourceRoute(source, conv) : undefined;
+    return route ? (
+      <button type="button" className={linkStyle} onClick={() => navigate(route)}>{source.title}</button>
+    ) : <span>{source.title}</span>;
+  }
+
   return (
-    <>
-      <button type="button" className={`${quiet} -ml-1.5 px-1.5 py-0.5 text-xs`} data-testid="sources-link" aria-haspopup="dialog" aria-expanded={open}
-        onClick={() => setOpen(true)}>↳ Sources</button>
-      {open && (
-        <Sheet label="Sources" title="Sources" onClose={() => setOpen(false)} fixed testId="sources">
-          {groups.map((group) => (
-            <section key={group.kind} className="grid gap-1.5" data-source-kind={group.kind} aria-label={group.heading}>
-              <h3 className="text-[11px] font-medium uppercase tracking-[0.07em] text-ink-3">{group.heading}</h3>
-              <ul className="grid gap-2">
-                {group.rows.map((s) => (
-                  <li key={s.id} className="grid gap-0.5" data-testid="source" data-linked={s.linked}>
-                    {s.linked ? (
-                      <button type="button" className="justify-self-start text-left text-[13.5px] text-ink underline underline-offset-[3px]"
-                        onClick={() => go(s.kind === "plan" ? planCardRoute(conv, s.id) : messageRoute(s.id))}>{s.title} ↗</button>
-                    ) : <span className="text-[13.5px] text-ink">{s.title}</span>}
-                    <span className="text-[12px] text-ink-3">{s.linked ? s.detail : "Not shared with you"}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))}
-        </Sheet>
-      )}
-    </>
+    <div data-testid="sources" className="mt-0.5 text-xs leading-5 text-ink-3 [overflow-wrap:anywhere]">
+      {requests.map(source => (
+        <p key={source.id}>
+          {title(source)}
+          {source.linked && source.detail && <span> · {source.detail}</span>}
+        </p>
+      ))}
+      {rows.length > 0 && <p>
+        From {rows.map((s, i) => (
+          <Fragment key={`${s.kind}:${s.id}`}>
+            {i > 0 && (i === rows.length - 1 ? " and " : ", ")}
+            {s.kind === "web" ? <WebSource source={s} /> : title(s)}
+          </Fragment>
+        ))}
+      </p>}
+    </div>
   );
+}
+
+function sourceRoute(source: ChatSourceDTO, conv?: string): Route | undefined {
+  switch (source.kind) {
+    case "request": return { screen: "chat-request", request: source.id };
+    case "doc": return { screen: "shared-design", doc: source.id, title: source.title };
+    case "plan": return planCardRoute(conv, source.id);
+    case "message": return messageRoute(source.id);
+  }
 }

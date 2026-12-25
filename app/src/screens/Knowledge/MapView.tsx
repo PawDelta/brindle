@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { DaemonClient, DocScope, KbSource, KnowledgeMap } from "../../api/client";
 import type { DecisionDTO } from "../../api/schema";
-import { alert, button, card, field, h2 } from "../../components/ui";
+import { notice, button, card, field, h2 } from "../../components/ui";
 import { Reader } from "./DocsView";
 import { scopeName } from "../Library/libraryStages";
 import { DecisionCard } from "./KnowledgeScreen";
@@ -131,7 +131,7 @@ function MapArea({ client, repo, decisions, sources }: MapViewProps) {
       <label className="flex min-w-48 flex-1 flex-col gap-1 text-xs text-ink-2">Code paths<input className={field} value={input} onChange={(e) => setInput(e.target.value)} placeholder="src/cache, src/db" /></label>
       <button type="submit" className={button} disabled={!scopeKey}>Explore area</button>
     </form>}
-    {error && <p role="alert" className={alert}>{error}</p>}
+    {error && <p role="alert" className={notice}>{error}</p>}
     {repo && !area && <p className="text-sm text-ink-3">Choose a library scope to load its map.</p>}
     {area && !map && !error && <p role="status">Loading neighbourhood…</p>}
     {graph && shown && <><p className="text-xs text-ink-3">{shown.nodes.length} documents and local records · {shown.edges.length} links · drag nodes or the background, scroll to zoom, click a node for details</p>

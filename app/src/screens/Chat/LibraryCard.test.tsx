@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
@@ -105,25 +105,60 @@ describe("l2 Library in chat", () => {
     expect(stages()).toEqual(["approved", "approved", "drafting"]);
   });
 
-  it("l2 a member without access sees the title and kind, no Open, and asks for access", async () => {
-    const requests: string[] = [];
-    const client = new DaemonClient({ baseUrl: "http://localhost", token: "t", fetch: async (url) => {
-      const { pathname, searchParams } = new URL(String(url));
-      if (pathname.endsWith("/links")) return Response.json({ links: [{ doc: "doc_plan", access: false }] });
-      if (pathname.endsWith("/access-requests") && searchParams.get("expected_org") === "team"
-        && searchParams.get("expected_sub") === ME) requests.push(ME);
-      return Response.json({ access_request: { role: "comment" } });
-    } });
+  it("shows current approvals and opens review for the reader whose approval is missing", async () => {
+    const store = chatStore();
+    const navigate = vi.fn();
+    const conv = { conv: "c_general", type: "channel" };
+    const state = { on: true, org: "team", me: { sub: ME }, conversations: [conv] };
+    store.dispatch({ type: "chat_state", state });
+    const signOffs = [{ sub: "u_maya", rev: 2 }, { sub: "u_jon", rev: 2 }, { sub: ME, rev: 1 }];
+    const review = { rev: 2, reviewers: [ME, "u_maya", "u_jon"].map((sub) => ({ sub, required: true })), sign_offs: signOffs };
+    const daemon = new FakeDaemon({
+      libraryDocs: [{ doc_id: "doc_plan", kind: "plan", title: "Billing plan", design: review }],
+      chat: { state, messages: { c_general: [message] }, threads: {}, pending: [], members: {}, people: [] },
+    });
+    const client = daemon.client();
+    const loadLinks = client.chatLibraryLinks.bind(client);
+    let denied = true;
+    vi.spyOn(client, "chatLibraryLinks").mockImplementation(async (...args) => {
+      const links = await loadLinks(...args);
+      if (denied && links.review) links.review.can_sign_off = null;
+      return links;
+    });
+    render(<StoreContext.Provider value={store}>
+      <MessageRow message={message} me={ME} client={client} navigate={navigate} />
+    </StoreContext.Provider>);
+    const element = screen.getByTestId("chat-library-card");
+    const card = within(element);
+    await card.findByText(/2 of 3 approvals/);
+    expect(element.querySelector("[data-action=library-review]")).toBeNull();
+
+    const refresh = (id: number) => act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id, ts: id, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
+    denied = false;
+    await refresh(1);
+    fireEvent.click(await card.findByRole("button", { name: "Review" }));
+    expect(navigate).toHaveBeenCalledWith({ screen: "shared-design", doc: "doc_plan", title: "Billing plan" });
+
+    signOffs[2] = { sub: ME, rev: 2 };
+    await refresh(2);
+    await card.findByText(/3 of 3 approvals/);
+    expect(card.queryByRole("button", { name: "Review" })).toBeNull();
+  });
+
+  it("l2 a member without access sees only the linked document's title", async () => {
+    const client = {
+      chatLibraryLinks: async () => ({ links: [{ doc: "doc_plan", access: false, stage: "approved" }] }),
+    } as unknown as DaemonClient;
     render(<StoreContext.Provider value={chatStore()}>
       <MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />
     </StoreContext.Provider>);
     const card = await screen.findByTestId("chat-library-card");
     await waitFor(() => expect(card.dataset.access).toBe("closed"));
-    expect(card.textContent).toContain("Billing plan");
-    expect(card.querySelector("[data-action=library-open]")).toBeNull();
-    await act(async () => fireEvent.click(card.querySelector<HTMLElement>("[data-action=library-ask]")!));
-    expect(requests).toEqual([ME]);
-    await waitFor(() => expect(card.querySelector<HTMLElement>("[data-action=library-ask]")!.dataset.state).toBe("asked"));
+    expect(card.textContent).toBe(message.library![0].title);
+    expect(card.querySelector("button, a, [data-stage]")).toBeNull();
   });
 
   it("resubmits a lost teammate request once per recipient and clears it on account change", async () => {
@@ -132,7 +167,7 @@ describe("l2 Library in chat", () => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state });
     const daemon = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
-      members: { [conv]: [{ sub: "usr_jon", kind: "person" }, { sub: "usr_ana", kind: "person" }] } } });
+      members: { [conv]: [{ sub: "usr_jon", kind: "person", can_take_plan: true }, { sub: "usr_ana", kind: "person", can_take_plan: true }] } } });
     const client = daemon.client();
     const ask = client.chatAskTeammate.bind(client);
     vi.spyOn(client, "chatAskTeammate").mockImplementation(async (...args) => {
@@ -179,8 +214,10 @@ describe("l2 Library in chat", () => {
     let anaMember = true;
     const client = {
       chatMembers: async (channel: string) => ({ members: [
-        { kind: "person", sub: "usr_jon", name: "Jon", member: jonMember }, { kind: "person", sub: ME, name: "Me" },
-        { kind: "person", sub: "usr_ana", member: channel !== conv && anaMember },
+        { kind: "person", sub: "usr_jon", name: "Jon", member: jonMember, can_take_plan: true }, { kind: "person", sub: ME, name: "Me" },
+        { kind: "person", sub: "usr_ana", member: channel !== conv && anaMember, can_take_plan: true },
+        { kind: "person", sub: "usr_bea", can_take_plan: false },
+        { kind: "person", sub: "usr_hari" },
       ] }),
       chatAskTeammate: async (channel: string) => ({ client_id: "k", conv: channel, state: "waiting" }),
       chatSendAgain: async () => ({ client_id: "k", conv, state: "waiting", text: "" }),
@@ -235,7 +272,7 @@ describe("l2 Library in chat", () => {
     expect(send.disabled).toBe(true);
     fireEvent.change(who, { target: { value: "usr_jon" } });
     fireEvent.click(send);
-    expect((await screen.findByRole("status")).dataset.state).toBe("queued");
+    expect((await screen.findByText("Request queued. Check the conversation for updates.")).dataset.state).toBe("queued");
     const pending = store.getState().chat.open[conv]!.pending[0]!;
     expect(pending.operation).toBe("request");
     expect(pending.text).toContain("Billing plan");

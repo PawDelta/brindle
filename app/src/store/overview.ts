@@ -80,25 +80,6 @@ export function agentState(agent: AgentDTO, alive: boolean | undefined): string 
   return agent.status;
 }
 
-/* The colour a status reads as: attention (waiting on a person, failed),
-   busy (at work), idle (ready for a message), off (stopped or gone). */
-export type Tone = "attention" | "busy" | "idle" | "off";
-
-export function tone(status: string, alive?: boolean): Tone {
-  if (alive === false) return "off";
-  if (status === "waiting" || status === "failed") return "attention";
-  if (status === "processing" || status === "starting") return "busy";
-  if (STOPPED.has(status) || status === "exited") return "off";
-  return "idle";
-}
-
-export const DOT: Record<Tone, string> = {
-  attention: "bg-sap",
-  busy: "bg-pass",
-  idle: "bg-ink-2",
-  off: "bg-ink-3",
-};
-
 /* The CLI sidebar's vocabulary for an agent's row (brindle/watch.py
    STATUS_LABEL and STATUS_STYLE, service/inbox.py needs_you): a glyph, a
    label and a style, the same here so a row reads the same in both. */
@@ -157,12 +138,11 @@ export function cliStatus(a: AgentDTO, ws: ReviewFields, alive?: boolean): CliSt
   return { glyph, label, style, needs: false };
 }
 
-/* The CLI's colours as the app's tokens: busy is the braid's purple, ok the
-   green thread, alert sap orange, bad the fail red, dim the quiet ink. */
+/* The CLI's styles in the app's palette. */
 export const CLI_INK: Record<CliStyle, string> = {
-  busy: "text-branch",
+  busy: "text-work",
   ok: "text-pass",
-  alert: "text-sap",
+  alert: "text-ink",
   bad: "text-fail",
   dim: "text-ink-3",
   normal: "text-ink-2",

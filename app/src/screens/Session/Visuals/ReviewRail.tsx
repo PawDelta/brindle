@@ -1,11 +1,13 @@
 import { useContext, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import type { Plan, TrackerLink } from "../../../api/client";
+import { StateMark } from "../../../components/StateMark";
 import { pickedAfterHint, signOffText, type SignOffRow } from "./DocReview";
 import { Avatar } from "./PlanCards";
 import { PendingNote, PlanDelivery } from "./PlanDelivery";
 import { WorkItemChip } from "./WorkPanel";
 
 const heading = "flex justify-between text-[11px] uppercase font-semibold tracking-[0.08em] text-ink-2";
+export const railIconButton = "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink";
 
 export function QueuedItems({ plan }: { plan: Plan }) {
   const items = useContext(PlanDelivery).filter(item => item.state === "waiting" || item.state === "sending");
@@ -25,26 +27,35 @@ export function QueuedItems({ plan }: { plan: Plan }) {
 }
 
 /* Below `fold` px across, the review leaves its column for a few lines under the title. */
-export function useRailWidth(fold = 900) {
+export function useRailWidth(fold = 900, relativeTo: "host" | "window" = "host") {
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [folded, setFolded] = useState(false);
   useLayoutEffect(() => {
-    if (!host) return;
     const measure = (width: number) => setFolded(width > 0 && width < fold);
+    if (relativeTo === "window") {
+      const resize = () => measure(window.innerWidth);
+      resize();
+      window.addEventListener("resize", resize);
+      return () => window.removeEventListener("resize", resize);
+    }
+    if (!host) return;
     measure(host.clientWidth);
     if (typeof ResizeObserver === "undefined") return;
     const watch = new ResizeObserver(([entry]) => measure(entry?.contentRect.width ?? host.clientWidth));
     watch.observe(host);
     return () => watch.disconnect();
-  }, [host, fold]);
+  }, [host, fold, relativeTo]);
   return { setHost, folded };
 }
 
 /* The rail's shell: a column on the right, or under the page when folded. The plan review's rail and a
    chat thread (Chat/ThreadPanel.tsx) sit in it. */
-export function RailShell({ label, testId, folded, children }: { label: string; testId: string; folded: boolean; children: ReactNode }) {
+export function RailShell({ label, testId, folded, children, railStyle = "w-[304px]", replaceWhenFolded = false }: {
+  label: string; testId: string; folded: boolean; children: ReactNode; railStyle?: string; replaceWhenFolded?: boolean;
+}) {
+  const layout = replaceWhenFolded ? "min-h-0 min-w-0 flex-1" : "shrink-0 border-t border-line";
   return <aside aria-label={label} data-testid={testId} data-folded={folded}
-    className={folded ? "flex shrink-0 flex-col border-t border-line" : "flex w-[304px] min-h-0 shrink-0 flex-col border-l border-line"}>
+    className={`flex flex-col ${folded ? layout : `min-h-0 shrink-0 border-l border-line ${railStyle}`}`}>
     {children}
   </aside>;
 }
@@ -60,7 +71,8 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, workI
   return <RailShell label="Review" testId="review-rail" folded={folded}>
     {!folded && <div className="grid min-h-0 flex-1 content-start gap-[22px] overflow-auto px-4 pb-5 pt-[30px] text-[12.5px] text-ink-2">
       <section className="grid gap-2"><h3 className={heading}>Decisions <small className="font-normal normal-case">{picks.filter(Boolean).length} of {picks.length} decided</small></h3>{plan.decisions.map(d =>
-        <button key={d.id} type="button" className="grid grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" onClick={() => jump(d.id)}><span aria-hidden className={settled(d) ? "text-pass" : "text-ink-3"}>{settled(d) ? "✓" : "○"}</span> {d.title}
+        <button key={d.id} type="button" className="grid grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" aria-description={settled(d) ? "Decided" : "Pending"} onClick={() => jump(d.id)}>
+          <StateMark mark={settled(d) ? "done" : "waiting"} className="mt-1" /> {d.title}
           {settled(d) && <small className="col-start-2 text-ink-3">{d.options.find(o => o.id === chosen(d))?.label}</small>}</button>)}</section>
       {sheet}
       {workItem && <section className="grid gap-1">
@@ -108,8 +120,8 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
         <section className="grid gap-2" data-testid="plan-left-decisions">
           <h3 className={heading}>Decisions <span className="font-normal normal-case tracking-normal">{picks.filter(Boolean).length} of {picks.length} decided</span></h3>
           {plan.decisions.map(d => (
-            <button key={d.id} type="button" className="grid cursor-pointer grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" onClick={() => jump(d.id)}>
-              <span aria-hidden className={settled(d) ? "text-pass" : "text-ink-3"}>{settled(d) ? "✓" : "○"}</span>
+            <button key={d.id} type="button" className="grid cursor-pointer grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" aria-description={settled(d) ? "Decided" : "Pending"} onClick={() => jump(d.id)}>
+              <StateMark mark={settled(d) ? "done" : "waiting"} className="mt-1" />
               <span>{d.title}</span>
               {settled(d) && <span className={`col-start-2 ${under}`}>{d.options.find(o => o.id === chosen(d))?.label}{d.votes?.[chosen(d) ?? ""]?.includes("person") && <> <span className="whitespace-nowrap">· My pick</span></>}</span>}
             </button>
@@ -139,7 +151,7 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
                 <span key={r.key} className="flex items-center gap-2" title={pickedAfterHint(r)} data-testid={`signoff-${r.key}`} data-state={r.state} data-sign-off={r.required ? "required" : "optional"} data-picked-after={r.pickedAfter || undefined}>
                   <Avatar who={r.who} />
                   <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
-                  <span className={`min-w-0 max-w-[50%] text-right [overflow-wrap:anywhere] ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-sap" : "text-ink-2"}`}>
+                  <span className={`min-w-0 max-w-[50%] text-right [overflow-wrap:anywhere] ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-ink" : "text-ink-2"}`}>
                     {signOffText(r)}
                   </span>
                 </span>

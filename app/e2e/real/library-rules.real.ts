@@ -284,9 +284,10 @@ step(1, "UC-54, UC-88 [channel] a rule suggestion in the channel: the owner pick
   await openConv("owner", made.conv!);
   const card = await suggestion(page("owner"), summary);
   await expect(card).toHaveAttribute("data-state", "open");
-  await expect(card.getByRole("radio")).toHaveCount(3);
-  await expect(card.getByRole("radio", { name: "This channel's linked repositories" })).toBeChecked();
-  await card.getByRole("radio", { name: "Every repository the team works in" }).check();
+  const scope = card.getByRole("combobox", { name: "Applies to" });
+  await expect(scope.getByRole("option")).toHaveCount(3);
+  await expect(scope).toHaveValue("channel");
+  await scope.selectOption("org");
   await card.getByRole("button", { name: "Add as a team rule" }).click();
   await expect(card).toHaveAttribute("data-state", "added");
   // A second click: the card no longer offers Add.
@@ -383,10 +384,11 @@ step(2, "UC-84 [backlog] an outside agent's Library proposal is a Drafting card 
   await expect(page("member").getByTestId("docs").getByText(title).first()).toBeVisible();
 });
 
-step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into a message; the member's card shows its title and kind and opens it", async () => {
+step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into a message and the member opens it by its title", async () => {
   const shared = await plan("approved", "Retire the v1 reader");
   await openConv("owner", made.conv!);
   const owner = page("owner");
+  await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   const pick = owner.getByRole("combobox", { name: "Library document to link" });
   await expect(pick.locator(`option[value="${shared.doc}"]`)).toHaveCount(1);
@@ -402,15 +404,16 @@ step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into
   await expect(theirs).toHaveAttribute("data-doc", shared.doc);
   await expect(theirs).toHaveAttribute("data-access", "open");
   await expect(theirs).toContainText(shared.title);
-  await theirs.getByRole("button", { name: "Open" }).click();
+  await theirs.getByRole("button", { name: shared.title, exact: true }).click();
   await expect(page("member").getByText(shared.title).first()).toBeVisible();
   await expect(page("member").getByTestId("chat-library-card")).toHaveCount(0);
 });
 
-step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title and kind and asks for access; the request is in the owner's Inbox", async () => {
+step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title in plain text", async () => {
   const closed = await plan("drafting", "Billing ledger");
   await openConv("owner", made.conv!);
   const owner = page("owner");
+  await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   await owner.getByRole("combobox", { name: "Library document to link" }).selectOption(closed.doc);
   const said = `the ledger plan ${tag()}`;
@@ -422,18 +425,9 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
   await openConv("member", made.conv!);
   const theirs = messageRow(page("member"), said).getByTestId("chat-library-card");
   await expect(theirs).toHaveAttribute("data-access", "closed");
-  await expect(theirs).toContainText(closed.title);
-  await expect(theirs.getByRole("button", { name: "Open" })).toHaveCount(0);
-  await theirs.getByRole("button", { name: "Ask for access" }).click();
-  await expect(theirs.getByRole("button", { name: "Asked" })).toBeDisabled();
-
-  // The request reaches the plan's author as the Library's access request (spec.md 5.8: the existing
-  // access_requested Inbox row); this part's only one.
-  await inbox("owner");
-  await expect(page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]')).toHaveCount(1);
-  // The card shows "Asked" straight away and goes back to "Ask for access" if the request fails: once the
-  // owner has it, the member's card still says Asked.
-  await expect(theirs.getByRole("button", { name: "Asked" })).toBeDisabled();
+  await expect(theirs).toHaveText(closed.title);
+  await expect(theirs.getByRole("button")).toHaveCount(0);
+  await expect(theirs.getByRole("link")).toHaveCount(0);
 });
 
 /* Ask a teammate on an approved plan's card: the owner asks the member in the run's channel. */
@@ -446,21 +440,18 @@ async function askTeammate(title: string) {
   await expect(to.locator('option[value="member"]')).toHaveCount(1);
   await to.selectOption("member");
   await approved.getByRole("button", { name: "Ask", exact: true }).click();
-  await expect(approved.locator('[data-state="asked"]')).toBeVisible();
+  await expect(approved.locator('[data-state="sent"], [data-state="queued"]')).toBeVisible();
   // A second click: the card says it was asked and offers no second Ask.
   await expect(approved.getByRole("button", { name: "Ask a teammate…" })).toHaveCount(0);
 }
 
 const request = (who: Who, title: string) => page(who).locator('[data-kind="work_request"]').filter({ hasText: title });
 
-/* The request's own page, from its card in the channel: Open once the card shows the request read (as the
-   person sees it before pressing Open), not while the channel's messages are still coming in. */
-async function openRequest(who: Who, title: string): Promise<Locator> {
+async function shownRequest(who: Who, title: string): Promise<Locator> {
   await openConv(who, made.conv!);
   const card = request(who, title);
   await expect(card.getByTestId("work-request")).toBeVisible();
-  await card.getByRole("button", { name: "Open" }).click();
-  return page(who).getByTestId("work-request-page").getByTestId("work-request");
+  return card.getByTestId("work-request");
 }
 
 step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the member a request to take the plan; the member accepts and the answer comes back to the owner", async () => {
@@ -469,34 +460,29 @@ step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the m
 
   await openConv("member", made.conv!);
   const theirs = request("member", shared.title).getByTestId("work-request");
-  await expect(theirs).toContainText("asks you to take a plan");
+  await expect(theirs.getByRole("button", { name: shared.title, exact: true })).toBeVisible();
   await expect(theirs).toHaveAttribute("data-state", "submitted");
   await theirs.getByRole("button", { name: "Accept" }).click();
-  await expect(theirs).not.toHaveAttribute("data-state", "submitted");
+  await expect(theirs).toHaveAttribute("data-state", "completed");
+  await expect(theirs).toContainText("The plan is yours");
   await expect(theirs.getByRole("button", { name: "Accept" })).toHaveCount(0);
 
-  const answer = await openRequest("owner", shared.title);
-  await expect(answer).not.toHaveAttribute("data-state", "submitted");
-  await expect(answer.locator('[data-exchange="accepted"]')).toHaveCount(1);
+  const answer = await shownRequest("owner", shared.title);
+  await expect(answer).toHaveAttribute("data-state", "completed");
+  await expect(answer).toContainText("has the plan");
 });
 
-step(8, "UC-49 [backlog] a request to take a plan: the member rejects it with a reason in the reason form, and the owner reads the reason", async () => {
+step(8, "UC-49 [backlog] the member declines a plan offer in one click and the owner sees the answer", async () => {
   const shared = await plan("approved", "Tokenizer plan");
   await askTeammate(shared.title);
-  const reason = `I am on the billing migration this week ${tag()}`;
 
   await openConv("member", made.conv!);
   const theirs = request("member", shared.title).getByTestId("work-request");
-  await theirs.getByRole("button", { name: "Reject" }).click();
-  const form = theirs.getByTestId("request-reject");
-  await expect(form.getByRole("button", { name: "Reject" })).toBeDisabled();
-  await form.getByRole("textbox", { name: "Why are you rejecting it?" }).fill(reason);
-  await form.getByRole("button", { name: "Reject" }).click();
+  await theirs.getByRole("button", { name: "Decline" }).click();
   await expect(theirs).toHaveAttribute("data-state", "rejected");
 
-  const answer = await openRequest("owner", shared.title);
+  const answer = await shownRequest("owner", shared.title);
   await expect(answer).toHaveAttribute("data-state", "rejected");
-  await expect(answer.locator('[data-exchange="rejected"]')).toContainText(reason);
 });
 
 step(4, "UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; the order stays after reload and the member sees it with who changed it", async () => {

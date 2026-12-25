@@ -1,7 +1,69 @@
+import { useSyncExternalStore } from "react";
 import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
 import { openExternal } from "../api/open";
+import type { DaemonClient } from "../api/client";
+import { DaemonError } from "../api/errors";
+import { withMediaSwitchWrite } from "./enabled";
 
 const shell = { ...oauthLoopback, openUrl: openExternal };
+let signingIn = false;
+const revisions = new WeakMap<DaemonClient, number>();
+const sessionListeners = new Set<(client: DaemonClient, origin?: AbortSignal) => void>();
+
+export function subscribeMediaSession(listener: (client: DaemonClient, origin?: AbortSignal) => void) {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+
+export function mediaSessionRevision(client: DaemonClient | null | undefined) {
+  return client ? revisions.get(client) ?? 0 : 0;
+}
+
+export function useMediaSessionRevision(client: DaemonClient | null | undefined) {
+  return useSyncExternalStore(subscribeMediaSession, () => mediaSessionRevision(client));
+}
+
+function publishSession(client: DaemonClient, origin?: AbortSignal) {
+  revisions.set(client, mediaSessionRevision(client) + 1);
+  for (const listener of sessionListeners) listener(client, origin);
+}
+
+export function isEncoreSignedOut(error: unknown): boolean {
+  return error instanceof DaemonError && error.code === "signed_out";
+}
+
+export async function signInToMediaServer(client: DaemonClient, signal: AbortSignal, options: {
+  onExchange?: () => void;
+  enable?: boolean;
+} = {}) {
+  if (signingIn) throw new Error("An Encore sign-in is already in progress.");
+  signingIn = true;
+  try {
+    return await signInToMedia(async (code, verifier) => {
+      signal.throwIfAborted();
+      options.onExchange?.();
+      const { result: session, switchState } = await withMediaSwitchWrite(client,
+        () => client.exchangeMediaSession(code, verifier), (result) => options.enable === true && result.connected);
+      // Navigation can cancel browser continuation after submission. Readers still need the saved session.
+      publishSession(client, signal);
+      return { session, switchState };
+    }, signal);
+  } finally {
+    signingIn = false;
+  }
+}
+
+export async function disconnectMediaServer(client: DaemonClient) {
+  if (signingIn) throw new Error("An Encore sign-in is already in progress.");
+  signingIn = true;
+  try {
+    const { result } = await withMediaSwitchWrite(client, () => client.disconnectMediaServer());
+    publishSession(client);
+    return result;
+  } finally {
+    signingIn = false;
+  }
+}
 
 export async function signInToMedia<T>(
   exchange: (code: string, verifier: string) => Promise<T>,
@@ -25,7 +87,7 @@ export async function signInToMedia<T>(
     // The Media server preserves query parameters on the desktop redirect URI.
     const redirect = new URL(`http://127.0.0.1:${port}/callback`);
     redirect.searchParams.set("state", state);
-    const start = new URL("https://media.getbrindle.io/auth/signin/brindle");
+    const start = new URL("https://encore.getbrindle.io/auth/signin/brindle");
     start.search = new URLSearchParams({
       redirect_uri: redirect.href,
       code_challenge: challenge,
@@ -38,7 +100,7 @@ export async function signInToMedia<T>(
     const states = reply.getAll("state");
     const codes = reply.getAll("code");
     if (states.length !== 1 || states[0] !== state || codes.length !== 1 || !codes[0] || reply.has("error")) {
-      throw new Error("Media sign-in returned an invalid answer.");
+      throw new Error("Encore sign-in returned an invalid answer.");
     }
     code = codes[0];
   } finally {

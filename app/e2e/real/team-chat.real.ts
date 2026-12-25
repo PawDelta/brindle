@@ -115,7 +115,7 @@ step(1, "UC-11, UC-12 [sidebar, members] the owner creates a private channel and
   await expect(sidebarRow("member", made.conv!)).toHaveCount(0);
 
   // Members, in the channel's header: the member is added, and listed.
-  await header.getByRole("button", { name: "Members" }).click();
+  await header.getByRole("button", { name: /members?$/i }).click();
   const sheet = owner.getByTestId("members");
   await choose(sheet.getByTestId("principal-picker"), "member", "member");
   await sheet.getByRole("button", { name: "Add 1 to the channel" }).click();
@@ -251,11 +251,24 @@ step(2, "UC-38, UC-36 [channel, library-link] the owner links a Library document
   const doc = await drive<{ doc: string; title: string }>("decision", { topic: "cache plan" });
   for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
   const owner = page("owner");
+  await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   const pick = owner.getByRole("combobox", { name: "Library document to link" });
   await expect(pick.locator(`option[value="${doc.doc}"]`)).toHaveCount(1);
   await pick.selectOption(doc.doc);
   await expect(owner.getByTestId("library-linked")).toHaveAttribute("data-doc", doc.doc);
+  const composer = owner.getByTestId("composer");
+  const draft = composer.getByRole("textbox");
+  await expect(draft).toHaveValue("");
+  await composer.getByTestId("chat-file-picker").setInputFiles({ name: "cache-notes.txt", mimeType: "text/plain", buffer: Buffer.from("Cache notes") });
+  const removeFile = composer.getByRole("button", { name: "Remove cache-notes.txt" });
+  const removeLink = composer.getByRole("button", { name: "Remove the Library link" });
+  await expect(removeFile).toBeInViewport({ ratio: 1 });
+  await expect(removeLink).toBeInViewport({ ratio: 1 });
+  await draft.fill("Notes for the cache plan\n".repeat(40));
+  await expect(removeFile).toBeInViewport({ ratio: 1 });
+  await expect(removeLink).toBeInViewport({ ratio: 1 });
+  await removeFile.click();
   const said = `the plan for the cache ${tag()}`;
   await send(owner, said);
 
@@ -268,17 +281,17 @@ step(2, "UC-31, UC-42 [inbox, a2a] an outside agent's work request reaches the m
   const title = `Add a changelog entry ${tag()}`;
   const { request } = await drive<{ request: string }>("work-request", { conv: made.conv, title });
 
-  // The member's Inbox: the request's row; in the channel, its card with Accept and Reject.
+  // The member's Inbox: the request's row; in the channel, its card with Accept and Decline.
   const member = page("member");
   await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
   await expect(member.locator('[data-testid="chat-row"][data-kind="chat_work_request"]').filter({ hasText: title })).toHaveCount(1);
   await sidebarRow("member", made.conv!).click();
   const card = member.locator(`[data-testid="work-request"][data-request="${request}"]`);
   await expect(card).toHaveAttribute("data-state", "submitted");
-  await card.getByRole("button", { name: "Reject" }).click();
+  await card.getByRole("button", { name: "Decline" }).click();
   const reason = `Not this sprint ${tag()}`;
   await card.getByTestId("request-reject").getByRole("textbox").fill(reason);
-  await card.getByTestId("request-reject").getByRole("button", { name: "Reject" }).click();
+  await card.getByTestId("request-reject").getByRole("button", { name: "Decline" }).click();
   await expect(card).toHaveAttribute("data-state", "rejected");
 
   // The owner's screen: the request's page, rejected, with the member's reason.
@@ -292,7 +305,7 @@ step(2, "UC-31, UC-42 [inbox, a2a] an outside agent's work request reaches the m
 step(2, "UC-04, UC-12 [members, sidebar] the owner removes the member from Members; the channel leaves the member's screen", async () => {
   const owner = page("owner");
   await sidebarRow("owner", made.conv!).click();
-  await owner.getByTestId("channel-header").getByRole("button", { name: "Members" }).click();
+  await owner.getByTestId("channel-header").getByRole("button", { name: /members?$/i }).click();
   const sheet = owner.getByTestId("members");
   const list = sheet.getByRole("list", { name: "Members" });
   const them = list.locator("li").filter({ has: owner.getByRole("button", { name: /^Remove / }) }).filter({ hasText: /member/ });

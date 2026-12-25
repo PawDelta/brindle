@@ -44,6 +44,9 @@ export function useChatSync(client: DaemonClient | null, store: AppStore): void 
       store.dispatch({ type: "chat_state", state });
     }, () => {
       // Unreachable or refused: the rows shown stay, and the next chat.changed asks again.
+      if (mine === reads.current.begun && store.getState().chatAccount.generation === generation) {
+        store.dispatch({ type: "chat_state_failed" });
+      }
     });
   }, [client, store, reread]);
 }

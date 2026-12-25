@@ -84,7 +84,7 @@ function Decision({ proposal, client, chat, fromChat }: ProposalCardProps & { ch
       <span className="text-[13.5px] font-semibold leading-[1.3] text-ink" data-remote="proposal-title">{proposal.title || "A proposal"}</span>
       <span className="text-xs text-ink-2" data-field="destination">Organization Library ({chat.account.org}) · Approval shares this with the organization under your name.</span>
       {proposal.text && <div tabIndex={0} className="max-h-64 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-xs leading-[1.4] text-ink-3" data-remote="proposal-text">{proposal.text}</div>}
-      {(lookupError || decisionError) && <p role="alert" className="text-xs text-sap">{lookupError || decisionError}</p>}
+      {(lookupError || decisionError) && <p role="alert" className="text-xs text-fail">{lookupError || decisionError}</p>}
       {phase === "published" ? (
         <p role="status" className="text-xs text-ink">Published in the Library.</p>
       ) : approved || checking ? (
@@ -97,7 +97,7 @@ function Decision({ proposal, client, chat, fromChat }: ProposalCardProps & { ch
         </>
       ) : phase === "refused" || phase === "unfinished" ? (
         <>
-          <p role="alert" className="text-xs text-sap">Approved. {phase === "refused" ? `The Library refused creation${code ? ` (${code})` : ""}.` : "Library creation is unfinished."}</p>
+          <p role="alert" className="text-xs text-fail">Approved. {phase === "refused" ? `The Library refused creation${code ? ` (${code})` : ""}.` : "Library creation is unfinished."}</p>
           <button type="button" className={main} disabled={busy} onClick={() => decide("add")}>Publish again</button>
         </>
       ) : phase === "closed" ? (

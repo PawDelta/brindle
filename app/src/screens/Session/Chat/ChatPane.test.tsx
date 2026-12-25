@@ -1,10 +1,12 @@
 /** Pane owner's executable handoff: frame, both ANSI themes, prompt-only crop. */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PtyViewHandlers } from "../../../api/ptyView";
 import { Terminal } from "@xterm/xterm";
 import { useState } from "react";
-import { ChatPane, chatTheme, claudePromptRegion, promptClipRows, type ChatTheme, type PromptRegion } from "./ChatPane";
+import { ChatPane, chatTheme, claudePromptRegion, promptClipRows, type PromptRegion } from "./ChatPane";
 import idle from "./fixtures/claude-turn-1-idle.txt?raw";
 import working from "./fixtures/claude-turn-2-working.txt?raw";
 import streaming from "./fixtures/claude-turn-3-streaming.txt?raw";
@@ -37,12 +39,16 @@ describe("ChatPane", () => {
   });
 
   it.each([
-    ["dark", ["#070b09", "#e8f0eb", "#889a90", "#34d399", "#e8875a", "#f08c88", "#a99be0", "#6ea8fe", "#d7af87", "#5ccfc4"]],
-    ["light", ["#ffffff", "#0e1716", "#4c615e", "#06744f", "#9b4724", "#a63e3a", "#6350b3", "#2d69b5", "#86572a", "#1a756d"]],
-  ] as const)("maps the approved brindle ANSI palette in %s theme", (mode, colours) => {
-    const theme = chatTheme(mode as ChatTheme);
+    ["dark", 0, ["#e8f0eb", "#889a90", "#34d399", "#e8875a", "#f08c88", "#a99be0", "#6ea8fe", "#d7af87", "#5ccfc4"]],
+    ["light", 1, ["#0e1716", "#4c615e", "#06744f", "#9b4724", "#a63e3a", "#6350b3", "#2d69b5", "#86572a", "#1a756d"]],
+  ] as const)("matches the %s canvas and preserves the ANSI palette", (mode, canvasIndex, colours) => {
+    const theme = chatTheme(mode);
+    const styles = readFileSync(resolve(import.meta.dirname, "../../../styles.css"), "utf8");
+    const canvas = Array.from(styles.matchAll(/--canvas: (#[\da-f]+);/gi))[canvasIndex]?.[1];
+    expect(canvas).toBeDefined();
+    expect(theme.background).toBe(canvas);
     // Slot names follow xterm; brightYellow carries the working-line orange.
-    expect([theme.background, theme.foreground, theme.brightBlack, theme.green,
+    expect([theme.foreground, theme.brightBlack, theme.green,
       theme.brightYellow, theme.red, theme.magenta, theme.blue, theme.yellow, theme.cyan]).toEqual(colours);
   });
 

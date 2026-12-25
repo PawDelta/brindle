@@ -103,14 +103,12 @@ test("asking @brindle gets a labelled answer in a thread, with its sources", asy
     return [fake.chatSent[1]?.mentions.map((m) => m.sub), fake.data.chat.pending.at(-1)?.root];
   })).toEqual([["brindle"], 2]);
 
-  await answer.getByTestId("sources-link").click();
-  const sources = page.getByTestId("sources");
-  const unshared = sources.locator('[data-testid="source"][data-linked="false"]');
-  await expect(unshared).toBeVisible();
-  await expect(unshared.getByRole("button")).toHaveCount(0);
+  const sources = answer.getByTestId("sources");
+  await expect(sources.getByText("Reindex cut-over runbook", { exact: true })).toBeVisible();
+  await expect(sources.getByRole("button", { name: "Reindex cut-over runbook" })).toHaveCount(0);
 
   // The linked plan opens the Library board with that plan lit.
-  await sources.locator('[data-testid="source"][data-linked="true"]').getByRole("button").click();
+  await sources.getByRole("button", { name: "Search index rebuild" }).click();
   await expect(page.locator(`[data-card="${PLAN}"]`)).toHaveAttribute("data-focused", "true");
 });
 
@@ -147,7 +145,7 @@ test("a work request passed through @brindle reaches Sam's Inbox, and only Sam c
   await passOn(page, request);
   const row = page.locator(`[data-testid="chat-row"][data-request="${request.request}"]`);
   await expect(row.locator('[data-via="brindle"]')).toBeVisible();
-  await row.getByTestId("chat-row-show").click();
+  await row.locator("button[aria-expanded]").click();
   await row.getByTestId("work-request").getByRole("button", { name: "Accept" }).click();
   await expect.poll(() => page.evaluate((id) => (window as unknown as { fake: Fake }).fake.data.chat.requests
     .find((r) => r.request === id)!.exchange.map((e) => `${e.type}:${e.by.sub}`), request.request))
@@ -157,7 +155,7 @@ test("a work request passed through @brindle reaches Sam's Inbox, and only Sam c
   const second: Passed = { ...request, request: `${request.request}b`, seq: 4 };
   await passOn(page, second);
   const declined = page.locator(`[data-testid="chat-row"][data-request="${second.request}"]`);
-  await declined.getByTestId("chat-row-show").click();
+  await declined.locator("button[aria-expanded]").click();
   await declined.getByTestId("work-request").getByRole("button", { name: "Decline" }).click();
   await declined.getByTestId("request-reject").getByRole("textbox").fill("not this week");
   await declined.locator('[data-action="request-reject-confirm"]').click();

@@ -12,7 +12,7 @@
 import { useState } from "react";
 import type { ReleaseBuildUpdater, ReleaseProgress } from "../../api/tauri";
 import { plain } from "../../api/wording";
-import { alert, button } from "../../components/ui";
+import { notice, button } from "../../components/ui";
 
 type Step =
   | { step: "idle" }
@@ -177,7 +177,7 @@ function BuildRow({
         )}
       </div>
       {error && (
-        <p role="alert" className={`${alert} col-span-2`}>
+        <p role="alert" className={`${notice} col-span-2`}>
           Could not install: {error}
         </p>
       )}

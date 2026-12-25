@@ -282,7 +282,7 @@ describe("search_navigation", () => {
     const panel = await screen.findByTestId("thread-panel");
     await waitFor(() => expect(scrolled).toContain(rowIn(threadLog(), 65)));
     expect(threadLog().textContent).toContain("c_b reply 65");
-    await within(panel).findByText("c_b message 55");
+    await within(panel).findByText("c_b message 55", { selector: "p" });
     expect(rowIn(channelLog(), 65)).not.toBeNull();
     expect(scrolled).not.toContain(rowIn(channelLog(), 65));
     expect(scrolled).not.toContain(rowIn(channelLog(), 55));

@@ -83,8 +83,28 @@ def accepted_here(view: dict, request: str, device: str) -> bool:
         return False
     accepted = [e for e in view.get("exchange") or [] if isinstance(e, dict) and e.get("type") == "accepted"]
     by = accepted[-1].get("by") if accepted else None
-    return (isinstance(by, dict) and by.get("kind") == "person" and bool(by.get("sub"))
-            and by.get("sub") == (view.get("to") or {}).get("sub") and by.get("device") == device)
+    return _acted_here(by, (view.get("to") or {}).get("sub"), device)
+
+
+def _acted_here(by: Any, sub: str | None, device: str) -> bool:
+    return (isinstance(by, dict) and by.get("kind") == "person" and bool(sub)
+            and by.get("sub") == sub and by.get("device") == device)
+
+
+def _settled_here(view: dict, request: str, action: str, sub: str | None, device: str) -> bool:
+    if view.get("request") != request or (view.get("to") or {}).get("sub") != sub:
+        return False
+    if action == "accept":
+        if view.get("state") != "completed" or view.get("offer") != "plan":
+            return False
+        event_type = "accepted"
+    else:
+        if view.get("state") != "rejected":
+            return False
+        event_type = "rejected"
+    exchange = view.get("exchange") or []
+    last = exchange[-1] if exchange else None
+    return isinstance(last, dict) and last.get("type") == event_type and _acted_here(last.get("by"), sub, device)
 
 
 def channel(org: str, conv: str) -> str:
@@ -373,6 +393,9 @@ class ChatApi:
     def create_conv(self, body: dict) -> dict:
         return self._call("POST", "/conversations", body)
 
+    def open_channels(self) -> dict:
+        return self._call("GET", "/conversations?scope=open")
+
     def conversation(self, conv: str) -> dict:
         """``{"conversation": Conv, "members": n}``: the one read that gives a conversation's
         ``version``, which a change to it must name (``if_version``)."""
@@ -381,8 +404,32 @@ class ChatApi:
     def patch_conv(self, conv: str, body: dict) -> dict:
         return self._call("PATCH", f"/conversations/{conv}", body)
 
-    def members(self, conv: str) -> dict:
-        return self._call("GET", f"/conversations/{conv}/members")
+    def members(self, conv: str, plan: str | None = None) -> dict:
+        query = "?" + urllib.parse.urlencode({"plan": plan}) if plan else ""
+        return self._call("GET", f"/conversations/{conv}/members{query}")
+
+    def plans(self, conv: str) -> list[dict]:
+        plans: list[dict] = []
+        after = ""
+        while True:
+            query = f"?{urllib.parse.urlencode({'after': after})}" if after else ""
+            try:
+                page = self._call("GET", f"/conversations/{conv}/plans{query}")
+            except ChatError as e:
+                # The older server's router has no such endpoint. A membership refusal has its own code.
+                if not after and e.status == 404 and e.code == "http_404":
+                    return []
+                raise
+            rows, more = page.get("plans"), page.get("more")
+            if not isinstance(rows, list) or not isinstance(more, bool) or any(not isinstance(row, dict) for row in rows):
+                raise ChatError(502, "bad_reply", "the server did not return a page of channel plans")
+            plans.extend(rows)
+            if not more:
+                return plans
+            cursor = rows[-1].get("id") if rows else None
+            if not isinstance(cursor, str) or cursor <= after:
+                raise ChatError(502, "bad_reply", "the channel plans cursor did not advance")
+            after = cursor
 
     def add_member(self, conv: str, add: list[dict], notify_seq: int | None = None) -> dict:
         body: dict = {"add": add, **({"notify_seq": int(notify_seq)} if notify_seq else {})}
@@ -418,6 +465,22 @@ class ChatApi:
     def set_me(self, body: dict) -> dict:
         """The person's handle and notification settings: ``{"me": Me}``."""
         return self._call("PUT", "/me", body)
+
+    def set_photo(self, image: str | None) -> dict:
+        if image is None:
+            return self._call("DELETE", "/me/photo")
+        return self._call("PUT", "/me/photo", {"image": image})
+
+    def photo(self, sub: str) -> bytes | None:
+        from brindle.pro import auth
+
+        try:
+            data = self._call("GET", f"/people/{urllib.parse.quote(sub, safe='')}/photo").get(auth.BINARY_KEY)
+        except ChatError as e:
+            if e.status != 404:
+                raise
+            return None
+        return data if isinstance(data, bytes) else None
 
     # s2
     def session_status(self, session: str, body: dict) -> dict:
@@ -476,16 +539,19 @@ class ChatApi:
 
         A repository's decision (no ``name``) goes only while a live channel of the org still links the
         repository its ``repo`` names, read again now: the link can be lost after the row was queued, and
-        a row naming no repository has no link. Otherwise it is refused (409 ``unlinked_repo``). And only
-        while the session that made it is not private (``knowledge.send_decision``, under the switch's lock):
-        a row the person's switch withdrew after this pass selected it is not sent."""
-        from brindle import knowledge
+        a row naming no repository has no link. A matching cached link owed a read leaves the row
+        waiting. With no link the row is refused (409 ``unlinked_repo``). The session's privacy switch
+        can also withdraw the row (``knowledge.send_decision``)."""
+        from brindle import knowledge, plan_outbox
 
         if not body.get("name"):
             db = DB()
             try:
                 def send_linked() -> dict:
-                    if not chat_cache.repo_linked(db, self.org, body.get("repo")):
+                    state = chat_cache.repo_link_state(db, self.org, body.get("repo"))
+                    if state == "pending":
+                        raise plan_outbox.ChatDeliveryDeferred
+                    if state == "unlinked":
                         raise ChatError(409, "unlinked_repo",
                                         "no live channel of the organization links this repository", {})
                     return self._create_decision(body)
@@ -558,17 +624,19 @@ class ChatApi:
         """Called by the outbox (kind "request"): accept, reject, cancel, ... with ``expect``, the state
         the person saw; and, waited on, by a person's decision on an outside agent's proposal (r2's
         decide route). The route takes no key (it refuses fields it does not know): a repeat answers
-        ``request_settled``, except for an accept this device already made: the daemon can stop after
-        the server commits it and before the outbox records the answer, and the resend must not read
-        as a refusal (see ``_accepted_here``)."""
+        ``request_settled``; the server's exchange can confirm an answer committed before the outbox
+        recorded its receipt."""
         fields = ("action", "expect", "reason", "text", "summary")
         try:
             return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
                               {k: body[k] for k in fields if k in body})
         except ChatError as e:
-            if body.get("action") == "accept" and e.status == 409 and e.code == "request_settled":
+            action = body.get("action")
+            if action in ("accept", "reject") and e.status == 409 and e.code == "request_settled":
                 view = self.request(request).get("request") or {}
-                if accepted_here(view, request, self.device_id()):
+                device = self.device_id()
+                if ((action == "accept" and accepted_here(view, request, device))
+                        or _settled_here(view, request, action, self.pinned_sub, device)):
                     return {"request": view}
             raise
 
@@ -765,7 +833,7 @@ class ChatLink:
         self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
         self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
-        self.created: set[str] = set()              # locally created before their first member event
+        self.created: set[str] = set()              # locally created or joined before their first member event
         self._gen = 0                               # moves on when the whole cache is deleted
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
@@ -796,6 +864,8 @@ class ChatLink:
         self.me: dict = {}
         self.off: str | None = None                 # the bootstrap's code while Team chat is off
         self.unavailable = False                    # the server has no Team chat (a 404): not off
+        self.photos: dict[tuple[str, str | int], str] = {}  # (subject, version), under cache_lock
+        self.photo_delivery = threading.Lock()
         self.live = False                           # connected and subscribed
         self._connected = False                     # connected since the last backoff
         self._dropped = False                       # this link closed the connection: the backoff keeps growing
@@ -837,6 +907,66 @@ class ChatLink:
     def forget_directory(self) -> None:
         with self._directory_lock:
             self._directory.clear()
+
+    def flush_photo(self, db: DB) -> str | None:
+        """Send an explicitly queued edit and return its delivery warning, if any."""
+        from brindle import profile_photo
+        from brindle.pro import auth
+
+        def owner() -> dict:
+            me = chat_cache.person(db, self.org, "me") or {}
+            if (self._stopping or active() is not self or self.off or self._gen != generation
+                    or not self.expected_sub or me.get("sub") != self.expected_sub):
+                return {}
+            return me
+
+        with self.photo_delivery:
+            with cache_lock:
+                generation = self._gen
+                me = owner()
+                queued = chat_cache.person(db, self.org, "photo_pending")
+                if not me:
+                    return "team_unshared"
+                if not queued or queued["sub"] != me.get("sub"):
+                    return None
+                # A process can stop after the local write but before the queue
+                # update. The file can veto a send, never authorize one.
+                if queued["image"] != profile_photo.load():
+                    chat_cache.finish_photo(db, self.org)
+                    return "team_unshared"
+            status = None
+            try:
+                got = self.api.set_photo(queued["image"])
+            except ChatError as e:
+                # Servers without the photo routes keep the existing local-only experience.
+                if e.status in (400, 413, 415, 422):
+                    status = "team_unshared"
+                elif e.status not in (404, 405, 501):
+                    return "team_pending"
+                got = None
+            except (auth.AuthError, OSError):
+                return "team_pending"
+            if got is not None and "photo" not in got:
+                return "team_pending"
+            with cache_lock:
+                me = owner()
+                if not me:
+                    return "team_unshared"
+                pending = chat_cache.person(db, self.org, "photo_pending")
+                if pending != queued:
+                    return "team_pending" if pending else None
+                chat_cache.finish_photo(db, self.org, {**me, "photo": got["photo"]} if got is not None else None,
+                                        refused_sub=me["sub"] if status == "team_unshared" else None)
+                self._publish(db, "state")
+            return status
+
+    def _flush_photo(self) -> None:
+        db = self._db_factory()
+        try:
+            self.flush_photo(db)
+        finally:
+            if self._db_factory is DB:
+                db.conn.close()
 
     def directory(self, sub: str, conv: str | None, kind: str) -> dict:
         """Share short-lived unfiltered directory reads across the open channel's screens."""
@@ -1091,6 +1221,8 @@ class ChatLink:
         await self._unsubscribe(conn, detached)
         await self._register_device(gen)
         await self._retain()
+        if await self._db(chat_cache.person, self.org, "photo_pending"):
+            await self._server(self._flush_photo)
         if self._conn is not None:
             for row in await self._db(chat_cache.convs, self.org):
                 if self._gen != gen:
@@ -1576,12 +1708,10 @@ class ChatLink:
         def put(db: DB) -> bool:
             if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
-            if not chat_cache.keep_conv(db, self.org, conv, got):
+            if not chat_cache.keep_conv(db, self.org, conv, got, settles=settles):
                 return False        # an older answer than the cached row's: still owed
-            # Settled only once the answer's links were kept: one without them leaves the cached links unknown.
-            if "links" in got:
-                with db.tx() as c:
-                    chat_cache.settle_conv_rereads(c, self.org, conv, settles)
+            if settles and "links" in got:
+                self.wake("library")
             self._publish(db, "conv", conv=conv)
             return True
 
@@ -1701,6 +1831,7 @@ class ChatLink:
         if sub:
             inbox_team.forget_conv(db, sub, self.org, conv)
         self._publish(db, "conv", conv=conv, removed=True)
+        self.wake("library")       # removal can resolve a Library row waiting on this channel's links
         bus.publish(db, inbox_team.CHANGED)     # what was never sent there is now listed in the Inbox
 
     async def drop(self, conv: str) -> None:
@@ -2005,6 +2136,8 @@ class ChatLink:
                 await asyncio.to_thread(self.uploader.tick, self._clock())
                 await self.deliver_sessions()
                 await self.drain_outbox(wait=False)
+                if await self._db(chat_cache.person, self.org, "photo_pending"):
+                    await self._server(self._flush_photo)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - the next pass tries again
@@ -2082,6 +2215,8 @@ class ChatLink:
 
     async def stop(self) -> None:
         self._stopping = True
+        with cache_lock:
+            self.photos.clear()
         self.disk_epoch = object()
         if self._ended is not None:
             self._ended.set()
@@ -2120,6 +2255,8 @@ def _forget_org(db: DB, org: str, sub: str | None) -> None:
     with cache_lock:
         owner = sub or (chat_cache.person(db, org, "me") or {}).get("sub")
         chat_cache.forget_org(db, org)
+        if _active is not None and _active.org == org:
+            _active.photos.clear()
     # The next bootstrap has no old conversation rows to report as gone.
     if owner:
         inbox_team.forget_conv(db, owner, org, None)

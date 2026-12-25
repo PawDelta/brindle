@@ -19,7 +19,8 @@ import { seenKey } from "../Inbox/items";
 import { LoadingButton } from "../../components/LoadingButton";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
-import { CLI_INK, agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
+import { agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
+import { StateMark } from "../../components/StateMark";
 import { roleOf } from "../../components/Sidebar";
 import { OpenSessionContext, PanesReadyContext, panesReadyFor } from "../../store/panes";
 import { SessionsContext } from "../../store/sessions";
@@ -31,7 +32,7 @@ import { ChatDrop } from "./Chat/ChatDrop";
 import { nativeChat } from "./Native/chat";
 import { Header as NativeHeader } from "./Native/Header";
 import { useChatSupport } from "./Chat/support";
-import { failure, type Notice } from "./notice";
+import { failure, sessionAppearance, type Notice } from "./notice";
 import { ProviderSurface } from "./ProviderSurface";
 import { usePrReadiness, useSessionDiff } from "./review";
 import { ReviewSheet } from "./ReviewSheet";
@@ -564,6 +565,8 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
   const status = resuming ? { glyph: "◌", label: restarting ? "Restarting…" : "Resuming", style: "dim" as const, needs: false }
     : !node && sessionStatus === "starting" ? { glyph: "◌", label: "Starting…", style: "dim" as const, needs: false }
     : node ? cliStatus(node.agent, node.workspace, alive) : { glyph: "‖", label: sessionStatus ?? "paused", style: "dim" as const, needs: false };
+  const state = resuming ? "resuming" : node?.agent.status ?? sessionStatus ?? "paused";
+  const appearance = sessionAppearance(status, state, node?.workspace.review_state, node?.agent.mode);
   const role = node ? roleOf(node.agent, root) : "Session";
   const isBrindle = role === "supervisor";
   const model = node?.agent.model_display ?? "";
@@ -600,10 +603,10 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
   if (node && raw && !resuming) {
     return (
       <>
-        <NativeHeader agent={node.agent} name={name || role} model={model || providerName(node.agent.provider)} status={status} since={status.style !== "dim" ? ago : null}>
+        <NativeHeader agent={node.agent} name={name || role} model={model || providerName(node.agent.provider)} status={status} reviewState={node.workspace.review_state} since={status.style !== "dim" ? ago : null}>
           {actions}
         </NativeHeader>
-        {notice && <p className={`border-b border-line px-s3 py-1 text-xs ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
+        {notice && <p className={`border-b border-line px-s3 py-1 text-xs ${notice.failed ? "text-fail" : "text-ink-2"}`}>{notice.text}</p>}
       </>
     );
   }
@@ -619,17 +622,15 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
         <span className={`${mono} hidden text-xs text-ink-3 sm:inline`} data-testid={node ? "agent-id" : "session-id"} title={node?.workspace.branch}>
           {node?.agent.id ?? root}
         </span>
-        <span className={`flex items-center gap-1 text-xs ${resuming ? "rounded-full bg-branch-soft px-2 py-0.5 text-branch" : status.style === "alert" ? "text-sap" : "text-ink-2"}`} data-testid="session-status" data-state={restarting ? "restarting" : resuming ? "resuming" : node?.agent.status ?? sessionStatus ?? "paused"} data-tone={resuming ? "work" : undefined}>
-          <span className={`font-mono ${CLI_INK[status.style]}`} aria-hidden>
-            {status.glyph}
-          </span>
+        <span className={`flex items-center gap-1 text-xs ${appearance.wordClass}`} data-testid="session-status" data-state={restarting ? "restarting" : state}>
+          <StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? status.label : undefined} />
           {status.label}
           {ago && status.style !== "dim" && <span className="text-ink-3">· {ago}</span>}
         </span>
       </div>
       <span className="flex-1" />
       {actions}
-      {notice && <p className={`w-full text-xs ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
+      {notice && <p className={`w-full text-xs ${notice.failed ? "text-fail" : "text-ink-2"}`}>{notice.text}</p>}
     </header>
   );
 }

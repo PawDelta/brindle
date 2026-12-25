@@ -18,20 +18,23 @@
    brindle X" once. On the whole Inbox, a quiet line (StorageNudge.tsx)
    when brindle could give back over 5 GB of disk, to Settings › Storage. */
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { AppUpdates } from "../../api/tauri";
 import type { InboxItemDTO } from "../../api/schema";
 import { PageHeader } from "../../components/PageHeader";
 import type { SheetRef } from "../../routes";
-import { alert, button, quiet } from "../../components/ui";
+import { button, quiet } from "../../components/ui";
 import { agentName, rootOf } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
 import type { Route } from "../../routes";
 import { appUpdateItem } from "../../store/appUpdates";
 import { AppUpdateCard } from "./AppUpdateItem";
+import { RequestPlanPanel } from "../Chat/PlanDetail";
+import { verifiedChatAccount } from "../../store/chatAccount";
+import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { InboxQueue, type QueueContext } from "./InboxQueue";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { StorageNudge } from "./StorageNudge";
@@ -48,6 +51,8 @@ export interface InboxScreenProps {
   onNavigate?(route: Route): void;
   /* Only what waits in this session (its root agent id), from its bar's count; null for everything. */
   session?: string | null;
+  workRequest?: string;
+  visit?: number;
   /* Back to everything. */
   onShowAll?(): void;
   /* Settings › Permissions with a rule's editor open (none: the unmatched setting). */
@@ -58,11 +63,21 @@ export interface InboxScreenProps {
   openUrl?: OpenUrl;
 }
 
-export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
+export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, workRequest, visit, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
   const updateStatus = useAppState((s) => s.appUpdate);
   // The app's own item belongs to no session: shown on the whole Inbox only.
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;
   const inbox = useAppState((s) => s.inbox);
+  const chat = useAppState((s) => s.chat);
+  const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
+  const account = JSON.stringify(verifiedChatAccount(chat));
+  const { folded } = useRailWidth(960, "window");
+  const [lastVisit, setLastVisit] = useState(visit);
+  if (lastVisit !== visit) {
+    setLastVisit(visit);
+    if (folded) setOpenedPlan(undefined);
+  }
+  const requestPlan = openedPlan?.account === account && chat.convs[openedPlan.conv] ? openedPlan.route : undefined;
   const workspaces = useAppState((s) => s.workspaces);
   const pastWorkers = useAppState((s) => s.pastWorkers);
   const synced = useAppState((s) => s.synced);
@@ -144,7 +159,16 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     },
     goTo: (item) => (sessionOf(item) && onOpen ? () => goTo(item) : undefined),
     review: (item) => (sessionOf(item) && onOpen ? () => goTo(item, { kind: "review" }) : undefined),
-    onNavigate,
+    onNavigate: (route) => {
+      if (route.screen === "shared-design" && route.workRequest && route.planOffer) {
+        const conv = inbox.find((item) => item.chat?.org === chat.org && item.chat?.request === route.workRequest)?.chat?.conv;
+        if (conv && chat.convs[conv]) {
+          setOpenedPlan({ route, account, conv });
+          return;
+        }
+      }
+      onNavigate?.(route);
+    },
     openUrl,
     working: { agents: working.length, sessions: new Set(working.map((a) => rootOf(agents, a.id, hidden) ?? a.id)).size },
   };
@@ -167,8 +191,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     </div>
   );
 
-  return (
-    <section className="relative flex min-h-0 flex-1 flex-col gap-[18px]" aria-label="Inbox">
+  const content = (
+    <section hidden={folded && !!requestPlan} className={folded && requestPlan ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
       <PageHeader title="Inbox" lede="What the team needs from you, in one place.">
         {sessionTitle && (
           <p className="flex items-center gap-s1 text-sm text-ink-2" data-testid="inbox-session">
@@ -184,7 +208,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         )}
       </PageHeader>
       {error && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className="flex items-center justify-between gap-s2 rounded-md bg-surface-2 px-s2 py-s1 text-sm text-fail">
           <span>{error}</span>
           <button type="button" className={button} onClick={() => void refresh()}>
             Retry
@@ -207,6 +231,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             client={client}
             refresh={refresh}
             ctx={ctx}
+            workRequest={workRequest}
             waitingExtra={permissionCards}
             waitingExtraCount={askGroups.length + permissions.length}
           />
@@ -214,4 +239,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       </div>
     </section>
   );
+  return <div className="flex min-h-0 min-w-0 flex-1">
+    {content}
+    {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
+      onClose={() => setOpenedPlan(undefined)} onOpen={() => onNavigate?.(requestPlan)} />}
+  </div>;
 }

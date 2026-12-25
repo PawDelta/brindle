@@ -301,7 +301,7 @@ export function TerminalToggle({ footLabel = false }: { footLabel?: boolean }) {
   return (
     <button
       type="button"
-      className={`ml-auto inline-flex h-5 flex-none items-center gap-1.5 rounded-md border pl-1.5 pr-[7px] text-[11.5px] disabled:opacity-50 ${open ? "border-branch bg-branch-soft text-ink" : "border-line text-ink-3 hover:border-ink-3 hover:text-ink"}`}
+      className={`ml-auto inline-flex h-5 flex-none items-center gap-1.5 rounded-md border pl-1.5 pr-[7px] text-[11.5px] disabled:opacity-50 ${open ? "border-line-strong bg-here text-ink" : "border-line text-ink-3 hover:border-ink-3 hover:text-ink"}`}
       aria-pressed={open}
       aria-label={footLabel ? "Terminal" : undefined}
       disabled={!here}
@@ -309,7 +309,7 @@ export function TerminalToggle({ footLabel = false }: { footLabel?: boolean }) {
       data-testid="terminal-toggle"
       onClick={toggle}
     >
-      <span className={`font-mono text-[10.5px] font-bold tracking-[-0.04em] ${open ? "text-branch" : ""}`} aria-hidden>
+      <span className={`font-mono text-[10.5px] font-bold tracking-[-0.04em]`} aria-hidden>
         &gt;_
       </span>
       <span className={label}>Terminal</span>
@@ -395,7 +395,7 @@ export function TerminalPanel() {
               return (
                 <div
                   key={tab.terminal}
-                  className={`flex flex-none items-stretch border-r border-shell-line ${on ? "bg-shell-bg text-shell-ink" : ""}`}
+                  className={`flex flex-none items-stretch border-r border-shell-line ${on ? "bg-here text-shell-ink" : ""}`}
                 >
                   <button
                     type="button"
@@ -405,7 +405,7 @@ export function TerminalPanel() {
                     title={tab.cwd}
                     onClick={() => select(tab.terminal)}
                   >
-                    <span className={`font-mono text-[11px] font-bold tracking-[-0.04em] ${on ? "text-shell-acc" : ""}`} aria-hidden>
+                    <span className="font-mono text-[11px] font-bold tracking-[-0.04em]" aria-hidden>
                       &gt;_
                     </span>
                     Terminal

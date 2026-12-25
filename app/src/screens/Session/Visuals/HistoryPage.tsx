@@ -59,7 +59,7 @@ export function HistoryPage({ title, revisions, onBack, events, latest, selected
       </header>
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] @min-[700px]/history:grid-cols-[minmax(260px,27%)_minmax(0,1fr)] @min-[700px]/history:grid-rows-1 @min-[1250px]/history:grid-cols-[380px_minmax(0,1fr)]">
         <div aria-label="Revision history" role="region" className="min-h-0 overflow-y-auto border-b border-line bg-canvas-2 p-3.5 @min-[700px]/history:border-b-0 @min-[700px]/history:border-r">
-          {error ? <p role="alert" className="text-sm text-sap">History could not be loaded.</p>
+          {error ? <p role="alert" className="text-sm text-fail">History could not be loaded.</p>
             : !events ? <p role="status" className="text-sm text-ink-3">Loading history…</p>
             : !events.length && <p className="text-sm text-ink-3">Nothing has happened to this plan yet.</p>}
           {[...groups].map(([day, { date, items }]) => <section key={day} className="mb-2" aria-label={dayLabel(date)}>
@@ -75,10 +75,10 @@ export function HistoryPage({ title, revisions, onBack, events, latest, selected
                     </p>
                   ) : (
                     <button type="button" aria-pressed={rev === selectedRev} onClick={() => onSelect(rev)}
-                      className="grid w-full cursor-pointer grid-cols-[3rem_minmax(0,1fr)] items-baseline rounded border-0 border-l-2 border-solid border-transparent bg-transparent px-2 py-2.5 text-left hover:bg-surface-2 aria-pressed:border-branch aria-pressed:bg-surface-2">
+                      className="grid w-full cursor-pointer grid-cols-[3rem_minmax(0,1fr)] items-baseline rounded border-0 bg-transparent px-2 py-2.5 text-left hover:bg-surface-2 aria-pressed:bg-here aria-pressed:font-medium">
                       <span className="font-mono text-xs text-ink-2">{`rev ${rev}`}</span>
                       <span className="truncate text-sm text-ink" title={summary(rev)}>{summary(rev)}</span>
-                      <span className="col-start-2 truncate text-xs text-ink-3"><span className="font-medium text-ink">{event.who}</span>{` · ${time}${rev === latest ? " · Current" : ""}`}</span>
+                      <span className="col-start-2 truncate text-xs text-ink-2"><span className="font-medium text-ink">{event.who}</span>{` · ${time}${rev === latest ? " · Current" : ""}`}</span>
                     </button>
                   )}
                 </li>;
@@ -98,7 +98,7 @@ export function HistoryPage({ title, revisions, onBack, events, latest, selected
               <div className="grid justify-items-end">{actions}</div>
             </div>
             {blocked}
-            {compareError ? <p role="alert" className="text-sm text-sap">This revision could not be loaded.</p>
+            {compareError ? <p role="alert" className="text-sm text-fail">This revision could not be loaded.</p>
               : preview ?? <p role="status" className="text-sm text-ink-3">Loading revision…</p>}
           </div>}
         </div>

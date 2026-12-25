@@ -7,14 +7,14 @@ import type { CalendarState } from "../calendar/state";
 import type { CalPost } from "../calendar/types";
 import { CalendarComposer } from "../composer/CalendarComposer";
 import { dueAt } from "../composer/doc";
-import { ScreenState } from "../ScreenState";
+import { ScreenState, type LoadFailure } from "../ScreenState";
 import { INSIGHTS } from "./fixtures";
 import { InsightsView } from "./InsightsView";
 import { moreRequest } from "./words";
 
 /* The Insights page against the engine, and the editor "Post more like this" opens over it. */
 
-type Loaded = { client: DaemonClient; data: MediaCustomerInsightsDTO } | { client: DaemonClient; failed: true };
+type Loaded = { client: DaemonClient; data: MediaCustomerInsightsDTO } | { client: DaemonClient; failure: LoadFailure };
 
 export function InsightsArea({ client, calendar, visit, onWentOut, onAccounts }: {
   /* Without one (the demo) the made-up insights stand in, and a draft starts from the topic alone. */
@@ -43,7 +43,7 @@ export function InsightsArea({ client, calendar, visit, onWentOut, onAccounts }:
     let live = true;
     client.mediaInsights().then(
       (data) => { if (live) setLoaded({ client, data }); },
-      () => { if (live) setLoaded({ client, failed: true }); },
+      (error) => { if (live) setLoaded({ client, failure: { error } }); },
     );
     return () => { live = false; };
   }, [client, again]);
@@ -92,8 +92,9 @@ export function InsightsArea({ client, calendar, visit, onWentOut, onAccounts }:
     );
   }
   const held = client && loaded?.client === client ? loaded : undefined;
-  if (held && "failed" in held) {
-    return <ScreenState title="Insights" failed onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />;
+  if (held && "failure" in held) {
+    return <ScreenState title="Insights" failure={held.failure} client={client}
+      onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />;
   }
   const data = client ? held?.data : INSIGHTS;
   return data ? <InsightsView data={data} failed={failed} drafting={drafting} ready={!!calendar?.data} onMore={(post) => void more(post)} onWentOut={onWentOut} /> : <ScreenState title="Insights" loading />;

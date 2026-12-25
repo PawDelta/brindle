@@ -58,7 +58,7 @@ export type Route =
      ("open") or the clone form ("clone"). */
   | { screen: "new"; repo?: string; add?: "open" | "clone" }
   /* `session`: only what waits in that session (its root), from its bar's count. */
-  | { screen: "inbox"; session?: string }
+  | { screen: "inbox"; session?: string; workRequest?: string }
   /* The Library. `view`: the designs (the default) or one of its Sources; `stage`: the
      Stage row picked in its sidebar; `doc`: a library doc's id (opened in the reader) or an
      imported doc's number; `session`: only that session's docs (its root), from the
@@ -70,10 +70,10 @@ export type Route =
   | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string; archived?: boolean
       /* Team chat r2: `conv`, the channel whose board order the board shows and saves (opened from its
          header or a source); `card`, a board card to bring into view. */
-      conv?: string; card?: string }
+      conv?: string; card?: string; channelPlans?: string }
   /* A design someone else shared, by its Library doc id (from the Inbox's "Review requested" card):
      `title`, the card's; `repo`, the local project a question to the supervisor should stay in. */
-  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string }
+  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string; workRequest?: string; planOffer?: true; from?: Route }
   /* A plan opened from a brindle:// link (lib/deeplink.ts): `link`, null when it didn't parse;
      `from`, where Back goes. */
   | { screen: "plan-link"; link: PlanLink | null; from?: Route }
@@ -83,11 +83,11 @@ export type Route =
   | { screen: "media"; view?: MediaView; /* the post, reply, source or account a search opened */ item?: string }
   /* Settings, one place with tabs (settingsTab below). `tab`: the tab to open on;
      `section`: the tab it lives on, scrolled to on opening (a provider's problem opens
-     Settings › Providers, the privacy notice opens the policy); `ask` counts the
+     Settings › Providers); `ask` counts the
      requests, so asking again while the page is open switches and scrolls again;
      `rule`: a permission rule to open in its editor,
      from the Inbox's permission items. */
-  | { screen: "settings"; tab?: SettingsTab; section?: "providers" | "permissions" | "storage" | "privacy"; ask?: number; rule?: string; repo?: string }
+  | { screen: "settings"; tab?: SettingsTab; section?: "providers" | "permissions" | "storage"; ask?: number; rule?: string; repo?: string }
   /* The older routes, kept: they open Settings on their tab. One repo's checks, rules and
      overrides of the person's settings (from its sidebar heading): the Project tab. */
   | { screen: "project-settings"; repo?: string }
@@ -98,6 +98,7 @@ export type Route =
   /* Team chat (c1): a channel or a direct conversation; `thread`, a thread open beside it (its root's
      seq); `at`, a message to bring into view (a search hit). */
   | { screen: "chat"; conv: string; thread?: number; at?: number }
+  | { screen: "channels" }
   /* Team chat (a3): a work request's page, with Accept, Reject and its exchange. */
   | { screen: "chat-request"; request: string }
   | ({

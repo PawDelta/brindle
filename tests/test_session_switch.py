@@ -661,7 +661,7 @@ def test_route_lists_and_switches_to_selected_target(db, repo, monkeypatch):
 
 @pytest.mark.variant("The POST must reparent a live worker before its Stop and route the next assign and review")
 @pytest.mark.slow("The feature's one end-to-end test drives real git worktrees and spawns (~250 subprocesses)")
-def test_session_switch_round_trip(db, repo, setup, world, monkeypatch):
+def test_session_switch_round_trip(db, repo, setup, world, monkeypatch, pane_env_without_probes):
     from dataclasses import replace
 
     from brindle import mcp_server, procs, tasks, workspaces

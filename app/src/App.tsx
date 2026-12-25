@@ -60,6 +60,8 @@ import { alert, button } from "./components/ui";
 import { escapeOwned } from "./escape";
 import { HOME, inLibrary, inProfileRail, inRail, libraryView, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
 import { ChannelView } from "./screens/Chat/ChannelView";
+import { ChannelsPage } from "./screens/Chat/ChannelsPage";
+import { DirectPeopleProvider } from "./screens/Chat/sidebarPeople";
 import { useChatSync } from "./screens/Chat/useChat";
 import { WorkRequestPage } from "./screens/Chat/WorkRequest";
 import { InboxScreen } from "./screens/Inbox";
@@ -69,6 +71,8 @@ import { NewSession } from "./screens/New";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
 import { MediaScreen, MediaSidebar, syncMediaEnabled, useMediaEnabled } from "./media";
+import { useMediaSwitchFailure } from "./media/enabled";
+import { useMediaSessionRevision } from "./media/serverSignIn";
 import { useCalendar, type CalendarState } from "./media/calendar/state";
 import { confirmLeave, hasUnsaved } from "./media/composer/guard";
 import { SessionScreen } from "./screens/Session";
@@ -76,7 +80,7 @@ import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
-import { useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
+import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
 import { isPaused } from "./store/overview";
 import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
 import { OpenSessionContext, PanesReadyContext, type PanesReady, type VerifiedWorkerTarget } from "./store/panes";
@@ -96,8 +100,6 @@ export interface AppProps {
   onAgentRefused?: () => void;
   /* Where to open; by default the last-used session, else the first live one, else the empty state. */
   initialRoute?: Route;
-  /* The Media workspace name supplied by a demo. */
-  mediaWorkspaceName?: string;
   /* Opens a page in the system browser; the shell's by default. */
   openUrl?: OpenUrl;
   /* The native folder picker (the Library's Add folder); the shell's in the app, none in a browser tab. */
@@ -224,11 +226,13 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           session={route.session}
           fromRepo={docsFrom?.repo ?? route.designRepo}
           onBackToSession={docsFrom && (() => navigate({ screen: "session", root: docsFrom.root, repo: docsFrom.repo, agent: docsFrom.root }))}
-          conv={route.conv} card={route.card}
+          conv={route.conv} card={route.card} channelPlans={route.channelPlans}
+          onPickChannel={(channelPlans) => navigate({ ...route, channelPlans })}
+          onOpenTaskLink={(url) => navigate(deepLinkRoute(url, route))}
         />
       );
     case "shared-design":
-      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
+      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} fromWorkRequest={!!route.workRequest} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "doc-link":
       return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":
@@ -268,9 +272,11 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "new":
       return <NewSession key={`${route.repo ?? ""}|${route.add ?? ""}|${route.add ? visit : ""}`} client={client} onOpen={openSession} onStarted={(root, repo) => navigate({ screen: "session", root, repo, launched: true })} initialRepo={route.repo} add={route.add} pickFolder={pickFolder} refresh={refresh} onSignIn={() => navigate({ screen: "settings", section: "providers", ask: ++providerAsks })} />;
     case "inbox":
-      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
+      return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} workRequest={route.workRequest} visit={visit} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
     case "chat":
-      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} />;
+      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} visit={visit} navigate={navigate} refresh={refresh} />;
+    case "channels":
+      return <ChannelsPage client={client} navigate={navigate} />;
     case "chat-request":
       return <WorkRequestPage key={route.request} client={client} request={route.request} navigate={navigate} />;
     case "session":
@@ -326,7 +332,7 @@ function Banner({ status, connection, onRetry, client, store }: { status: Engine
 }
 
 /* `firstRun`: the app opens right after the first launch's setup, so the walkthrough offers itself. */
-function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
+function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
   useEffect(() => {
     // The second frame runs after the browser has had a paint opportunity.
     let painted = 0;
@@ -374,7 +380,9 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
     }
     if (inLibrary(to) && (!from || !inLibrary(from))) libraryFrom.current = from && inProfileRail(from) ? from : null;
     setVisit((n) => n + 1);
-    setRoute(to);
+    setRoute(to.screen === "shared-design" && to.workRequest && !to.from && from
+      ? { ...to, from: from.screen === "inbox" ? { ...from, workRequest: to.workRequest } : from }
+      : to);
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
   const navigate = useCallback((to: Route) => {
@@ -457,13 +465,15 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
   const shown = route ?? HOME;
   // Media open: its own sidebar stands in the Dev sidebar's place (which stays mounted, hidden, for its folds and scroll).
   const mediaOpen = useMediaEnabled() && shown.screen === "media";
+  const mediaSwitchFailure = useMediaSwitchFailure(client);
+  const mediaSession = useMediaSessionRevision(client);
   const calendar = useCalendar(client, mediaOpen, visit);
   const draftCount = calendar.data?.posts.filter((post) => post.status === "draft").length;
   // A session visual or a plan opened from the Inbox takes the whole window.
   // The sidebar stays mounted so Back restores its folds, scroll and split.
   const reading = shown.screen === "shared-design" || shown.screen === "doc-link" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryReading) || (shown.screen === "session" && shown.sheet?.kind === "visual");
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
-  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "chat" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
+  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "chat" || shown.screen === "channels" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
   // Where a shell of the person's own starts: the open session's worktree, else the repo's root.
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
@@ -472,6 +482,7 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
       <AppUpdateProvider updates={appUpdates}>
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
       <AppCovered.Provider value={held}>
+      <DirectPeopleProvider client={client}>
       <div className="relative flex h-full bg-canvas text-ink">
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
         <div className="contents" hidden={reading || mediaOpen} inert={held}>
@@ -479,7 +490,7 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
         </div>
         {mediaOpen && shown.screen === "media" && (
           <div className="contents" inert={held}>
-            <MediaSidebar client={client ?? undefined} workspaceName={mediaWorkspaceName} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
+            <MediaSidebar key={mediaSession} client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
           </div>
         )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>
@@ -490,12 +501,26 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
             </div>
           )}
           <AppUpdateBanner openUrl={openUrl} />
-          {client && <PrivacyNotice client={client} covered={walkthroughOpen || held} onOpenPolicy={() => navigate({ screen: "settings", section: "privacy" })} />}
+          {client && <PrivacyNotice client={client} covered={walkthroughOpen || held} openUrl={openUrl} />}
           {/* The banner's upgrade follows the engine's terminal stream, which a page with no engine doesn't have.
               While the engine is away after having answered, the overlay speaks for it instead (no raw error strip). */}
           {away ? null : client ? <Banner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} client={client} store={store} /> : <EngineBanner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} />}
           <main ref={page} data-walkthrough="session-view" className={`relative flex min-h-0 flex-1 flex-col ${fills ? "overflow-hidden" : "gap-s2 overflow-auto p-s3"}`}>
-            {error && !away && <p className={`${alert} ${fills ? "m-s2 mb-0" : ""}`}>{error}</p>}
+            {(mediaSwitchFailure !== undefined || (error && !away)) && (
+              <div className={`${alert} ${fills ? "m-s2 mb-0" : ""}`}>
+                {error && !away && <p>{error}</p>}
+                {mediaSwitchFailure !== undefined && (
+                  <div role="alert" className="flex flex-wrap items-center gap-s2">
+                    <span>Couldn't turn Encore {mediaSwitchFailure ? "on" : "off"}.</span>
+                    {!(shown.screen === "settings" && (!shown.tab || shown.tab === "general")) && (
+                      <button type="button" className={button} onClick={() => navigate({ screen: "settings", tab: "general" })}>
+                        Open Settings to try again
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {client ? (
               route ? (
                 <>
@@ -529,6 +554,7 @@ function Shell({ store, client, refresh, initialRoute, mediaWorkspaceName, openU
         {client && <Walkthrough autoStart={firstRun} onStep={showWalkthroughStep} onOpenChange={setWalkthroughOpen} />}
         <ReconnectOverlay phase={reconnect} focusBefore={focusBefore} onRetry={check} />
       </div>
+      </DirectPeopleProvider>
       </AppCovered.Provider>
       </AppUpdateProvider>
     </TerminalProvider>

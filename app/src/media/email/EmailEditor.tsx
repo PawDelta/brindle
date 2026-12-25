@@ -3,6 +3,7 @@ import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { ArrowLeftIcon, CheckIcon } from "../../components/icons";
 import { StatusLine } from "../composer/chrome";
+import { DateTimeFields } from "../composer/TimePicker";
 import { SparkleIcon } from "../icons";
 import { button, main, PlatformMark, PREVIEWED } from "../parts";
 import { EmailPreview, formatEmailDate as when } from "./EmailPreview";
@@ -25,7 +26,7 @@ export const emailLocalTime = (iso: string | null) => {
 };
 const percent = (n: number) => `${Math.round(n * 100)}%`;
 const sameBlocks = (a: EmailBlock[], b: EmailBlock[]) => JSON.stringify(a) === JSON.stringify(b);
-const failure = (e: unknown) => (e instanceof Error && e.message ? e.message : "Media could not keep that.");
+const failure = (e: unknown) => (e instanceof Error && e.message ? e.message : "Encore could not keep that.");
 
 export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged, onDecided }: {
   client: DaemonClient;
@@ -45,6 +46,7 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
   const [unconfirmedEdit, setUnconfirmedEdit] = useState(false);
   const [audiences, setAudiences] = useState<EmailAudiences | null>(null);
   const [timing, setTiming] = useState(false);
+  const [planned, setPlanned] = useState<{ value: string }>();
   /* Decisions go to the engine one at a time, each for the revision the one before it left: a second one made while
      the first is still on its way waits for it, instead of racing it and being answered out of order. */
   const latest = useRef(first);
@@ -113,7 +115,7 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
 
   const status = (() => {
     if (draft.sourceChanged) return { ok: false, headline: "The post changed after this email was drafted.", detail: "Skip the email and add it again to use the new words." };
-    if (draft.state === "embargoed") return { ok: false, headline: "Media is holding this back.", detail: draft.reasons.join(" ") };
+    if (draft.state === "embargoed") return { ok: false, headline: "Encore is holding this back.", detail: draft.reasons.join(" ") };
     if (draft.state === "sent") return { ok: true, headline: "Sent.", detail: draft.note ?? `It went to ${where}.` };
     if (draft.state === "scheduled" && draft.delivery === "previewed") return { ok: true, headline: `${PREVIEWED}.`, detail: draft.note ?? "" };
     if (draft.state === "scheduled") return { ok: true, headline: draft.dueAt ? `Scheduled for ${when(draft.dueAt)}.` : "Scheduled.", detail: draft.note ?? "" };
@@ -139,7 +141,7 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
       // reason. The step stays open, the reason is on screen, and anything already waiting behind it is dropped.
       if (next.state === "awaiting_approval" || next.state === "embargoed") {
         refused.current += 1;
-        if (!next.note) setError("Media could not send this. Check it and try approving again.");
+        if (!next.note) setError("Encore could not send this. Check it and try approving again.");
         return;
       }
       onDecided?.("approved");
@@ -172,7 +174,7 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
         <div className="mx-auto w-full max-w-[680px] min-w-0">
           <p className="mt-[15px] flex items-center gap-2.5 text-[13.5px] text-ink-2">
             <SparkleIcon size={15} className="shrink-0 text-ink-3" />
-            Email drafted by Media, sent by {draft.providerName}
+            Email drafted by Encore, sent by {draft.providerName}
           </p>
 
           <EmailPreview draft={draft} audience={audience} subject={subject} preview={preview} blocks={blocks} readOnly={readOnly}
@@ -219,15 +221,16 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
                   <span data-when>{draft.at ? when(draft.at) : draft.linked ? "Choose a time" : "As soon as you approve"}</span>
                   {!readOnly && <button type="button" onClick={() => setTiming((t) => !t)} aria-expanded={timing} className={button}>Change</button>}
                   {timing && !readOnly && (
-                    <input
-                      type="datetime-local"
-                      aria-label="Send time"
-                      defaultValue={emailLocalTime(draft.at)}
-                      required={draft.linked}
-                      onChange={(e) => {
-                        if (e.target.value || !draft.linked) void decide({ action: "plan", at: e.target.value ? new Date(e.target.value).toISOString() : null });
+                    <DateTimeFields dateLabel="Send date" timeLabel="Send time" fieldClass={SELECT}
+                      value={planned?.value ?? emailLocalTime(draft.at)}
+                      onChange={(value) => {
+                        if (!value && draft.linked) return;
+                        const next = { value };
+                        setPlanned(next);
+                        void decide({ action: "plan", at: value ? new Date(value).toISOString() : null }).then(() => {
+                          setPlanned((current) => current === next ? undefined : current);
+                        });
                       }}
-                      className={SELECT}
                     />
                   )}
                 </>

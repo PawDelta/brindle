@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import TypedDict
 
 from brindle.db import DB, PERSON_SENDER, Agent, Workspace
+from brindle.profiles import reading_for_routing
 
 
 class Target(TypedDict):
@@ -138,6 +139,8 @@ def _paid_workers(db: DB, root_id: str, provider: str) -> set[str] | None:
     return paid
 
 
+# Its own read, never a caller's: the claim computes this again to see what changed since the preview.
+@reading_for_routing()
 def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
              selected: str | None = None, recovery: bool = False) -> list[tuple[Target, set[str], ApprovedBilling]]:
     from brindle import (

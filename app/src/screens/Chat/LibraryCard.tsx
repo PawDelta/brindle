@@ -1,45 +1,36 @@
-/* A Library document in a message: its title and kind, and its content only where the reader has
-   access, with Ask for access otherwise (Team chat card l2; docs/design/team-chat/spec.md, section 5.8).
-   Ask for access is the existing Library request (client.writeSharedDesign(doc, "access-requests",
-   { role: "comment" }), as AccessRequest.tsx sends it); the Library takes no reason. */
+/* A Library document in a message: its title, with a link and stage for readers with access. */
 
 import type { ReactElement } from "react";
-import { FileIcon } from "../../components/icons";
-import { button, quiet } from "../../components/ui";
+import type { ChatLibraryReviewDTO } from "../../api/schema";
+import { button } from "../../components/ui";
 import type { ChatLibraryLinkDTO } from "../../store/chat";
-import { BOARD_STAGES } from "../Library/libraryStages";
+import { BOARD_STAGES, signOffs } from "../Library/libraryStages";
 
 export interface LibraryCardProps {
   link: ChatLibraryLinkDTO;
+  review?: ChatLibraryReviewDTO | null;
+  me?: string;
   onOpen(): void;
-  onAsk(): void;
-  /* Ask for access was sent (or is on its way): the button says so and stays off. */
-  asked?: boolean;
 }
 
-const KINDS: Record<string, string> = { plan: "Plan", design: "Design", decision: "Decision", document: "Document",
-  backlog_item: "Backlog item", analysis: "Analysis" };
-
-export function LibraryCard({ link, onOpen, onAsk, asked = false }: LibraryCardProps): ReactElement {
+export function LibraryCard({ link, review, me, onOpen }: LibraryCardProps): ReactElement {
   const access = link.access !== false;
-  const kind = link.kind ? (KINDS[link.kind] ?? link.kind) : "Library";
+  const title = link.title || "Untitled";
   const stage = access && link.stage ? BOARD_STAGES.find((s) => s.id === link.stage)?.label : undefined;
+  const approvals = access && link.stage === "in-review" ? signOffs(review) : null;
+  const canSign = review?.can_sign_off;
+  const needsReview = (canSign === undefined || canSign === true)
+    && approvals?.people.some((p) => p.sub === me && p.required && !p.signed);
   return (
-    <div data-testid="chat-library-card" data-doc={link.doc} data-access={access ? "open" : "closed"}
-      className="mt-1.5 flex max-w-[520px] items-center gap-3 rounded-lg border border-line bg-surface-2 px-3 py-2">
-      <FileIcon className="flex-none text-ink-3" />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[13.5px] font-medium text-ink">{link.title || "Untitled"}</p>
-        <p className="text-[11.5px] text-ink-3">
-          <span data-field="kind">{kind}</span>
-          {stage && <span data-field="stage" data-stage={link.stage}> · {stage}</span>}
-          {!access && <span data-field="no-access"> · not shared with you</span>}
-        </p>
+    <div className="mt-1.5 flex items-start justify-between gap-3 text-sm leading-5 text-ink [overflow-wrap:anywhere]" data-testid="chat-library-card" data-doc={link.doc} data-access={access ? "open" : "closed"}>
+      <div className="min-w-0">
+        {access ? <button type="button" data-action="library-open" className="text-left font-semibold underline underline-offset-[3px]" onClick={onOpen}>{title}</button>
+          : <span>{title}</span>}
+        {stage && <p className="text-xs leading-[18px] text-ink-3" data-stage={link.stage}>
+          {stage}{!!approvals?.required && `, ${approvals.signed} of ${approvals.required} approvals`}
+        </p>}
       </div>
-      {access
-        ? <button type="button" data-action="library-open" className={`${button} px-2 py-0.5 text-xs`} onClick={onOpen}>Open</button>
-        : <button type="button" data-action="library-ask" data-state={asked ? "asked" : undefined} disabled={asked}
-            className={`${quiet} px-2 py-0.5 text-xs`} onClick={onAsk}>{asked ? "Asked" : "Ask for access"}</button>}
+      {needsReview && <button type="button" data-action="library-review" className={`${button} h-6 shrink-0 px-2 text-xs`} onClick={onOpen}>Review</button>}
     </div>
   );
 }

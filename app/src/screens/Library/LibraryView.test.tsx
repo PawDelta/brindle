@@ -39,7 +39,7 @@ function library() {
     coedit: { design: { ready: true }, tasks: [{ id: "w1", title: "w1", state: "merged" }, { id: "w2", title: "w2", state: "in review" }] },
     // A plan of this machine's: its decisions come from the local plan, top-level.
     outbox: { can_edit: false, can_comment: false, design: { ready: false, reviewers: [{ sub: "sam@x.com" }] }, decisions: [{ id: "a", title: "A", options: [] }], work_item: { key: "AB#4610", state: "Closed", tone: "done" } },
-    release: {},
+    release: { work_item: { key: "BRN-88", state: "To Do" } },
   };
   const detail = (id: string) => {
     const d = details[id] as { design?: object };
@@ -92,7 +92,7 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   expect(row("coedit").textContent).toContain("you can edit");
   expect(row("outbox").textContent).toContain("you can view");
   expect(row("outbox").querySelector("[data-work-item]")!.getAttribute("data-work-item")).toBe("AB#4610");
-  expect(row("release").querySelector("[data-work-item]")).toBeNull();     // no link yet: nothing shown
+  expect(row("cloud").querySelector("[data-work-item]")).toBeNull();     // no link yet: nothing shown
 
   // A folder from the sidebar, then a search; the board keeps both.
   rerender(<DocsView client={client} queue={queue} repos={repos} folder="group:t1/eng" />);
@@ -113,6 +113,12 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   const columns = () => Object.fromEntries([...all.querySelectorAll("section[data-column]")].map((s) => [s.getAttribute("data-column"), [...s.querySelectorAll("[data-doc]")].map((c) => c.getAttribute("data-doc"))]));
   await waitFor(() => expect(columns().building).toEqual(["coedit"]));
   expect(columns()).toEqual({ drafting: ["release"], "in-review": ["cloud", "outbox"], approved: [], building: ["coedit"], shipped: [] });
+  const headings = within(all).getAllByRole("heading", { level: 5 });
+  expect(headings.map((heading) => heading.querySelector("[data-state]")?.getAttribute("data-state")))
+    .toEqual(["none", "dot", "dot", "dot", "dot"]);
+  const trackerMark = all.querySelector('[data-work-item="BRN-88"] [data-state]');
+  expect(trackerMark?.getAttribute("data-state")).toBe("dot");
+  expect(within(screen.getByRole("region", { name: "Building" })).getByRole("img", { name: "1 of 2 tasks merged" })).toBeTruthy();
   expect(all.querySelector('[data-doc="cloud"]')!.getAttribute("data-needs-you")).toBe("review");
 });
 

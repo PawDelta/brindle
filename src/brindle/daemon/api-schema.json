@@ -2288,6 +2288,19 @@
               "default": null,
               "title": "Mine"
             },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
+            },
             "open_question": {
               "default": false,
               "title": "Open Question",
@@ -2344,6 +2357,18 @@
               ],
               "default": null,
               "title": "Refused Code"
+            },
+            "refused_detail": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Detail"
             },
             "request": {
               "title": "Request",
@@ -2917,6 +2942,84 @@
         }
       },
       "title": "ChatByDTO",
+      "type": "object"
+    },
+    "ChatChannelOpenPlanDTO": {
+      "properties": {
+        "can_open": {
+          "const": true,
+          "title": "Can Open",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "drafting",
+            "in_review",
+            "approved",
+            "building",
+            "shipped"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "can_open",
+        "stage"
+      ],
+      "title": "ChatChannelOpenPlanDTO",
+      "type": "object"
+    },
+    "ChatChannelPlanTitleDTO": {
+      "properties": {
+        "can_open": {
+          "const": false,
+          "title": "Can Open",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "can_open"
+      ],
+      "title": "ChatChannelPlanTitleDTO",
+      "type": "object"
+    },
+    "ChatChannelTeamDTO": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "ChatChannelTeamDTO",
       "type": "object"
     },
     "ChatConvDTO": {
@@ -3966,6 +4069,19 @@
           "title": "Key",
           "type": "string"
         },
+        "offer": {
+          "anyOf": [
+            {
+              "const": "plan",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offer"
+        },
         "org": {
           "title": "Org",
           "type": "string"
@@ -4128,6 +4244,272 @@
       "title": "ChatLibraryLinkDTO",
       "type": "object"
     },
+    "ChatLibraryLinksDTO": {
+      "$defs": {
+        "ChatLibraryLinkDTO": {
+          "properties": {
+            "access": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Access"
+            },
+            "doc": {
+              "title": "Doc",
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Kind"
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Stage"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "doc"
+          ],
+          "title": "ChatLibraryLinkDTO",
+          "type": "object"
+        },
+        "ChatLibraryReviewDTO": {
+          "properties": {
+            "can_sign_off": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Can Sign Off"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "reviewers": {
+              "items": {
+                "$ref": "#/$defs/PlanDraftReviewerDTO"
+              },
+              "title": "Reviewers",
+              "type": "array"
+            },
+            "sign_offs": {
+              "items": {
+                "$ref": "#/$defs/ChatLibrarySignOffDTO"
+              },
+              "title": "Sign Offs",
+              "type": "array"
+            }
+          },
+          "required": [
+            "rev",
+            "reviewers",
+            "sign_offs"
+          ],
+          "title": "ChatLibraryReviewDTO",
+          "type": "object"
+        },
+        "ChatLibrarySignOffDTO": {
+          "properties": {
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "rev"
+          ],
+          "title": "ChatLibrarySignOffDTO",
+          "type": "object"
+        },
+        "PlanDraftReviewerDTO": {
+          "description": "A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the\nperson asks for approval, not before.",
+          "properties": {
+            "required": {
+              "title": "Required",
+              "type": "boolean"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "required"
+          ],
+          "title": "PlanDraftReviewerDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "links": {
+          "items": {
+            "$ref": "#/$defs/ChatLibraryLinkDTO"
+          },
+          "title": "Links",
+          "type": "array"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatLibraryReviewDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "links"
+      ],
+      "title": "ChatLibraryLinksDTO",
+      "type": "object"
+    },
+    "ChatLibraryReviewDTO": {
+      "$defs": {
+        "ChatLibrarySignOffDTO": {
+          "properties": {
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "rev"
+          ],
+          "title": "ChatLibrarySignOffDTO",
+          "type": "object"
+        },
+        "PlanDraftReviewerDTO": {
+          "description": "A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the\nperson asks for approval, not before.",
+          "properties": {
+            "required": {
+              "title": "Required",
+              "type": "boolean"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "required"
+          ],
+          "title": "PlanDraftReviewerDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "can_sign_off": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Can Sign Off"
+        },
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/PlanDraftReviewerDTO"
+          },
+          "title": "Reviewers",
+          "type": "array"
+        },
+        "sign_offs": {
+          "items": {
+            "$ref": "#/$defs/ChatLibrarySignOffDTO"
+          },
+          "title": "Sign Offs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rev",
+        "reviewers",
+        "sign_offs"
+      ],
+      "title": "ChatLibraryReviewDTO",
+      "type": "object"
+    },
+    "ChatLibrarySignOffDTO": {
+      "properties": {
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "sub": {
+          "title": "Sub",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "rev"
+      ],
+      "title": "ChatLibrarySignOffDTO",
+      "type": "object"
+    },
     "ChatLinksDTO": {
       "description": "``PUT \u2026/links``: local checkouts, each turned into its address by the daemon. ``if_version``:\nthe conversation's version the app read; without it the daemon reads the current one.",
       "properties": {
@@ -4239,6 +4621,21 @@
           "default": null,
           "title": "Pause Until"
         },
+        "photo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Photo"
+        },
         "sub": {
           "anyOf": [
             {
@@ -4318,6 +4715,21 @@
           ],
           "default": null,
           "title": "Name"
+        },
+        "photo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Photo"
         },
         "size": {
           "anyOf": [
@@ -4429,6 +4841,30 @@
         "text"
       ],
       "title": "ChatMessageDTO",
+      "type": "object"
+    },
+    "ChatOpenChannelDTO": {
+      "description": "The discoverable fields of a server ``Conv``. The server list has no count or activity timestamp.",
+      "properties": {
+        "conv": {
+          "title": "Conv",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "topic": {
+          "title": "Topic",
+          "type": "string"
+        }
+      },
+      "required": [
+        "conv",
+        "name",
+        "topic"
+      ],
+      "title": "ChatOpenChannelDTO",
       "type": "object"
     },
     "ChatOrderColumnsDTO": {
@@ -6180,6 +6616,21 @@
           "default": null,
           "title": "Name"
         },
+        "photo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Photo"
+        },
         "size": {
           "anyOf": [
             {
@@ -6698,6 +7149,19 @@
           "default": null,
           "title": "Mine"
         },
+        "offer": {
+          "anyOf": [
+            {
+              "const": "plan",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offer"
+        },
         "open_question": {
           "default": false,
           "title": "Open Question",
@@ -6754,6 +7218,18 @@
           ],
           "default": null,
           "title": "Refused Code"
+        },
+        "refused_detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused Detail"
         },
         "request": {
           "title": "Request",
@@ -7020,6 +7496,19 @@
               "default": null,
               "title": "Mine"
             },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
+            },
             "open_question": {
               "default": false,
               "title": "Open Question",
@@ -7076,6 +7565,18 @@
               ],
               "default": null,
               "title": "Refused Code"
+            },
+            "refused_detail": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused Detail"
             },
             "request": {
               "title": "Request",
@@ -7984,6 +8485,21 @@
               ],
               "default": null,
               "title": "Pause Until"
+            },
+            "photo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Photo"
             },
             "sub": {
               "anyOf": [
@@ -9536,6 +10052,19 @@
             "key": {
               "title": "Key",
               "type": "string"
+            },
+            "offer": {
+              "anyOf": [
+                {
+                  "const": "plan",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Offer"
             },
             "org": {
               "title": "Org",
@@ -29845,6 +30374,10 @@
       "path": "/v1/chat/conversations"
     },
     {
+      "method": "GET",
+      "path": "/v1/chat/conversations/open"
+    },
+    {
       "method": "PATCH",
       "path": "/v1/chat/conversations/{conv}"
     },
@@ -29855,6 +30388,10 @@
     {
       "method": "POST",
       "path": "/v1/chat/conversations/{conv}/files"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/conversations/{conv}/join"
     },
     {
       "method": "PUT",
@@ -29895,6 +30432,10 @@
     {
       "method": "PUT",
       "path": "/v1/chat/conversations/{conv}/order"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/conversations/{conv}/plans"
     },
     {
       "method": "PUT",
@@ -29939,6 +30480,10 @@
     {
       "method": "GET",
       "path": "/v1/chat/people"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/people/{sub}/photo"
     },
     {
       "method": "GET",
@@ -30443,6 +30988,18 @@
     {
       "method": "POST",
       "path": "/v1/media/composer/ask"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/connect/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/connect/finish"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/connect/{platform}"
     },
     {
       "method": "GET",

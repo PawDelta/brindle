@@ -33,8 +33,8 @@ import { LoadingButton } from "../../components/LoadingButton";
 import { Preflight } from "../../components/Preflight";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import { pickerOrder, useDefaultRepo } from "../../components/RepoSelect";
-import { Dot } from "../../components/Sidebar";
-import { alert, button, card, field, h2, label, lede, main, quiet, title } from "../../components/ui";
+import { StateMark } from "../../components/StateMark";
+import { button, card, field, h2, label, lede, main, notice as alert, quiet, title } from "../../components/ui";
 import { isPaused, providerName } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
@@ -452,7 +452,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       {notes.length > 0 && (
         <ul className="text-sm">
           {notes.map((n, i) => (
-            <li key={i} className={n.tone === "warn" ? "text-sap" : n.tone === "ok" ? "text-pass" : "text-ink-2"}>
+            <li key={i} className={n.tone === "warn" ? "text-ink" : n.tone === "ok" ? "text-pass" : "text-ink-2"}>
               {n.text}
             </li>
           ))}
@@ -501,8 +501,8 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           value={!settled ? "Checking…" : choice || "Pick a CLI"}
           chip={
             !settled ? <span className="text-ink-3">Checking…</span>
-            : choice ? <><Dot tone="done" className="!size-1.5" />{choice}{lead && <span className="text-ink-3">· in brindle</span>}</>
-            : <span className="text-sap">Pick a CLI</span>
+            : choice ? <>{choice}{lead && <span className="text-ink-3">· in brindle</span>}</>
+            : <><StateMark mark="waiting" label="Waiting" /><span className="text-ink">Pick a CLI</span></>
           }
           tone={needsPick ? "ask" : undefined}
           disabled={!settled}
@@ -538,7 +538,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       </div>
       {inRepo.length > 0 && (
         <p className="-mt-1 flex min-w-0 items-center gap-1.5 px-4 pb-2.5 text-xs text-ink-3" data-testid="send-hint" title={hint}>
-          <BranchIcon size={12} className="shrink-0 text-branch" />
+          <BranchIcon size={12} className="shrink-0 text-ink-2" />
           <span className="truncate">{hint}</span>
         </p>
       )}
