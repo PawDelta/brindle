@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import re
 from collections import OrderedDict
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from threading import Lock
 from time import monotonic
@@ -24,7 +25,7 @@ Source = tuple[Kind, int | str]
 
 @dataclass(frozen=True)
 class RelatedTarget:
-    kind: Literal["document", "shared_plan", "session"]
+    kind: Literal["document", "local_plan", "shared_plan", "session"]
     id: int | str
     section: str | None = None
     repo: str | None = None
@@ -70,25 +71,27 @@ _cache: OrderedDict[tuple, list[_Match]] = OrderedDict()
 
 def related(db: DB, question: str, *, repo_root: str, person: str | None,
             quote: str | None = None, source: Source | None = None,
-            repo_key: str | None = None) -> list[RelatedResult]:
+            repo_key: str | None = None, readable_shared_plans: Collection[str] = ()) -> list[RelatedResult]:
     """Find up to three destinations, explicit references first.
 
     ``person`` is the verified Brindle account ID, or None when signed out.
     Supply the caller's resolved KB repo key for repos indexed by remote;
     otherwise the checkout path is the key. ``source`` is the item's own
-    (kind, ID). A ``shared_plan`` target carries the local plan ID and revision.
+    (kind, ID). ``readable_shared_plans`` contains Library document IDs the
+    caller has already confirmed this person can read for this request.
     """
     if not repo_root or not (question.strip() or (quote or "").strip()):
         return []
     deadline = monotonic() + _BUDGET
     key = (db.path, paths.key(repo_root), repo_key if repo_key is not None else paths.key(repo_root), person,
            kb.content_hash(json.dumps([question, quote])))
+    shared = frozenset(readable_shared_plans) if person else frozenset()
     with _lock:
         if key in _active or len(_active) >= _MAX_ACTIVE:
             return []
         _active.add(key)
     try:
-        job = _pool.submit(copy_context().run, _lookup, key, question, quote, source, deadline)
+        job = _pool.submit(copy_context().run, _lookup, key, question, quote, source, shared, deadline)
     except RuntimeError:
         with _lock:
             _active.remove(key)
@@ -101,7 +104,7 @@ def related(db: DB, question: str, *, repo_root: str, person: str | None,
 
 
 def _lookup(key: tuple, question: str, quote: str | None, source: Source | None,
-            deadline: float) -> list[RelatedResult]:
+            shared: frozenset[str], deadline: float) -> list[RelatedResult]:
     db_path, repo, repo_key, person, _ = key
     try:
         cache_key = (*key, _file_id(db_path))
@@ -115,7 +118,7 @@ def _lookup(key: tuple, question: str, quote: str | None, source: Source | None,
             cold = matches is None
             if matches is None:
                 matches = _search(db, repo, repo_key, person, f"{question}\n{quote or ''}", deadline)
-            results = _readable(db, repo, repo_key, person, matches, source, deadline)
+            results = _readable(db, repo, repo_key, person, matches, source, shared, deadline)
             if monotonic() >= deadline:
                 return []
             if cold:
@@ -167,12 +170,12 @@ def _identities() -> dict | None:
 def _plans(db: DB, repo: str, person: str | None, target: str | None = None):
     if not visuals.enabled():
         return []
-    # The local plan reader's ownership rules, with shared copies and sessions
-    # requiring a provider probe omitted when offline access can't be established.
-    sql = ("SELECT p.id, p.root_id, v.title, p.markdown AS body, p.rev FROM plans p JOIN visuals v ON v.id=p.id"
+    sql = ("SELECT p.id, p.root_id, v.title, p.markdown AS body, p.rev,"
+           " COALESCE(s.doc_id, NULLIF(p.library_doc_id,'')) AS shared_id,"
+           " CASE WHEN s.doc_id IS NOT NULL THEN NULLIF(s.remote_rev,0) END AS shared_rev, s.access_refused"
+           " FROM plans p JOIN visuals v ON v.id=p.id"
            " LEFT JOIN agents a ON a.id=p.root_id LEFT JOIN plan_shares s ON s.plan_id=p.id"
            f" WHERE {paths.sql_same('v.repo_root')} AND v.kind='plan'"
-           " AND s.doc_id IS NULL AND s.access_refused IS NULL"
            " AND (NULLIF(COALESCE(NULLIF(p.owner, ''), s.owner), '') IS NULL"
            " OR COALESCE(NULLIF(p.owner, ''), s.owner)=?)"
            f" AND (p.rev<=0 OR NOT {plans.ENDED_SESSION_SQL}"
@@ -194,8 +197,10 @@ def _sessions(db: DB, repo: str, target: str | None = None):
     return db.conn.execute(sql + " ORDER BY a.created_at DESC, a.id", (repo,))
 
 
-def _version(row) -> str:
-    return kb.content_hash(json.dumps(tuple(row)))
+def _version(kind: Kind, row) -> str:
+    # Keep destination access out of the content stamp. It is checked on every read.
+    detail = row["rev"] if kind == "plan" else row["urls"]
+    return kb.content_hash(json.dumps([row["id"], row["root_id"], row["title"], row["body"], detail]))
 
 
 def _documents(db: DB, repo_key: str, files: set[str], chunks: list[str]):
@@ -258,9 +263,9 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, text: str, dea
                     if title in body and title not in safe_body:
                         continue
                     explicit = explicit or _file_reference(safe_body, files)
-                    target = (RelatedTarget("shared_plan", row["id"], repo=repo, revision=row["rev"])
+                    target = (RelatedTarget("local_plan", row["id"], repo=repo, revision=row["rev"])
                               if kind == "plan" else RelatedTarget("session", row["id"], repo=repo))
-                    hit = _match(kind, target, title, safe_body, terms, explicit, _version(row))
+                    hit = _match(kind, target, title, safe_body, terms, explicit, _version(kind, row))
                     if hit:
                         matches.append(hit)
     unique = {}
@@ -274,40 +279,59 @@ def _file_reference(body: str, files: set[str]) -> str:
 
 
 def _readable(db: DB, repo: str, repo_key: str, person: str | None, matches: list[_Match],
-              source: Source | None, deadline: float) -> list[RelatedResult]:
-    results = []
-    seen = {(source[0], str(source[1]))} if source is not None else set()
+              source: Source | None, shared: frozenset[str], deadline: float) -> list[RelatedResult]:
+    candidates = []
+    excluded = (source[0], str(source[1])) if source is not None else None
     identities = _identities()
+    seen = set()
     for match in matches:
         if monotonic() >= deadline:
             return []
         result = match.result
-        key = (result.kind, str(result.target.id))
-        if key in seen:
+        if (result.kind, str(result.target.id)) == excluded:
             continue
         if result.kind == "document":
             if not _document_open(db, repo_key, match):
                 continue
-        elif not _local_open(db, repo, person, match, identities):
+        else:
+            result = _local_result(db, repo, person, match, identities, shared, excluded)
+        if result is None or (result.target.kind, result.target.id) in seen:
             continue
-        results.append(match)
-        seen.add(key)
-        if len(results) == 3:
+        candidates.append(match)
+        seen.add((result.target.kind, result.target.id))
+        if len(candidates) == 3:
             break
     # Opening a document can take a filesystem read. Check local ownership again
     # after those reads so a change while they were in progress takes effect.
     identities = _identities()
-    return [match.result for match in results if match.result.kind == "document"
-            or _local_open(db, repo, person, match, identities)]
+    results = []
+    seen.clear()
+    for match in candidates:
+        result = match.result
+        if result.kind != "document":
+            result = _local_result(db, repo, person, match, identities, shared, excluded)
+        if result is not None and (result.target.kind, result.target.id) not in seen:
+            results.append(result)
+            seen.add((result.target.kind, result.target.id))
+    return results
 
 
-def _local_open(db: DB, repo: str, person: str | None, match: _Match, identities: dict | None) -> bool:
+def _local_result(db: DB, repo: str, person: str | None, match: _Match, identities: dict | None,
+                  shared: frozenset[str], excluded: tuple[Kind, str] | None) -> RelatedResult | None:
     if identities is None:
-        return False
+        return None
     result = match.result
     target = str(result.target.id)
     rows = _plans(db, repo, person, target) if result.kind == "plan" else _sessions(db, repo, target)
-    return bool(rows and rows[0]["root_id"] not in identities and _version(rows[0]) == match.version)
+    if not rows or rows[0]["root_id"] in identities or _version(result.kind, rows[0]) != match.version:
+        return None
+    if result.kind == "plan" and (shared_id := rows[0]["shared_id"]):
+        if excluded == ("plan", shared_id):
+            return None
+        if shared_id in shared and not rows[0]["access_refused"]:
+            return replace(result, target=RelatedTarget("shared_plan", shared_id, repo=repo,
+                                                         revision=rows[0]["shared_rev"]))
+    return result
 
 
 def _document_open(db: DB, repo_key: str, match: _Match) -> bool:

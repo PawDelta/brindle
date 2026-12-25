@@ -49,7 +49,7 @@ def test_explicit_references_precede_repo_text_matches(db, repo, tmp_path):
     results = inbox_related.related(db, "Does the Rollback Checklist from PR #61 cover this?",
                                     quote="Certificate rotation", **options)
     assert [(result.kind, result.target) for result in results[:2]] == [
-        ("plan", inbox_related.RelatedTarget("shared_plan", "plan", repo=repo, revision=1)),
+        ("plan", inbox_related.RelatedTarget("local_plan", "plan", repo=repo, revision=1)),
         ("session", inbox_related.RelatedTarget("session", "past", repo=repo)),
     ]
     assert len(results) == 3
@@ -97,6 +97,29 @@ def test_cached_plan_is_filtered_after_access_is_revoked(db, repo, tmp_path, mon
     monkeypatch.setattr(kb, "document", document)
     assert inbox_related.related(db, query, **options) == first[1:]
     assert searches == []
+
+
+def test_linked_plan_prefers_confirmed_library_target_on_each_lookup(db, repo):
+    plan_id = "v_0123456789ab"
+    doc_id = "doc_rotation"
+    _plan(db, repo, plan_id, "Certificate Rotation")
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev) VALUES (?, ?, 'reader', 4)",
+                  (plan_id, doc_id))
+
+    query = "Where is the Certificate Rotation plan?"
+    options = dict(repo_root=repo, person="reader")
+    local, = inbox_related.related(db, query, **options)
+    assert local.target == inbox_related.RelatedTarget("local_plan", plan_id, repo=repo, revision=1)
+    shared, = inbox_related.related(db, query, readable_shared_plans={doc_id}, **options)
+    assert shared.target == inbox_related.RelatedTarget("shared_plan", doc_id, repo=repo, revision=4)
+    assert inbox_related.related(db, query, source=("plan", doc_id), readable_shared_plans={doc_id}, **options) == []
+    assert inbox_related.related(db, query, **options) == [local]
+
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET access_refused='not_found' WHERE plan_id=?", (plan_id,))
+
+    assert inbox_related.related(db, query, readable_shared_plans={doc_id}, **options) == [local]
 
 
 def test_slow_search_yields_to_inbox_and_discards_late_results(db, repo, tmp_path, monkeypatch):
