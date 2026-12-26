@@ -4616,7 +4616,10 @@ export class FakeDaemon {
     const key = message.root ? threadKey(conv, message.root) : conv;
     const table = message.root ? chat.threads : chat.messages;
     table[key] = [...(table[key] ?? []).filter((m) => m.seq !== message.seq), message].sort((a, b) => a.seq - b.seq);
-    if (message.client_id) chat.pending = chat.pending.filter((p) => p.client_id !== message.client_id);
+    if (message.client_id) {
+      chat.pending = chat.pending.filter((p) => p.client_id !== message.client_id);
+      this.chatKeysArrived.add(message.client_id);
+    }
     const row = chat.state.conversations?.find((c) => c.conv === conv);
     if (row && !message.root) row.head = Math.max(row.head ?? 0, message.seq);
     return this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "message", conv, seq: message.seq,
@@ -4628,6 +4631,8 @@ export class FakeDaemon {
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
   /* s3: the messages the app posted, with their mentions. */
   chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
+  /* The keys delivered: the daemon's kept outbox row answers a replay of one `sent`. */
+  private chatKeysArrived = new Set<string>();
   /* Presence: how often the app said the person is using it (POST /chat/presence). */
   chatPresenceSent = 0;
   /* l2: what the app asked a teammate to take (UC-48), and the files it staged, by their key. */
@@ -5199,6 +5204,7 @@ export class FakeDaemon {
       return json(page(replies, conv, Number(item), replies[replies.length - 1]?.seq ?? 0));
     }
     if (part === "messages" && !item && method === "POST") {
+      if (this.chatKeysArrived.has(body.client_id as string)) return json({ client_id: body.client_id, conv, state: "sent" });
       this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [],
         ...(body.library ? { library: body.library as string } : {}) });
       return queued({ client_id: body.client_id as string, conv, root: (body.root as number) || null,
