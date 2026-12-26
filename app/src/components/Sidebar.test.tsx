@@ -165,19 +165,21 @@ describe("Sidebar", () => {
     expect(on()).toEqual(["inbox"]);
   });
 
-  it("from Settings, the place it was opened from goes back to that very page, and New session keeps its project", async () => {
+  it("from Settings, the place it was opened from goes back to that very page; from elsewhere, to the page last open there", async () => {
     const back = vi.fn();
-    const from: Route = { screen: "new", repo: REPO };
-    const { navigate, go } = mount({}, from, undefined, undefined, back);
-    await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" }, conversations: [] };
+    const request: Route = { screen: "chat-request", request: "wr1" };
+    const { navigate, go, store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } }, request, undefined, undefined, back);
+    act(() => store.dispatch({ type: "chat_state", state }));
+    const chat = await waitFor(() => { const at = document.querySelector('[data-place="chat"]'); expect(at).toBeTruthy(); return at!; });
     go({ screen: "settings" });
-    fireEvent.click(document.querySelector('[data-place="sessions"]')!);
+    fireEvent.click(chat);
     expect(back).toHaveBeenCalledTimes(1);
     expect(navigate).not.toHaveBeenCalled();
 
     go({ screen: "inbox" });
-    fireEvent.click(document.querySelector('[data-place="sessions"]')!);
-    expect(navigate).toHaveBeenLastCalledWith(from);
+    fireEvent.click(chat);
+    expect(navigate).toHaveBeenLastCalledWith(request);
   });
 
   it("running agents count is the agents its rows show at work: no idle one, and none that belongs to no session", async () => {

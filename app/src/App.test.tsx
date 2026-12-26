@@ -1437,7 +1437,7 @@ describe("App", () => {
   it("a project picked in New session is still picked after the Inbox, with nothing written yet", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], sessions: [], workspaces: [root], inbox: [] });
     const { client, store, sync } = connectDaemon(daemon);
-    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
     const project = () => screen.findByRole("button", { name: /^Project: / });
     const first = (await project()).getAttribute("aria-label");
     fireEvent.click(await project());

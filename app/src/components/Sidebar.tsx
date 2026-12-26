@@ -1092,10 +1092,9 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     const next = list ?? placeOf(route);
     setPeek(narrow && list !== null);
     asked.current = null;
-    if (route.screen === "chat") lastPages.current.chat = { screen: "chat", conv: route.conv, thread: route.thread };
-    else if (route.screen === "channels") lastPages.current.chat = route;
-    else if (route.screen === "session") lastPages.current.sessions = { screen: "session", root: route.root, repo: route.repo, agent: route.agent };
-    else if (route.screen === "new") lastPages.current.sessions = { screen: "new", repo: route.repo };
+    if (placeOf(route) === "chat") lastPages.current.chat = route.screen === "chat" ? { screen: "chat", conv: route.conv, thread: route.thread } : route;
+    // New session's project is its draft's to keep (NewDraft.picked): another may be picked on the page.
+    else if (placeOf(route) === "sessions") lastPages.current.sessions = route.screen === "session" ? { screen: "session", root: route.root, repo: route.repo, agent: route.agent } : { screen: "new" };
     if (!inRail(route)) under.current = route;
     if (samePage(was, route)) return;
     if (next !== undefined) setPlace(next);
