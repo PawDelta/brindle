@@ -741,30 +741,35 @@ def _current_resolver(db: DB, task: Task, sha: str) -> bool:
 
 
 def settle_resolver(db: DB, task: Task) -> str | None:
-    """Cancel a waiting resolver brindle queued itself that has nothing left to do, and say why:
-    the session's branch has got its commit since, or a resolver for a later one is queued. No
-    message: hearing of it would cost the supervisor a turn. A supervisor's own merge task is
-    left alone, as it may ask for more."""
+    """End a waiting resolver brindle queued itself that has nothing left to do, and say why.
+    Once the session's branch has its commit it counts as merged, so tasks waiting on it go on.
+    One replaced by a resolver for a later commit is cancelled, unless a task waits on it: that
+    would be cancelled too. No message: hearing of it would cost the supervisor a turn. A
+    supervisor's own merge task is left alone, as it may ask for more."""
+    from brindle import tasks
+
     row = db.conn.execute("SELECT rowid, repo_root, branch, upstream_sha FROM session_sync_resolvers"
                           " WHERE task_id=?", (task.id,)).fetchone()
     if row is None or f"{_RESOLVER_MARK}{row['upstream_sha']}" not in task.task_text:
         return None
     branch, sha = row["branch"], row["upstream_sha"]
     if git.is_ancestor(row["repo_root"], sha, f"refs/heads/{branch}"):
-        why = f"{branch} already contains {sha[:8]}"
-    elif db.conn.execute(
-            "SELECT 1 FROM session_sync_resolvers r JOIN tasks t ON t.id=r.task_id"
-            f" WHERE {paths.sql_same('r.repo_root')} AND r.branch=? AND r.rowid>?"
-            " AND t.state NOT IN ('cancelled', 'failed')",
-            (paths.sql_arg(row["repo_root"]), branch, row["rowid"])).fetchone():
-        why = f"a later merge of origin into {branch} is queued"
+        state, why = "merged", f"{branch} already contains {sha[:8]}"
+    elif any(_task_resolving(db, db.get_task(r["task_id"])) for r in db.conn.execute(
+            f"SELECT task_id FROM session_sync_resolvers WHERE {paths.sql_same('repo_root')}"
+            " AND branch=? AND rowid>? AND task_id IS NOT NULL",
+            (paths.sql_arg(row["repo_root"]), branch, row["rowid"])).fetchall()):
+        state, why = "cancelled", f"a later merge of origin into {branch} is queued"
     else:
         return None
     with db.tx() as c:
-        if not c.execute("UPDATE tasks SET state='cancelled' WHERE id=? AND state='pending'", (task.id,)).rowcount:
+        if state == "cancelled" and any(tasks._refers_to(d, task, t.repo_root) for t in tasks.queued(db)
+                                        for d in json.loads(t.depends_on or "[]")):
+            return None
+        if not c.execute("UPDATE tasks SET state=? WHERE id=? AND state='pending'", (state, task.id)).rowcount:
             return None
         c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (task.id,))
-    bus.publish(db, "task.cancelled", repo_root=task.repo_root, task_id=task.id, reason=why)
+    bus.publish(db, f"task.{state}", repo_root=task.repo_root, task_id=task.id, reason=why)
     return why
 
 
@@ -781,7 +786,11 @@ def resolver_wait(db: DB, task_id: str) -> bool:
 def _resolving(db: DB, ws: Workspace, sha: str) -> bool:
     row = db.conn.execute(f"SELECT task_id FROM session_sync_resolvers WHERE {paths.sql_same('repo_root')}"
                           " AND branch=? AND upstream_sha=?", (paths.sql_arg(ws.repo_root), ws.branch, sha)).fetchone()
-    task = db.get_task(row["task_id"]) if row and row["task_id"] else None
+    return _task_resolving(db, db.get_task(row["task_id"]) if row and row["task_id"] else None)
+
+
+def _task_resolving(db: DB, task: Task | None) -> bool:
+    """Whether a resolver's task may still bring its commit in."""
     if task is None or task.state in ("cancelled", "failed", "merged"):
         return False
     if task.agent_id:

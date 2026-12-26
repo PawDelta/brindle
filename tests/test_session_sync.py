@@ -1023,15 +1023,22 @@ def test_a_waiting_sync_resolver_no_longer_needed_never_starts(db, repo, sess, o
     tasks.sweep(db)
     assert db.get_task(first.id).state == "pending"     # the only one left to resolve it
     db.update_task(second.id, state="pending")
+    after = [tasks.enqueue(db, db.get_agent("lead"), sess, "developer", "next", "assign", isolate=True, branch=None,
+                           done_when=None, files=None, depends_on=[f"task:{t.id}"]) for t in (first, second)]
+    tasks.sweep(db)     # cancelling the first would cancel what waits on it
+    assert [db.get_task(t.id).state for t in (first, second, *after)] == ["pending"] * 4
+    tasks.set_dependencies(db, after[0].id, [f"task:{second.id}"], [f"task:{first.id}"])
     tasks.sweep(db)
-    assert [db.get_task(t.id).state for t in (first, second)] == ["cancelled", "pending"]
+    assert [db.get_task(t.id).state for t in (first, second, *after)] == ["cancelled"] + ["pending"] * 3
 
     sh("git merge -q origin/main || true", here)
     commit(here, "app.py", "both\n")            # the session resolved it itself
     db.set_status("lead", "idle")
     tasks.sweep(db)
-    assert db.get_task(second.id).state == "cancelled"
-    assert not launched and not told            # nor is the supervisor woken to hear of it
+    tasks.sweep(db)
+    assert db.get_task(second.id).state == "merged"
+    assert set(launched) == {t.id for t in after}   # what waited on it goes on
+    assert not any(first.id in str(m) or second.id in str(m) for m in told)   # the supervisor isn't woken for it
 
 
 @pytest.fixture
