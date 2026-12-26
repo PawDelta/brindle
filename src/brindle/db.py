@@ -1566,7 +1566,9 @@ CREATE TABLE IF NOT EXISTS plan_task_links (
     account TEXT NOT NULL,
     state TEXT NOT NULL,           -- paired (not shared yet) | published | folded
     because TEXT NOT NULL,         -- started_from_task | suggested | asked | by_hand
-    linked_at INTEGER NOT NULL
+    linked_at INTEGER NOT NULL,
+    task_version INTEGER,          -- the task's version when linked: a share writes over no later one
+    private_copy TEXT              -- published: the plan's own document from before, until it is deleted
 );
 -- The person's own tasks as reads brindle already made last told them.
 CREATE TABLE IF NOT EXISTS task_link_mine (

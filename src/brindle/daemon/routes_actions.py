@@ -34,7 +34,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight,
@@ -172,7 +172,7 @@ def _endpoint(fn: Action, body_limit: Callable[[], int] | None = None):
             return JSONResponse(got.to_json(), 409)
         if isinstance(got, Job):
             return JSONResponse(got.to_json(), 202)
-        if isinstance(got, JSONResponse):
+        if isinstance(got, Response):
             return got
         return JSONResponse(got)
 

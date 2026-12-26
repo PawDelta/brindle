@@ -36364,6 +36364,14 @@
       "path": "/v1/plans/{id}/sync"
     },
     {
+      "method": "DELETE",
+      "path": "/v1/plans/{id}/task"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/task"
+    },
+    {
       "method": "POST",
       "path": "/v1/plans/{id}/threads/{tid:int}/accept"
     },

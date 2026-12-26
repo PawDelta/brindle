@@ -885,6 +885,21 @@ def plan_share(db: DB, params: dict, body: dict) -> Any:
     return plans.to_dto(db, plan)
 
 
+def plan_task_link(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    expect = _get(body, "expect", dict) or {}
+    return po.attach_task(db, params["id"], _get(body, "task", required=True),
+                          plan_rev=_get(expect, "plan_rev", int), task_version=_get(expect, "task_version", int))
+
+
+def plan_task_unlink(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    po.detach_task(db, params["id"])
+    return Response(status_code=204)
+
+
 def plan_reviewers(db: DB, params: dict, body: dict) -> Any:
     return _library(db, params["id"], lambda sd: sd.set_reviewers(
         db, params["id"], body.get("reviewers"),
@@ -1812,6 +1827,8 @@ ROUTES = [
     Route("/v1/plans/{id}/threads/{tid:int}/accept", _plan_write(plan_accept), methods=["POST"]),
     Route("/v1/plans/{id}/threads/{tid:int}/reject", _plan_write(plan_reject), methods=["POST"]),
     Route("/v1/plans/{id}/share", _endpoint(plan_share), methods=["POST"]),
+    Route("/v1/plans/{id}/task", _plan_write(plan_task_link), methods=["POST"]),
+    Route("/v1/plans/{id}/task", _plan_write(plan_task_unlink), methods=["DELETE"]),
     Route("/v1/plans/{id}/reviewers", _plan_write(plan_reviewers), methods=["POST"]),
     Route("/v1/plans/{id}/sync", _plan_write(plan_sync), methods=["POST"]),
     Route("/v1/plans/{id}/share-link", plan_share_link),

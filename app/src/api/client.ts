@@ -1101,6 +1101,8 @@ export interface ShareAccess {
   scopes: { kind: string; id: string; name?: string; access?: ShareAccessLevel }[];
   people: ({ sub: string; name: string | null; access: ShareAccessLevel; sign_off: "required" | "optional" | null }
     & Partial<Pick<ShareQueued, "op" | "state" | "error">>)[];
+  /* Before the first share of a plan linked to a task: who can read the task, and so will read the plan. */
+  task?: Pick<ShareAccess, "scopes" | "people"> & { doc: string; title: string };
 }
 /* A change to one person the daemon sends in the background (brindle/pro/share_invites.py), kept on
    this Mac: an invite (op invite) or Stop sharing (op remove), still being sent (state sharing or

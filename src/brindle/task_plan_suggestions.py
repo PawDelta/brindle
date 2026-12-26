@@ -70,8 +70,13 @@ def never_ask(db: DB, plan_id: str) -> None:
     if not plan:
         return
     with db.tx() as c:
-        c.executemany("INSERT OR IGNORE INTO task_link_asked (account, plan_key, at) VALUES (?,?,?)",
-                      [(account, key, int(time.time())) for key in plan["keys"]])
+        note_never(c, account, plan)
+
+
+def note_never(c, account: str, plan: dict) -> None:
+    """``never_ask``, in the caller's transaction."""
+    c.executemany("INSERT OR IGNORE INTO task_link_asked (account, plan_key, at) VALUES (?,?,?)",
+                  [(account, key, int(time.time())) for key in plan["keys"]])
 
 
 def _plan(db: DB, plan_id: str) -> dict | None:
@@ -120,10 +125,13 @@ def _fact(db: DB, plan: dict, account: str) -> str | None:
 
 def _confirmed(read_task: ReadTask, task_doc: str, account: str) -> task_plan_match.TaskText | None:
     """The task as the Library shows it now, with a title safe to draw."""
+    doc = _confirmed_doc(read_task, task_doc, account)
+    return task_plan_match.TaskText(task_doc, _safe(doc["title"])) if doc else None
+
+
+def _confirmed_doc(read_task: ReadTask, task_doc: str, account: str) -> dict | None:
     doc = read_task(task_doc)
-    if doc is None or not _mine(doc, account) or not (title := _safe(doc.get("title") or "")):
-        return None
-    return task_plan_match.TaskText(task_doc, title)
+    return doc if doc is not None and _mine(doc, account) and _safe(doc.get("title") or "") else None
 
 
 def _first_lines(markdown: str) -> str:
@@ -157,8 +165,8 @@ def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.
     try:
         if _opened_from_a_task(plan, {task.doc_id for task in mine}, read_task):
             return []
-        if fact and not plan["shared"] and _confirmed(read_task, fact, account):
-            _link_known(db, plan_id, account, fact)
+        if fact and not plan["shared"] and (task := _confirmed_doc(read_task, fact, account)):
+            _link_known(db, plan_id, account, fact, task.get("version"))
             return []
         if plan["phase"] != plans.P_DRAFT:
             return []
@@ -191,11 +199,15 @@ def _opened_from_a_task(plan: dict, listed: set[str], read_task: ReadTask) -> bo
     return False
 
 
-def _link_known(db: DB, plan_id: str, account: str, task_doc: str) -> None:
+def _link_known(db: DB, plan_id: str, account: str, task_doc: str, version: int | None) -> None:
     with db.tx() as c:
         # Checked again inside the write: the Library read came between.
         plan = shared_docs.account() == account and _open(db, plan_id, account)
         if plan and not plan["shared"] and not _taken(db, task_doc):
-            c.execute("INSERT INTO plan_task_links (plan_id, task_doc, account, state, because, linked_at)"
-                      " VALUES (?,?,?,'paired','started_from_task',?)",
-                      (plan_id, task_doc, account, int(time.time())))
+            pair(c, plan_id, account, task_doc, "started_from_task", version)
+
+
+def pair(c, plan_id: str, account: str, task_doc: str, because: str, version: int | None) -> None:
+    """Record the link on this machine, in the caller's transaction, which has checked both sides."""
+    c.execute("INSERT INTO plan_task_links (plan_id, task_doc, account, state, because, linked_at, task_version)"
+              " VALUES (?,?,?,'paired',?,?,?)", (plan_id, task_doc, account, because, int(time.time()), version))
