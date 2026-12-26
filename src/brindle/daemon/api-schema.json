@@ -4935,7 +4935,7 @@
       "type": "object"
     },
     "ChatMemberDTO": {
-      "description": "A member's row. ``added_by``: the sub of whoever added them (or ``brindle``), where the server\nsays.",
+      "description": "A member's row. ``presence``: ``active`` or ``away``; None where the server says neither.\n``added_by``: the sub of whoever added them (or ``brindle``), where the server says.",
       "properties": {
         "added_by": {
           "anyOf": [
@@ -5013,6 +5013,18 @@
           ],
           "default": null,
           "title": "Photo"
+        },
+        "presence": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Presence"
         },
         "size": {
           "anyOf": [
@@ -33311,6 +33323,10 @@
     {
       "method": "GET",
       "path": "/v1/chat/people/{sub}/photo"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/presence"
     },
     {
       "method": "GET",
