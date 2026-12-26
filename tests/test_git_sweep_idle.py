@@ -4,8 +4,69 @@ from types import SimpleNamespace
 import pytest
 
 from brindle import git, status_cache
+from brindle.daemon import events
 from brindle.daemon.events import Feed
 from brindle.db import Agent, DB, Workspace
+
+
+def test_finished_workspaces_skip_checkout_probes_until_due_or_active(db, tmp_path, monkeypatch):
+    probes = []
+    checkout_marker = events._checkout_marker
+    panes = {"live": True}
+
+    def marker(path, base, upstream):
+        probes.append(os.path.basename(path))
+        return checkout_marker(path, base, upstream)
+
+    def status(path, base):
+        name = os.path.basename(path)
+        if not os.path.isdir(path):
+            raise FileNotFoundError(path)
+        dirty = ["edit.py"] if os.path.exists(os.path.join(path, "edit.py")) else []
+        return git.Status(name, base, 0, 0, dirty, None)
+
+    monkeypatch.setattr(events, "_checkout_marker", marker)
+    for order, name in enumerate(("finished", "resumed", "live", "gone")):
+        path = tmp_path / name
+        if name != "gone":
+            private = path / ".git"
+            private.mkdir(parents=True)
+            (private / "HEAD").write_text("a" * 40)
+        db.add_workspace(Workspace(name, "/repo", name, "worktree", name, "main", str(path), None, name, order))
+        db.add_agent(Agent(name, name, "supervisor", "claude", None, "interactive",
+                           "idle" if name == "live" else "done", name, None, 0))
+
+    feed = Feed(db, panes=lambda: panes, git_status=status)
+    assert {msg["workspace_id"] for msg in feed.tick(0) if msg["type"] == "git"} == {
+        "finished", "resumed", "live",
+    }
+    probes.clear()
+    assert not [msg for msg in feed.tick(events.GIT_SECONDS) if msg["type"] == "git"]
+    assert probes == ["live"]
+
+    # A newly connected feed still gets the finished rows' last counts.
+    other = Feed(db, panes=lambda: panes, git_status=status)
+    assert {msg["workspace_id"] for msg in other.tick(events.GIT_SECONDS) if msg["type"] == "git"} == {
+        "finished", "resumed", "live",
+    }
+
+    db.update_agent("resumed", status="idle")
+    panes["resumed"] = True
+    for name in ("finished", "resumed", "live"):
+        (tmp_path / name / "edit.py").touch()
+    probes.clear()
+    messages = feed.tick(2 * events.GIT_SECONDS)
+    assert probes == ["resumed", "live", "gone"]
+    assert {msg["workspace_id"]: msg["status"]["dirty_files"] for msg in messages if msg["type"] == "git"} == {
+        "resumed": ["edit.py"], "live": ["edit.py"],
+    }
+
+    probes.clear()
+    messages = feed.tick(events.GIT_IDLE_SECONDS)
+    assert probes == ["finished", "resumed", "live", "gone"]
+    assert {msg["workspace_id"]: msg["status"]["dirty_files"] for msg in messages if msg["type"] == "git"} == {
+        "finished": ["edit.py"],
+    }
 
 
 def test_unchanged_checkout_skips_status_and_head(db, tmp_path, monkeypatch):

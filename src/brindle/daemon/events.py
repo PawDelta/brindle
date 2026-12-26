@@ -34,7 +34,8 @@ GIT_SECONDS = 5.0
 GIT_IDLE_SECONDS = 60.0
 # A checkout whose status can't be read (its folder or git files gone: a
 # benchmark's temp repo the OS cleaned up, say) is looked at again after twice
-# as long each time it fails, up to this, and at once when its .git changes.
+# as long each time it fails, up to this. A Git marker change bypasses the
+# backoff when the workspace is still in use.
 # Without it each sweep started git there again: on the owner's machine 24
 # such workspaces cost 46 failing git processes per sweep, every 5 s per app
 # client, each a fork of the whole daemon.
@@ -62,6 +63,7 @@ class _Failing:
     look_at: float      # the sweep clock's time of its next look
     delay: float        # the wait that set look_at: doubled on the next failure
     marker: _CheckoutMarker | None
+    finished_checkout: tuple | None
 
 
 @lru_cache(maxsize=512)
@@ -117,6 +119,7 @@ class _GitObservation:
     roots: tuple[str, ...]
     status: dict
     settled: bool
+    finished_checkout: tuple | None
 
 
 class _SessionChanges:
@@ -149,18 +152,21 @@ def _session_changes(db) -> _SessionChanges:
         return shared
 
 
-def _read_status(shared: _SessionChanges, status, ws, now: float, marker: _CheckoutMarker | None) -> dict | None:
+def _read_status(shared: _SessionChanges, status, ws, now: float, marker: _CheckoutMarker | None,
+                 finished_checkout: tuple | None) -> dict | None:
     """``ws``'s status as a dict, or None when it can't be read now: it
     failed, or failed before and its next look isn't due (see GIT_BACKOFF_MAX)."""
     failing = shared.failing
     held = failing.get(ws.id)
+    if held is not None and held.finished_checkout != finished_checkout:
+        held = None
     if held is not None and now < held.look_at and held.marker == marker:
         return None
     try:
         st = dataclasses.asdict(status(ws.path, ws.base_branch))
     except Exception:  # noqa: BLE001 - a vanished worktree is the liveness cull's business
         delay = min(GIT_BACKOFF_MAX, 2 * (held.delay if held is not None else GIT_SECONDS))
-        failing[ws.id] = _Failing(now + delay, delay, marker)
+        failing[ws.id] = _Failing(now + delay, delay, marker, finished_checkout)
         return None
     failing.pop(ws.id, None)
     return st
@@ -181,26 +187,47 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
     changed = []
     roots = {}
     candidates = {}
+    with_done_agents = set()
     for agent in db.list_agents():
         if agent.parent_id is None:
             roots.setdefault(agent.workspace_id, []).append(agent.id)
-        if agent.status != "done":
+        if agent.status == "done":
+            with_done_agents.add(agent.workspace_id)
+        else:
             candidates.setdefault(agent.workspace_id, []).append(agent)
     observed = {}
     for ws in db.find_workspaces():
         previous = shared.observed.get(ws.id)
         root_ids = tuple(roots.get(ws.id, ()))
+        held = shared.failing.get(ws.id)
+        finished_checkout = None
+        if ws.id in with_done_agents and ws.id not in candidates:
+            # Use the idle cadence for a completed checkout's metadata too.
+            # New work or a DB checkout change takes the normal marker path
+            # on the next sweep.
+            finished_checkout = (ws.path, ws.branch, ws.base_branch, ws.created_at)
+            if held is not None and held.finished_checkout == finished_checkout and now < held.look_at:
+                if previous is not None:
+                    observed[ws.id] = previous
+                continue
+            if (held is None and previous is not None and previous.settled
+                    and previous.finished_checkout == finished_checkout and previous.roots == root_ids
+                    and now - previous.checked_at < GIT_IDLE_SECONDS):
+                observed[ws.id] = previous
+                tell(ws, previous.status)
+                continue
         upstream = status_cache.upstream_ref_names(ws.path)
         marker = _checkout_marker(ws.path, ws.base_branch, upstream)
         if (marker is not None and previous is not None and previous.settled
                 and previous.marker == marker and previous.roots == root_ids
-                and ws.id not in shared.failing and now - previous.checked_at < GIT_IDLE_SECONDS
+                and previous.finished_checkout == finished_checkout
+                and held is None and now - previous.checked_at < GIT_IDLE_SECONDS
                 and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, panes)
                             for agent in candidates.get(ws.id, ()))):
             observed[ws.id] = previous
             tell(ws, previous.status)
             continue
-        st = _read_status(shared, status, ws, now, marker)
+        st = _read_status(shared, status, ws, now, marker, finished_checkout)
         if st is None:
             if previous is not None:
                 observed[ws.id] = previous
@@ -212,7 +239,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
         # A newly reported upstream has no pre-read stamp. Observe its
         # refs before sampling again on the next sweep.
         settled = status_cache.upstream_ref_names(ws.path) == upstream
-        observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled)
+        observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled, finished_checkout)
         tell(ws, st)
         if not root_ids or marker is None:
             continue
