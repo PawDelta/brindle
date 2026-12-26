@@ -640,7 +640,7 @@ def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_superviso
     active_ping.sweep_supervisor_prompts(db)
     sender = active_ping._prompt_scheduled
     assert sender is not None
-    sender.join(WAIT)
+    sender.join(ANSWER_WAIT)        # its reads and locks may take 4 * WAIT each here (ping)
     assert not sender.is_alive()
     active_ping.sweep_supervisor_prompts(db)
     assert active_ping._prompt_scheduled is sender
