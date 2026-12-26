@@ -114,6 +114,17 @@ describe("Sidebar", () => {
     expect(navigate).toHaveBeenCalledWith({ screen: "settings", tab: "organization" });
   });
 
+  it("a place's name leaves the list it opened in view until the pointer comes back", async () => {
+    mount({});
+    await act(async () => {});
+    const tip = () => within(place("sessions")).queryByTestId("place-tip");
+    expect(tip()).toBeTruthy();
+    fireEvent.click(place("sessions"));
+    expect(tip()).toBeNull();
+    fireEvent.mouseLeave(place("sessions"));
+    expect(tip()).toBeTruthy();
+  });
+
   it("a list open over a narrow window's page goes when its session's review opens under it", async () => {
     vi.stubGlobal("innerWidth", 760);
     onTestFinished(() => { vi.unstubAllGlobals(); });

@@ -304,14 +304,18 @@ function placeOf(route: Route): Place | null | undefined {
 /* A count at a place's top right; the exact one is in the place's name. */
 const capped = (n: number) => (n > 99 ? "99+" : String(n));
 
-/* One place in the rail: its icon, and its name in a tooltip beside it. */
-function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark, ...rest }: { place: Place; label: string; icon: ReactNode; on: boolean; unread?: boolean; says?: string; keys?: string; mark?: ReactNode } & Omit<ComponentProps<"button">, "type">) {
+/* One place in the rail: its icon, and its name in a tooltip beside it. The tooltip goes with a press, off the
+   list that opens there, until the pointer or the focus has left and come back. */
+function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark, onClick, ...rest }: { place: Place; label: string; icon: ReactNode; on: boolean; unread?: boolean; says?: string; keys?: string; mark?: ReactNode } & Omit<ComponentProps<"button">, "type" | "onMouseLeave" | "onBlur">) {
+  const [pressed, setPressed] = useState(false);
+  const left = () => setPressed(false);
   return (
-    <button type="button" className="place group" data-place={place} data-on={on || undefined} data-unread={unread || undefined} aria-label={says ? `${label}, ${says}` : label} {...rest}>
+    <button type="button" className="place group" data-place={place} data-on={on || undefined} data-unread={unread || undefined} aria-label={says ? `${label}, ${says}` : label} {...rest}
+      onClick={(e) => { setPressed(true); onClick?.(e); }} onMouseLeave={left} onBlur={left}>
       <span className="place-icon">{icon}</span>
       {mark}
       {/* The button's name already says it to a screen reader. */}
-      <span className={`${TIP} left-full top-1/2 ml-2 -translate-y-1/2 py-1`} data-testid="place-tip" aria-hidden>{label}{says && ` · ${says}`}{keys && ` (${keys})`}</span>
+      {!pressed && <span className={`${TIP} left-full top-1/2 ml-2 -translate-y-1/2 py-1`} data-testid="place-tip" aria-hidden>{label}{says && ` · ${says}`}{keys && ` (${keys})`}</span>}
     </button>
   );
 }
