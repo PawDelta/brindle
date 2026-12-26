@@ -17,7 +17,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from weakref import WeakValueDictionary
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -129,6 +129,7 @@ class _SessionChanges:
         # Workspaces whose status read failed, by id: shared by every feed on
         # this database, so N clients don't each ask git about a broken checkout again.
         self.failing: dict[str, _Failing] = {}
+        self.sweeping = False
 
 
 _changes_lock = Lock()
@@ -148,12 +149,96 @@ def _session_changes(db) -> _SessionChanges:
         return shared
 
 
+def _read_status(shared: _SessionChanges, status, ws, now: float, marker: _CheckoutMarker | None) -> dict | None:
+    """``ws``'s status as a dict, or None when it can't be read now: it
+    failed, or failed before and its next look isn't due (see GIT_BACKOFF_MAX)."""
+    failing = shared.failing
+    held = failing.get(ws.id)
+    if held is not None and now < held.look_at and held.marker == marker:
+        return None
+    try:
+        st = dataclasses.asdict(status(ws.path, ws.base_branch))
+    except Exception:  # noqa: BLE001 - a vanished worktree is the liveness cull's business
+        delay = min(GIT_BACKOFF_MAX, 2 * (held.delay if held is not None else GIT_SECONDS))
+        failing[ws.id] = _Failing(now + delay, delay, marker)
+        return None
+    failing.pop(ws.id, None)
+    return st
+
+
+@sweep_timing.timed("event_git_status")
+def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
+               alive: dict[str, bool], panes) -> dict[str, tuple[str, dict]]:
+    from brindle import agents, status_cache
+
+    status = git_status or status_cache.cached_any_status
+    snapshot = {}
+    changed = []
+    roots = {}
+    candidates = {}
+    for agent in db.list_agents():
+        if agent.parent_id is None:
+            roots.setdefault(agent.workspace_id, []).append(agent.id)
+        if agent.status != "done":
+            candidates.setdefault(agent.workspace_id, []).append(agent)
+    observed = {}
+    for ws in db.find_workspaces():
+        previous = shared.observed.get(ws.id)
+        root_ids = tuple(roots.get(ws.id, ()))
+        upstream = status_cache.upstream_ref_names(ws.path)
+        marker = _checkout_marker(ws.path, ws.base_branch, upstream)
+        if (marker is not None and previous is not None and previous.settled
+                and previous.marker == marker and previous.roots == root_ids
+                and ws.id not in shared.failing and now - previous.checked_at < GIT_IDLE_SECONDS
+                and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, panes)
+                            for agent in candidates.get(ws.id, ()))):
+            observed[ws.id] = previous
+            snapshot[ws.id] = (ws.repo_root, previous.status)
+            continue
+        st = _read_status(shared, status, ws, now, marker)
+        if st is None:
+            if previous is not None:
+                observed[ws.id] = previous
+            continue
+        if previous is None or previous.status != st:
+            changed.append(ws)
+        else:
+            st = previous.status
+        # A newly reported upstream has no pre-read stamp. Observe its
+        # refs before sampling again on the next sweep.
+        settled = status_cache.upstream_ref_names(ws.path) == upstream
+        observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled)
+        snapshot[ws.id] = (ws.repo_root, st)
+        if not root_ids or marker is None:
+            continue
+        # Counts miss an amend, reset, or staging a different patch in an
+        # already dirty file. Read HEAD through linked/packed refs.
+        signature = (status_cache.read_head(ws.path), marker.index, st)
+        for root in root_ids:
+            before = shared.signatures.get(root)
+            if before is not None and before != signature:
+                bus.publish_ws(db, "session.changed", ws, root_id=root)
+            shared.signatures[root] = signature
+    shared.observed = observed
+    if changed:
+        from brindle import view
+
+        try:
+            view.store_counts(db, changed)    # what the next daemon shows before it has counted
+        except Exception:  # noqa: BLE001 - a display extra: never stops the feed
+            log.exception("brindle: couldn't store git counts")
+    return snapshot
+
+
 class Feed:
     """What one client is told, as plain dicts. Every method is synchronous and
-    blocking (SQLite, tmux, git): the route runs them on one worker thread."""
+    blocking (SQLite, tmux, git): the route runs them on one worker thread,
+    except the shared git sweep which runs off the tail thread when
+    ``background_git`` is set."""
 
     def __init__(self, db, since: int = 0, repo_root: str | None = None, poller=None,
-                 panes=None, git_status=None, follow: tuple[str, int] | None = None) -> None:
+                 panes=None, git_status=None, follow: tuple[str, int] | None = None,
+                 *, background_git: bool = False, clock=None) -> None:
         # The database keeps folders in one spelling (paths.native); a client may spell its filter otherwise.
         self.db, self.poller = db, poller
         self.repo_root = None if repo_root is None else paths.native(repo_root)
@@ -163,6 +248,8 @@ class Feed:
         self._follower = None
         self._panes = panes
         self._git_status = git_status
+        self._background_git = background_git
+        self._clock = clock
         self._alive: dict[str, bool] | None = None
         self._debug_enabled: bool | None = None
         self._changes = _session_changes(db)
@@ -243,8 +330,7 @@ class Feed:
         if now >= self._live_due:
             self._live_due = now + LIVENESS_SECONDS
             out += self._liveness()
-        if now >= self._changes.git_due or self._git_seen is not self._changes.git:
-            out += self._git_sweep(now)
+        out += self._git_sweep(now)
         out += self._status()
         return out
 
@@ -277,14 +363,26 @@ class Feed:
         ws = self.db.get_workspace(workspace_id)
         return ws.repo_root if ws else None
 
-    @sweep_timing.timed("event_git_status")
     def _git_sweep(self, now: float) -> list[dict]:
         shared = self._changes
+        start_sweep = False
         with shared.lock:
-            if now >= shared.git_due:
-                shared.git = self._sweep_git(now)
-                shared.git_due = now + GIT_SECONDS
+            if now >= shared.git_due and not shared.sweeping:
+                shared.sweeping = True
+                start_sweep = True
             snapshot = shared.git
+        if start_sweep:
+            if self._background_git and self.db.path != ":memory:":
+                try:
+                    self._start_git_sweep(now)
+                except BaseException:
+                    with shared.lock:
+                        shared.sweeping = False
+                    raise
+            else:
+                snapshot = self._finish_sync_git_sweep(now)
+        if self._git_seen is snapshot:
+            return []
         self._git_seen = snapshot
         out = []
         for ws_id, (repo_root, st) in snapshot.items():
@@ -293,84 +391,54 @@ class Feed:
                 out.append({"type": "git", "workspace_id": ws_id, "status": st})
         return out
 
-    def _read_status(self, status, ws, now: float, marker: _CheckoutMarker | None) -> dict | None:
-        """``ws``'s status as a dict, or None when it can't be read now: it
-        failed, or failed before and its next look isn't due (see GIT_BACKOFF_MAX)."""
-        failing = self._changes.failing
-        held = failing.get(ws.id)
-        if held is not None and now < held.look_at and held.marker == marker:
-            return None
-        try:
-            st = dataclasses.asdict(status(ws.path, ws.base_branch))
-        except Exception:  # noqa: BLE001 - a vanished worktree is the liveness cull's business
-            delay = min(GIT_BACKOFF_MAX, 2 * (held.delay if held is not None else GIT_SECONDS))
-            failing[ws.id] = _Failing(now + delay, delay, marker)
-            return None
-        failing.pop(ws.id, None)
-        return st
-
-    def _sweep_git(self, now: float) -> dict[str, tuple[str, dict]]:
-        from brindle import agents, status_cache
-
+    def _finish_sync_git_sweep(self, now: float) -> dict[str, tuple[str, dict]]:
         shared = self._changes
-        status = self._git_status or status_cache.cached_any_status
-        snapshot = {}
-        changed = []
-        roots = {}
-        candidates = {}
-        for agent in self.db.list_agents():
-            if agent.parent_id is None:
-                roots.setdefault(agent.workspace_id, []).append(agent.id)
-            if agent.status != "done":
-                candidates.setdefault(agent.workspace_id, []).append(agent)
-        observed = {}
-        alive = self._alive or {}
-        for ws in self.db.find_workspaces():
-            previous = shared.observed.get(ws.id)
-            root_ids = tuple(roots.get(ws.id, ()))
-            upstream = status_cache.upstream_ref_names(ws.path)
-            marker = _checkout_marker(ws.path, ws.base_branch, upstream)
-            if (marker is not None and previous is not None and previous.settled
-                    and previous.marker == marker and previous.roots == root_ids
-                    and ws.id not in shared.failing and now - previous.checked_at < GIT_IDLE_SECONDS
-                    and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, self._last_panes)
-                                for agent in candidates.get(ws.id, ()))):
-                observed[ws.id] = previous
-                snapshot[ws.id] = (ws.repo_root, previous.status)
-                continue
-            st = self._read_status(status, ws, now, marker)
-            if st is None:
-                if previous is not None:
-                    observed[ws.id] = previous
-                continue
-            if previous is None or previous.status != st:
-                changed.append(ws)
-            else:
-                st = previous.status
-            # A newly reported upstream has no pre-read stamp. Observe its
-            # refs before sampling again on the next sweep.
-            settled = status_cache.upstream_ref_names(ws.path) == upstream
-            observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled)
-            snapshot[ws.id] = (ws.repo_root, st)
-            if not root_ids or marker is None:
-                continue
-            # Counts miss an amend, reset, or staging a different patch in an
-            # already dirty file. Read HEAD through linked/packed refs.
-            signature = (status_cache.read_head(ws.path), marker.index, st)
-            for root in root_ids:
-                before = shared.signatures.get(root)
-                if before is not None and before != signature:
-                    bus.publish_ws(self.db, "session.changed", ws, root_id=root)
-                shared.signatures[root] = signature
-        shared.observed = observed
-        if changed:
-            from brindle import view
+        snapshot = None
+        try:
+            snapshot = _sweep_git(shared, self.db, now, self._git_status, self._alive or {}, self._last_panes)
+            return snapshot
+        finally:
+            with shared.lock:
+                if snapshot is not None:
+                    shared.git = snapshot
+                    shared.git_due = now + GIT_SECONDS
+                shared.sweeping = False
 
+    def _start_git_sweep(self, now: float) -> None:
+        shared = self._changes
+        db_path = self.db.path
+        git_status = self._git_status
+        alive = self._alive or {}
+        panes = self._last_panes
+        clock = self._clock
+
+        def run() -> None:
+            from brindle.db import DB
+
+            snapshot = None
+            sweep_db = None
             try:
-                view.store_counts(self.db, changed)    # what the next daemon shows before it has counted
-            except Exception:  # noqa: BLE001 - a display extra: never stops the feed
-                log.exception("brindle: couldn't store git counts")
-        return snapshot
+                sweep_db = DB(db_path)
+                snapshot = _sweep_git(shared, sweep_db, now, git_status, alive, panes)
+            except Exception:  # noqa: BLE001 - a sweep error never kills the feed
+                log.exception("brindle: git sweep failed")
+            finally:
+                if sweep_db is not None:
+                    try:
+                        sweep_db.conn.close()
+                    except Exception:  # noqa: BLE001
+                        log.exception("brindle: couldn't close git sweep db")
+                try:
+                    due = (max(now, clock()) if clock is not None else now) + GIT_SECONDS
+                except Exception:  # noqa: BLE001
+                    due = now + GIT_SECONDS
+                with shared.lock:
+                    if snapshot is not None:
+                        shared.git = snapshot
+                    shared.git_due = due
+                    shared.sweeping = False
+
+        Thread(target=run, name="brindle-git-sweep", daemon=True).start()
 
     def _status(self) -> list[dict]:
         saved = getattr(self.poller, "saved", None)
@@ -430,7 +498,8 @@ async def events(ws: WebSocket) -> None:
     def open_feed() -> Feed:
         nonlocal db
         db = DB()
-        return Feed(db, since, ws.query_params.get("repo"), getattr(ws.app.state, "poller", None), follow=follow)
+        return Feed(db, since, ws.query_params.get("repo"), getattr(ws.app.state, "poller", None),
+                    follow=follow, background_git=True, clock=loop.time)
 
     def close_db() -> None:
         if db is not None:
