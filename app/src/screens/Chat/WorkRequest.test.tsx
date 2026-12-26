@@ -246,6 +246,17 @@ it.each([undefined, "brindle"] as const)("opens the work request's plan without 
   expect(within(card).getByRole("button", { name: "View the plan" })).toBeTruthy();
 });
 
+it("says why Accept is off only once the checkouts have loaded and there are none", async () => {
+  let loaded!: (repos: never[]) => void;
+  const { client } = live(waiting);
+  client.repos = () => new Promise((resolve) => { loaded = resolve; });
+  render(<WorkRequestPage client={client} request={waiting.request} navigate={() => undefined} />);
+  const card = await screen.findByTestId("work-request");
+  expect(within(card).queryByTestId("request-no-checkout")).toBeNull();
+  await act(async () => loaded([]));
+  expect(within(card).getByTestId("request-no-checkout")).toBeTruthy();
+});
+
 it.each(["taken", "shipped"])("a queued plan accept refused as %s settles the card without another Accept", async (code) => {
   const request: ChatRequestDTO = { ...waiting, offer: "plan", about: { plan: "doc_index" }, conv: "c_general" };
   const { client, change } = live({ ...request, pending_decision: "accept", actions: [] });

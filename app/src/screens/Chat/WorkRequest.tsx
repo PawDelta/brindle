@@ -22,7 +22,8 @@ import { ItemActionLink } from "../Inbox/ItemLinks";
 export interface WorkRequestProps {
   request: ChatRequestDTO;
   client: DaemonClient;
-  repos: string[];
+  /* null until the checkouts have been read. */
+  repos: string[] | null;
   onDone(): void;
   compact?: boolean;
   /* The Inbox row gives the sender, and may already say it came via @brindle. */
@@ -107,7 +108,8 @@ async function sessionCheckout(client: DaemonClient, session: string): Promise<s
   return repos[index]?.repo_root;
 }
 
-export function WorkRequest({ request, client, repos, onDone, compact = false, inboxShowsBrindle, inboxTitle, holdInboxRow, navigate, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
+export function WorkRequest({ request, client, repos: loaded, onDone, compact = false, inboxShowsBrindle, inboxTitle, holdInboxRow, navigate, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
+  const repos = loaded ?? [];
   const store = useContext(StoreContext);
   // useWorkRequest unmounts this card when the account that read it changes.
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
@@ -359,7 +361,8 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, i
           {canDelete && <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} data-action="request-delete"
             onClick={() => act({ action: "delete" })}>Withdraw</button>}
           {open && <button type="button" className={`${quiet} px-[9px] text-xs`} onClick={open}>{openLabel}</button>}
-          {canAccept && showVia && !waitingForYou && <span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
+          {canAccept && chooseCheckout && loaded?.length === 0 && <span className="text-xs text-ink-3" data-testid="request-no-checkout">Open a project to accept this.</span>}
+          {canAccept && showVia && !waitingForYou &&<span className="basis-full text-xs text-ink-3">Only you can accept: your session would run the work.</span>}
         </div>
       )}
       {actions.includes("stop") && (
@@ -465,7 +468,7 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
   const store = useContext(StoreContext);
   const access = useRequestAccess();
   const [read, setRead] = useState<{ key: string; turn: number; dto: ChatRequestDTO } | null>(null);
-  const [repos, setRepos] = useState<string[]>([]);
+  const [repos, setRepos] = useState<string[] | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const [turn, setTurn] = useState(0);
   const key = `${access ?? ""}|${request ?? ""}`;
