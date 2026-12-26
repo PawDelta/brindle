@@ -108,6 +108,23 @@ describe("App", () => {
     expect(daemon.requests.some(({ method, path }) => method === "POST" && path.endsWith("/act"))).toBe(false);
   });
 
+  it("reaches a team's channels from New session with no project yet", async () => {
+    const state = { on: true, link: "live" as const, org: "org_a", me: { sub: "u_me" },
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const }] };
+    const daemon = new FakeDaemon({ repos: [], sessions: [], workspaces: [],
+      chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [] } });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
+
+    // The first page is up only once the app knows there is no project.
+    await screen.findByRole("region", { name: "Welcome" });
+    fireEvent.click(await within(nav()).findByRole("button", { name: /^Chat/ }));
+    // By role: the lists stay mounted while hidden, and only the one shown counts.
+    expect(within(screen.getByRole("list", { name: "Channels" })).getByRole("button", { name: /general/ })).toBeTruthy();
+    // The page is laid out for the sidebar beside it, not for the slim rail.
+    expect(document.querySelector(".page-card")).toBeTruthy();
+  });
+
   /* The reader reads and asks in the plan's project from either entry point. */
   const OTHER = "/home/me/other";
   it.each([

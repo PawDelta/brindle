@@ -1082,8 +1082,8 @@ const samePage = (a: Route, b: Route) =>
   || (a.screen === "chat" && b.screen === "chat" && a.conv === b.conv && (a.thread !== b.thread || a.at !== b.at));
 
 /* No project at all yet, on New session: the first run's slim rail stands in for the sidebar (and the page
-   beside it is no card). */
-export const firstRunRail = (repos: readonly unknown[] | null, route: Route) => repos !== null && repos.length === 0 && route.screen === "new";
+   beside it is no card). Someone with Team chat keeps the sidebar: their channels are in it. */
+export const firstRunRail = (repos: readonly unknown[] | null, route: Route, chat: boolean) => repos !== null && repos.length === 0 && route.screen === "new" && !chat;
 
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
@@ -1314,7 +1314,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return () => window.removeEventListener("keydown", jump);
   }, [live, navigate, toggleLibrary]);
 
-  if (firstRunRail(repos, route)) return <SlimRail route={route} navigate={navigate} />;
+  if (firstRunRail(repos, route, chat)) return <SlimRail route={route} navigate={navigate} />;
 
   const swapped = railOpen || libraryOpen;
   let index = 0;
