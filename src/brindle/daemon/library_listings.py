@@ -226,6 +226,22 @@ READ_REFUSALS_KEPT = 256
 _read_refusals: set[tuple[str, str, str, str]] = set()
 
 
+def readable_design_ids(sub: str, signin: str) -> set[str]:
+    """Designs in this sign-in's fresh Library listings, with the reader's grants."""
+    now = time.monotonic()
+    result = set()
+    with _listings_lock:
+        for key, (at, listing, generation, _) in _listings.items():
+            if key[1] != sub or generation != signin or now - at >= LISTINGS_KEPT_SECONDS:
+                continue
+            docs = listing.get("docs") if isinstance(listing, dict) else listing
+            if isinstance(docs, list):
+                result.update(doc["doc_id"] for doc in docs if isinstance(doc, dict)
+                              and isinstance(doc.get("doc_id"), str)
+                              and ("can_edit" in doc or "can_comment" in doc))
+    return result
+
+
 @dataclass
 class _ListingReads:
     """Shared by overlapping reads of one listing until a denial starts a new generation."""

@@ -38,6 +38,7 @@ class RelatedResult:
     title: str
     snippet: str
     target: RelatedTarget
+    requires_claude_identity: bool = False
 
 
 @dataclass(frozen=True)
@@ -128,26 +129,34 @@ def _lookup(key: tuple, question: str, quote: str | None, source: Source | None,
             shared: frozenset[str], deadline: float) -> list[RelatedResult] | None:
     db_path, repo, repo_key, person, claude_identity, _ = key
     try:
-        cache_key = (*key, _file_id(db_path))
+        file_id = _file_id(db_path)
         # Own a connection outside the request reader pool. The caller can
         # release its reader independently when its budget expires.
         db = DB(db_path)
         try:
             db.conn.execute("PRAGMA query_only=ON")
-            with _lock:
-                matches = _cache.get(cache_key)
-                if matches is not None:
-                    _cache.move_to_end(cache_key)
-            if matches is None:
-                search_deadline = monotonic() + _SEARCH_BUDGET
-                matches = _search(db, repo, repo_key, person, claude_identity, f"{question}\n{quote or ''}",
-                                  search_deadline)
-                if matches is None or monotonic() >= search_deadline:
-                    return None
+            identities = _identities()
+            plans_enabled = visuals.enabled()
+            # Bind the marker and the search to one committed state. End this
+            # snapshot before revalidating so changes during a search count.
+            with db.snapshot() as conn:
+                revision = conn.execute("SELECT revision FROM inbox_related_revision").fetchone()[0]
+                cache_key = (*key, file_id, revision, plans_enabled,
+                             json.dumps(identities, sort_keys=True))
                 with _lock:
-                    _cache[cache_key] = matches
-                    if len(_cache) > _MAX_CACHED:
-                        _cache.popitem(last=False)
+                    matches = _cache.get(cache_key)
+                    if matches is not None:
+                        _cache.move_to_end(cache_key)
+                if matches is None:
+                    search_deadline = monotonic() + _SEARCH_BUDGET
+                    matches = _search(db, repo, repo_key, person, claude_identity, f"{question}\n{quote or ''}",
+                                      identities, plans_enabled, search_deadline)
+                    if matches is None or monotonic() >= search_deadline:
+                        return None
+                    with _lock:
+                        _cache[cache_key] = matches
+                        if len(_cache) > _MAX_CACHED:
+                            _cache.popitem(last=False)
             if monotonic() >= deadline:
                 return None
             results = _readable(db, repo, repo_key, person, claude_identity, matches, source, shared, deadline)
@@ -209,8 +218,6 @@ def _identity_allows(kind: Kind, row, identities: dict, claude_identity: str | N
 
 
 def _plans(db: DB, repo: str, person: str | None, target: str | None = None):
-    if not visuals.enabled():
-        return []
     sql = ("SELECT p.id, p.root_id, v.title, p.markdown AS body, p.rev, p.owner,"
            f" (p.rev>0 AND {plans.ENDED_SESSION_SQL}) AS kept,"
            " COALESCE(s.doc_id, NULLIF(p.library_doc_id,'')) AS shared_id,"
@@ -262,7 +269,7 @@ def _documents(db: DB, repo_key: str, files: set[str], chunks: list[str]):
 
 
 def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identity: str | None,
-            text: str, deadline: float) -> list[_Match] | None:
+            text: str, identities: dict | None, plans_enabled: bool, deadline: float) -> list[_Match] | None:
     terms = _terms(text)
     files = {name for name in _DOTTED_TOKEN.findall(_URL_HOST.sub(" ", text.lower())) if _is_file(name)}
     prs = set(_PR.findall(text))
@@ -287,10 +294,10 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identit
             if hit:
                 matches.append(hit)
 
-    identities = _identities()
     if identities is not None:
         path_key = repo_key == paths.key(repo)
-        for kind, rows in (("plan", _plans(db, repo, person)), ("session", _sessions(db, repo, person))):
+        for kind, rows in (("plan", _plans(db, repo, person) if plans_enabled else ()),
+                           ("session", _sessions(db, repo, person))):
             for row in rows:
                 if monotonic() >= deadline:
                     return None
@@ -369,7 +376,7 @@ def _readable(db: DB, repo: str, repo_key: str, person: str | None, claude_ident
 
 def _local_result(db: DB, repo: str, person: str | None, claude_identity: str | None, match: _Match,
                   identities: dict | None, shared: frozenset[str], excluded: tuple[Kind, str] | None) -> RelatedResult | None:
-    if identities is None:
+    if identities is None or (match.result.kind == "plan" and not visuals.enabled()):
         return None
     result = match.result
     target = str(result.target.id)
@@ -377,6 +384,8 @@ def _local_result(db: DB, repo: str, person: str | None, claude_identity: str | 
     if (not rows or not _identity_allows(result.kind, rows[0], identities, claude_identity, person)
             or _version(result.kind, rows[0]) != match.version):
         return None
+    if rows[0]["root_id"] in identities:
+        result = replace(result, requires_claude_identity=True)
     if result.kind == "plan" and (shared_id := rows[0]["shared_id"]):
         if excluded == ("plan", shared_id):
             return None

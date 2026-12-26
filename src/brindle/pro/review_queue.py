@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from time import monotonic
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +18,8 @@ PATH = "/me/analysis-docs/review-requests"
 
 _lock = threading.Lock()
 _seen: dict[str, list[dict]] = {}      # account sub -> the queue as last read
+_verified: dict[str, tuple[str, float]] = {}
+_READABLE_FOR = 180.0
 
 
 def _items(raw: object) -> list[dict]:
@@ -78,14 +81,17 @@ def account(client=None, store=None) -> tuple[object, str, str | None] | None:
     return client, sub, rec.get("access_token")
 
 
-def poll(*, client=None, store=None, signed=None) -> bool:
+def poll(*, client=None, store=None, signed=None, signin: str | None = None) -> bool:
     """Read the signed-in account's queue (see ``account``) and remember it
     under that account. True when the queue read differs from the last one
     (the caller tells the app, which only re-reads its Inbox on an event);
     False when it is unchanged, or when logged out, offline, refused, not
     entitled or switched."""
+    from brindle.pro import auth
+
     try:
         if signed is None:
+            signin = auth.signin_generation_or_none()
             signed = account(client, store)
         if signed is None:
             return False
@@ -95,10 +101,21 @@ def poll(*, client=None, store=None, signed=None) -> bool:
         log.debug("brindle: couldn't read the review queue", exc_info=True)
         return False
     if status != 200:
+        if status in (401, 403, 404):
+            with _lock:
+                if (verified := _verified.get(sub)) and verified[0] == signin:
+                    _verified.pop(sub, None)
         return False
     items = _items(body)
     with _lock:
+        if signin is not None and signin != auth.signin_generation_or_none():
+            return False
         changed = _seen.get(sub) != items
+        if signin is not None:
+            changed |= sub not in _verified or _verified[sub][0] != signin
+            _verified[sub] = (signin, monotonic())
+        else:
+            _verified.pop(sub, None)
         _seen[sub] = items
     return changed
 
@@ -109,6 +126,16 @@ def waiting(sub: str | None) -> list[dict]:
         return list(_seen.get(sub or "", []))
 
 
+def readable_ids(sub: str, signin: str) -> set[str]:
+    """Review requests confirmed under this sign-in and still recent."""
+    with _lock:
+        verified = _verified.get(sub)
+        if verified is None or verified[0] != signin or monotonic() - verified[1] >= _READABLE_FOR:
+            return set()
+        return {row["doc_id"] for row in _seen.get(sub, ())}
+
+
 def clear() -> None:
     with _lock:
         _seen.clear()
+        _verified.clear()
