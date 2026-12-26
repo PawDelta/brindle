@@ -96,6 +96,8 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
     void read();
     return () => void asked.current++;
   }, [client, conv, rule.suggestion, proposal, waiting, opened, link]);
+  // Each decision (or its undo) puts the card back to plain text, so reopening it takes the explicit edit step again.
+  useEffect(() => setEditing(false), [known?.decision]);
 
   // One press: what it asked for, or why not, and then what the server now says.
   const press = async (act: () => Promise<void>) => {

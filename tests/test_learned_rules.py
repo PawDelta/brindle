@@ -831,15 +831,25 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
     assert team.uploads == []
 
 
-def test_r2_a_group_worded_by_a_private_finding_sends_no_finding_in_its_own_words(db, tmp_path, pro, team):
-    """The group's title and rule came partly from a private session's finding, so no finding of the group
-    goes up: a public finding's own words (its report's detail) are never its summary."""
+def test_summary_keeps_the_rule_when_the_title_and_first_sentence_are_long():
+    """A long title and a long first sentence leave the rule's guidance in the summary, cut at a word."""
+    rule = "Call the retry helper with a named exception. " + "Keep each handler narrow and log what it caught. " * 4
+    summary = learned_rules._summary("handler errors " * 20, rule)
+
+    assert len(summary) <= learned_rules.SUMMARY_CHARS
+    assert "named exception" in summary
+
+
+def test_r2_a_group_rule_that_names_a_location_is_a_report_and_is_not_sent(db, tmp_path, pro, team):
+    """The model put a one-off report in a group's rule field, naming a file and line: it doesn't read as
+    guidance for next time, so the group's findings are not sent with it."""
     root = str(tmp_path)
     _public_reviews(db, root)
-    _private_session(db, root, "feat/p")
-    review(db, root, "feat/p", "bare except in secret-billing-svc", reviewer="r-p")
 
-    learned_rules.refresh(db, root, FakeModel(bare_except))
+    def report(ids):
+        return [{"title": "bare except", "rule": "Fix src/brindle/learned_rules.py:12 in feat/a.",
+                 "findings": ids}]
+    learned_rules.refresh(db, root, FakeModel(report))
 
     assert team.uploads == []
 

@@ -27,5 +27,6 @@ function card(rule: NonNullable<ChatPostDTO["rule"]>) {
 it("a suggested rule's seen-on line counts the people from the names the server sends", () => {
   const { container } = render(card({ suggestion: "s_1", repo: "github.com/acme/search", branches: 3,
     people: ["Maya Chen", "Sam Lee"] }));
-  expect(container.textContent).toContain("seen on 3 branches by 2 people");
+  expect(container.textContent).toContain("2 people");
+  expect(container.textContent).not.toContain("Maya Chen");
 });

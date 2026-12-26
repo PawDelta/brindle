@@ -598,6 +598,25 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+_REPORT_MARKS = re.compile(r"[\w.-]+/[\w./-]+|\.(?:py|tsx?|jsx?|md|go|rs|json|ya?ml)\b|:\d+\b")
+
+
+def _reads_as_guidance(text: str) -> bool:
+    """False for wording that names a location (a path, a file, a line): that is a one-off report, not
+    guidance for next time."""
+    return not _REPORT_MARKS.search(text)
+
+
+def _summary(title: str, rule_text: str) -> str:
+    """The group's title and rule as a summary of at most SUMMARY_CHARS: the rule is cut to the room the
+    title leaves, at a sentence or word, so a long first sentence can't crowd out the rule."""
+    head = mask(_one_line(f"Rule for next time: {title}. "))
+    room = SUMMARY_CHARS - len(head)
+    if room <= 0:
+        return _cut(head, SUMMARY_CHARS)
+    return head + _cut(mask(_one_line(rule_text)), room)
+
+
 def _cut(text: str, limit: int) -> str:
     """``text`` cut to at most ``limit`` characters: at the last sentence end, else the last word break,
     never in the middle of a word."""
@@ -916,11 +935,12 @@ class Team:
                 rows = []
                 for f, rule, matched in batch:
                     sources = grouped[f.id]
-                    if f.id not in shareable or sources is None or not sources <= shareable or not rule.rule:
+                    if f.id not in shareable or sources is None or not sources <= shareable:
                         continue
-                    words = f"Rule for next time: {rule.title}. {rule.rule}"
+                    if not rule.rule or not _reads_as_guidance(rule.title) or not _reads_as_guidance(rule.rule):
+                        continue
                     rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
-                                 "summary": _cut(mask(_one_line(words)), SUMMARY_CHARS),
+                                 "summary": _summary(rule.title, rule.rule),
                                  "seen_at": int(time.time())})
                 if not rows:
                     continue
