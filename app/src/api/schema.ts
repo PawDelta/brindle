@@ -1930,6 +1930,7 @@ export interface InboxItemDTO {
   chat?: ChatInboxDTO | null;
   checks_state?: ("passed" | "failed" | "running") | null;
   choices?: InboxChoiceDTO[] | null;
+  created_at?: number | null;
   decision_count?: number | null;
   detail?: string | null;
   doc?: number | string | null;

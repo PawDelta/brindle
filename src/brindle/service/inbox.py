@@ -403,7 +403,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
               "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
-              "related", "waiting_approval"):
+              "related", "waiting_approval", "created_at"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -649,10 +649,14 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
                 root = Path(repo).resolve()
                 entries = status_cache.config_entries(root, read=False)
                 if entries is None:
-                    origin = status_cache.local_origin(root)
+                    try:
+                        origin = status_cache.local_origin(root)
+                    except (OSError, ValueError):
+                        origin = None
                     entries = None if origin is None else f"remote.origin.url\n{origin}"
                 repo_keys[repo] = None if entries is None else knowledge.repo_key_from_config(root, entries)
             if repo_keys[repo] is None:
+                found[index] = []       # which project this is can't be told, so no earlier link stays
                 continue
             results = inbox_related.related(db, question, repo_root=repo, repo_key=repo_keys[repo], person=me,
                                             source=source, deadline=deadline, claude_identity=claude_identity,
@@ -676,12 +680,11 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
     for index, results in found.items():
         readable = [r for r in results if (claude_ok or not r.requires_claude_identity)
                     and (r.target.kind != "shared_plan" or str(r.target.id) in still_shared)]
-        if readable or not results:
-            try:
-                related = [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in readable]
-                enriched[index] = visible[index].model_copy(update={"related": related})
-            except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
-                log.debug("Could not render an Inbox item's related results", exc_info=True)
+        try:
+            related = [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in readable]
+            enriched[index] = visible[index].model_copy(update={"related": related})
+        except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
+            log.debug("Could not render an Inbox item's related results", exc_info=True)
     return enriched
 
 
@@ -1191,7 +1194,7 @@ def _review_items(db: DB, repo_root: str | None, me: str | None = None) -> list[
         out.append(InboxItemDTO(kind="review_requested", reason="Review requested",
                                 decision_count=count,
                                 from_person=fed.get("sender") or inbox_team.person(q.get("author")),
-                                item_key=fed.get("key"), read=fed.get("read"),
+                                item_key=fed.get("key"), read=fed.get("read"), created_at=fed.get("created_at") or None,
                                 detail=link.get("title") or q["title"], **{k: v for k, v in link.items() if k != "title"}))
     return out
 

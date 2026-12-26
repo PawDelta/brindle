@@ -747,7 +747,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           markRead={(item) => {
             if (!item) return void markRead(x.row);
             const current = store.getState().inbox.find((i) => itemKey(i) === itemKey(item));
-            if (current && itemDecision(current) === itemDecision(item)) void markRead({ ...x.row, items: [item] });
+            // A newer comment on the thread, even in the same words, is still unread.
+            if (current && itemDecision(current) === itemDecision(item) && current.created_at === item.created_at) void markRead({ ...x.row, items: [item] });
           }} onReviewRoot={setReviewRoot} />
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
   };
@@ -804,7 +805,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         ))}
         {anyChat && hint && (
           <p className="iq-calm" role="note" data-testid="chat-hint">
-            Messages from people (mentions, direct messages, replies) arrive here.
+            Work requests, comments and replies in threads you follow arrive here. Mentions and direct messages are in Chat.
             <button type="button" className="aside" onClick={() => { dismissChatHint(); setHint(false); }}>Got it</button>
           </p>
         )}

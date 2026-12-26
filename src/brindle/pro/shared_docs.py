@@ -1422,7 +1422,8 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
     want_version = None if expected_version is None else plans._version_number(expected_version)
     want_key = None if expected_reviewers is None else _roster_key(_expected_reviewers(expected_reviewers))
     guarded = want_version is not None or want_key is not None
-    with (plan_docs.revision_guard(db, p["id"]) if guarded else nullcontext()):
+    # Exclusive: two windows replacing the same reviewer would each add theirs.
+    with (plan_docs.revision_guard(db, p["id"], withdrawing=True) if guarded else nullcontext()):
         if guarded:
             p = plan_docs._plan(db, plan_id)
             _review_open(db, p)
@@ -1473,13 +1474,31 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
         to_set = [(sub, req) for sub, req in after.items() if before.get(sub) != req]
         to_remove = [sub for sub in before if sub not in after]
 
+        def check_current(current: dict, removing: list[str]) -> None:
+            """Before each write, the Library must still ask for the version the caller saw, and whoever is
+            removed must still be waiting (an answer moves neither the roster nor the version)."""
+            from brindle.pro import shared_reader
+
+            if current.get("rev") != view.get("rev"):
+                raise _stale_reviewers(p)
+            if want_version is not None:
+                _check_library_version(p, share_, latest, current)
+            if not removing:
+                return
+            waiting = {r["sub"] for r in shared_reader._gate(current, share_["owner"])["reviewers"]
+                       if r["status"] == plans.WAITING}
+            if not waiting.issuperset(removing):
+                raise _stale_reviewers(p)
+
         # Add/update before removing so a partial failure never leaves fewer required reviewers than expected.
         final_view = view
         try:
             for sub, required in to_set:
+                check_current(final_view, to_remove)
                 final_view = ask_to_sign(call, sub, required)
                 want_reviewer(db, p, sub, required, notify=False)
-            for sub in to_remove:
+            for i, sub in enumerate(to_remove):
+                check_current(final_view, to_remove[i:])
                 final_view = call("DELETE", f"/reviewers/{quote(sub, safe='')}")
                 want_reviewer(db, p, sub, None, notify=False)
         except Exception:

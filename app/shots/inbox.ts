@@ -133,7 +133,8 @@ export const inboxDesignSteps: Record<string, Step> = {
   "inbox-rest": {
     then: closeOpenRow,
     shows: () => {
-      need(document.querySelector('[data-kind="chat_mention"]'), "Team chat mention");
+      need(document.querySelector('[data-kind="chat_work_request"]'), "Team chat work request");
+      if (document.querySelector('[data-kind="chat_mention"]')) throw new Error("A mention belongs in Chat, not the Inbox");
       need(document.querySelector('[data-testid="inbox-quiet-threads"] [data-key]'), "quiet followed thread");
       if (document.querySelector('[data-open][data-key]')) throw new Error("Inbox still has an open row");
     },
@@ -172,7 +173,6 @@ export const inboxDesignSteps: Record<string, Step> = {
   "inbox-chat": {
     then: () => {
       closeOpenRow();
-      need(document.querySelector<HTMLButtonElement>(".iq-team-toggle"), "From the team").click();
       const threads = need(document.querySelector<HTMLDetailsElement>('[data-testid="inbox-quiet-threads"]'), "followed threads");
       threads.open = true;
     },

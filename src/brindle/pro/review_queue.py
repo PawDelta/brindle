@@ -83,8 +83,9 @@ def account(client=None, store=None) -> tuple[object, str, str | None] | None:
 
 def poll(*, client=None, store=None, signed=None, signin: str | None = None) -> bool:
     """Read the signed-in account's queue (see ``account``) and remember it
-    under that account. True when the queue read differs from the last one
-    (the caller tells the app, which only re-reads its Inbox on an event);
+    under that account. True when the queue read differs from the last one, or
+    its access was just refused (the caller tells the app, which only re-reads
+    its Inbox on an event);
     False when it is unchanged, or when logged out, offline, refused, not
     entitled or switched."""
     from brindle.pro import auth
@@ -105,6 +106,7 @@ def poll(*, client=None, store=None, signed=None, signin: str | None = None) -> 
             with _lock:
                 if (verified := _verified.get(sub)) and verified[0] == signin:
                     _verified.pop(sub, None)
+                    return True         # links shown on this proof have to go
         return False
     items = _items(body)
     with _lock:

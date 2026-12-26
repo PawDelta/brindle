@@ -571,6 +571,23 @@ describe("the Inbox queue", () => {
     expect(reply.querySelector('[data-avatar="brindle"]')).toBeNull();
   });
 
+  it("leaves a newer comment unread when the reply to the one before it lands", async () => {
+    const { client, daemon, sync } = mount([{ ...comment(11, "u_chen", "c:11"), created_at: 100 }]);
+    const design = { id: "ad_7", rev: 3, threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0,
+      author: "teammate:u_chen", text: "Any update?", anchor: { kind: "text" }, replies: [] }] } as unknown as SharedDesignDTO;
+    vi.spyOn(client, "sharedDesign").mockResolvedValue(design);
+    let confirm!: () => void;
+    vi.spyOn(client, "writeSharedDesign").mockImplementation(() => new Promise((resolve) => { confirm = () => resolve(design); }));
+    const box = await within(await opened("shared_doc_comment")).findByTestId("reply-box");
+    fireEvent.change(box, { target: { value: "Tomorrow" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const reads = posts(daemon, "/inbox/read").length;
+    daemon.data.inbox = [{ ...comment(11, "u_chen", "c:11"), created_at: 200 }];
+    await act(async () => { await sync.refresh(); });
+    await act(async () => confirm());
+    expect(posts(daemon, "/inbox/read")).toHaveLength(reads);
+  });
+
   it("settles only the replied thread and keeps the other thread's editor in place", async () => {
     const { client, daemon } = mount([comment(11, "u_chen", "c:11"), comment(12, "u_sam", "c:12")]);
     const design = {

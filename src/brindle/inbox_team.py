@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from sqlite3 import Connection
 
 from brindle import bus
@@ -199,13 +201,15 @@ def _rows(raw: object) -> list[dict]:
     return out
 
 
-def poll(db: DB, *, client=None, store=None, signed=None) -> bool:
+def poll(db: DB, *, client=None, store=None, signed=None,
+         guard: Callable[[], AbstractContextManager[bool]] | None = None) -> bool:
     """Read the signed-in account's feed (``review_queue.account``) and
     remember it under that account. True, with ``inbox.changed`` published,
     when it differs from the last read; a failed read keeps the last one. The
     chat link reads on the server's ``inbox`` event while the watch's own poll
     may be in flight: a read begun before one already kept is older than it,
-    and dropped."""
+    and dropped. ``guard`` is held while the answer is kept and published (never
+    over the network); it yields False when the caller no longer wants it."""
     global _polls_begun
     from brindle import plan_outbox
     from brindle.pro import review_queue
@@ -229,31 +233,34 @@ def poll(db: DB, *, client=None, store=None, signed=None) -> bool:
     rows = _rows(body)
     reopened = _resolved_offer_refusals(db, sub, rows, client, token)
     cleared = []
-    with _lock:
-        # A late feed must not undo a read acknowledgement or restore a removed conversation.
-        if version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
-            return False
-        _polls_applied[sub] = ticket
-        # Check at installation time, including for a feed already in flight when the sweep ran.
-        rows = _retained(sub, rows)
-        previous = _seen.get(sub)
-        threads = _change_threads(rows)
-        if threads and (previous is None or threads != _change_threads(previous)):
-            with db.tx() as c:
-                # A recovered share can be linked after its objections have reached the feed.
-                c.executemany("INSERT OR IGNORE INTO inbox_team_changes (owner, doc_id, thread_id)"
-                              " SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
-                              ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
-        changed = previous != rows
-        _seen[sub] = rows
-        for chat, receipt in reopened:
-            if plan_outbox.clear_stopped_plan_offer(db, sub, receipt):
-                cleared.append(chat)
-    for chat in cleared:
-        bus.publish(db, "chat.changed", org=chat["org"], conv=chat["conv"], what="request", request=chat["request"])
-    changed = changed or bool(cleared)
-    if changed:
-        bus.publish(db, CHANGED)
+    with guard() if guard else nullcontext(True) as wanted:
+        with _lock:
+            # A late feed must not undo a read acknowledgement or restore a removed conversation.
+            if not wanted or version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
+                return False
+            _polls_applied[sub] = ticket
+            # Check at installation time, including for a feed already in flight when the sweep ran.
+            rows = _retained(sub, rows)
+            previous = _seen.get(sub)
+            threads = _change_threads(rows)
+            if threads and (previous is None or threads != _change_threads(previous)):
+                with db.tx() as c:
+                    # A recovered share can be linked after its objections have reached the feed.
+                    c.executemany(
+                        "INSERT OR IGNORE INTO inbox_team_changes (owner, doc_id, thread_id)"
+                        " SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
+                        ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
+            changed = previous != rows
+            _seen[sub] = rows
+            for chat, receipt in reopened:
+                if plan_outbox.clear_stopped_plan_offer(db, sub, receipt):
+                    cleared.append(chat)
+        for chat in cleared:
+            bus.publish(db, "chat.changed", org=chat["org"], conv=chat["conv"], what="request",
+                        request=chat["request"])
+        changed = changed or bool(cleared)
+        if changed:
+            bus.publish(db, CHANGED)
     return changed
 
 
@@ -644,15 +651,17 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
     out: list[tuple[int, InboxItemDTO]] = []
     for doc, found in _signoffs(rows).items():
         newest = found[0]
-        out.append((max(r["created_at"] for r in found), InboxItemDTO(
+        created_at = max(r["created_at"] for r in found)
+        out.append((created_at, InboxItemDTO(
             kind=PROGRESS, reason=f"{newest['signed']} of {newest['required']} signed off", inbox_group=FROM_TEAM,
             doc=doc, detail=newest["title"], from_person=newest["signer"], item_key=_progress_key(doc),
-            read=all(r["read"] for r in found),
+            read=all(r["read"] for r in found), created_at=created_at or None,
             signoff=SignoffDTO(rev=newest["rev"], signed=newest["signed"], required=newest["required"],
                                waiting=newest["waiting"]))))
     for r in rows:
         if "chat" in r:
             chat = ChatInboxDTO.model_validate(r["chat"])
+            sender = chat.sender
             if (lookup := _thread_lookup_key(r)) is not None:
                 if (resolved := resolved_thread_seqs.get(lookup)) is not None:
                     chat = chat.model_copy(update={"thread_seq": resolved})
@@ -662,18 +671,26 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 refused = plan_outbox.refused_act(db, sub, f"{chat.org}/{chat.conv}", chat.request)
                 if plan_outbox.stopped_plan_offer(refused):
                     chat = chat.model_copy(update={"offer": "plan", "waiting": False})
-            # The Library feed can lag a locally delivered answer. The outbox receipt
-            # belongs to this account and conversation and survives a daemon restart.
-            # Once the feed says the request is settled, its row reads as news again.
-            if r["kind"] == "work_request" and chat.waiting and chat.request and db is not None and db.conn.execute(
-                "SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
-                "AND tail=? AND client_id IN (?, ?, ?) AND launch IS NULL "
-                "AND (json_extract(payload, '$.launch_recorded') IS NOT 1 OR json_extract(payload, '$.launch_finished') = 1)",
-                (sub, f"{chat.org}/{chat.conv}", f"/requests/{chat.request}/act", f"act-accept-{chat.request}",
-                 f"act-reject-{chat.request}", f"act-delete-{chat.request}"),
-            ).fetchone():
-                continue
-            sender = chat.sender
+            if r["kind"] == "work_request" and chat.request and db is not None:
+                # The original ask can survive a waiting-state change. Activity after the
+                # local decision can still be unread news from the other participant.
+                receipt = db.conn.execute(
+                    "SELECT COALESCE(json_extract(payload, '$.acted_at'), sent_at) AS acted_at FROM plan_outbox "
+                    "WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
+                    "AND tail=? AND client_id IN (?, ?, ?) AND (launch IS NOT NULL "
+                    "OR json_extract(payload, '$.launch_recorded') IS NOT 1 "
+                    "OR json_extract(payload, '$.launch_finished') IS NOT NULL) ORDER BY seq DESC LIMIT 1",
+                    (sub, f"{chat.org}/{chat.conv}", f"/requests/{chat.request}/act", f"act-accept-{chat.request}",
+                     f"act-reject-{chat.request}", f"act-delete-{chat.request}"),
+                ).fetchone()
+                if receipt is not None:
+                    acted_at = receipt["acted_at"]
+                    created_at = r["created_at"]
+                    older = created_at < int(acted_at) if created_at and acted_at else not created_at and chat.waiting
+                    if chat.request_role != "sender" and older:
+                        continue
+                    if chat.waiting:
+                        chat = chat.model_copy(update={"waiting": False})
             # Their own request waits on the person when a question about it is open: asked, not asked for work.
             said = "question" if chat.waiting and chat.request_role == "sender" else r["kind"]
             offered = chat.offer == "plan" and chat.request_role != "sender"     # not their own offer
@@ -682,7 +699,8 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
                 read=_chat_read_in_conv(r, chat, sub, read_seqs, thread_reads),
-                excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))
+                excerpt=r["excerpt"], detail=chat.conv_name, chat=chat,
+                created_at=(r["created_at"] if chat.request else r["at"]) or r["at"] or None)))
             continue
         if r["kind"] in (SHARED, ACCESS):
             access = r["kind"] == ACCESS
@@ -691,13 +709,13 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 kind=r["kind"], reason=f"Asked to {r['role']}" if access else "Shared with you",
                 inbox_group=group(r["kind"], share_role), doc=r["doc_id"], detail=r["title"],
                 from_person=r["requester"] if access else r["sender"], item_key=r["key"], read=r["read"],
-                access_role=r["role"] if access else None, share_role=share_role)))
+                access_role=r["role"] if access else None, share_role=share_role, created_at=r["created_at"] or None)))
             continue
         if r["kind"] in OWNERSHIP:
             out.append((r["created_at"], InboxItemDTO(
                 kind=r["kind"], reason=OWNERSHIP_REASON[r["kind"]], inbox_group=group(r["kind"]),
                 doc=r["doc_id"], detail=r["title"], from_person=r["by"], to_person=r["owner"],
-                item_key=r["key"], read=r["read"],
+                item_key=r["key"], read=r["read"], created_at=r["created_at"] or None,
                 # One key for every change to the plan: its time tells a newer change from one cleared.
                 request_id=str(r["created_at"]),
                 excerpt=_release_reason(db, sub, r) if r["kind"] == ADMIN_RELEASED else None)))
@@ -709,7 +727,7 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
             kind=r["kind"], reason=what if r["kind"] == CHANGES or r["count"] == 1 else f"{r['count']} comments",
             inbox_group=FROM_TEAM,
             doc=r["doc_id"], detail=r["title"], from_person=r["author"], item_key=r["key"], read=r["read"],
-            thread_id=r["thread_id"], excerpt=r["excerpt"])))
+            thread_id=r["thread_id"], excerpt=r["excerpt"], created_at=r["created_at"] or None)))
     out.sort(key=lambda t: -t[0])
     return [i for _, i in out]
 

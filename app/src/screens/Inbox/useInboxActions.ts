@@ -67,8 +67,9 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       const notice = (text: string, draft: string) => store.dispatch({
         type: "inbox_draft_notice", key: noticeKey, notice: { owner, text, draft },
       });
+      // One item takes one answer, whichever account is signed in: its buttons are off (`busy`) until this one lands.
       if (state.inboxActions.get(key)?.phase === "pending") return;
-      if (draft !== undefined && [...state.inboxActions.values()].some((entry) => entry.phase === "pending" && entry.editor)) return;
+      if (draft !== undefined && [...state.inboxActions.values()].some((entry) => entry.phase === "pending" && entry.editor?.owner === owner)) return;
       setNotes((n) => {
         const { [key]: _, ...rest } = n;
         return rest;
@@ -91,6 +92,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       const stillOwner = () => !editor || inboxDraftOwner(store.getState()) === editor.owner;
       const acknowledge = () => store.dispatch({ type: "inbox_action", key, entry: {
         decision: chosen, phase: "settled", after: snapshotTicket(), until,
+        ...(draft !== undefined && until === "removed" && { created: item.created_at }),
       } });
       void write()
         .then(() => {
@@ -138,6 +140,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
   }, [client, send]);
 
   const reply = useCallback<InboxActions["reply"]>((item, write, text, acked) => {
+    // The feed keeps a replied thread, already read; it is in Done today, so its row stays away until a newer comment.
     send(item, write, "removed", false, acked, text);
   }, [send]);
 

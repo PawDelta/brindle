@@ -27,7 +27,8 @@ export interface PendingInboxEditor {
 
 type InboxActionState =
   | { decision: string; phase: "pending"; hide: boolean; editor?: PendingInboxEditor }
-  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed" };
+  /* `created`: the time of the comment replied to. A newer one on the same thread shows, even in the same words. */
+  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed"; created?: number | null };
 
 interface InboxDraftNotice {
   owner: string | null;
@@ -391,7 +392,7 @@ export function inboxActionHidden(actions: AppState["inboxActions"], item: Inbox
 
 function hidesInboxItem(entry: InboxActionState, item: InboxItemDTO): boolean {
   return entry.decision === itemDecision(item) &&
-    (entry.phase !== "pending" || entry.hide);
+    (entry.phase === "pending" ? entry.hide : entry.created == null || entry.created === item.created_at);
 }
 
 /* `rows` with a chat read alone (`row`: its workspace with that agent only) in its place: its agent put

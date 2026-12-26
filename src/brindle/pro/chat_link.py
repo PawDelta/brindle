@@ -24,8 +24,9 @@ import threading
 import time
 import urllib.parse
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -990,6 +991,11 @@ class ChatLink:
         self._session_again: set[str] = set()       # roots woken while their delivery was in flight
         self._missed: dict[str, asyncio.Task] = {}  # the read after AppSync failed to deliver an event
         self._missed_again: set[str] = set()        # conversations with another such failure meanwhile
+        self._inbox_reads: dict[str, asyncio.Task] = {}     # the one Inbox feed read in flight
+        self._inbox_again: set[str] = set()         # asked for again while it was in flight
+        self._inbox_asked = 0                       # the generation the latest request was made in
+        # Held by the read while it keeps and publishes its answer; a switch-off waits it out.
+        self._inbox_fence = threading.Lock()
         self._ended: asyncio.Event | None = None    # set when this connection ends: a busy wait stops there
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None     # the loop ``run`` runs on, for ``wake``
@@ -1307,7 +1313,9 @@ class ChatLink:
             await _shut(conn)
             if was_live and not self._stopping:     # else an open conversation goes on looking current
                 await self._quietly(self._db(self._publish, "state"))
-            pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
+            # Not the Inbox read: it needs no socket, so it holds up no reconnect, and ``stop`` waits for it.
+            pending = [t for t in (*self._catching.values(), self._person, *self._tasks)
+                       if t and not t.done() and t not in self._inbox_reads.values()]
             await asyncio.gather(*pending, return_exceptions=True)
 
     async def refresh(self) -> None:
@@ -1433,6 +1441,10 @@ class ChatLink:
         self._asked.clear()
 
         def forget(db: DB) -> None:
+            # An Inbox read that found itself wanted before ``_gen`` moved finishes publishing first:
+            # waited out here, on the cache's thread, never on the event loop.
+            with self._inbox_fence:
+                pass
             _forget_org(db, self.org, self.expected_sub or self.me.get("sub"))
             self._publish(db, "state")
 
@@ -2133,15 +2145,46 @@ class ChatLink:
         chat_cache.set_person(db, self.org, "cursor", seq)
         return True
 
-    def _read_inbox(self) -> None:
+    def _kick_inbox(self) -> None:
+        """On the link's loop: read the Inbox feed in the background, one read at a time, so no event
+        waits on it. Asked again while one is in flight, it makes one more pass. A request belongs to
+        the generation it was made in: a switch-off retires it, started or not, and none is taken while
+        chat is off."""
+        if self.off is not None:
+            return
+        self._inbox_asked = self._gen
+        self._one_delivery(self._inbox_reads, self._inbox_again, "", self._read_inbox_in_turn)
+
+    async def _read_inbox_in_turn(self, key: str) -> None:
+        while True:
+            self._inbox_again.discard(key)
+            gen = self._inbox_asked
+            if self._stopping or gen != self._gen:
+                return
+            try:
+                await asyncio.to_thread(self._read_inbox, gen)
+            except Exception:  # noqa: BLE001 - the next event or the watch's poll reads it again
+                log.debug("brindle: reading the inbox failed", exc_info=True)
+            if self._stopping or key not in self._inbox_again:
+                return
+
+    @contextmanager
+    def _inbox_wanted(self, gen: int) -> Iterator[bool]:
+        with self._inbox_fence:
+            yield not self._stopping and self._gen == gen
+
+    def _read_inbox(self, gen: int) -> None:
         """inbox_team.poll, which publishes inbox.changed when the feed changed; when it read nothing
-        new (or couldn't read), inbox.changed all the same, so the app reads its Inbox again."""
+        new (or couldn't read), inbox.changed all the same, so the app reads its Inbox again. A link
+        stopped (the account may be changing) or switched off since ``gen`` keeps and publishes nothing."""
         from brindle import bus, inbox_team
 
         db = self._db_factory()
         try:
-            if not inbox_team.poll(db):
-                bus.publish(db, inbox_team.CHANGED)
+            if not inbox_team.poll(db, guard=lambda: self._inbox_wanted(gen)):
+                with self._inbox_wanted(gen) as wanted:
+                    if wanted:
+                        bus.publish(db, inbox_team.CHANGED)
         finally:
             db.conn.close()
 
@@ -2168,7 +2211,7 @@ class ChatLink:
 
                 owner = await self._db(thread_read)
                 if inbox_team.has_unresolved_chat_read(owner, self.org, conv, thread):
-                    await asyncio.to_thread(self._read_inbox)
+                    self._kick_inbox()
             elif not thread:
                 def read(db: DB) -> str | None:
                     owner = (chat_cache.person(db, self.org, "me") or {}).get("sub")
@@ -2180,11 +2223,11 @@ class ChatLink:
 
                 owner = await self._db(read)
                 if inbox_team.has_unresolved_chat_read(owner, self.org, conv, None):
-                    await asyncio.to_thread(self._read_inbox)
+                    self._kick_inbox()
         elif kind == "inbox":
-            # A chat Inbox row (c2, spec.md 5.9): the feed is read now, not at the next poll, on a
-            # thread of its own so the cache's thread never waits on the server.
-            await asyncio.to_thread(self._read_inbox)
+            # A chat Inbox row (c2, spec.md 5.9): the feed is read now, not at the next poll, and in
+            # the background: the server writes this just before the `read` with the new count.
+            self._kick_inbox()
         elif kind == "settings":
             await self.settings_changed()
         elif kind == "request" and conv not in self.members:
@@ -2368,7 +2411,7 @@ class ChatLink:
 
                 if any(inbox_team.has_unresolved_chat_read(owner, self.org, conv, root)
                        for root in result["read_roots"]):
-                    await asyncio.to_thread(self._read_inbox)
+                    self._kick_inbox()
             if self._stopping:
                 return
             if result["busy"] is None:
@@ -2527,12 +2570,15 @@ class ChatLink:
         conn, self._conn = self._conn, None
         if conn is not None:
             await _shut(conn)
+        reads = list(self._inbox_reads.values())
         tasks = [t for t in (self._task, self._person, self._retention, self._disk_monitor,
                              *self._catching.values(), *self._tasks)
-                 if t and not t.done()]
+                 if t and not t.done() and t not in reads]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if reads:       # waited out, never cancelled: cancelling would leave its thread running unowned
+            await asyncio.wait(reads)
 
         def close() -> None:
             if self._cache is not None:
@@ -2637,6 +2683,7 @@ class AccountLink:
         self._read_signin = signin
         self._pending_files = False
         self.link: ChatLink | None = None
+        self._retiring: asyncio.Task | None = None      # the last link's stop, which ``stop`` sees through
         # ``_UNCHECKED`` until a check gives a definitive answer: None means checked and signed out, so
         # the first answer, signed out or not, always cleans up what an earlier run left behind.
         self._identity: tuple[str, str] | None | object = _UNCHECKED
@@ -2722,7 +2769,8 @@ class AccountLink:
             self.link, self._identity = None, _UNCHECKED    # unfinished: the next check switches again
             if _active is link:
                 _active = None
-            await link.stop()
+            self._retiring = asyncio.ensure_future(link.stop())
+            await asyncio.shield(self._retiring)    # cancelled (the daemon stopping), it still finishes
         await asyncio.to_thread(self._forget, old if isinstance(old, tuple) else None, identity, signin)
         if identity:
             org, sub = identity
@@ -2766,6 +2814,8 @@ class AccountLink:
         if self._task is not None and not self._task.done():
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+        if self._retiring is not None:
+            await asyncio.gather(self._retiring, return_exceptions=True)
         if self.link is not None:
             if _active is self.link:
                 _active = None
