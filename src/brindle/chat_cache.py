@@ -314,7 +314,13 @@ def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
 
 
 def _drop_message_files(c: sqlite3.Connection, org: str, conv: str, thread: int, seq: int) -> list[str]:
+    from brindle import plan_outbox
+
     args = (conv, thread, seq)
+    sent = c.execute("SELECT by_sub, json_extract(message, '$.client_id') FROM chat_messages WHERE org=? AND conv=? "
+                     "AND thread=? AND seq=? AND kind='message' AND message!=''", (org, *args)).fetchone()
+    if sent and sent[1]:        # its cached copy was all that said the sent row had arrived
+        plan_outbox.clear_cached_messages(c, sent[0], f"{org}/{conv}", [sent[1]])
     paths = _drop_files(c, org, "conv=? AND thread=? AND seq=? AND kind='message'", args)
     paths.extend(r[0] for r in c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND thread=? AND seq=? "
                                          "RETURNING path", (org, *args)))

@@ -753,6 +753,12 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     page = client.get("/v1/chat/conversations/c_general/messages").json()
     assert page["messages"] == [] and [row["client_id"] for row in page["pending"]] == [K2]
 
+    # Sent, then deleted from another device before this one read the page again: it does not come back as waiting.
+    asyncio.run(chat_link.active().drain_outbox())
+    synced(db, "c_general", [{**first, "seq": 3, "id": "c_general:3", "text": "warm but unsent", "client_id": K2},
+                             {"t": "delete", "seq": 4, "at": 4, "by": ME, "target": 3}])
+    assert client.get("/v1/chat/conversations/c_general/messages").json()["pending"] == []
+
 
 def test_chat_reliability_cache_handoff_uses_one_page_snapshot(monkeypatch):
     class SendingThreadApi(ThreadApi):

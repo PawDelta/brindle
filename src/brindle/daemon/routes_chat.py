@@ -306,7 +306,7 @@ def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 
     cached = [message["client_id"] for message in page["messages"]
               if message.get("mine") and message.get("client_id")]
     if cached:
-        plan_outbox.clear_cached_messages(db, sub, f"{org}/{conv['conv']}", cached)
+        plan_outbox.clear_cached_messages(db.conn, sub, f"{org}/{conv['conv']}", cached)
     return page
 
 
