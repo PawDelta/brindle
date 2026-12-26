@@ -1,4 +1,5 @@
 import copy
+import shutil
 from contextlib import closing
 from pathlib import Path
 
@@ -23,7 +24,10 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
     pid = plans.propose(db, boss, "# First title\n\nFirst overview\n\n## Plan\n\nOriginal.",
                         decisions=DECISIONS, ask="Review the first plan", title="First title")["id"]
     plans.propose(db, boss, "# Second title\n\n## Plan\n\nSecond.", plan_id=pid, title="Second title")
+    visuals.keep(db, pid)
     plan_docs.edit(db, pid, 2, "s1", 0, "Second", "Third")
+    # The kept copy follows an edit, which makes no page of its own, and the restore below.
+    assert "Third." in visuals.kept_page(db, pid).read_text(encoding="utf-8")
     thread = plan_docs.comment(db, pid, 3, {"kind": "section", "section": "s1"}, "Keep this comment.")
     earlier = [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)]
 
@@ -34,6 +38,8 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
         duplicate = client.post(f"/v1/plans/{pid}/restore", json={"rev": 3, "from_rev": 1})
     assert duplicate.status_code == 409
     assert restored["rev"] == 4
+    assert "Original." in visuals.kept_page(db, pid).read_text(encoding="utf-8")
+    assert visuals.get_kept(db, pid)["title"] == "First title"
     assert [row["id"] for row in restored["threads"]] == [thread]
     assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == earlier
     latest = plan_docs.revision(db, pid, 4)
@@ -42,6 +48,33 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
         assert latest[field] == earlier[0][field]
     assert (p["markdown"], p["decisions"], p["split"], p["ask"], restored["title"]) == (
         earlier[0]["markdown"], earlier[0]["decisions"], earlier[0]["split"], earlier[0]["ask"], earlier[0]["title"])
+
+
+def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project(db, session, tmp_path):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    here = visuals.get(db, pid)["repo_root"]
+    old = tmp_path / "old-project"
+    old.mkdir()
+    db.conn.execute("UPDATE visuals SET repo_root=? WHERE id=?", (str(old), pid))
+    visuals.keep(db, pid)
+    kept = visuals.kept_page(db, pid)
+    db.conn.execute("UPDATE visuals SET repo_root=? WHERE id=?", (here, pid))      # the plan moves to another repo
+
+    plan_docs.edit(db, pid, 1, "s1", 0, "Original", "Edited")
+    assert visuals.kept_page(db, pid) == kept and "Edited." in kept.read_text(encoding="utf-8")
+
+    shutil.rmtree(old)
+    plan_docs.edit(db, pid, 2, "s1", 0, "Edited", "Again")
+    visuals.refresh_stale_kept(db)
+    assert not old.exists()
+
+    old.mkdir()                             # back again: the copy catches up, and Unkeep takes it away
+    visuals.refresh_stale_kept(db)
+    assert "Again." in kept.read_text(encoding="utf-8")
+    visuals.unkeep(db, pid)
+    assert not kept.exists()
 
 
 def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session, monkeypatch):
