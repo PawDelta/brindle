@@ -325,6 +325,21 @@ def _session_ws(db: DB, plan_id: str):
     return db.get_workspace(row["workspace_id"]) if row else None
 
 
+def _still_free_to_replace(db: DB, plan_id: str, part_id: str) -> None:
+    """GitError unless the Library, read now, still says the part is this account's under the claim known
+    here, with no code: what is on its branch may otherwise be the work of whoever holds it since."""
+    from brindle import git
+
+    doc_id, account, review = _share(db, plan_id) or ("", None, {})
+    try:
+        now, block = _read(doc_id)
+    except ServiceError as e:
+        raise git.GitError(f"couldn't check who holds part {part_id}: {e.message}") from e
+    item, known = items(block).get(part_id) or {}, items(review).get(part_id) or {}
+    if now != account or holder_id(item) != account or item.get("since") != known.get("since") or item.get("code"):
+        raise git.GitError(f"part {part_id} changed hands or has newer code; its branch is left as it is")
+
+
 def _push(db: DB, plan_id: str, part_id: str, where: str, branch: str, sha: str, shown: dict | None) -> str:
     """Put commit ``sha`` on the part's ``branch``, and return the commit it is at. While the block shows
     code for the part the branch is only ever moved forward; when it shows none, what is there is nobody's
@@ -339,6 +354,8 @@ def _push(db: DB, plan_id: str, part_id: str, where: str, branch: str, sha: str,
     if tip == sha:
         return sha
     ours = tip in (_here(db, plan_id).get("sent") or {}).get(part_id, [])
+    if shown is None and tip is not None and not ours:
+        _still_free_to_replace(db, plan_id, part_id)
     if shown is not None and ours and not git.is_ancestor(where, tip, sha):
         if git.is_ancestor(where, sha, tip) and not git.out(["diff", "--name-only", sha, tip], where):
             return tip      # an earlier try's, which the Library didn't hear of

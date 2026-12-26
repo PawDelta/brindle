@@ -269,6 +269,20 @@ def test_each_builder_reports_only_their_own_parts_and_pushes_what_merged(db, se
     assert plan_progress.sweep(db, "me") == 0       # nothing new: nothing sent
 
 
+def test_work_merged_here_never_replaces_the_code_of_whoever_took_the_part_since(db, session, library, checkout,  # noqa: F811
+                                                                                 tmp_path_factory):
+    library.held_by("u_jon", "schema")
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    ws = launch(db, pid, "docs", checkout)
+    workspaces.merge_back(db, ws)
+    db.update_task("t_docs", state="merged")
+    # The part moved to Jon, who pushed their work; this machine hasn't read that yet.
+    library.claims["docs"] = "u_jon"
+    theirs = push_part(checkout / "origin.git", tmp_path_factory.mktemp("jon") / "clone", "docs")
+    plan_progress.sweep(db, "me")
+    assert tip(checkout, "docs") == theirs["sha"]
+
+
 @pytest.mark.parametrize("parts", [pytest.param("null", marks=pytest.mark.variant(
     "today's Library sends a null for a plan with no parts: reading the key's presence as parts breaks its build")), pytest.param("missing", marks=pytest.mark.variant(
     "a Library from before parts sends no key at all: reading it as a block with parts breaks today's build"))])

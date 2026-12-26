@@ -68,7 +68,7 @@ export function installPlanParts(client: DaemonClient, scene: string): void {
     parts: { rev: 2, items, can: { build: items.length > 0 } },
   } as unknown as PlanOwnershipDTO;
   Object.assign(client, {
-    meta: async () => ({ ...await meta(), api_version: "1.1" }),
+    meta: async () => ({ ...await meta(), api_version: "1.1", plan_parts: true }),
     account: async () => ({ signed_in: true, subject: DAVID.id, org_id: "o_acme", email: "david@example.com" }),
     docs: async () => ({ docs: [plan] }),
     doc: async (): Promise<AnalysisDocDetail> => ({ ...plan, files: [], mentions: [], shared_with: [],

@@ -377,6 +377,21 @@ def test_relinking_an_old_pair_fills_its_missing_task_version(db, plan, tasks):
     assert db.conn.execute("SELECT task_version FROM plan_task_links WHERE plan_id=?", (plan,)).fetchone()[0] == 1
 
 
+def test_linking_again_answers_nothing_once_another_account_is_signed_in(db, plan, tasks, monkeypatch):
+    plan_ownership.attach_task(db, plan, TASK)
+    read = plan_ownership.read_task
+
+    def switched(*a, **kw):
+        doc = read(*a, **kw)
+        monkeypatch.setattr(shared_docs, "account", lambda store=None: "someone_else")
+        return doc
+
+    monkeypatch.setattr(plan_ownership, "read_task", switched)
+    with pytest.raises(ServiceError) as e:
+        plan_ownership.attach_task(db, plan, TASK)
+    assert e.value.code == "signed_out"
+
+
 @pytest.mark.parametrize("change, code", [
     pytest.param({"owner": "ana"}, "not_yours", id="given to someone else"),
     pytest.param({"heads": [text("Cold start is slow."), text("Ana's words.")]}, "task_changed", id="a teammate wrote",
