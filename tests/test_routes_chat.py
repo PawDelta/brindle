@@ -699,10 +699,12 @@ def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatc
 
     assert client.post(other, json=body).status_code == 202
     assert client.post(path, json=body).json() == replay.json()
-    assert client.get(path).json()["pending"] == []
+    assert [row["client_id"] for row in client.get(path).json()["pending"]] == [K1]
     assert [p["client_id"] for p in client.get(other).json()["pending"]] == [K1]
     asyncio.run(link.drain_outbox())
     assert len(api.log["c_general"]) == len(api.log["c_general2"]) == 1
+    assert [row["client_id"] for row in client.get(path).json()["pending"]] == [K1]
+    assert [row["client_id"] for row in client.get(other).json()["pending"]] == [K1]
 
 
 def test_chat_reliability_sent_message_stays_pending_until_cached(monkeypatch):
@@ -727,7 +729,8 @@ def test_chat_reliability_sent_message_stays_pending_until_cached(monkeypatch):
 
     asyncio.run(chat_link.active().drain_outbox())
     page = client.get("/v1/chat/conversations/c_general/messages").json()
-    assert [p["client_id"] for p in page["pending"]] == [K1] and page["messages"] == []
+    assert [(p["client_id"], p["text"]) for p in page["pending"]] == [(K1, "the cache is warm")]
+    assert page["messages"] == []
 
     pointer = {"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 1}
     synced(db, "c_general", [first, pointer])

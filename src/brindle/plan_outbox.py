@@ -840,9 +840,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
                 seq = (reply.get("thread_seq") if root else None) or reply.get("seq")
                 if conv and isinstance(seq, int) and seq > 0:
                     chat_cache.bind_uploads(db, org, conv, root, seq, body["files"])
-            # The text now lives in the cache; a file row keeps the id the server gave it (and, masked, its
-            # name, for the message that names it to say so), and a message the notices the server
-            # answered (a mentioned person who is not in the conversation: card c2).
+            # Keep only the receipt data needed after acceptance, plus a short-lived page copy of a
+            # message until its event reaches the cache.
             kept = {"id": reply["id"]} if row["kind"] == "file" and isinstance(reply.get("id"), str) else {}
             if row["tail"] == "/prefs" and "muted" in body:
                 # A bootstrap spanning this delivery must preserve the local mute. Keep only
@@ -850,8 +849,10 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
                 kept = {"mute_changed": True}
             if kept and body.get("masked"):
                 kept |= {"masked": True, "name": body.get("name")}
-            if row["tail"] == "/messages" and isinstance(reply.get("notices"), list) and reply["notices"]:
-                kept = {"notices": reply["notices"]}
+            if row["kind"] == "chat" and row["tail"] == "/messages":
+                kept.update({key: body[key] for key in ("text", "root") if key in body})
+                if isinstance(reply.get("notices"), list) and reply["notices"]:
+                    kept["notices"] = reply["notices"]
             view = reply.get("request") or {}
             launch = row["launch"]
             if launch:
