@@ -395,9 +395,11 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
     none of its versions is at ``rev``, and as ``plans.build`` refuses otherwise. Answered with the
     block as stored here once it is built, its author the share's account; the board reads the
     Library again after it."""
-    from brindle import approval_sources, plans
+    from brindle import approval_sources, plan_parts, plans
 
     row = _version_written_here(db, doc_id, rev)
+    if row["state"] == plans.V_BUILDING and plan_parts.unclaimed(db, row["id"]):
+        return _take_written_here(db, doc_id, rev, None, reply=reply)   # every part was put back: built whole again
     plans.build(db, row["id"], row["version"], approval=approval_sources.PERSON_IN_APP, reply=reply)
     return _reply_written_here(db, row)
 
