@@ -218,6 +218,30 @@ def test_second_builder_merges_the_first_builders_pushed_part_before_starting(db
     assert git.is_ancestor(checkout, code["sha"], "main")
 
 
+def test_existing_worker_branch_must_contain_prerequisite(db, session, library, checkout, tmp_path_factory):
+    library.held_by("u_jon", "schema")
+    pid = po.take_parts(db, DOC, 3, ["api"])["plan_id"]
+    assign(pid, "api")
+    task = next(t for t in db.list_tasks() if t.task_text == "api")
+    branch = tasks._queued_branch(task, task.profile)
+    sh(f"git branch {branch}", checkout)
+    previous = git.head(checkout)
+    code = push_part(checkout / "origin.git", tmp_path_factory.mktemp("jon") / "clone", "schema")
+    library.reported["schema"], library.code["schema"] = "merged", {**code, "merged": True}
+    sync(db, pid, library)
+    tasks.sweep(db)
+    assert not session[1]
+    assert git.is_ancestor(checkout, previous, f"refs/heads/{branch}")
+
+
+def test_missing_parts_preserves_split_claim(db, session, library, checkout):
+    library.held_by("u_jon", "schema")
+    pid = po.take_parts(db, DOC, 3, ["api"])["plan_id"]
+    library.parts = "missing"
+    sync(db, pid, library)
+    assert plan_parts.refusal(db, pid, "schema") is not None
+
+
 def test_each_builder_reports_only_their_own_parts_and_pushes_what_merged(db, session, library, checkout):  # noqa: F811
     library.held_by("u_jon", "schema")
     library.reported["schema"] = "working"

@@ -259,12 +259,12 @@ def waits(db: DB, task: Task) -> str | None:
     return None
 
 
-def before_start(db: DB, task: Task, ws, start: str | None) -> None:
+def before_start(db: DB, task: Task, ws, start: str | None, branch: str | None = None) -> None:
     """The last step before ``task``'s worker is launched from ``ws``'s branch (or commit ``start``): its
     part is still this account's, and the code it builds on is in that branch. Each part it comes after,
     and its own unfinished code from an earlier holder, is fetched from the remote and merged. AgentError
     when that can't be done: the worker isn't started."""
-    from brindle import git
+    from brindle import git, workspaces
     from brindle.agents import AgentError
 
     link = _linked(db, task.id)
@@ -277,20 +277,23 @@ def before_start(db: DB, task: Task, ws, start: str | None) -> None:
     parts = items(review)
     if held(review, account) is None or link[1] not in parts:
         return
+    branch = workspaces.branch_name(ws.repo_root, branch) if task.isolate and branch else None
+    worker_branch = branch if branch and git.branch_exists(ws.path, branch) else None
     for i in [*(parts[link[1]].get("after") or []), link[1]]:
         try:
             code = _code(doc_id, parts[i]) if i in parts else None
             if code is None:
                 continue
             sha, branch = code["sha"], code["branch"]
-            if (i == link[1] and task.branch and git.branch_exists(ws.path, task.branch)
-                    and git.is_ancestor(ws.path, sha, f"refs/heads/{task.branch}")):
+            if worker_branch and git.is_ancestor(ws.path, sha, f"refs/heads/{worker_branch}"):
                 continue        # the worker goes on, on the branch that has it
             if not git.is_ancestor(ws.path, sha, "HEAD"):
                 tip = git.fetch_remote_branch(ws.path, branch)
                 if not git.is_ancestor(ws.path, sha, tip):
                     raise AgentError(f"part {i}'s commit {sha[:12]} isn't on its branch {branch}")
                 git.merge_into(ws.repo_root, ws.path, sha, False, branch_label=branch)
+            if worker_branch and not git.is_ancestor(ws.path, sha, f"refs/heads/{worker_branch}"):
+                raise AgentError(f"part {i}'s code isn't in existing worker branch {worker_branch}")
             if start is not None and not git.is_ancestor(ws.path, sha, start):
                 raise AgentError(f"part {i}'s code isn't in the commit this worker would start from")
         except (git.GitError, ServiceError) as e:
