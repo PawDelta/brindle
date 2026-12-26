@@ -1938,6 +1938,28 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
         assert "u_c" in [r["sub"] for r in lib.reviewers]
         lib.reviewers, lib.sign_offs = roster, []
 
+        # A newer version reaching the Library during any one of the writes stops the ones after it.
+        added = [{"sub": "u_a", "required": True}, {"sub": "u_f", "required": True}]
+        fewer = [r for r in others if r["sub"] != "u_b"]
+        steps = [f"PUT {DESIGN}/permissions/u_a", f"PUT {DESIGN}/permissions/u_f",
+                 f"DELETE {DESIGN}/reviewers/u_b", f"DELETE {DESIGN}/reviewers/u_c"]
+        rev = lib.rev
+        for i, step in enumerate(steps[:-1]):
+            write = backend.routes[step]
+
+            def newer_version(form, headers, write=write):
+                lib.rev = rev + 1
+                return write(form, headers)
+
+            backend.routes[step] = newer_version
+            lib.reviewers = list(roster)
+            before_writes = len(write_calls())
+            overtaken = app.post(f"/v1/plans/{pid}/reviewers", json={"reviewers": [*fewer, *added], **swap})
+            backend.routes[step] = write
+            made = write_calls()[before_writes:]
+            assert (overtaken.status_code, len(made), made[-1]) == (409, i + 1, step)
+            lib.reviewers, lib.rev = list(roster), rev
+
         # 3. Owner withdraws the ask locally between read and write: refused before staging on the draft or writing.
         current_roster = list(lib.reviewers)
         plans.withdraw_ask(db, pid, version, by=plan_docs.PERSON)
