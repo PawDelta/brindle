@@ -74,7 +74,8 @@ def _pasted_library_doc(text: str, api: ChatApi) -> str | None:
                     and (scope.get("kind") != "org" or scope.get("id") == org)):
                 return doc
         except analysis_docs.Refused as e:
-            if e.status in (401, 408, 429) or e.status >= 500:
+            if (e.status in (401, 408, 429) or e.status >= 500
+                    or analysis_docs.temporary_refusal_status(e.status, e.code) is not None):
                 raise plan_outbox.ChatLookupUnanswered from e
             if e.status not in (403, 404):
                 break

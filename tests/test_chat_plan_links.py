@@ -56,10 +56,11 @@ def test_pasted_library_link(db, monkeypatch, url, root, attached, expected):
         assert 0 < len(reads) < len(urls)
 
 
-@pytest.mark.variant("offline and a server error reach the lookup as different exceptions")
+@pytest.mark.variant("offline, a server error and a temporary 403 are told from a final answer in different ways")
 @pytest.mark.parametrize("failure", [
     auth.TransportError("offline", network=auth.NETWORK_OFFLINE),
     analysis_docs.Refused("try later", 503, "unavailable"),
+    analysis_docs.Refused("locked for now", 403, "key_unavailable"),
 ])
 def test_pasted_link_waits_out_a_passing_lookup_failure(db, monkeypatch, failure):
     api = LibraryApi(convs={CONV: []})
