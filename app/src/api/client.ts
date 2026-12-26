@@ -998,6 +998,8 @@ export interface LocalPlanDraft {
   shared?: boolean;
   /* The org it was shared under (plan_shares.org_id), when known: the one to switch back to. */
   org?: string;
+  /* The plan's phase, where the daemon says it: "shipped" once it was marked shipped. */
+  phase?: string;
 }
 
 export interface AnalysisDoc {
@@ -1013,6 +1015,8 @@ export interface AnalysisDoc {
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
   plan_repo?: string;
+  /* The phase of the never-shared plan of this Mac that this is the saved copy of, while it is building or shipped. */
+  plan_phase?: Plan["phase"];
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;
   /* The caller's effective grants, computed by the Library. */
@@ -1194,6 +1198,8 @@ export interface AnalysisDocDetail extends AnalysisDoc {
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
     can_edit?: boolean; can_comment?: boolean;
+    /* Its owner updated the approved plan to match the code: this version is never built, and asks nobody's sign-off. */
+    as_built?: boolean;
     /* Every version frozen so far, and the newest one's number. */
     versions?: DesignVersion[]; latest_version?: number;
     /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */
@@ -3353,6 +3359,19 @@ export class DaemonClient {
   /* `expectedOwner` as a release's (PlanHandOver). */
   adminReleasePlan(docId: string, reason: string, expectedOwner?: string) {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/admin-release`, { reason, ...(expectedOwner ? { expected_owner: expectedOwner } : {}) });
+  }
+
+  /* Mark a shared plan shipped, or undo that. `expected`: the column the card showed;
+     the Library refuses 409 "conflict", with the block now, when the card is elsewhere by then. */
+  movePlan(docId: string, to: "approved" | "shipped", expected?: string) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/move`, { to, ...(expected ? { expected } : {}) });
+  }
+
+  /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's
+     "Ready to ship?", and Undo shipped in the reader of a never-shared one.
+     `version`: the one the person was shown; refused when the plan has a newer one. */
+  shipPlan(planId: string, to: "approved" | "shipped", version?: number | null) {
+    return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to, ...(version != null ? { version } : {}) });
   }
 
   setDesignReviewer(id: string, sub: string, required: boolean, repo?: string) {

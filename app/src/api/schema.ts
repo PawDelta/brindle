@@ -176,7 +176,10 @@ export interface ApiSchema {
   PlanGateDTO: PlanGateDTO;
   PlanGatePolicyDTO: PlanGatePolicyDTO;
   PlanGateRowDTO: PlanGateRowDTO;
+  PlanLastMoveDTO: PlanLastMoveDTO;
   PlanLastReleaseDTO: PlanLastReleaseDTO;
+  PlanLinkReplyDTO: PlanLinkReplyDTO;
+  PlanMovedDTO: PlanMovedDTO;
   PlanOfferDTO: PlanOfferDTO;
   PlanOfferMilestoneDTO: PlanOfferMilestoneDTO;
   PlanOptionDTO: PlanOptionDTO;
@@ -195,6 +198,7 @@ export interface ApiSchema {
   PlanRevisionDTO: PlanRevisionDTO;
   PlanRevisionDetailDTO: PlanRevisionDetailDTO;
   PlanSectionDTO: PlanSectionDTO;
+  PlanShipReplyDTO: PlanShipReplyDTO;
   PlanThreadDTO: PlanThreadDTO;
   PlanUnconfirmedDTO: PlanUnconfirmedDTO;
   PlanVerdictDTO: PlanVerdictDTO;
@@ -1934,6 +1938,7 @@ export interface InboxItemDTO {
   decision_count?: number | null;
   detail?: string | null;
   doc?: number | string | null;
+  doc_id?: string | null;
   excerpt?: string | null;
   file_count?: number | null;
   fix?: string | null;
@@ -1944,8 +1949,11 @@ export interface InboxItemDTO {
   kind: string;
   media_offer?: MediaOfferDTO | null;
   media_stories?: MediaStoryDTO[] | null;
+  merged?: number | null;
+  not_done?: string[] | null;
   notice_id?: string | null;
   permission?: PermissionDTO | null;
+  plan_id?: string | null;
   plan_offer?: PlanOfferDTO | null;
   plan_version?: number | null;
   plan_writing?: boolean | null;
@@ -1961,7 +1969,9 @@ export interface InboxItemDTO {
   share_role?: ("view" | "comment" | "edit" | "reviewer") | null;
   signoff?: SignoffDTO | null;
   thread_id?: number | null;
+  title?: string | null;
   to_person?: PersonDTO | null;
+  total?: number | null;
   url?: string | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
@@ -3123,6 +3133,18 @@ export interface PlanVersionSummaryDTO {
   version?: number | null;
 }
 /**
+ * A shared plan's last move by hand, to shipped or back (``stage``): who did it, and when
+ * (the server's seconds).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanLastMoveDTO".
+ */
+export interface PlanLastMoveDTO {
+  at: number;
+  by: PlanPersonDTO;
+  stage: "shipped" | "approved";
+}
+/**
  * The last build given up: the split workers already merged (``done``) and the branches
  * of unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is
  * set only by an admin release (whose ``note`` is None).
@@ -3150,6 +3172,30 @@ export interface PlanReleaseBranchDTO {
   worker: string;
 }
 /**
+ * The answer to POST /v1/plans/{plan_id}/link: the plan now held by ``session``, at
+ * revision ``rev``, with the split workers already merged (``done``).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanLinkReplyDTO".
+ */
+export interface PlanLinkReplyDTO {
+  done: string[];
+  plan_id: string;
+  rev: number;
+  session: string;
+}
+/**
+ * A shared plan marked shipped by hand: who did it, and when (the server's seconds).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanMovedDTO".
+ */
+export interface PlanMovedDTO {
+  at: number;
+  by: PlanPersonDTO;
+  stage: "shipped";
+}
+/**
  * The plan's owner. ``member``: still a member of the organization. ``since``: when
  * they became the owner (server time, whole seconds).
  *
@@ -3173,6 +3219,7 @@ export interface PlanOwnershipCanDTO {
   admin_release?: boolean;
   assign?: boolean;
   build?: boolean;
+  move?: ("approved" | "shipped")[];
   release?: boolean;
   take?: boolean;
 }
@@ -3190,7 +3237,9 @@ export interface PlanOwnershipDTO {
   awaiting_owner_sync?: boolean;
   build?: PlanBuildDTO | null;
   can: PlanOwnershipCanDTO;
+  last_move?: PlanLastMoveDTO | null;
   last_release?: PlanLastReleaseDTO | null;
+  moved?: PlanMovedDTO | null;
   owner: PlanOwnerDTO | null;
 }
 /**
@@ -3236,6 +3285,19 @@ export interface PlanRevisionDetailDTO {
   source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   split: PlanWorkerDTO[];
   title?: string | null;
+}
+/**
+ * The answer to POST /v1/plans/{plan_id}/ship: the plan's phase after it (``shipped``,
+ * ``building`` or ``approved``) and, for a shared plan, its ownership block. ``plan_id``: the
+ * local copy, None when this machine has none.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanShipReplyDTO".
+ */
+export interface PlanShipReplyDTO {
+  ownership?: PlanOwnershipDTO | null;
+  phase: "draft" | "asking" | "approved" | "building" | "paused" | "shipped";
+  plan_id: string | null;
 }
 /**
  * The reply to a version action (ask, approve, build, start or discard a draft):

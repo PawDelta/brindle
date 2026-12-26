@@ -77,7 +77,7 @@ export function usePeople(client: PeopleClient, repo: string | undefined, listin
   const recorded = new Map<string, string>();
   for (const { design } of plans) {
     const o = design?.ownership;
-    for (const p of [o?.author, o?.owner, o?.assigned?.by, o?.build?.by, o?.last_release?.by]) {
+    for (const p of [o?.author, o?.owner, o?.assigned?.by, o?.build?.by, o?.last_release?.by, o?.moved?.by]) {
       const name = p && givenName(p.id, p.name);
       if (p && name) recorded.set(p.id, name);
     }

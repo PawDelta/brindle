@@ -55,7 +55,7 @@ Prefix `/analysis-docs/{doc_id}/design/ownership`. Bearer sign-in as every Libra
 | `POST …/assign` | `{to: account id, note?, done?, branches?, expected_owner?}` (note, done, branches as release, when the owner gives up a started build) | block, `to` owner, `assigned.by` caller; `to` already the acting owner: 200, nothing written, whoever asks | 403 `forbidden`; 404 `not_found` (assignee cannot read the plan, or is not a member of its home org and of an org the plan is in); 409 `conflict` `ownership` (`expected_owner` is not the plan's owner); 409 `task_running`; 409 `shipped`; 409 `not_approved`; 409 `awaiting_owner_sync` `holder`; 422 `invalid_worker` |
 | `POST …/build` | `{rev: int}` | block, caller owner, `build.state` `claimed` | 403 `forbidden`; 409 `claimed` `holder`,`since`; 409 `shipped`; 409 `stale` `rev`; 409 `not_a_version` `rev`; 409 `not_approved`; 409 `awaiting_owner_sync` `holder` |
 | `POST …/release` | `{note?: str, done?: [worker id], branches?: [{worker, name, pushed}], expected_owner?}` | block, `owner` null, `last_release` filled | 403 `forbidden`; 409 `conflict` `ownership` (as assign); 409 `task_running`; 409 `shipped`; 409 `not_shared`; 409 `not_approved` (the current revision is not approved, build or not: the holder gets it approved first, or an admin moves it); 409 `awaiting_owner_sync` `holder`; 422 `invalid_worker` |
-| `POST …/admin-release` | `{reason: str, expected_owner?}` | block; of an approved plan `owner` null and `last_release.reason` set; of a plan not approved (built or not) whose owner has left, or that nobody owns, the caller owns it and any build is given up (section 9). Sent by an admin of the plan's home org, or by its author recovering a plan whose owner left every org it is in (the author still a member) | 403 `forbidden`; 409 `conflict` `ownership` (as assign); 409 `shipped`; 409 `not_approved` (a plan not approved whose owner is still a member of an org it is in); 422 `invalid_request` `fields` (no reason) |
+| `POST …/admin-release` | `{reason: str, expected_owner?}` | block; of an approved plan `owner` null and `last_release.reason` set; of a plan not approved (built or not) whose owner has left, or that nobody owns, the caller owns it and any build is given up (section 9). Sent by an admin of the plan's home org, or by its author recovering a plan whose owner left every org it is in (the author still a member) | 403 `forbidden`; 409 `conflict` `ownership` (as assign); 409 `not_approved` (a plan not approved whose owner is still a member of an org it is in); 422 `invalid_request` `fields` (no reason) |
 | `PUT …/progress` | `{claim: int, workers: [{id, state}], session?: agent id}` | block | 403 `forbidden` (not `build.by`, or `claim` is not the current `build.at`); 422 `invalid_worker` (an id not in the split of `build.rev`) |
 | `POST …/sync` | `{repo_key?: 64 hex}` | block | 403 `forbidden` (not the owner) |
 
@@ -78,7 +78,7 @@ Choices made where the plan names no code, as both specifications now hold them:
 | Assign, assignee cannot read | "404" | code `not_found` |
 | Admin release without reason | "422" | `invalid_request` with `fields`, the server's one validation format |
 | Build of a plan locked by migration | not listed for build | 409 `awaiting_owner_sync` to anyone but the owner, as the migration rule says ("cannot be built by someone else"); release is locked the same way |
-| Take, assign, build, release, admin release of a shipped plan | only release lists `shipped` | 409 `shipped` wherever the caller has the right (take and build by others, assign and release by the owner, admin release by an admin) |
+| Take, assign, build, release, admin release of a shipped plan | only release lists `shipped` | 409 `shipped` wherever the caller has the right (take and build by others, assign and release by the owner). An admin release of a shipped plan is allowed and clears the Shipped mark |
 | Take of a claimed plan | `taken` | 409 `claimed` `holder`,`since` (who builds it) |
 | Build at another revision when someone else holds the claim | not listed | 409 `claimed`: a claim stands whatever the revision; `stale` / `not_a_version` only while there is no build, or for the builder's own claim, which moves to the plan's next approved version (409 `not_approved` until it is approved) |
 | Release of a plan that is not approved | not listed | 409 `not_approved`, build or not (a build of a revision no longer approved is moved by an admin, or approved first) |
@@ -216,7 +216,7 @@ Cells: ✓ 200 and written; = 200, nothing written (repeat); 403; ʳ the cell's 
 | admin-release | UN | 403 | 403 | 403 | 403 | 403ʳ | 404 |
 | admin-release | OW, WA | 403 | 403 | 403 | 403 | ✓ (WA: also ends the lock) | 404 |
 | admin-release | BU | 403 | 403 | 403 | 403 | ✓ (workers are not stopped; `done` from the last progress) | 404 |
-| admin-release | SH | 403 | 403 | 403 | 403 | S | 404 |
+| admin-release | SH | 403 | 403 | 403 | 403 | ✓ (clears Shipped) | 404 |
 | progress | NA, UN, OW, WA | 403 | 403 | 403 | 403 | 403 | 404 |
 | progress | BU, SH | ✓ (current claim; = same content; SH stays shipped) | 403 | 403 | 403 | 403 | 404 |
 | sync | NA, OW, BU, SH | = (✓ the first time, or when it brings the first `repo_key`) | 403 | 403 | 403 | 403 | 404 |
@@ -295,7 +295,7 @@ All four owner writes change one record under one version check; the loser is re
 | release, then build (OW) | build applies to the unassigned plan | w5 |
 | build, then assign | assign 403 unless the builder's | w5 |
 | assign, then build | build applies, assignee told | w5 |
-| admin release + anything | admin release applies (except on a shipped plan); the other is checked against an unassigned plan | w5 |
+| admin release + anything | admin release applies (on a shipped plan too, clearing Shipped); the other is checked against an unassigned plan | w5 |
 | two people act on the same card: assign or take, then a release, assign or admin release that named the earlier owner | the second answers 409 `conflict` with the block as it is now (its `expected_owner` no longer owns it); the card shows the new owner and nothing is sent again | server hardening (finding 11); `LibraryBoard.take.test.tsx` |
 | progress + release or assign | progress for a gone claim 403; readers ignore an item whose `claim != build.at` | w5, w8 |
 | any write + comment or sign-off | both apply (version re-read) | w5 |
@@ -404,7 +404,7 @@ Against pawdelta-web `docs/specs/plan-ownership/server.md` section 10 on `design
 | 14 | An admin release's reason is `last_release.reason` (its `note` null) |
 | 15 | Admin release without a reason: 422 `invalid_request` with `fields` (was `invalid`) |
 | 16 | Build by anyone but the owner while awaiting owner sync: 409 `awaiting_owner_sync` (the design's migration rule: "cannot change owner or be built by someone else") |
-| 18-22 | Take of a claimed or shipped plan: `claimed` / `shipped` (was `taken`); build of a shipped plan by someone else: `shipped` (was `claimed`); assign by the owner, and admin release, of a shipped plan: `shipped` (was 403); release of a plan not approved: `not_approved` (was 403) |
+| 18-22 | Take of a claimed or shipped plan: `claimed` / `shipped` (was `taken`); build of a shipped plan by someone else: `shipped` (was `claimed`); assign by the owner of a shipped plan: `shipped` (was 403); admin release of a shipped plan is allowed and clears Shipped; release of a plan not approved: `not_approved` (was 403) |
 | 23 | With a build, the claim answers before `stale` |
 | 25 | New codes `ownership_off`, `not_shared`, `not_a_version`, `invalid_worker`, `conflict` (and the common `invalid_token`, `invalid_request`, `not_found`) |
 | 26 | Assign takes `note`, `done`, `branches` when a started build is given up |

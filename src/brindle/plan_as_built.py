@@ -267,6 +267,15 @@ def _message(p: dict, row: dict, differences: list[dict]) -> str:
     return _fix_message(p, row, to_fix) if to_fix else _compare_message(p, row, differences)
 
 
+def owed_message(c: sqlite3.Connection, p: dict, version: int) -> str | None:
+    """What the session holding plan ``p`` still owes the person on ``version``: its comparison or its
+    update, as first asked. None when it isn't the session's turn. For a session the plan moves to."""
+    row = _row(c, p["id"], version)
+    if row is None or row["state"] not in (COMPARING, UPDATING):
+        return None
+    return _message(p, row, _differences(c, p["id"], version))
+
+
 def _pass_to_session(db: DB, plan_id: str, version: Any, check: Callable[[sqlite3.Connection, dict, dict | None], bool],
                      move: Callable[[sqlite3.Connection, dict, dict | None, float], None], *, approval: Any,
                      now: float | None = None) -> dict:
@@ -295,17 +304,18 @@ def _pass_to_session(db: DB, plan_id: str, version: Any, check: Callable[[sqlite
             if changed:
                 move(c, p, row, at)
             queued = None
-            if changed or working.how != plan_reattach.RUNNING:
-                queued = plans._queue_message(c, working.root_id, _message(p, _row(c, p["id"], n),
-                                                                           _differences(c, p["id"], n)),
+            # A link may have moved the plan since: its new session is asked (what was owed already, the link told it).
+            asked = plan_reattach.builder_of(db, p)
+            if changed or working.how != plan_reattach.RUNNING and asked == working.root_id:
+                queued = plans._queue_message(c, asked, _message(p, _row(c, p["id"], n), _differences(c, p["id"], n)),
                                               plan_id=p["id"])
     if queued is not None:
-        bus.publish_agent(db, "visual.plan_changed", working.root_id, visual=p["id"], rev=p["rev"])
-        bus.publish_agent(db, "message.queued", working.root_id, message_id=queued, sender_id=None)
+        bus.publish_agent(db, "visual.plan_changed", asked, visual=p["id"], rev=p["rev"])
+        bus.publish_agent(db, "message.queued", asked, message_id=queued, sender_id=None)
         try:
-            agents.flush(db, working.root_id)
+            agents.flush(db, asked)
         except Exception:  # noqa: BLE001 - it stays queued: the session gets it at its next turn
-            log.warning("brindle: couldn't tell %s about plan %s now; it stays queued", working.root_id, p["id"],
+            log.warning("brindle: couldn't tell %s about plan %s now; it stays queued", asked, p["id"],
                         exc_info=True)
     return {"version": n, "changed": changed}
 

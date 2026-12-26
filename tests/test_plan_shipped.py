@@ -4,6 +4,7 @@ import pytest
 from typer.testing import CliRunner
 
 from brindle import autopilot, cli, mcp_server, plan_completion, plan_docs, plans, tasks, visual_offers
+from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.service.errors import ServiceError
 from test_plans import PLAN, _shared, git_session, session  # noqa: F401 - fixtures
@@ -22,6 +23,7 @@ def building(db, session):
     return pid
 
 
+@pytest.mark.variant("Every card merged and every milestone passed must not ship the plan: only a person does.")
 def test_only_merged_work_finishes_cards_and_nothing_ships_the_plan(db, building, session):
     boss, _ = session
     db.set_milestones(boss.id, [("Another title", "check one", None), ("Second", "integration check", None)])
@@ -39,6 +41,52 @@ def test_only_merged_work_finishes_cards_and_nothing_ships_the_plan(db, building
     assert plans.phase(db, building) == "building"
     _shared(db, building, {})
     assert plans.library_progress(db, p)["plan_phase"] == "building"
+
+
+def moved(stage: str, at: int) -> dict:
+    """The ownership fields the Library answers after a move by hand to ``stage``."""
+    mark = {"stage": stage, "by": {"id": "me", "name": "Me"}, "at": at}
+    return {"moved": mark if stage == "shipped" else None, "last_move": mark}
+
+
+@pytest.mark.parametrize("draft,back", [
+    pytest.param("open", "paused", marks=pytest.mark.variant(
+        "A build paused by a draft must come back paused, or nothing says why its queued work waits.")),
+    pytest.param("discarded", "building", marks=pytest.mark.variant(
+        "The draft was discarded while the plan was shipped: coming back paused would have no way out.")),
+    pytest.param("approved", "approved", marks=pytest.mark.variant(
+        "A newer version nobody built must not read as building on the strength of the earlier one's work.")),
+])
+def test_undoing_shipped_puts_the_version_back_where_it_was(db, building, assign_card, monkeypatch, draft, back):
+    assign_card("one", "one")
+    db.update_task(db.list_tasks()[0].id, state="started")
+    if draft != "approved":
+        _shared(db, building, {})
+    monkeypatch.setattr(plans, "_library_draft", lambda *a, **k: None)
+    monkeypatch.setattr(plans, "_library_discard", lambda *a, **k: None)
+    rev = plans.start_draft(db, building, author=plan_docs.PERSON)["draft_rev"]
+    if draft == "approved":
+        plans.decide(db, building, rev, True, approval=PERSON_IN_APP, then_build=False)
+        _shared(db, building, {})       # after: approving a shared plan asks the Library
+    po.apply_ownership(db, building, moved("shipped", 100))
+    assert po.is_shipped(db, building)
+    if draft == "discarded":
+        plans.discard_draft(db, building, approval=PERSON_IN_APP)
+    po.apply_ownership(db, building, moved("approved", 200))
+    assert db.latest_plan_version(building)["state"] == back
+
+
+@pytest.mark.parametrize("read", [
+    pytest.param({}, id="earlier", marks=pytest.mark.variant(
+        "A sync's read made before the ship lands after it: it must not take the mark back.")),
+    pytest.param({"assigned": {"by": {"id": "me", "name": "Me"}, "at": 100}}, id="same-second", marks=pytest.mark.variant(
+        "Times are whole seconds: a read of another change made in the ship's second dates as late as the ship.")),
+])
+def test_a_read_from_before_the_ship_does_not_undo_it(db, building, read):
+    _shared(db, building, {})
+    po.apply_ownership(db, building, moved("shipped", 100))
+    po.apply_ownership(db, building, {"moved": None, "last_move": None, **read})
+    assert po.is_shipped(db, building)
 
 
 @pytest.mark.variant("An approved final audit must not ship a plan whose cards are still queued.")

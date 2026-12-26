@@ -395,6 +395,10 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "plan_approved":
         # One per plan, version and approver, whatever name the approver is shown under later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
+    if item.kind == "plan_ship_ready":
+        # "Not yet": hidden until what's left of the plan changes. Counts repeat, so the plan's
+        # revision and the titles of the cards not done say what was put off.
+        return json.dumps([item.kind, item.plan_id, item.plan_version, sorted(item.not_done or [])])
     if item.kind == inbox_team.WAITING_APPROVAL and (waiting := item.waiting_approval) is not None:
         # A dismissal belongs to the version shown, even as approval progress changes.
         if waiting.needs == "revision":
@@ -405,6 +409,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
               "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
               "related", "waiting_approval", "created_at"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
+    for k in ("plan_id", "doc_id", "title", "merged", "total", "not_done"):
+        data.pop(k, None)  # only "Ready to ship?" (keyed above) sets these: other keys stay as stored
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
     if data.get("choices") is None:
@@ -583,6 +589,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # handovers (brindle.handover) on it alike.
                  + visual_items + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
+                 + _ship_ready_items(db, repo_root, me)
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items))
                  + _unlocked(plans.comparison_inbox_items(db, repo_root, me)) + _setup_items()
                  + _worker_consents(db, repo_root)
@@ -997,6 +1004,13 @@ def _paused_plan_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     from brindle import plans
 
     return _unlocked(plans.paused_inbox_items(db, repo_root))
+
+
+def _ship_ready_items(db: DB, repo_root: str | None, me: str | None) -> list[InboxItemDTO]:
+    """"Ready to ship?": an approved plan whose work looks done (plan_ownership.ship_inbox_items)."""
+    from brindle import plan_ownership
+
+    return _unlocked(plan_ownership.ship_inbox_items(db, repo_root, me))
 
 
 def _plan_approval_items(db: DB, repo_root: str | None, approvals: list[InboxItemDTO]) -> list[InboxItemDTO]:

@@ -18,6 +18,7 @@ from brindle.service import sessions
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plan_session_closed import worktree_session  # noqa: F401 - fixture
+from test_plan_link import supervisor, written_plan
 from test_plan_taken import built_here, library  # noqa: F401 - library is a fixture
 from test_plan_version_routes import app, build_version_1, pid  # noqa: F401 - fixtures
 from test_plans import AUTH, TOKEN, session, work  # noqa: F401 - session is a fixture
@@ -436,6 +437,34 @@ def test_update_of_a_version_nobody_built_needs_no_build_after_it(db, pid, sessi
     assert plans.propose(db, boss, "# Next\n\n## Goal\n\nMore.")["id"] != pid
 
 
+@pytest.mark.parametrize("marked", [
+    pytest.param("before", marks=pytest.mark.variant("the update keeps a Shipped mark made on the version before it")),
+    pytest.param("after", marks=pytest.mark.variant("an as-built version can be marked shipped by hand like any other")),
+])
+def test_shipped_mark_on_an_as_built_version_nobody_built_never_makes_it_a_build(db, pid, session, code, monkeypatch,  # noqa: F811
+                                                                                marked):
+    boss, _ = session
+    plans.approve_version(db, pid, plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP)["version"],
+                          approval=PERSON_IN_APP)
+    if marked == "before":
+        plan_ownership.ship(db, pid, "shipped")
+    compared(db, pid, "updating", [("a", "accepted")], commit=code())
+    assert plan_as_built.propose(db, boss, pid, 1, 2, [GOALS])["version"] == 2
+    if marked == "after":
+        assert plans.phase(db, pid) == "approved"
+        plan_ownership.ship(db, pid, "shipped")
+    assert plans.phase(db, pid) == "shipped"
+    plans.start_draft(db, pid, author=plan_docs.PERSON)        # a draft given up leaves the mark
+    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
+    assert (plans.phase(db, pid), plans.holding(db, boss.id)) == ("shipped", None)
+
+    monkeypatch.setattr(plan_ownership, "_started", lambda *args: True)     # held work the session started itself
+    assert plan_ownership.ship(db, pid, "approved")["phase"] == "approved"
+    with pytest.raises(ServiceError) as e:
+        plans.build(db, pid, 2, approval=PERSON_IN_APP)
+    assert e.value.code == "as_built"
+
+
 def test_update_can_be_checked_again_when_the_code_moves_under_the_text(db, pid, session, code):  # noqa: F811
     boss, _ = session
     build_version_1(db, pid)
@@ -647,6 +676,37 @@ def test_update_of_a_shared_plan_tells_the_approvers_and_does_not_wait_for_them(
 
 
 # -- all of it ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state, tool", [
+    pytest.param("undelivered", "report_plan_differences", marks=pytest.mark.variant(
+        "the request the first session hasn't had yet moves with the plan: a second one asks twice")),
+    pytest.param("updating", "propose_as_built", marks=pytest.mark.variant(
+        "the other request a session can be answering when its plan moves")),
+    pytest.param("asking", "report_plan_differences", marks=pytest.mark.variant(
+        "linked while Compare picks its session: the request went to the one that no longer has the plan")),
+])
+def test_linking_a_plan_mid_comparison_asks_the_session_it_moves_to(db, session, monkeypatch, state, tool):  # noqa: F811
+    boss, _ = session
+    pid = written_plan(db, boss, build=True)
+    supervisor(db, boss, "other")
+    if state == "asking":
+        real = plan_reattach.working_session
+
+        def then_linked(*args, **kwargs):
+            working = real(*args, **kwargs)
+            plan_ownership.link_session(db, pid, "other")
+            return working
+
+        monkeypatch.setattr(plan_reattach, "working_session", then_linked)
+    if state in ("undelivered", "asking"):
+        plan_as_built.compare(db, pid, 1, 0, approval=PERSON_IN_APP)
+    else:
+        compared(db, pid, state, [("a", "accepted")], commit="abc1234def")
+    plan_ownership.link_session(db, pid, "other")
+    assert len([m for m in messages(db, "other") if tool in m]) == 1
+    plan_ownership.link_session(db, pid, "other")       # linked again: not asked twice
+    assert len([m for m in messages(db, "other") if tool in m]) == 1
 
 
 @pytest.mark.variant("the update made a second build claim, for a version nobody builds, and progress stopped")

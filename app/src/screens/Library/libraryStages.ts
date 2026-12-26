@@ -18,7 +18,9 @@ import type { ChatConvDTO, ChatOrderDTO } from "../../store/chat";
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
-  & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase" | "as_built">>;
+  & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase" | "as_built">>
+  /* A never-shared plan being built or marked shipped, from its listed draft (it has no detail) or saved copy. */
+  & { local?: "building" | "shipped" };
 /* The five stages a design reaches, in order: the board's columns. */
 export type DesignStage = Exclude<LibraryStage, "needs-you">;
 export const BOARD_STAGES: { id: DesignStage; label: string }[] = [
@@ -55,8 +57,12 @@ export function needsYou(id: string, queue: Queue): "review" | "changes" | null 
 
 const live = (tasks?: DesignTaskDTO[] | null) => (tasks ?? []).filter((t) => t.state !== "cancelled");
 
+/* The plan is as the code has it: this machine's copy says so, or the Library where there is none. */
+export const isAsBuilt = (record?: Pick<DesignRecord, "as_built" | "design"> | null): boolean => !!(record?.as_built || record?.design?.as_built);
+
 function approved(record?: DesignRecord | null): boolean {
   const design = record?.design;
+  if (design?.as_built) return true;     // nobody signs an as-built version
   // The Library's ready flag says the required review is satisfied, even if no one had to sign.
   return !!(record?.verdict?.approved || (design?.ready && design.rev != null
     && design.sign_offs?.some((signer) => signer.rev === design.rev)));
@@ -127,6 +133,9 @@ export function stageOf(doc: AnalysisDoc, queue: Queue, record?: DesignRecord | 
 export function stageOf(doc: string | AnalysisDoc, queue: Queue, record?: DesignRecord | null): DesignStage | null {
   if (typeof doc !== "string" && doc.archived) return null;
   const id = typeof doc === "string" ? doc : doc.id;
+  // Marked shipped by hand: on a shared plan's block, or this machine's own for a never-shared one.
+  if (record?.design?.ownership?.moved?.stage === "shipped" || record?.local === "shipped") return "shipped";
+  if (record?.local === "building") return "building";
   // A shared plan's build, as the Library says: taking it leaves it Approved, Build moves it on.
   const build = record?.design?.ownership?.build;
   if (record?.plan_phase === "shipped" || build?.state === "shipped") return "shipped";
@@ -187,9 +196,13 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     readWork ? loadWorkItems(readWork, saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);
   const records = new Map<string, DesignRecord>();
+  for (const d of docs) {
+    const phase = d.draft?.phase ?? d.plan_phase;
+    if (phase === "building" || phase === "shipped") records.set(d.id, { local: phase });
+  }
   saved.forEach((d, i) => {
-    const record = got[i];
-    if (!record) return;
+    if (!got[i]) return;
+    const record = { ...got[i], local: records.get(d.id)?.local };
     const mine = (work as Record<string, WorkSummary>)[d.id];
     records.set(d.id, mine?.epic ? { ...record, work_item: epicLink(mine.epic, mine.done, mine.total) } : record);
   });

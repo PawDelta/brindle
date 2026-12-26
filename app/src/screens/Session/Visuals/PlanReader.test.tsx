@@ -900,6 +900,19 @@ const unsharedClient = (plan: Plan) => ({
   removePlanPerson: async () => plan, removePlanScope: async () => plan,
 });
 
+it("moves back a never-shared plan marked shipped", async () => {
+  const shipped = atPhase(doc(1, "Workers run on your machine.", { state: "approved" }), "shipped");
+  let current = shipped;
+  const shipPlan = vi.fn(async () => { current = atPhase(shipped, "building"); return {}; });
+  const client = { ...unsharedClient(shipped), plan: async () => current, shipPlan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+
+  fireEvent.click(await screen.findByTestId("plan-move-back"));
+
+  await waitFor(() => expect(screen.queryByTestId("plan-move-back")).toBeNull());
+  expect(shipPlan.mock.calls).toEqual([[shipped.id, "approved"]]);
+});
+
 it.each([
   doc(1, "Workers run on your machine.", { state: "redirected", verdict: { approved: false, at: 13, rev: 1 } }),
   doc(0, "", { state: "writing", sections: [] }),

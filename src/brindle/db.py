@@ -2497,6 +2497,10 @@ class Autopilot:
 
 WAIT_KINDS = ("background", "declared", "job")
 DECLARED_WAIT_MARK = "declared-wait"
+# agent_marks kind: when the session's goal was first reached ("0": before brindle kept it). Checks run again,
+# an audit, a rewording, a small fix and a handover all keep it; a new goal or milestone (autopilot.set_goal)
+# clears it.
+GOAL_REACHED_MARK = "goal-reached"
 RELAUNCH_WAIT_NOTICE = "relaunch-wait-notice"
 PERSON_SENDER = "person"
 ENDED_WAIT_MARK = "ended-background-wait"   # a background wait its agent's next step ended (end_background_wait)
@@ -3786,6 +3790,12 @@ class DB:
         legacy = "ever_passed IS NULL AND (status='passed' OR passed_sha IS NOT NULL)"
         if self.conn.execute(f"SELECT 1 FROM milestones WHERE {legacy} LIMIT 1").fetchone():
             self.conn.execute(f"UPDATE milestones SET ever_passed=1 WHERE {legacy}")
+        # Goals reached before the time was kept: marked now, while they can still be told from later ones.
+        unmarked = ("FROM autopilot p WHERE p.state='done' AND NOT EXISTS "
+                    "(SELECT 1 FROM agent_marks k WHERE k.agent_id=p.root_id AND k.kind=?)")
+        if self.conn.execute(f"SELECT 1 {unmarked} LIMIT 1", (GOAL_REACHED_MARK,)).fetchone():
+            self.conn.execute(f"INSERT OR IGNORE INTO agent_marks (agent_id, kind, value) SELECT p.root_id, ?, '0' {unmarked}",
+                              (GOAL_REACHED_MARK, GOAL_REACHED_MARK))
         # Rows checked before states were stored: work them out from what was recorded.
         for r in self.conn.execute("SELECT id, status, output, passed_sha FROM milestones "
                                    "WHERE state IS NULL AND status IN ('passed', 'failed')").fetchall():
@@ -6169,6 +6179,8 @@ class DB:
                                    "WHERE ap.root_id=?", (root_id,)).fetchone()
                 if before and before["state"] != "done" and fields.get("state") == "done":
                     fields["external_wait"] = None
+                    c.execute("INSERT OR IGNORE INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
+                              (root_id, GOAL_REACHED_MARK, repr(time.time())))
                 if before and any(value != before[key] for key, value in question_fields.items()):
                     c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?,1) "
                               "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
@@ -7373,7 +7385,8 @@ class DB:
                 "goal": ap.goal, "detail": ap.detail, "summary": ap.summary, "state": ap.state,
                 "goal_sha": ap.goal_sha, "audit_sha": ap.audit_sha, "audit_ok": ap.audit_ok,
                 "audit_history": ap.audit_history, "plan_offer": ap.plan_offer,
-                "offer_goal_at": ap.offer_goal_at, "private": session_log.private_here(self, root_id),
+                "offer_goal_at": ap.offer_goal_at, "reached_at": self.mark(root_id, GOAL_REACHED_MARK),
+                "private": session_log.private_here(self, root_id),
                 "milestones": [{**{k: getattr(m, k) for k in _ARCHIVED_MILESTONE},
                                 "push_marks": after_push_marks(self, m)} for m in self.milestones(root_id)],
             }
@@ -7397,6 +7410,14 @@ class DB:
             f"SELECT * FROM goal_archives WHERE {_same_path('repo_root')} AND branch=? AND {self._ARCHIVE_FREE} "
             "ORDER BY archived_at DESC LIMIT 1", (_path_arg(repo_root), branch)).fetchone()
         return _load(GoalArchive, row) if row else None
+
+    def carry_goal_reached(self, root_id: str, reached_at: str | None, done: bool) -> None:
+        """Session ``root_id`` is given a goal first reached at ``reached_at`` (its GOAL_REACHED_MARK), in the
+        caller's transaction and once the goal's state is written. ``done`` with no time: not known."""
+        self.conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, GOAL_REACHED_MARK))
+        if reached_at is not None or done:
+            self.conn.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
+                              (root_id, GOAL_REACHED_MARK, reached_at or "0"))
 
     def restore_goal_archive(self, archived_root: str, root_id: str) -> bool:
         """Give session ``root_id`` the goal archived from ``archived_root``,
@@ -7430,6 +7451,7 @@ class DB:
             if g.get("offer_goal_at") is not None:
                 fields["offer_goal_at"] = g["offer_goal_at"]
             self.update_autopilot(root_id, **fields)
+            self.carry_goal_reached(root_id, g.get("reached_at"), g.get("state") == "done")
             ms = g.get("milestones") or []
             self.set_milestones(root_id, [(m["title"], m["check_cmd"], m["detail"], m["profile"], m["repo"],
                                            m["phase_name"]) for m in ms])

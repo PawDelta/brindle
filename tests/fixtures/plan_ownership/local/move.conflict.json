@@ -1,0 +1,14 @@
+{"status": 409, "body": {"error": {"code": "conflict", "message": "This plan moved since you read it.",
+  "ownership": {
+    "author": {"id": "u_maya", "name": "Maya"},
+    "owner": {"id": "u_priya", "name": "Priya", "member": true, "since": 1796000300},
+    "assigned": null,
+    "build": {"by": {"id": "u_priya", "name": "Priya"}, "at": 1796000300, "state": "building", "rev": 3,
+              "merged": 1, "total": 2, "last_heard": 1796000350, "session": null},
+    "moved": null,
+    "last_move": null,
+    "last_release": null,
+    "awaiting_owner_sync": false,
+    "can": {"take": false, "assign": false, "build": false, "release": false, "admin_release": false,
+            "move": ["shipped"]}
+  }}}}

@@ -572,8 +572,13 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
         review = json.dumps(kept, sort_keys=True)
         c.execute("UPDATE plan_shares SET unconfirmed=NULL, access_refused=CASE WHEN ? THEN NULL ELSE access_refused"
                   " END WHERE plan_id=?", (int(whole), plan_id))
-        return c.execute("UPDATE plan_shares SET review=? WHERE plan_id=? AND review<>?",
-                         (review, plan_id, review)).rowcount == 1
+        changed = c.execute("UPDATE plan_shares SET review=? WHERE plan_id=? AND review<>?",
+                            (review, plan_id, review)).rowcount == 1
+        if share_ is not None:
+            from brindle.plan_ownership import follow_mark
+
+            follow_mark(db, c, plan_id, old, kept, time.time())
+        return changed
 
 
 def library_version(versions: Any, rev: Any) -> dict | None:

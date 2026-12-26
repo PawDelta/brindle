@@ -10,7 +10,7 @@ import { useLibraryChanges, useLibraryPlanChanges, useLibrarySignIn } from "../.
 import { itemDecision, itemKey } from "../Inbox/items";
 import { QuestionMenu } from "../Inbox/QuestionMenu";
 import type { InboxActions } from "../Inbox/useInboxActions";
-import { asksTeammate, changedAgo, signOffRows, signOffs, stageOf, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
+import { asksTeammate, changedAgo, isAsBuilt, signOffRows, signOffs, stageOf, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
 import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
 import { OwnershipActions, type Ownership } from "../Library/PlanOwnership";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
@@ -137,7 +137,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       {statusLine && <p className="text-xs text-ink-3">{statusLine}</p>}
       {approved && !held && (canOffer || (means && ownership)) && <div className="mt-3 flex flex-wrap items-start gap-1.5">
         {means && ownership ? <OwnershipActions docId={id} ownership={ownership} means={means}
-          rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved panelAsk={askAction} /> : askAction}
+          rev={record.design?.rev} asBuilt={isAsBuilt(record)} tasks={mine ? record.tasks : undefined} approved panelAsk={askAction} /> : askAction}
       </div>}
       {held && !question && <div className={`-mx-3 mt-4 space-y-2 rounded-md p-3 ${planTint}`}>
         <div className="flex items-center gap-2">
@@ -149,7 +149,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
           {held.who && held.who !== me && <MessagePerson key={held.who} client={client} sub={held.who}
             label={`Message ${named(held.who, held.name).split(/\s+/)[0]}`} onOpen={onMessage} />}
           {means && ownership && <OwnershipActions docId={id} ownership={ownership} means={means}
-            rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved={false} />}
+            rev={record.design?.rev} asBuilt={isAsBuilt(record)} tasks={mine ? record.tasks : undefined} approved={false} />}
         </div>
       </div>}
       {prompt && <div className="-mx-3 mt-4">{prompt}</div>}

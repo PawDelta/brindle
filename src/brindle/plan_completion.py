@@ -41,7 +41,8 @@ def complete_plan_card(db: DB, caller: Agent, plan_id: str, worker_id: str, vers
         phase = plans.phase_of(p, db.plan_versions(plan_id))
         if phase == plans.P_SHIPPED and plans.direct_completions(db, plan_id).get(worker_id) == summary:
             return result
-        if p["state"] != "approved" or phase != plans.P_BUILDING or v["rev"] != p["rev"]:
+        # A plan marked shipped by hand still takes the work its build had left.
+        if p["state"] != "approved" or phase not in (plans.P_BUILDING, plans.P_SHIPPED) or v["rev"] != p["rev"]:
             raise ServiceError("not_building", "This plan version is not being built.", 409)
         if not any(card["id"] == worker_id for card in p["split"]):
             raise ServiceError("not_found", "no such card on this plan", 404)
