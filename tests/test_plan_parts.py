@@ -39,6 +39,7 @@ class Library:
         self.parts, self.me, self.doc, self.rev = "on", "me", DOC, 3
         self.owner, self.by, self.claims = "u_maya", None, {}
         self.reported, self.code, self.shipped = {}, {}, False
+        self.offers = []        # the parts of each request a teammate can accept
         self.calls, self.refuse, self.before_put_back = [], {}, lambda: None
 
     def held_by(self, sub, *ids):
@@ -284,6 +285,8 @@ def test_a_refused_put_back_or_offer_changes_nothing_here(db, session, library, 
     def refuse():
         raise ServiceError("recipient_not_a_member", "gone", 403)
     library.before_put_back = refuse
+    assert plan_progress.publish_progress(db, pid) is True
+    block = plan_parts._share(db, pid)[2]
     before, kw = here(), {"stop_workers": True} if how == "put back" else {}
     with pytest.raises(ServiceError):
         give(db, how, library, **kw)
@@ -294,12 +297,29 @@ def test_a_refused_put_back_or_offer_changes_nothing_here(db, session, library, 
     assert e.value.code == (po.FORBIDDEN if how == "offer" else po.INVALID_WORKER)
 
     refused = library.code["docs"]["sha"]           # what was pushed for it isn't in what the worker does next
+    after = plan_parts._share(db, pid)[2]           # the block kept is the Library's: only the code it has now is new
+    after.pop(plan_parts.HERE), block.pop(plan_parts.HERE, None)
+    plan_parts.items(block)["docs"]["code"] = library.code["docs"]
+    assert after == block
+    (Path(ws.path) / "untracked.txt").write_text("newer")
+    before, library.refuse = here(), {"parts/progress": (500, {})}
+    with pytest.raises(ServiceError) as e:          # pushed again, and the Library never hears of that push
+        give(db, how, library, **kw)
+    assert e.value.code == po.PROGRESS_UNSENT and here() == before
+    assert library.code["docs"]["sha"] == refused != tip(checkout, "docs")
     sh(f"{GIT} commit -qam more", Path(ws.path))
     done = git.head(ws.path)
     library.before_put_back = lambda: None
     (Path(ws.path) / "untracked.txt").unlink()
+    tips = []
+    for _ in range(2):
+        with pytest.raises(ServiceError):
+            give(db, how, library, **kw)
+        tips.append(tip(checkout, "docs"))
+    library.refuse = {}
     give(db, how, library, **kw)
     now = tip(checkout, "docs")
+    assert tips == [now, now]                       # one commit joins the two, however often it is tried
     assert library.code["docs"]["sha"] == now and git.is_ancestor(checkout, refused, now)      # never forced
     assert git.is_ancestor(checkout, done, now) and git.out(["diff", done, now], checkout) == ""
 
@@ -316,13 +336,20 @@ def test_a_put_back_or_offer_whose_answer_is_lost_starts_nothing(db, session, li
 
     def lost():         # it lands, and its answer doesn't come; after a put-back no read does either
         if how == "put back":
-            library.claims.clear()
+            library.claims, library.by = {}, None
             monkeypatch.setattr(ad, "_call", offline)
+        else:
+            library.offers.append(["docs"])
         offline()
     library.before_put_back = lost
     with pytest.raises((ServiceError, auth.TransportError)):
         give(db, how, library, **({"stop_workers": True} if how == "put back" else {}))
     assert resumed == [] and db.get_workspace(ws.id) is None and ws.branch in messages(db)[-1]
+    if how == "offer":
+        assert library.offers == [["docs"]] and library.claims == {"docs": "me"}       # still there to accept,
+        library.claims = dict.fromkeys(library.offers.pop(), "u_jon")                  # as Jon now does
+        sync(db, pid, library)
+        assert resumed == [] and "Not started" in assign(pid, "docs")
 
 
 @pytest.mark.parametrize("took", [["schema"], pytest.param(["schema", "api", "docs"], marks=pytest.mark.variant(

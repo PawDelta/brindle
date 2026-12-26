@@ -28,7 +28,8 @@ log = logging.getLogger(__name__)
 
 # plan_shares.review's own note beside the block: ``split``, the claim (build.at) known to be split,
 # which the block alone can't always say; ``unclaimed``, that the build's last part was put back, so
-# nothing of this copy is anyone's to build until parts are taken again; ``lost`` and ``gained``, parts
+# nothing of this copy is anyone's to build until parts are taken again; ``sent``, by part, the commits
+# this machine last put on its branch, whether or not the Library took the report of them; ``lost`` and ``gained``, parts
 # that left or came to this account and that ``settle`` has yet to act on.
 HERE = "parts_here"
 MAX_PARTS = 200
@@ -154,6 +155,20 @@ def _share(db: DB, plan_id: str) -> tuple[str, str, dict] | None:
     """``(document, account, review)`` of the plan's share, or None."""
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
     return (row["doc_id"], row["owner"], po._loads(row["review"])) if row is not None and row["doc_id"] else None
+
+
+def _here(db: DB, plan_id: str) -> dict:
+    share = _share(db, plan_id)
+    return (share[2].get(HERE) or {}) if share else {}
+
+
+def _set_here(db: DB, plan_id: str, change: Any) -> None:
+    """Replace the share's own note (``HERE``) with ``change`` of it, the block beside it untouched."""
+    with db.tx() as c:
+        row = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+        review = po._loads(row["review"])
+        review[HERE] = change(review.get(HERE) or {})
+        c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
 
 
 def is_split(db: DB, plan_id: str) -> bool:
@@ -294,27 +309,29 @@ def _session_ws(db: DB, plan_id: str):
 def _push(db: DB, plan_id: str, part_id: str, where: str, branch: str, sha: str, shown: dict | None) -> str:
     """Put commit ``sha`` on the part's ``branch``, and return the commit it is at. While the block shows
     code for the part the branch is only ever moved forward; when it shows none, what is there is nobody's
-    and is replaced, held to the tip just read. Work this machine pushed for a put-back or offer that was
-    then refused isn't in ``sha`` (``_undo``): the branch moves on to a commit of ``sha``'s files that
-    follows both, the same one each time."""
+    and is replaced, held to the tip just read. What this machine put there for a put-back or offer that
+    then didn't go through isn't in ``sha`` (``_undo``), whether or not the Library heard of it: the branch
+    moves on to a commit of ``sha``'s files that follows both."""
     from brindle import git
 
-    if shown is None:
-        tip = git.remote_tip(where, branch)
-        if tip != sha:
-            git.push(where, branch, sha, track=False, lease=tip)
+    if shown is not None and shown["sha"] == sha:
         return sha
-    if shown["sha"] == sha:
+    tip = git.remote_tip(where, branch)
+    if tip == sha:
         return sha
-    ours = db.conn.execute("SELECT 1 FROM plan_task_work WHERE plan_id=? AND worker_id=? AND pushed=?",
-                           (plan_id, part_id, shown["sha"])).fetchone()
-    if ours and not git.is_ancestor(where, shown["sha"], sha):
+    ours = tip in (_here(db, plan_id).get("sent") or {}).get(part_id, [])
+    if shown is not None and ours and not git.is_ancestor(where, tip, sha):
+        if git.is_ancestor(where, sha, tip) and not git.out(["diff", "--name-only", sha, tip], where):
+            return tip      # an earlier try's, which the Library didn't hear of
         at = git.out(["show", "-s", "--format=%cI", sha], where)
         who = {f"GIT_{role}_{k}": v for role in ("AUTHOR", "COMMITTER")
                for k, v in (("NAME", "brindle"), ("EMAIL", "brindle@localhost"), ("DATE", at))}
-        sha = git.run_env(["commit-tree", f"{sha}^{{tree}}", "-p", sha, "-p", shown["sha"], "-m",
-                           f"Part {part_id}"], where, {**os.environ, **who}).stdout.strip()
-    git.push(where, branch, sha, track=False)
+        sha = git.run_env(["commit-tree", f"{sha}^{{tree}}", "-p", sha, "-p", tip, "-m", f"Part {part_id}"], where,
+                          {**os.environ, **who}).stdout.strip()
+    # Before the push, with the tip it may leave in place: neither a crash nor a failed push loses track of ours.
+    _set_here(db, plan_id, lambda here: {**here, "sent": {
+        **(here.get("sent") or {}), part_id: [*([tip] if ours else []), sha]}})
+    git.push(where, branch, sha, track=False, lease=tip if shown is None else None)
     return sha
 
 
@@ -438,10 +455,7 @@ def after_refusal(db: DB, plan_id: str, item: dict, *, client=None, store=None) 
             return None
         mine = plan_progress.claim_of(block) == item["claim"] and held_ids(block, share[1])
         if mine:        # refused though this account holds parts: the build is split, whatever the block shows
-            with db.tx() as c:
-                review = po._loads(c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()[0])
-                review[HERE] = {**(review.get(HERE) or {}), "split": item["claim"]}
-                c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
+            _set_here(db, plan_id, lambda here: {**here, "split": item["claim"]})
         po.apply_ownership(db, plan_id, block)
         settle(db, plan_id, client=client, store=store)
     except Exception as e:  # noqa: BLE001 - offline: the next pass reports, and is refused, again
