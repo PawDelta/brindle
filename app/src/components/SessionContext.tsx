@@ -5,8 +5,8 @@
    PR, and at Done its Close session closes the session and moves on. There
    is no separate PR entry, so a Done goal never sits beside a
    PR banner. Nothing here about what waits
-   on the person either: that is the Inbox's (the entry at the sidebar's
-   top, the page in the main area). */
+   on the person either: that is the Inbox's (the rail's first
+   place, the page in the main area). */
 
 import { useContext, type CSSProperties } from "react";
 import type { DaemonClient } from "../api/client";

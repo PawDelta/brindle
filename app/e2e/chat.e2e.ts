@@ -43,6 +43,7 @@ test("c2 a mention in a channel reaches the Inbox, opens the channel at the mess
 test("b2 a channel linked to Slack carries the mark and its pop-up, and a message from Slack is tagged via Slack", async ({ page }) => {
   await page.goto("/shots/preview.html?scene=chat&theme=light&renderer=dom");
   await page.waitForSelector("html[data-ready]");
+  await page.locator('[data-place="chat"]').click();
   await expect(page.locator('button[data-conv="c_dev"]')).toBeVisible();
   await page.locator('button[data-conv="c_eng"]').click();
   const channel = page.getByRole("region", { name: "#eng" });
@@ -67,6 +68,7 @@ test("r2 with Team chat switched off for the organization, the Channels and Dire
   // On, the same organization's sidebar has its groups.
   await page.goto("/shots/preview.html?scene=chat&theme=light&renderer=dom");
   await page.waitForSelector("html[data-ready]");
+  await page.locator('[data-place="chat"]').click();
   await expect(page.getByTestId("chat-groups")).toBeVisible();
 
   // UC-92: off, the sidebar has no chat groups and no conversation of the organization's.

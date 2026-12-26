@@ -79,7 +79,7 @@ import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
 export interface SidebarProps {
   onBackFromSettings?(): void;
-  /* The foot's Library button and ⌘L: opens the Library, or from it, goes back (the app's own;
+  /* The rail's Library button and ⌘L: opens the Library, or from it, goes back (the app's own;
      without one the button opens the Library and goes back as "← Sessions" does). */
   onToggleLibrary?(): void;
   /* What the open Library holds, for its navigation's counts. */
@@ -687,7 +687,7 @@ function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | nu
 function PrivateLock({ root }: { root: string }) {
   const privacy = useSessionPrivacy(useContext(DaemonContext), root);
   if (!privacy?.private) return null;
-  return <span className="flex shrink-0 text-ink-3" title="Private: teammates can't see this session's status or log" data-testid="session-private"><PrivateLockIcon label="Private" /></span>;
+  return <span className="flex shrink-0 text-ink-3" title="Private: teammates can't see this session's status or log" data-testid="session-lock"><PrivateLockIcon label="Private" /></span>;
 }
 
 /* The session row is its supervisor; workers branch directly from it. */
@@ -1305,7 +1305,8 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         {chatPlace.shown && (
           <PlaceButton place="chat" label="Chat" icon={<ChatPlaceIcon />} on={place === "chat"} unread={chatPlace.unread} aria-expanded={place === "chat"} onClick={() => showPanel("chat")}
             says={chatPlace.mentions > 0 ? `${chatPlace.mentions} ${chatPlace.mentions === 1 ? "mention" : "mentions"}` : chatPlace.unread ? "unread" : undefined}
-            mark={chatPlace.mentions > 0 && <span className="place-nb" data-testid="chat-badge" aria-hidden>{capped(chatPlace.mentions)}</span>} />
+            mark={chatPlace.mentions > 0 ? <span className="place-nb" data-testid="chat-badge" aria-hidden>{capped(chatPlace.mentions)}</span>
+              : chatPlace.unread && <span className="place-dot bg-ink-3" data-testid="chat-dot" aria-hidden />} />
         )}
         <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={place === "sessions"} onClick={() => showPanel("sessions")} />
         <LibraryPlace open={libraryOpen} on={place === "library"} waiting={plansWaiting} onToggle={toggleLibrary} />

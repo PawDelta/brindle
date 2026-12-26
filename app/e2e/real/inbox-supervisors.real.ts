@@ -48,6 +48,7 @@ async function open(browser: Browser, who: Who): Promise<{ context: BrowserConte
   await expect(walkthrough).toBeVisible();
   await walkthrough.getByRole("button", { name: "Skip" }).click();
   await inbox.click();
+  await page.locator('[data-place="chat"]').click();
   await expect(page.getByTestId("chat-groups")).toBeVisible();
   return { context, page };
 }

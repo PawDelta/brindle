@@ -23,7 +23,7 @@
     "threads-attachments": {
       "spec": "app/e2e/real/threads-attachments.real.ts",
       "covers": "threads panel, search filters, DMs, attachments; channels, their members and house style",
-      "ucs": ["UC-10", "UC-11", "UC-12", "UC-13", "UC-14", "UC-15", "UC-35", "UC-37", "UC-70", "UC-82", "UC-89"]
+      "ucs": ["UC-10", "UC-11", "UC-12", "UC-13", "UC-14", "UC-15", "UC-35", "UC-37", "UC-82", "UC-89"]
     }
   },
   "parts": {

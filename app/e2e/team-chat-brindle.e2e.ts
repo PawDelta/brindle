@@ -23,6 +23,7 @@ const PLAN = "adoc_0123456789abcdef01234567";
 async function general(page: Page, scene = "team-brindle") {
   await page.goto(`/shots/preview.html?scene=${scene}&theme=light&renderer=dom`);
   await page.waitForSelector("html[data-ready]");
+  await page.locator('[data-place="chat"]').click();
   await page.locator('button[data-conv="c_general"]').click();
   const channel = page.getByRole("region", { name: "#general" });
   await expect(channel).toBeVisible();

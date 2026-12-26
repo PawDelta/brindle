@@ -1,18 +1,18 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ChatSessionDTO } from "../store/chat";
-import { FakeDaemon } from "../test/fakeDaemon";
-import { connectDaemon, inTestContext } from "../test/harness";
-import { REPO, root } from "../test/fixtures";
-import { SessionContext } from "./SessionContext";
+import type { ChatSessionDTO } from "../../store/chat";
+import { FakeDaemon } from "../../test/fakeDaemon";
+import { connectDaemon, inTestContext } from "../../test/harness";
+import { REPO, root } from "../../test/fixtures";
+import { SessionMenu } from "./AgentMenu";
 
-describe("SessionContext owner_privacy", () => {
+describe("session menu owner_privacy", () => {
   // Without globals nothing unmounts between tests, and they run in any order.
   afterEach(cleanup);
 
   // A session already offered to the team (it has a channel), so it is not private; `held` overrides what
-  // the daemon holds of it.
-  function offered(refusal?: { code: string; status: number; message: string; applied: boolean }, held: Partial<ChatSessionDTO> = {}, connecting = false) {
+  // the daemon holds of it. Its ⋯ menu is open.
+  function offered(refusal?: { code: string; status: number; message: string; applied: boolean }, held: Partial<ChatSessionDTO> = {}, connecting = false, inChannel = true) {
     const chat = {
       state: { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
       messages: {}, threads: {}, pending: [], members: {}, people: [],
@@ -33,8 +33,9 @@ describe("SessionContext owner_privacy", () => {
       client.chatSession = (id) => store.getState().chat.me ? read(id) : Promise.reject(new Error("chat_connecting"));
     } else store.dispatch({ type: "chat_state", state: chat.state });
     render(inTestContext(
-      <SessionContext session={{ root: "sup1", repo: REPO }} route={{ screen: "session", root: "sup1", repo: REPO }} navigate={() => {}} refresh={async () => {}} split={330} />,
+      <SessionMenu client={client} root="sup1" inChannel={inChannel} closeSession={{ label: "Close session", close: () => {} }} />,
       { client, store }, { daemon: true, sessions: true }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     return { chat, daemon, store };
   }
   const control = () => screen.getByRole("switch");
@@ -126,6 +127,18 @@ describe("SessionContext owner_privacy", () => {
     offered(undefined, { private: true, conv: undefined, log_delete: "unconfirmed" });
     await waitFor(() => expect(repeat()).toBeTruthy());
     expect(control().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("with no channel on its repo, Private shows only while the session is private or owes a log delete", async () => {
+    const { chat, daemon } = offered(undefined, { private: true, conv: undefined }, false, false);
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("true"));
+    Object.assign(chat.sessions.sup1, { private: false, log_delete: "unconfirmed" });
+    told(daemon);
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    expect(repeat()).toBeTruthy();
+    chat.sessions.sup1.log_delete = null;
+    told(daemon);
+    await waitFor(() => expect(screen.queryByTestId("chat-private")).toBeNull());
   });
 
   it("a switch the daemon didn't keep stays off and says why", async () => {

@@ -1,18 +1,18 @@
-/* The app: the merged sidebar (components/Sidebar.tsx): the Inbox at its
-   head, the selected session's context (its goal and milestones, what it
-   asks of the person, its PR status: components/SessionContext.tsx) above
-   a draggable split, and under it the CLI-style tree of every open session
-   and its agents; beside it the provider session fills the main area: the
+/* The app: the sidebar (components/Sidebar.tsx): a rail of places (Inbox,
+   Chat, Sessions, Library) and the panel of the one picked. Sessions' panel
+   is the selected session's context (its goal and milestones, its PR status:
+   components/SessionContext.tsx) above a draggable split, and under it the
+   CLI-style tree of every open session and its agents; beside the sidebar the provider session fills the main area: the
    app lands straight on the last-used session's provider session (the one
    kept from the previous launch, else the first live one), or on the calm
    empty state with the New session composer when there is none
    (screens/New). No home board and no right-hand panel: the sidebar is the
    overview and brindle's layer, and the Inbox page (screens/Inbox, from
-   the sidebar's head) lists every decision across sessions, each row
+   the rail) lists every decision across sessions, each row
    jumping to its session with the item's review sheet over it, permission
    and sign-in items completable in the row. The Library (designs, a repo's
-   decisions and document sources) opens from the sidebar foot's button or ⌘L and takes the
-   sidebar for its navigation (components/LibraryRail.tsx). The pages behind the profile button's rail: Agents (which model or custom agent runs
+   decisions and document sources) opens from the rail or ⌘L and takes the
+   panel for its navigation (components/LibraryRail.tsx). The pages behind the profile button's rail: Agents (which model or custom agent runs
    each kind of work, what takes over at a limit, and making a custom
    agent) and Settings, one place in tabs (the plan, sign-in and spend,
    usage, keys and providers, permission rules, storage, the repo's
@@ -408,7 +408,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     restoreScroll.current = settingsFrom?.scroll ?? 0;
     navigate(settingsFrom?.route ?? HOME);
   }, [navigate, settingsFrom]);
-  /* The sidebar foot's Library button and ⌘L: open the Library, or from it, go back to where the person was. */
+  /* The rail's Library button and ⌘L: open the Library, or from it, go back to where the person was. */
   const toggleLibrary = useCallback(() => {
     const now = routeNow.current;
     if (!now || !inLibrary(now)) navigate({ screen: "knowledge" });

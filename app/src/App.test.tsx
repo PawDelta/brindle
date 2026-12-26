@@ -1330,7 +1330,6 @@ describe("App", () => {
     sessionsList.scrollTop = 64;
     terminal.scrollTop = 96;
     fireEvent.click(link(/^Open Account Usage/));
-    expect(within(nav()).getByRole("button", { name: "New session" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Agents" })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
@@ -1379,7 +1378,7 @@ describe("App", () => {
       fireEvent.click(await screen.findByTestId("visuals-button"));
       fireEvent.click(await within(await screen.findByTestId("visuals-panel")).findByRole("button", { name: /Release flow/ }));
     };
-    for (const open of [() => fireEvent.click(link(/^Open Account Usage/)), () => fireEvent.click(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: /^Library/ })), openVisual]) {
+    for (const open of [() => fireEvent.click(link(/^Open Account Usage/)), () => fireEvent.click(screen.getByTestId("library-button")), openVisual]) {
       open();
       await waitFor(() => expect(outOfSight(screen.getByTestId("terminal-panel"))).toBe(true));
       expect(screen.getByTestId("terminal-panel")).toBe(panel);
@@ -1423,7 +1422,7 @@ describe("App", () => {
     else expect(await screen.findByRole("region", { name: "Inbox" })).toBeTruthy();
   });
 
-  it("library sidebar: the foot's button opens the Library with the sidebar as its navigation, ← Sessions and ⌘L go back, and Settings keeps Agents", async () => {
+  it("library sidebar: the rail's button opens the Library with the sidebar as its navigation, ← Sessions and ⌘L go back, and Settings keeps Agents", async () => {
     const plan = { kind: "plan", reason: "plan awaiting approval", agent_id: "sup1", workspace_id: "proj" };
     const decided = { id: "a".repeat(32), repo_key: "proj", topic: "storage", body: "use sqlite", rationale: "", scope: [], status: "accepted", created_at: 1 };
     const OTHER = "/home/u/other";
@@ -1433,10 +1432,8 @@ describe("App", () => {
     const sync = startSync({ client, store, connect: daemon.connect });
     renderApp(<App store={store} client={client} refresh={sync.refresh} />);
     const sessionPage = await screen.findByRole("region", { name: "Session" }, { timeout: 4000 });
-    // The foot's button, beside the terminal switch: off, with the dot while a design waits on the person.
-    const foot = screen.getByTestId("sidebar-foot-row");
-    const button = await within(foot).findByRole("button", { name: /^Library, 1 needs you/ });
-    expect(button.nextElementSibling).toBe(screen.getByTestId("terminal-toggle"));
+    // The rail's button: off, with the dot while a design waits on the person.
+    const button = await within(screen.getByTestId("place-rail")).findByRole("button", { name: /^Library, 1 needs you/ });
     expect(button.getAttribute("aria-pressed")).toBe("false");
     expect(within(button).getByTestId("library-dot")).toBeTruthy();
 
@@ -1506,7 +1503,7 @@ describe("App", () => {
     const sync = startSync({ client, store, connect: daemon.connect });
     renderApp(<App store={store} client={client} refresh={sync.refresh} />);
     await screen.findByRole("region", { name: "Session" }, { timeout: 4000 });
-    fireEvent.click(await within(screen.getByTestId("sidebar-foot-row")).findByRole("button", { name: /^Library/ }));
+    fireEvent.click(screen.getByTestId("library-button"));
     const rail = await within(nav()).findByRole("navigation", { name: "Library" });
     // a4 waits on the person and is still in review; the unrelated question isn't a Library design; a3 is a draft.
     await waitFor(() => expect(within(rail).getByRole("button", { name: /^In review/ }).textContent).toContain("2"));
@@ -1540,7 +1537,7 @@ describe("App", () => {
       for (const r of daemon.requests) if (r.method === "GET" && /^\/(analysis-docs|library\/folders)/.test(r.path)) n[r.path] = (n[r.path] ?? 0) + 1;
       return n;
     };
-    fireEvent.click(await within(screen.getByTestId("sidebar-foot-row")).findByRole("button", { name: /^Library/ }));
+    fireEvent.click(screen.getByTestId("library-button"));
     await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
     await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 }));
     expect(reads()).toMatchObject({ "/analysis-docs": 1, "/library/folders": 1, "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 });
