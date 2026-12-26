@@ -191,6 +191,12 @@ def test_compare_reports_update_by_id_and_keep_the_persons_choices(db, pid, sess
     assert states(db, pid)["still"] == ("open", "fix")          # it came back, with what they had asked for
     assert comparison(db, pid)["state"] == "review" and comparison(db, pid)["turn"] > 2
 
+    # A fixed one goes by what the session says of it now, whatever its words.
+    plan_as_built.report(db, boss, pid, 1, head, [difference("done", code_does="One file.", fixed=True)])
+    assert states(db, pid)["done"] == ("fixed", "fix")
+    plan_as_built.report(db, boss, pid, 1, head, [difference("done")])
+    assert states(db, pid)["done"] == ("open", "fix")
+
 
 def test_compare_report_while_updating_gives_a_new_difference_to_the_person(db, pid, session, code):  # noqa: F811
     boss, _ = session
