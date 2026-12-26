@@ -486,17 +486,20 @@ export function chatConvs(state: ChatState): ChatConvDTO[] {
   return state.order.map((c) => state.convs[c]).filter((r): r is ChatConvDTO => r !== undefined);
 }
 
-/* A conversation's unread mark in the sidebar (c2, UC-60 and UC-61): `mention` with a count for a mention
-   of the person or an unread direct message, `unread` (a bold name) for any other unread message, `none`
-   when it is read. A muted conversation shows only a mention. */
+/* A conversation's unread mark in the sidebar (c2, UC-60 and UC-61). Two states need the person and carry
+   a count: `mention` (the mentions of them) and `direct` (a direct conversation's unread messages).
+   `unread` (a bold name) is any other unread message, `none` when it is read. A muted conversation shows
+   only a mention. */
 export interface ConvMark {
-  state: "mention" | "unread" | "none";
+  state: "mention" | "direct" | "unread" | "none";
   count: number;
 }
 
 export function convMark(row: ChatConvDTO): ConvMark {
-  const unread = row.unread ?? (row.head ?? 0) > (row.read_seq ?? 0);
+  const behind = (row.head ?? 0) - (row.read_seq ?? 0);
+  const unread = row.unread ?? behind > 0;
   const mentions = row.mentions ?? 0;
+  if (row.type === "dm" && unread && !row.muted) return { state: "direct", count: Math.max(1, mentions, behind) };
   if (mentions > 0) return { state: "mention", count: mentions };
   if (!unread || row.muted) return { state: "none", count: 0 };
   return { state: "unread", count: 0 };

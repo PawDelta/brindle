@@ -56,7 +56,7 @@ function mount() {
 }
 
 describe("chat marks", () => {
-  it("marks the Chat place with a dot for an unread message, and with the number once someone mentions the person", async () => {
+  it("marks the Chat place with a dot for an unread message, and with the number of what is for the person: direct messages and mentions", async () => {
     const { sync, stop, arrive } = mount();
     const place = () => document.querySelector<HTMLElement>('[data-place="chat"]')!;
     await waitFor(() => expect(place()).toBeTruthy());
@@ -65,10 +65,13 @@ describe("chat marks", () => {
     const quiet = place().getAttribute("aria-label");
     await arrive("c_dev", { head: 4, unread: true });
     expect(within(place()).getByTestId("chat-dot")).toBeTruthy();
+    expect(within(place()).queryByTestId("chat-badge")).toBeNull();
     expect(place().getAttribute("aria-label")).not.toBe(quiet);  // said, not only shown
-    await arrive("c_general", { head: 4, unread: true, mentions: 2 });
-    expect(within(place()).getByTestId("chat-badge").textContent).toBe("2");
+    await arrive("d_jon", { head: 4, unread: true });
+    expect(within(place()).getByTestId("chat-badge").textContent).toBe("1");
     expect(within(place()).queryByTestId("chat-dot")).toBeNull();
+    await arrive("c_general", { head: 4, unread: true, mentions: 2 });
+    expect(within(place()).getByTestId("chat-badge").textContent).toBe("3");
     stop();
     sync.stop();
   });
@@ -90,10 +93,10 @@ describe("chat marks", () => {
     await arrive("c_dev", { head: 4, unread: true });
     expect(side("c_dev").dataset.mark).toBe("unread");
     expect(side("c_dev").querySelector("[data-testid=conv-count]")).toBeNull();
-    // So does a direct message: a number is only for mentions.
-    await arrive("d_jon", { head: 4, unread: true });
-    expect(side("d_jon").dataset.mark).toBe("unread");
-    expect(side("d_jon").querySelector("[data-testid=conv-count]")).toBeNull();
+    // A direct message is for the person: its unread messages are counted, as mentions are.
+    await arrive("d_jon", { head: 5, unread: true });
+    expect(side("d_jon").dataset.mark).toBe("direct");
+    expect(side("d_jon").querySelector("[data-testid=conv-count]")?.textContent).toBe("2");
     expect(notify).toHaveBeenCalledTimes(1);
     expect(count).toHaveBeenLastCalledWith(1);
 
