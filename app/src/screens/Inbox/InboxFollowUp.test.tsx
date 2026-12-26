@@ -32,7 +32,16 @@ function openShelf() {
     markdown: "", lede: "", queued: 3, created_at: 1, split: [], decisions: [], sections: [],
     gate: { state: "waiting", required: 2, signed: 1, reviewers },
   }, "asking", 2);
-  const library = { plan, writes: 0, denied: false };
+  const library = {
+    plan,
+    writes: 0,
+    denied: false,
+    lastReviewersRequest: undefined as {
+      reviewers: PlanReviewerChoice[];
+      expected_version?: number;
+      expected_reviewers?: PlanReviewerChoice[];
+    } | undefined,
+  };
   const client = new DaemonClient({ baseUrl: "http://daemon.test", token: "test", fetch: async (url, init) => {
     const request = new URL(String(url));
     switch (request.pathname) {
@@ -50,7 +59,12 @@ function openShelf() {
           : Response.json(library.plan);
       case "/v1/plans/audit/reviewers": {
         library.writes++;
-        const body: { reviewers: PlanReviewerChoice[] } = JSON.parse(String(init?.body));
+        const body: {
+          reviewers: PlanReviewerChoice[];
+          expected_version?: number;
+          expected_reviewers?: PlanReviewerChoice[];
+        } = JSON.parse(String(init?.body));
+        library.lastReviewersRequest = body;
         const next: PlanGateRowDTO[] = body.reviewers.map(({ sub, required }) => ({
           sub, required, status: library.plan.gate?.reviewers?.find((row) => row.sub === sub)?.status ?? "waiting",
         }));
@@ -85,6 +99,19 @@ it("replaces a waiting approver and preserves the other reviewers and their appr
   await act(async () => fireEvent.click(sam));
 
   expect(screen.getByRole("status")).toBeTruthy();
+  expect(library.lastReviewersRequest).toEqual({
+    reviewers: [
+      { sub: "sam", required: true },
+      { sub: "chen", required: true },
+      { sub: "bo", required: false },
+    ],
+    expected_version: 2,
+    expected_reviewers: [
+      { sub: "ana", required: true },
+      { sub: "chen", required: true },
+      { sub: "bo", required: false },
+    ],
+  });
   expect(library.plan.gate?.reviewers).toEqual([
     { sub: "sam", required: true, status: "waiting" },
     { sub: "chen", required: true, status: "signed_off" },

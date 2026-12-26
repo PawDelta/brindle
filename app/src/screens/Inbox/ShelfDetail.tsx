@@ -122,8 +122,9 @@ function OpenShelfDetail({ item, ctx }: ShelfDetailProps) {
           || !eligible(plan, people, viewer).some(({ id }) => id === replacement)) {
           throw new Error("That person is no longer available for this approval request.");
         }
+        const expectedReviewers = reviewers.map(({ sub, required }) => ({ sub, required }));
         const requested = reviewers.map(({ sub, required }) => ({ sub: sub === replacing ? replacement : sub, required }));
-        const changed = await client.setPlanReviewers(id, requested);
+        const changed = await client.setPlanReviewers(id, requested, { expectedVersion: version, expectedReviewers });
         if (changed.id !== id || changed.version?.version !== version || changed.gate?.unconfirmed || changed.gate?.state === "refused"
           || reviewerKey(roster(changed)) !== reviewerKey(requested)) {
           throw new Error("The Library didn't confirm the reviewer change.");

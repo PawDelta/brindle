@@ -308,13 +308,44 @@ def _review_open(p: dict) -> None:
         raise ServiceError("review_closed", "this plan is building, so its review is closed", 409)
 
 
-def _want_reviewers(db: DB, p: dict, people: list[dict]) -> dict:
+STALE_REVIEWERS = "The reviewer list or its approvals changed. Check the current request before trying again."
+
+
+def _stale_reviewers(p: dict) -> ServiceError:
+    return ServiceError("stale", STALE_REVIEWERS, 409, rev=p["rev"])
+
+
+def _expected_reviewers(raw: Any) -> list[dict]:
+    if not isinstance(raw, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("sub"), str) and bool(r["sub"])
+        and ("required" not in r or isinstance(r["required"], bool))
+        for r in raw
+    ):
+        raise ServiceError("invalid", "expected_reviewers is a list of {sub, required}", 400)
+    return [{"sub": r["sub"], "required": bool(r.get("required", True))} for r in raw]
+
+
+def _roster_key(raw: Any) -> list[tuple[str, bool]] | None:
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for r in raw:
+        if not isinstance(r, dict) or not isinstance(r.get("sub"), str) or not r["sub"]:
+            return None
+        out.append((r["sub"], bool(r.get("required"))))
+    return sorted(out)
+
+
+def _want_reviewers(db: DB, p: dict, people: list[dict], *,
+                    expected_key: list[tuple[str, bool]] | None = None) -> dict:
     """While the plan is a draft, which is quiet (plans.is_quiet), no reviewer is asked or told:
     keep the reviewers the person named (plan_shares.reviewers_wanted) for send_wanted_reviewers,
     which asks them once the person asks for approval. Nothing is kept when they are the
     Library's list already (none named on a new share): there is no one to ask. Returns the link."""
     with db.tx() as c:
-        row = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+        row = c.execute("SELECT reviewers_wanted, review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+        if expected_key is not None and (row is None or _roster_key(_wanted_in(row)) != expected_key):
+            raise _stale_reviewers(p)
         wanted = None if row is not None and people == _listed(row["review"]) else json.dumps(people)
         c.execute("UPDATE plan_shares SET reviewers_wanted=? WHERE plan_id=?", (wanted, p["id"]))
     plan_docs._changed(db, p, p["rev"])
@@ -1341,26 +1372,111 @@ def ask_to_sign(call, sub: str, required: bool) -> dict:
     return call("PUT", f"/permissions/{person}", {"role": "reviewer", "required": required})
 
 
-def set_reviewers(db: DB, plan_id: str, reviewers: Any, *, client=None, store=None) -> dict:
-    """Replace the required and optional reviewers of a shared plan. Returns the link."""
+def _check_local_version(db: DB, p: dict, expected_version: int) -> dict:
+    latest = db.latest_plan_version(p["id"])
+    if latest is None or latest["version"] != expected_version or plans._draft_open(p, latest):
+        raise _stale_reviewers(p)
+    return latest
+
+
+def _check_library_version(p: dict, share_: dict, latest: dict, view: dict) -> None:
+    draft = view.get("draft")
+    lib_rev = latest["library_rev"]
+    if lib_rev is not None:
+        if (isinstance(draft, dict) and draft.get("frozen") != lib_rev) or view.get("rev") != lib_rev:
+            raise _stale_reviewers(p)
+        row = library_version(view.get("versions"), lib_rev)
+        if row is not None and row.get("state") == WITHDRAWN:
+            raise _stale_reviewers(p)
+    else:
+        if share_["remote_rev"] is not None and view.get("rev") != share_["remote_rev"]:
+            raise _stale_reviewers(p)
+        if isinstance(draft, dict) and draft.get("frozen") is None:
+            raise _stale_reviewers(p)
+
+
+def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
+                  expected_version: Any = None, expected_reviewers: Any = None,
+                  client=None, store=None) -> dict:
+    """Replace the required and optional reviewers of a shared plan. Returns the link.
+
+    When ``expected_version`` or ``expected_reviewers`` is given, the current local
+    version and live Library state must match before anything is granted, staged or
+    written, and changes are applied per person (``ask_to_sign`` and ``DELETE
+    /reviewers/{sub}``) so concurrent edits to other reviewers are not overwritten."""
+    from urllib.parse import quote
+
     p = plan_docs._plan(db, plan_id)
     _review_open(p)
     people = _reviewers(reviewers)
-    if plans.is_quiet(db, p["id"]):
-        return _want_reviewers(db, p, people)
-    client, store = ad._session(client, store)
-    share_ = _shared(db, p["id"], store)
-    if share_["access_refused"] == NOT_FOUND:
-        raise ServiceError("share_not_found", "the Library has no saved plan for this share, so its reviewers "
-                           "can't be changed. Stop sharing and build, then share it again.", 409)
-    _grant(db, p, share_["doc_id"], people, None, client, store)
-    changed = _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(share_["doc_id"], "/reviewers"),
-                                                         {"reviewers": people}, document=False, client=client,
-                                                         store=store))
-    _sent_reviewers(db, p)
-    if changed:
-        plan_docs._changed(db, p, p["rev"])
-    return link(db, p["id"])
+    want_version = None if expected_version is None else plans._version_number(expected_version)
+    want_key = None if expected_reviewers is None else _roster_key(_expected_reviewers(expected_reviewers))
+    guarded = want_version is not None or want_key is not None
+    with (plan_docs.revision_guard(db, p["id"]) if guarded else nullcontext()):
+        if guarded:
+            p = plan_docs._plan(db, plan_id)
+            _review_open(p)
+            latest = _check_local_version(db, p, want_version) if want_version is not None else None
+        if plans.is_quiet(db, p["id"]):
+            return _want_reviewers(db, p, people, expected_key=want_key)
+        client, store = ad._session(client, store)
+        share_ = _shared(db, p["id"], store)
+        if share_["access_refused"] == NOT_FOUND:
+            raise ServiceError("share_not_found", "the Library has no saved plan for this share, so its reviewers "
+                               "can't be changed. Stop sharing and build, then share it again.", 409)
+        if not guarded:
+            _grant(db, p, share_["doc_id"], people, None, client, store)
+            changed = _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(share_["doc_id"], "/reviewers"),
+                                                                 {"reviewers": people}, document=False, client=client,
+                                                                 store=store))
+            _sent_reviewers(db, p)
+            if changed:
+                plan_docs._changed(db, p, p["rev"])
+            return link(db, p["id"])
+
+        doc_id = share_["doc_id"]
+
+        def call(method: str, tail: str, body: dict | None = None) -> dict:
+            read = (method, tail) == ("GET", "")
+            return review_policies.ask(db, p, method, _path(doc_id, tail), body, document=read, design=read,
+                                       client=client, store=store)
+
+        view = call("GET", "")
+        if want_version is not None:
+            _check_library_version(p, share_, latest, view)
+        current_key = _roster_key(view.get("reviewers"))
+        if current_key is None or (want_key is not None and current_key != want_key):
+            raise _stale_reviewers(p)
+
+        # Re-check local state after the Library read: start_draft or build can land while GET is in flight.
+        p = plan_docs._plan(db, plan_id)
+        _review_open(p)
+        if want_version is not None:
+            _check_local_version(db, p, want_version)
+        elif plans.is_quiet(db, p["id"]):
+            raise _stale_reviewers(p)
+
+        before = {sub: req for sub, req in current_key}
+        after = {r["sub"]: r["required"] for r in people}
+        to_set = [(sub, req) for sub, req in after.items() if before.get(sub) != req]
+        to_remove = [sub for sub in before if sub not in after]
+
+        # Add/update before removing so a partial failure never leaves fewer required reviewers than expected.
+        final_view = view
+        try:
+            for sub, required in to_set:
+                final_view = ask_to_sign(call, sub, required)
+                want_reviewer(db, p, sub, required, notify=False)
+            for sub in to_remove:
+                final_view = call("DELETE", f"/reviewers/{quote(sub, safe='')}")
+                want_reviewer(db, p, sub, None, notify=False)
+        except Exception:
+            if final_view is not view and _remember(db, p["id"], final_view):
+                plan_docs._changed(db, p, p["rev"])
+            raise
+        if _remember(db, p["id"], final_view):
+            plan_docs._changed(db, p, p["rev"])
+        return link(db, p["id"])
 
 
 def _sent_reviewers(db: DB, p: dict) -> None:
