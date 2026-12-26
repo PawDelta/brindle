@@ -102,7 +102,6 @@ CLAIM_FOR = 60.0             # seconds a create or push in flight holds the plan
 # waits for its answer, and never looks for the doc it is still making.
 _creating: set[str] = set()
 _creating_lock = threading.Lock()
-_task_scope_shares: set[tuple[str, str, str]] = set()
 # One opening (open_draft) or discard (discard_library_draft) of a plan's Library draft at a
 # time in this process: a second waits for the first and then finds the draft as it left it.
 _opening: dict[str, threading.Lock] = {}
@@ -141,32 +140,6 @@ CONTEXT_WORDS = 2            # words either side a carried change must still hav
 class CreateInFlight(RuntimeError):
     """Another create of this plan's document holds its claim: it may yet
     land, so a share in the background asks again later."""
-
-
-def _begin_task_scope_share(plan_id: str, scope: dict) -> tuple[str, str, str]:
-    key = (plan_id, scope["kind"], scope["id"])
-    with _creating_lock:
-        if key in _task_scope_shares:
-            raise CreateInFlight("this task scope is already being shared")
-        _task_scope_shares.add(key)
-    return key
-
-
-def _end_task_scope_share(key: tuple[str, str, str]) -> None:
-    with _creating_lock:
-        _task_scope_shares.discard(key)
-
-
-@contextmanager
-def _task_scope_share_guard(plan_id: str, scope: dict, linked_task: bool):
-    if not linked_task:
-        yield
-        return
-    key = _begin_task_scope_share(plan_id, scope)
-    try:
-        yield
-    finally:
-        _end_task_scope_share(key)
 
 
 def link(db: DB, plan_id: str) -> dict | None:
@@ -884,7 +857,7 @@ def _find(owner: str, p: dict, client, store, *, design: bool = True) -> str | N
 
 
 def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *,
-            private_copy: str | None = None) -> str | None:
+            private_copy: str | None = None) -> str:
     """Link the plan to ``doc_id`` under ``claim`` (the row its share claimed).
     ``private_copy``: the document the plan was saved to before it went into its task's (``doc_id``), to be
     deleted now that this one has its text (_drop_private_copy).
@@ -894,11 +867,6 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
     here, before anything is granted on it."""
     plan_id = claim["plan_id"]
     with db.tx() as c:
-        state = c.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()
-        if state is not None and state["state"] == plans.CANCELLED:
-            c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
-                      (plan_id, claim["owner"], claim["claimed_at"]))
-            return None
         mine = c.execute("UPDATE plan_shares SET doc_id=?, remote_rev=?, local_rev=?, claimed_at=NULL"
                          " WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
                          (doc_id, remote_rev, local_rev, plan_id, claim["owner"], claim["claimed_at"])).rowcount
@@ -1031,10 +999,8 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: 
             c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
                       (plan_id, claim["owner"], claim["claimed_at"]))
 
-    def done(rev: int, local_rev: int) -> str | None:
-        linked = _linked(db, claim, doc_id, rev, local_rev, private_copy=copy)
-        if linked is None:
-            return None
+    def done(rev: int, local_rev: int) -> str:
+        _linked(db, claim, doc_id, rev, local_rev, private_copy=copy)
         _drop_private_copy(db, plan_id, client, store)
         return doc_id
 
@@ -1051,26 +1017,17 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: 
     except Exception as e:
         # A sign-in refused says nothing about the task, so it doesn't end a claim that may have written.
         refused = isinstance(e, ServiceError) and e.http_status in (403, 404, 409)
-        state = db.conn.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()
-        cancelled = state is not None and state["state"] == plans.CANCELLED
-        if resumed is not None and (refused or (not claim["remote_rev"] and not cancelled)):
+        if resumed is not None and (refused or not claim["remote_rev"]):
             give_up()
         if refused and e.http_status in (403, 404):
             raise plan_ownership._task_refused("not_yours", "You can't open this task any more.") from e
         raise
     base = doc["design"]["rev"]
     with db.tx() as c:
-        state = c.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()
-        if state is not None and state["state"] == plans.CANCELLED:
-            c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
-                      (plan_id, claim["owner"], claim["claimed_at"]))
-            return None
         if not c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=? AND doc_id IS NULL"
                          " AND owner=? AND claimed_at IS ?",
                          (base, cur["rev"], plan_id, claim["owner"], claim["claimed_at"])).rowcount:
             raise RuntimeError("this plan's share changed while it was being saved: share it again")
-        c.execute("UPDATE plan_task_links SET task_scopes=? WHERE plan_id=? AND task_doc=? "
-                  "AND account=? AND state='paired'", (json.dumps(doc.get("scopes") or []), plan_id, doc_id, claim["owner"]))
     try:
         rev = _publish_into_task(doc_id, base, _title(p) or doc["title"], content, client, store)
     except ServiceError:
@@ -1408,7 +1365,7 @@ def _file_in_repo(doc_id: str, folder: dict | None, client, store) -> None:
                                  api=lambda method, path, body=None: ad.api(method, path, body, client=client, store=store))
 
 
-def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None) -> str | None:
+def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None) -> str:
     """The plan's Library document, saved there first if it has none: the
     upload a first share makes, or, for a plan linked to a task, the write
     into the task's (_into_task). ``team`` and ``folder`` choose the format
@@ -1440,11 +1397,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     try:
         # Read under the claim: from here on the plan can be neither linked nor unlinked.
         if task := _paired_task(db, p["id"], ent.sub):
-            doc_id = _into_task(db, p, row, cur, content, resumed, task, client, store)
-            state = db.conn.execute("SELECT state FROM plans WHERE id=?", (p["id"],)).fetchone()
-            if state is not None and state["state"] == plans.CANCELLED:
-                return None
-            return doc_id
+            return _into_task(db, p, row, cur, content, resumed, task, client, store)
         return _create(db, p, row, cur, content, resumed, client, store, destination)
     finally:
         with _creating_lock:
@@ -1478,36 +1431,6 @@ def _scope_exists(db: DB, p: dict, doc_id: str, scope: dict, client, store) -> b
     if not isinstance(scopes, list):
         return None
     return any(isinstance(s, dict) and s.get("kind") == scope["kind"] and s.get("id") == scope["id"] for s in scopes)
-
-
-def _remember_task_scope(db: DB, plan_id: str, scope: dict) -> bool:
-    """Keep an absent scope until cleanup, even if the Library loses the grant reply."""
-    with db.tx() as c:
-        row = c.execute("SELECT added_scopes FROM plan_task_links WHERE plan_id=? AND state='published'",
-                        (plan_id,)).fetchone()
-        if row is None:
-            return False
-        scopes = json.loads(row["added_scopes"] or "[]")
-        if scope not in scopes:
-            scopes.append(scope)
-            c.execute("UPDATE plan_task_links SET added_scopes=? WHERE plan_id=? AND state='published'",
-                      (json.dumps(scopes), plan_id))
-            return True
-        return False
-
-
-def _forget_task_scope(db: DB, plan_id: str, scope: dict) -> None:
-    """Forget a newly recorded scope after the Library definitively refused its grant."""
-    with db.tx() as c:
-        row = c.execute("SELECT added_scopes FROM plan_task_links WHERE plan_id=? AND state='published'",
-                        (plan_id,)).fetchone()
-        if row is None:
-            return
-        scopes = json.loads(row["added_scopes"] or "[]")
-        if scope in scopes:
-            scopes.remove(scope)
-            c.execute("UPDATE plan_task_links SET added_scopes=? WHERE plan_id=? AND state='published'",
-                      (json.dumps(scopes), plan_id))
 
 
 def _doc_with_scope(db: DB, p: dict, scope: dict, client, store) -> str | None:
@@ -1554,44 +1477,28 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     elif only_if_exists:
         return link(db, p["id"])
     doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now)
-    if doc_id is None:
-        return None
-    task_link = db.conn.execute("SELECT 1 FROM plan_task_links WHERE plan_id=? AND task_doc=? AND state='published'",
-                                (p["id"], doc_id)).fetchone()
-    with _task_scope_share_guard(p["id"], scope, task_link is not None):
-        added_task_scope = (task_link is not None and
-                            _scope_exists(db, p, doc_id, scope, client, store) is False)
-        new_scope_recorded = _remember_task_scope(db, p["id"], scope) if added_task_scope else False
 
-        def send() -> None:
-            try:
-                review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
-                                    client=client, store=store)
-            except ad.Refused as e:
-                # The Library also reports concurrent design changes as conflicts. A confirmed
-                # removal can complete quietly because the panel reloads access after the write.
-                if existing_doc is None or (e.status, e.code) != (409, "conflict"):
-                    raise
-                if _scope_exists(db, p, doc_id, scope, client, store) is not False:
-                    raise
-
+    def send() -> None:
         try:
-            send()
+            review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
+                                client=client, store=store)
         except ad.Refused as e:
-            # The person's own share switch is off (moving their plans to this Mac turns it off) and it
-            # alone refused this share: they just asked to share, so it goes back on and the share is asked
-            # once more. Whenever that can't be established, nothing is written and the refusal stands.
-            if _share_switch_off(e) and _own_share_back_on(scope, client, store):
-                try:
-                    send()
-                except ad.Refused as second_error:
-                    if new_scope_recorded and second_error.status < 500:
-                        _forget_task_scope(db, p["id"], scope)
-                    raise
-            else:
-                if new_scope_recorded and e.status < 500:
-                    _forget_task_scope(db, p["id"], scope)
+            # The Library also reports concurrent design changes as conflicts. A confirmed
+            # removal can complete quietly because the panel reloads access after the write.
+            if existing_doc is None or (e.status, e.code) != (409, "conflict"):
                 raise
+            if _scope_exists(db, p, doc_id, scope, client, store) is not False:
+                raise
+
+    try:
+        send()
+    except ad.Refused as e:
+        # The person's own share switch is off (moving their plans to this Mac turns it off) and it
+        # alone refused this share: they just asked to share, so it goes back on and the share is asked
+        # once more. Whenever that can't be established, nothing is written and the refusal stands.
+        if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
+            raise
+        send()
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
     with plan_docs.revision_guard(db, p["id"]) if people is not None else nullcontext():
@@ -3190,13 +3097,6 @@ def drop_share(c, row) -> None:
     """Take a plan's share out in ``c``'s transaction (the caller's): its Library doc
     is queued to be unshared (:func:`_send_unshares`, at the next pass that reaches
     the Library), and its threads and link go. Whatever the review state."""
-    task_link = c.execute("SELECT 1 FROM plan_task_links WHERE plan_id=? AND account=? AND state='paired'",
-                          (row["plan_id"], row["owner"])).fetchone()
-    if row["doc_id"] is None and row["claimed_at"] is not None and task_link is not None:
-        # The Library may still commit a first publish. Keep its existing claim as
-        # the recovery record; _into_task removes it when that answer is known.
-        c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (row["plan_id"],))
-        return
     if row["doc_id"] is not None:
         c.execute("INSERT OR REPLACE INTO plan_unshares (doc_id, owner, created_at) VALUES (?,?,?)",
                   (row["doc_id"], row["owner"], time.time()))
@@ -3259,7 +3159,7 @@ def _gone(e: Exception) -> bool:
     return isinstance(e, ad.Refused) and e.status == 404
 
 
-def _unshare(doc_id: str, client, store, *, remove_scopes: list[dict] | None = None) -> None:
+def _unshare(doc_id: str, client, store) -> None:
     """Take a document out of every scope but its owner's. Already gone counts as done."""
     from urllib.parse import quote
 
@@ -3273,7 +3173,7 @@ def _unshare(doc_id: str, client, store, *, remove_scopes: list[dict] | None = N
     if not isinstance(owner, dict):
         raise RuntimeError("the Library didn't say who owns this plan")
     for scope in doc.get("scopes") or []:
-        if scope == owner or (remove_scopes is not None and scope not in remove_scopes):
+        if scope == owner:
             continue
         path = ad._doc_path(doc_id, f"/share/{quote(scope['kind'], safe='')}/{quote(scope['id'], safe='')}")
         try:
@@ -3285,33 +3185,14 @@ def _unshare(doc_id: str, client, store, *, remove_scopes: list[dict] | None = N
 
 def _send_unshares(db: DB, owner: str, client, store) -> None:
     """Unshare what this account stopped sharing. One failure leaves that one for the next pass."""
-    for row in db.conn.execute("SELECT u.doc_id,l.plan_id AS task_plan_id,l.added_scopes FROM plan_unshares u "
-                               "LEFT JOIN plan_task_links l "
-                               "ON l.task_doc=u.doc_id AND l.state='published' WHERE u.owner=?", (owner,)).fetchall():
+    for row in db.conn.execute("SELECT doc_id FROM plan_unshares WHERE owner=?", (owner,)).fetchall():
         try:
-            _unshare(row["doc_id"], client, store,
-                     remove_scopes=(json.loads(row["added_scopes"] or "[]")
-                                    if row["task_plan_id"] is not None else None))
+            _unshare(row["doc_id"], client, store)
         except Exception:  # noqa: BLE001 - offline, the org's key revoked: the next pass tries again
             log.debug("brindle: couldn't unshare %s yet", row["doc_id"], exc_info=True)
             continue
         with db.tx() as c:
             c.execute("DELETE FROM plan_unshares WHERE doc_id=?", (row["doc_id"],))
-            c.execute("UPDATE plan_task_links SET added_scopes='[]' WHERE task_doc=? AND state='published'",
-                      (row["doc_id"],))
-
-
-def _recover_cancelled_task_shares(db: DB, owner: str, now: float) -> None:
-    """Retire stale first-publish claims; cancelled work must not be retried forever."""
-    rows = db.conn.execute(
-        "SELECT s.plan_id,s.owner,s.claimed_at FROM plan_shares s "
-        "JOIN plans p ON p.id=s.plan_id JOIN plan_task_links l ON l.plan_id=s.plan_id AND l.account=s.owner "
-        "WHERE p.state=? AND s.doc_id IS NULL AND s.owner=? AND s.claimed_at IS NOT NULL "
-        "AND s.claimed_at<? AND l.state='paired'", (plans.CANCELLED, owner, now - CLAIM_FOR)).fetchall()
-    for row in rows:
-        with db.tx() as c:
-            c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
-                      (row["plan_id"], row["owner"], row["claimed_at"]))
 
 
 def _note_lapses(db: DB, client, store) -> None:
@@ -3350,7 +3231,6 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
         unavailable = e
     else:
         shared_reader.drain_pending(db, ent.sub, client, store, org_id=ent.org_id)
-        _recover_cancelled_task_shares(db, ent.sub, time.time() if now is None else now)
         # Every plan is saved to the Library, private until shared: a Library without Team keeps them too.
         save_owed(db, client=client, store=store, now=now)
         _drop_private_copies(db, ent.sub, client, store)

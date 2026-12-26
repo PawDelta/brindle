@@ -1568,9 +1568,7 @@ CREATE TABLE IF NOT EXISTS plan_task_links (
     because TEXT NOT NULL,         -- started_from_task | suggested | asked | by_hand
     linked_at INTEGER NOT NULL,
     task_version INTEGER,          -- the task's version when linked: a share writes over no later one
-    private_copy TEXT,             -- published: the plan's own document from before, until it is deleted
-    task_scopes TEXT,              -- scopes before the latest first-publish attempt
-    added_scopes TEXT              -- exact scopes this plan added to the task document
+    private_copy TEXT              -- published: the plan's own document from before, until it is deleted
 );
 -- The person's own tasks as reads brindle already made last told them.
 CREATE TABLE IF NOT EXISTS task_link_mine (
@@ -4023,8 +4021,7 @@ class DB:
     def _migrate_plan_task_links(self) -> None:
         def missing(c: sqlite3.Connection) -> list[tuple[str, str]]:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(plan_task_links)")}
-            return [(col, kind) for col, kind in (("task_version", "INTEGER"), ("private_copy", "TEXT"),
-                                                  ("task_scopes", "TEXT"), ("added_scopes", "TEXT"))
+            return [(col, kind) for col, kind in (("task_version", "INTEGER"), ("private_copy", "TEXT"))
                     if col not in cols]
 
         if not missing(self.conn):

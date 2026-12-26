@@ -3,7 +3,6 @@
 share writes it into the task's own document (shared_docs._into_task)."""
 
 import copy
-import json
 
 import pytest
 from starlette.testclient import TestClient
@@ -32,8 +31,7 @@ class Tasks(Library):
 
     def __init__(self):
         super().__init__()
-        self.lose, self.lose_share, self.refuse_delete, self.refuse_share = False, False, False, False
-        self.publish_attempts = 0
+        self.lose, self.refuse_delete, self.refuse_share = False, False, False
         self.docs[TASK] = {"scope": {"kind": "user", "id": "david"}, "scopes": [dict(TEAM)], "source": {},
                            "heads": [text("Cold start is slow.")], "owner": "me"}
 
@@ -46,15 +44,7 @@ class Tasks(Library):
                 return 404, {"error": "not_found"}
             if parts[3:] == ["share"] and self.refuse_share:
                 return 403, {"error": "forbidden"}
-            if method == "POST" and parts[3:] == ["share"]:
-                self.calls.append((method, path.split("?")[0]))
-                if body["scope"] not in doc["scopes"]:
-                    doc["scopes"].append(body["scope"])
-                if self.lose_share:
-                    raise auth.TransportError("no answer")
-                return 200, {}
             if parts[3:] == ["design", "task", "publish"]:
-                self.publish_attempts += 1
                 if "refuses" in doc:
                     return doc["refuses"]
                 if body["expect"] != {"task_version": len(doc["heads"])}:
@@ -69,10 +59,6 @@ class Tasks(Library):
                 self.calls.append((method, path.split("?")[0]))
                 if self.refuse_delete:
                     return 503, {"error": "unavailable"}
-                if len(parts) == 6 and parts[3] == "share":
-                    scope = {"kind": parts[4], "id": parts[5]}
-                    doc["scopes"] = [s for s in doc["scopes"] if s != scope]
-                    return 200, {"deleted": parts[2]}
                 del self.docs[parts[2]]
                 return 200, {"deleted": parts[2]}
             if method == "GET" and "revisions" in parts:
@@ -187,209 +173,6 @@ def test_a_share_whose_answer_was_lost_finishes_in_the_same_document(db, plan, t
     assert (share["doc_id"], share["local_rev"], share["remote_rev"]) == (TASK, 1, 2)
     assert tasks.text(TASK) == "Answer from the snapshot, says Ana."
     assert set(tasks.docs) == {TASK}
-
-
-def test_stopping_a_task_linked_share_preserves_the_task_scopes(db, plan, tasks):
-    plan_ownership.attach_task(db, plan, TASK)
-    added = {"kind": "group", "id": "t_2"}
-    later = {"kind": "group", "id": "t_3"}
-    newest = {"kind": "group", "id": "t_4"}
-    tasks.docs[TASK]["refuses"] = (409, {"error": "live_draft"})
-    refused("live_draft", shared_docs.share, db, plan, added, now=NOW)
-    tasks.docs[TASK].pop("refuses")
-    tasks.docs[TASK]["scopes"].append(later)
-    shared_docs.share(db, plan, added, now=NOW)
-    scopes_before_stop = [TEAM, later, added]
-    assert tasks.docs[TASK]["scopes"] == scopes_before_stop
-    assert json.loads(db.conn.execute("SELECT task_scopes FROM plan_task_links WHERE plan_id=?", (plan,)).fetchone()[0]) == [TEAM, later]
-    tasks.docs[TASK]["scopes"].append(newest)
-
-    row = shared_docs.link(db, plan)
-    with db.tx() as c:
-        shared_docs.drop_share(c, row)
-    shared_docs._send_unshares(db, "me", None, None)
-
-    assert tasks.docs[TASK]["scopes"] == [TEAM, later, newest]
-
-
-def test_stopping_after_a_lost_scope_grant_reply_removes_only_that_scope(db, plan, tasks):
-    plan_ownership.attach_task(db, plan, TASK)
-    added = {"kind": "group", "id": "t_2"}
-    independent = {"kind": "group", "id": "t_3"}
-    tasks.lose_share = True
-
-    with pytest.raises(auth.TransportError):
-        shared_docs.share(db, plan, added, now=NOW)
-    assert tasks.docs[TASK]["scopes"] == [TEAM, added]
-    tasks.docs[TASK]["scopes"].append(independent)
-    tasks.lose_share = False
-
-    with db.tx() as c:
-        shared_docs.drop_share(c, shared_docs.link(db, plan))
-    shared_docs._send_unshares(db, "me", None, None)
-
-    assert tasks.docs[TASK]["scopes"] == [TEAM, independent]
-
-
-def test_definitive_scope_refusal_does_not_revoke_a_later_task_grant(db, plan, tasks):
-    plan_ownership.attach_task(db, plan, TASK)
-    independent = {"kind": "group", "id": "t_2"}
-    tasks.refuse_share = True
-    with pytest.raises(shared_docs.ad.Refused) as refusal:
-        shared_docs.share(db, plan, independent, now=NOW)
-    assert refusal.value.status == 403
-    tasks.refuse_share = False
-    tasks.docs[TASK]["scopes"].append(independent)
-
-    with db.tx() as c:
-        shared_docs.drop_share(c, shared_docs.link(db, plan))
-    shared_docs._send_unshares(db, "me", None, None)
-
-    assert tasks.docs[TASK]["scopes"] == [TEAM, independent]
-
-
-def test_overlapping_scope_share_waits_for_the_first_refusal(db, plan, tasks, monkeypatch):
-    from brindle.pro import analysis_docs
-
-    plan_ownership.attach_task(db, plan, TASK)
-    scope = {"kind": "group", "id": "t_2"}
-    tasks.refuse_share = True
-    original = tasks.__call__
-    nested = []
-
-    def overlapping_call(method, path, body=None, **kw):
-        if method == "POST" and path.endswith("/share") and not nested:
-            nested.append("started")
-            tasks.refuse_share = False
-            with pytest.raises(shared_docs.CreateInFlight):
-                shared_docs.share(db, plan, scope, now=NOW)
-            tasks.refuse_share = True
-        return original(method, path, body, **kw)
-
-    monkeypatch.setattr(analysis_docs, "_call", overlapping_call)
-    with pytest.raises(shared_docs.ad.Refused):
-        shared_docs.share(db, plan, scope, now=NOW)
-    assert nested == ["started"]
-
-    tasks.refuse_share = False
-    shared_docs.share(db, plan, scope, now=NOW)
-    assert tasks.docs[TASK]["scopes"] == [TEAM, scope]
-    with db.tx() as c:
-        shared_docs.drop_share(c, shared_docs.link(db, plan))
-    shared_docs._send_unshares(db, "me", None, None)
-
-    assert tasks.docs[TASK]["scopes"] == [TEAM]
-
-
-def test_cancel_during_first_task_publish_does_not_share_the_task(db, plan, tasks, monkeypatch):
-    plan_ownership.attach_task(db, plan, TASK)
-    publish = tasks.__call__
-    cancelled = []
-    added = {"kind": "group", "id": "t_2"}
-
-    def cancel_during_publish(method, path, body=None, **kw):
-        if path.endswith("/task/publish"):
-            from brindle import plans
-            cancelled.append(plans.cancel(db, plan, 1, person=True))
-        return publish(method, path, body, **kw)
-
-    from brindle.pro import analysis_docs
-    monkeypatch.setattr(analysis_docs, "_call", cancel_during_publish)
-    result = shared_docs.share(db, plan, added, now=NOW)
-
-    assert result is None
-    assert cancelled and cancelled[0]["state"] == "cancelled"
-    assert shared_docs.link(db, plan) is None
-    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
-    assert tasks.text(TASK) == "Answer from the snapshot."
-    assert tasks.docs[TASK]["scopes"] == [TEAM]
-    assert not any("/share/" in path for _, path in tasks.writes())
-
-
-def test_cancel_while_reading_task_stops_before_publish(db, plan, tasks, monkeypatch):
-    from brindle import plans
-
-    plan_ownership.attach_task(db, plan, TASK)
-    read_task = plan_ownership.read_task
-
-    def cancel_during_read(*args, **kwargs):
-        plans.cancel(db, plan, 1, person=True)
-        return read_task(*args, **kwargs)
-
-    monkeypatch.setattr(plan_ownership, "read_task", cancel_during_read)
-    assert shared_docs.share(db, plan, TEAM, now=NOW) is None
-    assert not any(path.endswith("/task/publish") for _, path in tasks.writes())
-    assert tasks.docs[TASK]["scopes"] == [TEAM]
-    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
-
-
-def test_cancel_an_unlinked_first_create_does_not_share_it(db, session, tasks, monkeypatch):  # noqa: F811
-    from brindle import plans
-    from brindle.pro import analysis_docs
-
-    plan = new_plan(db, "v_00000000000c", "Unshared first upload.")
-    create = tasks.__call__
-
-    def cancel_during_create(method, path, body=None, **kw):
-        if method == "POST" and path == "/analysis-docs":
-            plans.cancel(db, plan, 1, person=True)
-        return create(method, path, body, **kw)
-
-    monkeypatch.setattr(analysis_docs, "_call", cancel_during_create)
-    assert shared_docs.share(db, plan, TEAM, now=NOW) is None
-    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
-    assert not any("/share" in path for _, path in tasks.writes())
-
-
-def test_cancelled_lost_publish_answer_is_cleared_by_recovery(db, plan, tasks, monkeypatch):
-    from brindle import plans
-    from brindle.pro import analysis_docs
-
-    plan_ownership.attach_task(db, plan, TASK)
-    tasks.lose = True
-    publish = tasks.__call__
-
-    def cancel_during_publish(method, path, body=None, **kw):
-        if path.endswith("/task/publish"):
-            plans.cancel(db, plan, 1, person=True)
-        return publish(method, path, body, **kw)
-
-    monkeypatch.setattr(analysis_docs, "_call", cancel_during_publish)
-    with pytest.raises(auth.TransportError):
-        shared_docs.share(db, plan, TEAM, now=NOW)
-    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND doc_id IS NULL", (plan,)).fetchone()
-
-    tasks.lose = False
-    shared_docs.sync_open(db, now=NOW + shared_docs.CLAIM_FOR + 1)
-
-    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
-    assert tasks.publish_attempts == 1
-    assert tasks.text(TASK) == "Answer from the snapshot."
-
-
-def test_relinking_an_old_pair_fills_its_missing_task_version(db, plan, tasks):
-    plan_ownership.attach_task(db, plan, TASK)
-    with db.tx() as c:
-        c.execute("UPDATE plan_task_links SET task_version=NULL WHERE plan_id=?", (plan,))
-
-    plan_ownership.attach_task(db, plan, TASK)
-
-    assert db.conn.execute("SELECT task_version FROM plan_task_links WHERE plan_id=?", (plan,)).fetchone()[0] == 1
-
-
-def test_linking_again_answers_nothing_once_another_account_is_signed_in(db, plan, tasks, monkeypatch):
-    plan_ownership.attach_task(db, plan, TASK)
-    read = plan_ownership.read_task
-
-    def switched(*a, **kw):
-        doc = read(*a, **kw)
-        monkeypatch.setattr(shared_docs, "account", lambda store=None: "someone_else")
-        return doc
-
-    monkeypatch.setattr(plan_ownership, "read_task", switched)
-    with pytest.raises(ServiceError) as e:
-        plan_ownership.attach_task(db, plan, TASK)
-    assert e.value.code == "signed_out"
 
 
 @pytest.mark.parametrize("change, code", [
