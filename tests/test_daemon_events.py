@@ -718,3 +718,19 @@ def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, mo
     head.write_text("b" * 40)
     changed = [m for m in sweep() if m.get("kind") == "session.changed"]
     assert [(m["root_id"], m["workspace_id"]) for m in changed] == [("s", "w")]
+
+
+def test_a_filtered_feed_keeps_an_event_published_while_it_reads(db, monkeypatch):
+    from brindle.daemon.events import Feed
+
+    feed = Feed(db, repo_root="/repo", panes=list)
+    real = bus.tail
+
+    def tail(*args, **kwargs):
+        rows = real(*args, **kwargs)
+        monkeypatch.setattr(bus, "tail", real)
+        bus.publish(db, "session.changed", repo_root="/repo", root_id="s")
+        return rows
+
+    monkeypatch.setattr(bus, "tail", tail)
+    assert [e["kind"] for e in feed.events() + feed.events()] == ["session.changed"]

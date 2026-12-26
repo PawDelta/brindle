@@ -498,15 +498,18 @@ describe("inbox", () => {
     // The older read's own event, later still and with an Inbox read out, takes neither the card nor its row in that read.
     const reads: ((items: InboxItemDTO[]) => void)[] = [];
     const held = vi.spyOn(client, "inbox").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
-    await act(async () => {
-      void sync.refresh();
-      daemon.publish("visual.read", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev: 1, pending: false } });
-    });
+    const readEvent = (rev: number) => daemon.publish("visual.read", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev, pending: false } });
+    await act(async () => { void sync.refresh(); readEvent(1); });
     expect(waits()).toBe(true);
     await act(async () => reads[0]!(daemon.data.inbox));
     expect(waits()).toBe(true);
+    // The newer revision's read stands, though an older one's event comes after it: the read still out can't put it back.
+    await act(async () => { readEvent(2); readEvent(1); });
+    await act(async () => reads[1]!(daemon.data.inbox));
+    expect(waits()).toBe(false);
     held.mockRestore();
-    await act(async () => { reads.slice(1).forEach((resolve) => resolve(daemon.data.inbox)); await sync.idle(); });
+    daemon.data.inbox = [];
+    await act(async () => { reads.slice(2).forEach((resolve) => resolve([])); await sync.idle(); });
   });
 
   it("a waiting plan opens in the planning view and offers no approve/deny here", async () => {

@@ -519,7 +519,8 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       // waits (a question waits for its answer). Out of the Inbox and its badge at once, then read afresh.
       const id = e.payload.visual;
       if (typeof id !== "string" || (e.kind === "visual.read" && e.payload.pending !== false)) return { ...state, stale: true };
-      const rev = typeof e.payload.rev === "number" ? e.payload.rev : Infinity;
+      // An older revision's event can come after a newer one's: the newest settled stands.
+      const rev = Math.max(typeof e.payload.rev === "number" ? e.payload.rev : Infinity, state.settledVisuals[id]?.rev ?? 0);
       return {
         ...state,
         stale: true,

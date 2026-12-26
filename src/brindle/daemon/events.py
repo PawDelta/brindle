@@ -311,6 +311,9 @@ class Feed:
 
     def events(self) -> list[dict]:
         out: list[dict] = []
+        newest = 0
+        if self.repo_root is not None:      # the filter hides rows: step over those here before it reads
+            newest = self.db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
         while True:
             rows = bus.tail(self.db, self.last, repo_root=self.repo_root, limit=PAGE)
             if not rows:
@@ -319,9 +322,7 @@ class Feed:
             out += [{"type": "event", **r} for r in rows]
             if len(rows) < PAGE:
                 break
-        if self.repo_root is not None:      # the filter hides rows: step over them
-            row = self.db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
-            self.last = max(self.last, row)
+        self.last = max(self.last, newest)
         return out
 
     @sweep_timing.timed("event_feed")
