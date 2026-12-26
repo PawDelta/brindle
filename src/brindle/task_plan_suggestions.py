@@ -140,8 +140,11 @@ def _first_lines(markdown: str) -> str:
 def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.TaskText]:
     """The tasks to ask about for this plan, best first and three at most; [] to ask nothing.
 
-    A plan not yet shared, written in a session started from a task, is linked here instead.
-    A shared one is never linked unasked."""
+    A plan not yet in the Library, written in a session started from a task, is linked here
+    instead. "In the Library" means shared, or a share in flight: linking such a plan would
+    change what teammates see, while a private automatic save changes nothing for them and
+    doesn't count. A plan in the Library is never linked unasked; the task its session was
+    started from leads the question whatever its score, being a fact and not a guess."""
     account = shared_docs.account()
     plan = account and _open(db, plan_id, account)
     if not plan:
@@ -159,10 +162,12 @@ def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.
             return []
         if plan["phase"] != plans.P_DRAFT:
             return []
-        picked = task_plan_match.shortlist(
+        picked = [task.doc_id for task in task_plan_match.shortlist(
             task_plan_match.PlanText(plan["title"], _first_lines(plan["markdown"])),
-            [task for task in mine if not _taken(db, task.doc_id)])
-        shown = [found for task in picked if (found := _confirmed(read_task, task.doc_id, account))]
+            [task for task in mine if not _taken(db, task.doc_id)])]
+        if fact and plan["shared"]:
+            picked = [fact, *(doc_id for doc_id in picked if doc_id != fact)][:3]
+        shown = [task for doc_id in picked if (task := _confirmed(read_task, doc_id, account))]
     except Exception:  # noqa: BLE001 - an optional question: say nothing, the next event asks again
         return []
     # The reads took time: the account, the plan or an answer may have changed under them.

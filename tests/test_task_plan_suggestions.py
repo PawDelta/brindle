@@ -114,16 +114,21 @@ def test_none_of_these_is_for_good_even_if_given_during_the_read(db, world):
     assert world.ask(plan) == []
 
 
-def test_a_shared_plan_is_asked_by_match_and_not_linked(db, world):
+@pytest.mark.parametrize("save, asked, linked", [
+    pytest.param("UPDATE plans SET library_doc_id='private'", [], True, id="saved privately"),
+    pytest.param("INSERT INTO plan_shares (plan_id, doc_id, owner) SELECT id, 'shared', 'me' FROM plans",
+                 ["low", "snap"], False, id="shared"),
+])
+def test_only_a_shared_plan_keeps_its_session_task_as_a_question(db, world, save, asked, linked):
     started = world.session("s")
     world.task("low", "Dictation")
     world.task("snap", SNAPSHOT)
     suggestions.started_from_task(db, started, "me", "low")
     plan = world.plan(started)
     with db.tx() as c:
-        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?,'shared','me')", (plan,))
-    assert world.ask(plan) == ["snap"]
-    assert suggestions.link_of(db, plan) is None
+        c.execute(save)
+    assert world.ask(plan) == asked
+    assert (suggestions.link_of(db, plan) is not None) is linked
 
 
 @pytest.mark.parametrize("from_task_session, change", [
