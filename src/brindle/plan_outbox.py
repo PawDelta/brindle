@@ -595,7 +595,7 @@ def resend_chat(db, owner, doc, client_id):
             outcome = "missing"
         else:
             files = [f for f, _ in _refused_files(db, owner, doc, client_id)]
-            claimed = conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL WHERE owner=? AND doc=? AND "
+            claimed = conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL, attempted=0 WHERE owner=? AND doc=? AND "
                                    "client_id=? AND kind!='plan' AND state='refused'",
                                    (owner, doc, client_id)).rowcount > 0
             if claimed and files:
@@ -726,6 +726,11 @@ def chat_delivery_lock(db, owner, doc):
     return _locks[hash((db.path, owner, doc)) % len(_locks)]
 
 
+def _clear_unconfirmed_since(conn, row):
+    if row["kind"] == "chat" and row["tail"] == "/messages" and row["attempted"]:
+        conn.execute("UPDATE plan_outbox SET attempted=0 WHERE seq=? AND state='waiting'", (row["seq"],))
+
+
 def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wait=True, resolve_library=None):
     """Persist before sending, then send the doc's waiting chat rows in order, one at a time.
 
@@ -734,7 +739,9 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
     client_id as ``idempotency_key``, so a row whose first send was cut off is simply sent again and
     the server answers with the first result. A network error, a server error or a 429 stops the
     pass and leaves the rows waiting; a named 4xx marks its row refused and the pass goes on, except
-    ``chat_busy``, which stops the pass. An unnamed 4xx leaves its row waiting and the pass goes on.
+    ``chat_busy``, which stops the pass. An unnamed 4xx keeps that message stream waiting and lets
+    other streams continue; after ten minutes of those answers, the message is refused and its stream
+    continues in order.
     Returns
     ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``.
     ``ChatDeliveryDeferred`` keeps just that row waiting and the pass goes on.
@@ -762,10 +769,15 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
             "SELECT client_id,state,payload FROM plan_outbox WHERE owner=? AND doc=? AND kind='file' "
             "AND state IN ('sent','refused') AND client_id IN (SELECT value FROM json_each(?))",
             (owner, doc, json.dumps(wanted)))} if wanted else {}
+        blocked_streams = set()
         for row in waiting:
             if airgap.enabled():
                 break
             body = mask_data(json.loads(row["payload"]))
+            stream = ((row["tail"], body.get("root") or 0)
+                      if row["kind"] == "chat" and row["tail"] == "/messages" else None)
+            if stream is not None and stream in blocked_streams:
+                continue
             named = body.get("files") if isinstance(body.get("files"), list) else []
             if any(files.get(f, ("", None))[0] == "refused" for f in named):
                 # A file is sent before the message that names it; a refused file refuses the message.
@@ -803,6 +815,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
             try:
                 reply = send(row["tail"], body) or {}
             except ChatDeliveryDeferred:
+                _clear_unconfirmed_since(conn, row)
                 continue
             except Exception as exc:
                 code = _named_refusal(exc)
@@ -810,15 +823,31 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
                 if code is None:
                     status = getattr(exc, "status", None)
                     if network_error(exc):
+                        _clear_unconfirmed_since(conn, row)
                         break
                     if isinstance(status, int):
                         if status in (401, 408, 429):
+                            _clear_unconfirmed_since(conn, row)
                             break
                         if 400 <= status < 500:
+                            if row["kind"] == "chat" and row["tail"] == "/messages":
+                                now = time.time()
+                                since = row["attempted"] or 0
+                                if since and now - since >= 600:
+                                    conn.execute(f"{_REFUSE}, code='unconfirmed' WHERE seq=? "
+                                                 "AND client_id=? AND state='waiting'",
+                                                 (row["seq"], row["client_id"]))
+                                    continue
+                                if not since:
+                                    conn.execute("UPDATE plan_outbox SET attempted=? WHERE seq=? AND state='waiting'",
+                                                 (now, row["seq"]))
+                                blocked_streams.add(stream)
                             continue
+                        _clear_unconfirmed_since(conn, row)
                         break
                     # This row stays at the head of its conversation's queue. The type alone: an
                     # exception's text can quote the message or a token.
+                    _clear_unconfirmed_since(conn, row)
                     log.warning("brindle: a Team chat %s row couldn't be sent (%s); the rows after it wait",
                                 row["kind"], type(exc).__name__)
                     raise
@@ -893,7 +922,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
                                 and type(entry.get("at")) in (int, float)):
                             kept["acted_at"] = entry["at"]
                             break
-            saved = conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
+            saved = conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=?, attempted=0 "
                                  "WHERE seq=? AND client_id=? AND state='waiting'",
                                  (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
             if saved.rowcount and decision and (not row["launch"] or launch):

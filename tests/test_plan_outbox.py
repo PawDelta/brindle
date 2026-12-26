@@ -495,30 +495,45 @@ def test_withdrawn_batch_skips_refused_rows_but_still_deletes_the_log(db):
     assert [(r["client_id"], r["state"]) for r in rows] == [("status", "refused"), ("log", "refused")]
 
 
-def test_chat_reliability_unnamed_gateway_refusals_wait_without_blocking_later_rows(db):
-    doc = "org_a/c_general"
-    for key in ("k1", "k2", "k4"):
-        plan_outbox.queue_chat(db, "usr_me", doc, (key, "/messages", {"text": key}))
-    plan_outbox.queue_chat(db, "usr_me", doc, ("k3", "/status", {"text": "status"}), kind="session")
-    refusals = {"k1": analysis_docs.Refused("gateway", 403),
-                "k2": analysis_docs.Refused("gateway", 404),
-                "k3": analysis_docs.Refused("not a member", 403, "not_a_member")}
+def test_chat_reliability_unnamed_gateway_errors_preserve_stream_order_with_a_limit(db, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(plan_outbox, "time", SimpleNamespace(time=lambda: now[0]))
+    doc, other = "org_a/c_general", "org_a/c_other"
+    plan_outbox.queue_chat(db, "usr_me", doc, ("k1", "/messages", {"text": "first"}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("k2", "/messages", {"text": "second"}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("s1", "/log", {"text": "log"}), kind="session")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("s2", "/status", {"text": "status"}), kind="session")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("thread", "/messages", {"text": "reply", "root": 1}))
+    plan_outbox.queue_chat(db, "usr_me", other, ("other", "/messages", {"text": "other"}))
+    errors = {"k1": (403, None), "s1": (404, None), "s2": (403, "not_a_member")}
     sent = []
 
     def send(tail, body):
-        if body["idempotency_key"] in refusals:
-            raise refusals.pop(body["idempotency_key"])
-        sent.append(body["idempotency_key"])
+        key = body["idempotency_key"]
+        if key in errors:
+            status, code = errors[key]
+            raise analysis_docs.Refused("gateway", status, code)
+        sent.append(key)
         return {}
 
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
     assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
-        ("k1", "waiting", None), ("k2", "waiting", None), ("k3", "refused", "not_a_member")]
-    assert sent == ["k4"]
+        ("k1", "waiting", None), ("k2", "waiting", None), ("s1", "waiting", None),
+        ("s2", "refused", "not_a_member")]
+    assert sent == ["thread"]
+    assert plan_outbox.deliver_chat(db, "usr_me", other, send)["rows"] == []
+    assert sent == ["thread", "other"]
 
+    now[0] += 599
+    plan_outbox.deliver_chat(db, "usr_me", doc, send)
+    assert sent == ["thread", "other"]
+
+    now[0] += 2
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
-    assert sent == ["k4", "k1", "k2"]
-    assert [(r["client_id"], r["state"]) for r in rows] == [("k3", "refused")]
+    assert sent == ["thread", "other", "k2"]
+    assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
+        ("k1", "refused", "unconfirmed"), ("s1", "waiting", None),
+        ("s2", "refused", "not_a_member")]
 
 
 @pytest.mark.parametrize("bytes_kept", [
