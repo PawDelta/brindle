@@ -92,7 +92,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
   const inbox = useAppState((s) => s.inbox);
   const generation = useAppState((s) => s.chatAccount.generation);
   const [writing, setWriting] = useState<Writing>();
-  const [notice, setNotice] = useState<{ text: string; stopped?: boolean }>({ text: "" });
+  const [notice, setNotice] = useState<{ account: ChatAccount; text: string; stopped?: boolean }>();
   const account = verifiedChatAccount(chat);
   const served = chatServed(chat);
   const [saved, setSaved] = useState(0);
@@ -136,8 +136,8 @@ export function useRemind(client: DaemonClient, session: string | null) {
         if (next.state === record.state) return;
         if (!saveIfCurrent(key, record, next)) return;
         setSaved((n) => n + 1);
-        if (next.state === "sent") setNotice({ text: `Reminder sent to ${fullName(person)}` });
-        if (next.state === "refused") setNotice({ text: `Your reminder to ${fullName(person)} wasn't sent.`, stopped: true });
+        if (next.state === "sent") setNotice({ account, text: `Reminder sent to ${fullName(person)}` });
+        if (next.state === "refused") setNotice({ account, text: `Your reminder to ${fullName(person)} wasn't sent.`, stopped: true });
       }, () => {});
     }
     return () => { live = false; };
@@ -146,7 +146,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
   // Another account, or another session's Inbox: the box goes with what it was opened on.
   if (writing && (!chatAccountFresh(chat, writing.account) || writing.generation !== generation)) {
     setWriting(undefined);
-    setNotice({ text: "Your account changed, so the reminder wasn't sent.", stopped: true });
+    if (account) setNotice({ account, text: "Your account changed, so the reminder wasn't sent.", stopped: true });
   } else if (writing && writing.session !== session) setWriting(undefined);
 
   // The person the row is waiting on: the first in its order (the row's avatar) who can be messaged.
@@ -166,8 +166,10 @@ export function useRemind(client: DaemonClient, session: string | null) {
   }
 
   async function deliver(to: Writing, record: string, key: string, linked: string | undefined, message: ComposerSend) {
+    const currentAccount = () => chatAccountFresh(store.getState().chat, to.account)
+      && store.getState().chatAccount.generation === to.generation;
     const check = () => {
-      if (!chatAccountFresh(store.getState().chat, to.account) || store.getState().chatAccount.generation !== to.generation) {
+      if (!currentAccount()) {
         throw new Error("Your account changed, so nothing was sent.");
       }
       if (!stillWaiting(store.getState().inbox, to)) throw new Error(`${fullName(to.person)} is no longer waiting on this.`);
@@ -219,7 +221,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
       try {
         await client.chatDiscard(refused.conv, refused.client_id, to.account);
       } catch (error) {
-        setSaved((n) => n + 1);
+        if (currentAccount()) setSaved((n) => n + 1);
         throw error;
       }
       if (saveIfCurrent(record, refused, undefined)) latest = undefined;
@@ -247,7 +249,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
     } catch (error) {
       // A refusal before the outbox took the key restores what was there before this post.
       if (refusedBeforeQueue(error)) saveIfCurrent(record, posted, latest);
-      setSaved((n) => n + 1);
+      if (currentAccount()) setSaved((n) => n + 1);
       throw error;
     }
     if (answer.state === "refused") {
@@ -256,9 +258,10 @@ export function useRemind(client: DaemonClient, session: string | null) {
     }
     const sent = answer.state === "sent";
     const savedReply = saveIfCurrent(record, posted, keep(sent ? "sent" : "sending"));
+    if (!currentAccount()) return;
     setSaved((n) => n + 1);
     setWriting((now) => now === to ? undefined : now);
-    if (savedReply) setNotice({ text: sent ? `Reminder sent to ${fullName(to.person)}` : `Sending your reminder to ${fullName(to.person)}` });
+    if (savedReply) setNotice({ account: to.account, text: sent ? `Reminder sent to ${fullName(to.person)}` : `Sending your reminder to ${fullName(to.person)}` });
   }
 
   const gone = writing && !stillWaiting(inbox, writing);
@@ -274,7 +277,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
     start(item) {
       const person = remindee(item);
       if (!person || !account) return;
-      setNotice({ text: "" });
+      setNotice(undefined);
       setWriting({ item, person, account, generation, session });
     },
     cancel: () => setWriting(undefined),
@@ -282,7 +285,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
       writing={writing} gone={!!gone} kept={readSaved<Sent>(sentKey(writing.account, writing.item, writing.person))}
       onSend={send} onCancel={() => setWriting(undefined)} />,
   };
-  return { shelf, notice };
+  return { shelf, notice: notice && chatAccountFresh(chat, notice.account) ? notice : { text: "", stopped: false } };
 }
 
 function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {

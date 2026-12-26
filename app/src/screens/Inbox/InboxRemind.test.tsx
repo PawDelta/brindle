@@ -61,7 +61,7 @@ const deliver = (daemon: FakeDaemon) => act(async () => {
 const rowText = (shelf: ReturnType<typeof within>) => shelf.getByRole("button", { name: /Audit log export/ }).textContent;
 
 it("sends a direct message with the item linked and gives focus back to the row's Remind", async () => {
-  const { daemon, open } = setup();
+  const { daemon, open, store, state } = setup();
   open();
   const { shelf, box } = await write("Can you get to this today?");
   expect(shelf.getByTestId("library-linked").dataset.doc).toBe("d_audit");
@@ -77,6 +77,24 @@ it("sends a direct message with the item linked and gives focus back to the row'
   await deliver(daemon);
   expect(rowText(shelf)).toContain("reminded just now");
   expect(screen.getByTestId("remind-status").textContent).toContain("Ana Ruiz");
+  await act(async () => { store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "other" } } }); });
+  expect(screen.getByTestId("remind-status").textContent).toBe("");
+});
+
+it("keeps a late reminder answer out of the next account's Inbox", async () => {
+  const { client, store, state, open } = setup();
+  let release!: () => void;
+  vi.spyOn(client, "chatPost").mockImplementationOnce((conv, { client_id }) => new Promise((done) => {
+    release = () => done({ conv, client_id, state: "sent" });
+  }));
+  open();
+  await press((await write("Ping")).box);
+  await act(async () => { store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "other" } } }); });
+  const status = () => screen.getByTestId("remind-status").textContent;
+  const changed = status();
+  expect(changed).not.toContain("Ana Ruiz");
+  await act(async () => release());
+  expect(status()).toBe(changed);
 });
 
 it.each(["Ping", "Pong"])("gives the day back after a later refusal, and sending %s leaves one row", async (text) => {
