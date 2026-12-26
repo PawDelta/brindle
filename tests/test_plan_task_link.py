@@ -231,6 +231,23 @@ def test_stopping_after_a_lost_scope_grant_reply_removes_only_that_scope(db, pla
     assert tasks.docs[TASK]["scopes"] == [TEAM, independent]
 
 
+def test_definitive_scope_refusal_does_not_revoke_a_later_task_grant(db, plan, tasks):
+    plan_ownership.attach_task(db, plan, TASK)
+    independent = {"kind": "group", "id": "t_2"}
+    tasks.refuse_share = True
+    with pytest.raises(shared_docs.ad.Refused) as refusal:
+        shared_docs.share(db, plan, independent, now=NOW)
+    assert refusal.value.status == 403
+    tasks.refuse_share = False
+    tasks.docs[TASK]["scopes"].append(independent)
+
+    with db.tx() as c:
+        shared_docs.drop_share(c, shared_docs.link(db, plan))
+    shared_docs._send_unshares(db, "me", None, None)
+
+    assert tasks.docs[TASK]["scopes"] == [TEAM, independent]
+
+
 def test_cancel_during_first_task_publish_does_not_share_the_task(db, plan, tasks, monkeypatch):
     plan_ownership.attach_task(db, plan, TASK)
     publish = tasks.__call__

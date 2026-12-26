@@ -1453,16 +1453,32 @@ def _scope_exists(db: DB, p: dict, doc_id: str, scope: dict, client, store) -> b
     return any(isinstance(s, dict) and s.get("kind") == scope["kind"] and s.get("id") == scope["id"] for s in scopes)
 
 
-def _remember_task_scope(db: DB, plan_id: str, scope: dict) -> None:
+def _remember_task_scope(db: DB, plan_id: str, scope: dict) -> bool:
     """Keep an absent scope until cleanup, even if the Library loses the grant reply."""
+    with db.tx() as c:
+        row = c.execute("SELECT added_scopes FROM plan_task_links WHERE plan_id=? AND state='published'",
+                        (plan_id,)).fetchone()
+        if row is None:
+            return False
+        scopes = json.loads(row["added_scopes"] or "[]")
+        if scope not in scopes:
+            scopes.append(scope)
+            c.execute("UPDATE plan_task_links SET added_scopes=? WHERE plan_id=? AND state='published'",
+                      (json.dumps(scopes), plan_id))
+            return True
+        return False
+
+
+def _forget_task_scope(db: DB, plan_id: str, scope: dict) -> None:
+    """Forget a newly recorded scope after the Library definitively refused its grant."""
     with db.tx() as c:
         row = c.execute("SELECT added_scopes FROM plan_task_links WHERE plan_id=? AND state='published'",
                         (plan_id,)).fetchone()
         if row is None:
             return
         scopes = json.loads(row["added_scopes"] or "[]")
-        if scope not in scopes:
-            scopes.append(scope)
+        if scope in scopes:
+            scopes.remove(scope)
             c.execute("UPDATE plan_task_links SET added_scopes=? WHERE plan_id=? AND state='published'",
                       (json.dumps(scopes), plan_id))
 
@@ -1517,8 +1533,7 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
                                 (p["id"], doc_id)).fetchone()
     added_task_scope = (task_link is not None and
                         _scope_exists(db, p, doc_id, scope, client, store) is False)
-    if added_task_scope:
-        _remember_task_scope(db, p["id"], scope)
+    new_scope_recorded = _remember_task_scope(db, p["id"], scope) if added_task_scope else False
 
     def send() -> None:
         try:
@@ -1538,9 +1553,17 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         # The person's own share switch is off (moving their plans to this Mac turns it off) and it
         # alone refused this share: they just asked to share, so it goes back on and the share is asked
         # once more. Whenever that can't be established, nothing is written and the refusal stands.
-        if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
+        if _share_switch_off(e) and _own_share_back_on(scope, client, store):
+            try:
+                send()
+            except ad.Refused as retry_error:
+                if new_scope_recorded and retry_error.status < 500:
+                    _forget_task_scope(db, p["id"], scope)
+                raise
+        else:
+            if new_scope_recorded and e.status < 500:
+                _forget_task_scope(db, p["id"], scope)
             raise
-        send()
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
     with plan_docs.revision_guard(db, p["id"]) if people is not None else nullcontext():
