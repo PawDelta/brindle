@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useSessions } from "../../store/sessions";
-import { snapshotTicket } from "../../store/store";
+import { createAppStore, snapshotTicket } from "../../store/store";
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { FakeDaemon, flush } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
@@ -41,6 +41,8 @@ it("keeps the sessions feed stable through job progress and an equivalent list r
   const { client, sync } = harness;
   const repos = vi.spyOn(client, "repos");
   const lists = vi.spyOn(client, "sessions");
+  const snapshots = vi.spyOn(client, "snapshot");
+  const inbox = vi.spyOn(client, "inbox");
   let feed!: ReturnType<typeof useSessions>;
   let renders = 0;
   function Probe() {
@@ -58,15 +60,30 @@ it("keeps the sessions feed stable through job progress and an equivalent list r
   const initialRenders = renders;
   repos.mockClear();
   lists.mockClear();
+  snapshots.mockClear();
+  inbox.mockClear();
 
   for (let batch = 0; batch < 3; batch++) {
     await act(async () => {
-      for (let i = 0; i < 4; i++) daemon.publish("job.progress", { payload: { job: "check", text: "Working" } });
+      for (let i = 0; i < 4; i++) daemon.publish("job.progress", { payload: { job: "install", provider: "claude", text: "Working" } });
+      daemon.publish("job.progress", { payload: { job: "upgrade", stage: "upgrading" } });
       await Promise.resolve();
       await sync.idle();
     });
   }
   const progress = { repos: repos.mock.calls.length, lists: lists.mock.calls.length, renders: renders - initialRenders };
+  expect(snapshots).toHaveBeenCalledTimes(0);
+  expect(inbox).toHaveBeenCalledTimes(0);
+  for (const [i, kind] of ["job.progress", "job.done", "job.failed"].entries()) {
+    await act(async () => {
+      daemon.publish(kind, { payload: { job: `check-${i}`, text: "Checking" } });
+      await Promise.resolve();
+      await sync.idle();
+    });
+    expect(snapshots).toHaveBeenCalledTimes(i + 1);
+    expect(inbox).toHaveBeenCalledTimes(i + 1);
+  }
+  expect(renders).toBe(initialRenders);
   repos.mockClear();
   lists.mockClear();
   await act(async () => { daemon.publish("session.changed", { agent_id: "lead-0" }); });
@@ -111,7 +128,7 @@ it("never applies an older status while a burst has one snapshot in flight", asy
     await hasRows;
     const agent = daemon.data.workspaces[0].agents![0];
     agent.status = "processing";
-    daemon.publish("agent.status", { agent_id: agent.id, payload: { status: agent.status } });
+    const processing = daemon.publish("agent.status", { agent_id: agent.id, payload: { status: agent.status } });
     // Exceed the recent-event buffer while the first response is held.
     for (let i = 1; i <= 64; i++) {
       const other = daemon.data.workspaces[i].agents![0];
@@ -137,6 +154,32 @@ it("never applies an older status while a burst has one snapshot in flight", asy
     store.dispatch({ type: "session_view", root: agent.id, began, workspace });
     expect(status()).toBe("waiting");
     await sync.idle();
+
+    for (const boundary of ["gap", "reopen", "account"] as const) {
+      const next = createAppStore();
+      next.dispatch({ type: "connection", state: "open" });
+      next.dispatch({ type: "account", account: { signed_in: true, subject: "before" } });
+      next.dispatch({ type: "snapshot", workspaces: [root] });
+      const began = snapshotTicket();
+      const old = { ...processing, id: 100, agent_id: "sup1" };
+      next.dispatch({ type: "stream", message: old });
+      expect(next.getState().workspaces[0].agents![0].status).toBe("processing");
+      if (boundary === "gap") next.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } });
+      else if (boundary === "reopen") {
+        next.dispatch({ type: "connection", state: "closed" });
+        next.dispatch({ type: "connection", state: "open" });
+      } else next.dispatch({ type: "account", account: { signed_in: true, subject: "after" } });
+      next.dispatch({ type: "snapshot", workspaces: [root], began, since: 0 });
+      expect(next.getState().workspaces[0].agents![0].status, boundary).toBe("idle");
+      if (boundary === "gap") {
+        next.dispatch({ type: "stream", message: { ...old, id: 1 } });
+        expect(next.getState().lastEventId).toBe(1);
+        // A response whose cursor already includes the status may supersede
+        // it, even when its local ticket predates delivery.
+        next.dispatch({ type: "snapshot", workspaces: [root], began, since: 1 });
+        expect(next.getState().workspaces[0].agents![0].status).toBe("idle");
+      }
+    }
   } finally {
     release();
     unsubscribe();

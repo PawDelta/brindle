@@ -18,7 +18,7 @@ import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
-type AgentStatusPatch = { began: number; status: string; status_since: number };
+type AgentStatusPatch = { event: number; began: number; status: string; status_since: number };
 
 type InboxActionState =
   | { decision: string; phase: "pending"; hide: boolean }
@@ -37,7 +37,7 @@ export interface AppState {
      (its "reads_free" resnapshots): a read it answered busy reads again when its lane's count moves
      (BusyReads). */
   readsFree: Record<string, number>;
-  /* Invalidates pending reads that could restore a closed or rewound agent. */
+  /* Invalidates pending reads after a close, rewind or gap in the event stream. */
   lifecycleVersion: number;
   /* Shared identity and the ticket of the newest account read applied. */
   account: AccountInfo | null;
@@ -77,7 +77,7 @@ export interface AppState {
   /* When the read whose rows are applied began (snapshotTicket): a read begun before it,
      ending later (the panes gate's, overtaken by sync's), never puts older rows over them. */
   snapshotBegan: number;
-  /* Status events newer than the last snapshot began, by agent. */
+  /* Status events newer than the last snapshot's cursor, by agent. */
   agentStatuses: ReadonlyMap<string, AgentStatusPatch>;
   /* Session root → its chat's own row (GET /sessions/{root}/view), read once it was back after a restart, and
      the ticket of that moment: a whole snapshot begun before it (seconds each while sessions come back) can
@@ -166,7 +166,7 @@ export function accountTicket(): number {
   return ++accountReads;
 }
 
-/* A snapshot read's place among all of them, taken as it begins (sync's and the panes gate's alike). */
+/* Orders snapshot and recovery reads with status events in this app. */
 export function snapshotTicket(): number {
   return ++tickets;
 }
@@ -208,7 +208,8 @@ export function reduce(state: AppState, action: Action): AppState {
   // even when the app has confirmed a signed-in Library account.
   if (chat.gen !== state.chat.gen || changedOwner
     || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
-    return { ...next, chat, chatInboxSynced: false, deletedMessages: new Set(), inbox: next.inbox.filter(localInboxItem) };
+    return { ...next, chat, agentStatuses: new Map(), chatInboxSynced: false,
+      deletedMessages: new Set(), inbox: next.inbox.filter(localInboxItem) };
   }
   if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
     const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
@@ -256,6 +257,7 @@ function reduceApp(state: AppState, action: Action): AppState {
     case "account":
       if (action.began !== undefined && action.began < state.accountBegan) return state;
       return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan,
+        agentStatuses: state.account?.signed_in === false && action.account.signed_in ? new Map() : state.agentStatuses,
         ...chatForAccount(state, action.account) };
     case "app_update":
       return { ...state, appUpdate: action.status };
@@ -265,10 +267,13 @@ function reduceApp(state: AppState, action: Action): AppState {
       else inboxActions.delete(action.key);
       return { ...state, inboxActions };
     }
-    case "connection":
+    case "connection": {
+      const opened = action.state === "open" && state.connection !== "open";
       return { ...state, connection: action.state,
+        agentStatuses: opened && state.connectionOpens > 0 ? new Map() : state.agentStatuses,
         connectionGeneration: state.connectionGeneration + Number(state.connection !== action.state),
-        connectionOpens: state.connectionOpens + Number(action.state === "open" && state.connection !== "open") };
+        connectionOpens: state.connectionOpens + Number(opened) };
+    }
     case "snapshot": {
       if (action.began !== undefined && action.began < state.snapshotBegan) return state;
       // The pane gate can apply ready rows before inbox answers. Keep the
@@ -307,8 +312,11 @@ function reduceApp(state: AppState, action: Action): AppState {
       const panes = Object.fromEntries(Object.entries(state.panes).filter(([, p]) => p.event > announcedSince));
       const workspaces = withPanes(
         Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces), panes);
-      const began = action.began;
-      const agentStatuses = new Map([...state.agentStatuses].filter(([, status]) => began !== undefined && status.began > began));
+      // Sync supplies the bus cursor. Recovery reads begin on the same
+      // local ticket sequence but carry no cursor.
+      const { since, began } = action;
+      const agentStatuses = new Map([...state.agentStatuses].filter(([, status]) =>
+        since !== undefined ? status.event > since : began !== undefined && status.began > began));
       const patches = new Map([...agentStatuses].filter(([id, status]) => status.began > (sessionViews[id]?.began ?? 0)));
       const live = liveSnapshot(withAgentStatuses(workspaces, patches), inbox, state.pastWorkers);
       return { ...state, ...live, stale: false,
@@ -454,7 +462,11 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
     case "resnapshot":
       // Reads free: only the reads busy in those lanes read again (BusyReads), not the whole store.
       if (m.reason === "reads_free") return { ...state, readsFree: freedLanes(state.readsFree, m.lanes ?? []) };
-      return { ...state, stale: true, eventLossGeneration: m.reason === "events_lost" ? state.connectionGeneration : state.eventLossGeneration };
+      if (m.reason !== "events_lost") return { ...state, stale: true, agentStatuses: new Map() };
+      // A new daemon can start its event ids below the previous cursor.
+      // Reads from before the gap cannot settle patches in this stream.
+      return { ...state, stale: true, eventLossGeneration: state.connectionGeneration, lastEventId: 0,
+        lifecycleVersion: state.lifecycleVersion + 1, recent: [], agentStatuses: new Map(), panes: {}, settledVisuals: {} };
     case "liveness": {
       const liveness = state.liveness + 1;
       const said = Object.fromEntries(Object.keys(m.agents).map((id) => [id, liveness]));
@@ -499,6 +511,11 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       return state;
     case "chat.changed":
       return state;     // the chat slice's (reduceChat): the snapshot holds no chat
+    case "job.progress":
+      // Provider install output and the engine upgrade's start are only
+      // progress messages. Untagged output can come from a PR gate after sync.
+      return typeof e.payload.provider === "string" || e.payload.stage === "upgrading"
+        ? state : { ...state, stale: true };
     case "agent.closed":
       if (!e.agent_id) return { ...state, stale: true };
       return {
@@ -512,7 +529,7 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
     case "agent.status": {
       const status = e.payload.status;
       if (typeof status !== "string" || !e.agent_id) return { ...state, stale: true };
-      const patch = { began: snapshotTicket(), status, status_since: e.ts };
+      const patch = { event: e.id, began: snapshotTicket(), status, status_since: e.ts };
       const agentStatuses = new Map(state.agentStatuses).set(e.agent_id, patch);
       // An agent the snapshot doesn't have yet: a session just started says so only with its status (the
       // engine has no event of its own for a new agent). Patching nothing would leave it out for good.
