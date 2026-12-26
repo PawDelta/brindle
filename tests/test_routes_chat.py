@@ -789,6 +789,48 @@ def test_search_finds_unopened_thread(monkeypatch):
     assert [(h["root"], h["seq"], h["by"]["sub"]) for h in got["hits"]] == [(1, 1, "usr_bea")]
 
 
+@pytest.mark.parametrize("status, roots", [
+    pytest.param(403, [None, 2], id="thread-refused", marks=pytest.mark.variant(
+        "a refusal of one thread still lets search load the next thread")),
+    pytest.param(429, [None], id="rate-limited", marks=pytest.mark.variant(
+        "a rate limit stops the remaining reads after server search succeeded")),
+    pytest.param(None, [None], id="loader-raised", marks=pytest.mark.variant(
+        "an exception escaping the loader still allows a response from the cache")),
+])
+def test_search_answers_device_hits_after_thread_read_failure(monkeypatch, status, roots):
+    conv = "c" * 32
+    api = SearchApi(convs={conv: [
+        {"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": 100, "by": ME,
+         "text": "warm post" if seq == 1 else "root"} for seq in (1, 2)
+    ]})
+    api.threads[(conv, 2)] = [
+        {"t": "message", "seq": 1, "id": f"{conv}:2:1", "at": 250, "by": BEA, "text": "warm reply"}
+    ]
+    api.hits = [f"chat:{conv}:1:1", f"chat:{conv}:2:1"]
+    link = signed_in(monkeypatch, api)
+    synced(DB(), conv, api.log[conv])
+    thread = api.thread
+
+    def read_thread(ident, root, after, limit):
+        if root == 1:
+            raise chat_link.ChatError(status, "thread_unavailable")
+        return thread(ident, root, after, limit)
+
+    def unavailable(ident):
+        raise OSError("could not check membership")
+
+    if status is None:
+        monkeypatch.setattr(link, "still_member", unavailable)
+    else:
+        monkeypatch.setattr(api, "thread", read_thread)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    got = client.get("/v1/chat/search", params={"q": "warm", "server": "1"})
+    assert got.status_code == 200
+    assert got.json()["source"] == "device"
+    assert {hit["root"] for hit in got.json()["hits"]} == set(roots)
+
+
 def test_search_answers_the_device_hits_when_the_server_cannot_be_reached(monkeypatch):
     api = SearchApi(convs={"c_general": []})
     api.error = OSError("offline")
