@@ -198,7 +198,8 @@ def briefs(db, root: str) -> int:
 
 
 @pytest.mark.parametrize("rev, code, marked", [
-    pytest.param(4, "as_built", True, id="as-built"),
+    pytest.param(4, "as_built", True, id="as-built", marks=pytest.mark.variant(
+        "a teammate's plan with no copy here: only the Library's mark says it is as built")),
     pytest.param(4, "as_built", False, id="unmarked", marks=pytest.mark.variant(
         "a Library that doesn't know the mark: only the copy here, released since, says it is as built")),
     pytest.param(3, None, True, id="the-one-built", marks=pytest.mark.variant(
