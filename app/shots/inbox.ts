@@ -80,7 +80,7 @@ const revisionWait: InboxItemDTO = {
     asked_at: Date.now() / 1000 - 86400, requested: "Show how an admin can restore an archived document." },
 };
 
-export function prepareInboxDesign(daemon: FakeDaemon): void {
+export function prepareInboxDesign(daemon: FakeDaemon, setAside = false): void {
   const { chat, inbox } = teamChatScene();
   const from = { kind: "person" as const, ...sam };
   const direct = { id: "dm-sam:1", seq: 1, at: Date.now() / 1000 - 900, by: from,
@@ -100,6 +100,9 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
   ];
   chat.requests = [...incomingRequests, exportDocs];
   chat.people.push(...[ana, sam].map((who) => ({ kind: "person" as const, ...who })));
+  const monday = new Date();
+  monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
+  monday.setHours(12, 0, 0, 0);
   daemon.data.chat = chat;
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
   daemon.data.libraryDocs = [csv, offeredPlan].map((plan) => ({ doc_id: plan.id, title: plan.title, kind: "design" }));
@@ -120,8 +123,10 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
     ...shelfItems.slice(0, 2),
     { kind: "sent_work_request", reason: "Work requested", detail: exportDocs.title, read: true, inbox_group: "from_team",
       request_id: exportDocs.request, item_key: `chat-req:${exportDocs.request}`, to_person: sam,
-      created_at: exportDocs.created_at, set_aside: false },
-    ...shelfItems.slice(2),
+      created_at: exportDocs.created_at, set_aside: setAside,
+      ...(setAside && { set_aside_at: new Date(shelfNow * 1000).toISOString(),
+        set_aside_until: monday.toISOString(), set_aside_note: "Finishing the billing fix first, then this." }) },
+    ...(setAside ? [] : shelfItems.slice(2)),
     revisionWait,
   ];
   const minutes = [12, 2880, 180, 28, 15, 60, 1440];
@@ -170,6 +175,10 @@ export const inboxDesignSteps: Record<string, Step> = {
     open: `css:${shelfHeading}`,
     then: () => need(document.querySelector<HTMLButtonElement>('.inbox-shelf-list [data-shelf-key]'), "first shelf row").click(),
     shows: () => { need(document.querySelector('.inbox-shelf-list [data-shelf-key][aria-expanded="true"]'), "expanded shelf row"); },
+  },
+  "inbox-set-aside": {
+    open: `css:${shelfHeading}`,
+    shows: () => { need(document.querySelector('.inbox-shelf-list [data-alert="true"]'), "set-aside alert"); },
   },
   "inbox-empty": {
     shows: () => { need(document.querySelector('[data-testid="all-clear"]'), "empty Inbox"); },

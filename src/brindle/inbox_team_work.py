@@ -27,6 +27,7 @@ class Wait:
     asked_at: int | None
     state: str | None
     set_aside: bool
+    set_aside_at: str | None
     until: str | None
     note: str | None
 
@@ -78,7 +79,7 @@ def _wait(raw: dict) -> Wait | None:
     if asked is not None:
         asked_at = _epoch(asked)
     return Wait(kind, id_, mask(raw["title"]), raw["need"], raw["actor_id"], raw["waiting_id"], since, asked_at,
-                raw.get("request_state"), set_aside,
+                raw.get("request_state"), set_aside, raw["since"] if set_aside else None,
                 raw.get("set_aside_until"), raw.get("set_aside_note"))
 
 
@@ -139,7 +140,8 @@ def _sent(waits: tuple[Wait, ...], names: dict[str, str], previous: Snapshot | N
             asked = old.created_at
         rows.append(InboxItemDTO(kind=inbox_team.SENT_WORK, reason="Work requested", detail=wait.title, created_at=asked,
                                  to_person=teammate, item_key=key, request_id=request, read=True,
-                                 set_aside=wait.set_aside, set_aside_until=wait.until, set_aside_note=wait.note))
+                                 set_aside=wait.set_aside, set_aside_at=wait.set_aside_at,
+                                 set_aside_until=wait.until, set_aside_note=wait.note))
     return tuple(rows)
 
 

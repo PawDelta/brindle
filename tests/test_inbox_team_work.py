@@ -89,6 +89,7 @@ def test_shared_work_waits_enter_and_leave_the_inbox(db, server):
     outgoing, = sent(db)
     assert (outgoing.request_id, outgoing.to_person.name, outgoing.created_at) == ("export", "Ana", 1798282800)
     assert (outgoing.set_aside, outgoing.set_aside_until, outgoing.set_aside_note) == (True, "2026-12-30", "After close")
+    assert outgoing.set_aside_at == "2026-12-26T12:00:00Z"
     incoming, = [i for i in inbox.items(db, None) if i.chat and i.chat.request == "audit"]
     assert incoming.inbox_group == "needs_you"
     assert incoming.from_person is None
