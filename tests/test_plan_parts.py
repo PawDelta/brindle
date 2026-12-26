@@ -116,7 +116,7 @@ class Library:
                     return 409, {"error": "part_unpushed", "parts": [w["id"]]}
             for w in body["workers"]:
                 self.reported[w["id"]] = w["state"]
-                if code := w.get("code"):
+                if (code := w.get("code")) and not self.code.get(w["id"], {}).get("merged"):     # merged code is final
                     self.code[w["id"]] = {**code, "merged": w["state"] == "merged"}
         elif tail == "progress" and self.split():
             return 403, {"error": "forbidden"}
@@ -398,6 +398,24 @@ def test_a_part_branch_nobody_needs_is_deleted_only_at_the_tip_pushed_here(db, s
         sh(f"git update-ref refs/heads/main {before}", checkout / "origin.git")
     sync(db, pid, library)
     assert (tip(checkout, "docs") is None) == (then == "gone")
+
+
+def test_a_merged_commit_the_library_did_not_record_is_not_taken_for_the_parts_code(db, session, library, checkout):  # noqa: F811
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    ws, first = launch(db, pid, "docs", checkout), git.head(checkout)
+    workspaces.merge_back(db, ws)
+    db.update_task("t_docs", state="merged")
+    # Another copy of this account's reported the part merged first, and this one hasn't read that yet.
+    recorded = {"branch": plan_parts.branch_of(DOC, "docs"), "sha": first, "merged": True}
+    library.reported["docs"], library.code["docs"] = "merged", recorded
+    assert plan_progress.publish_progress(db, pid) is True
+    assert library.sent("parts/progress")[-1]["workers"][0]["code"]["sha"] != first
+    assert plan_progress.publish_progress(db, pid) is True
+    assert library.sent("parts/progress")[-1]["workers"][0]["code"]["sha"] == first     # the block's from then on
+    sh("git push -q origin main", checkout)
+    library.owner, library.shipped = "u_maya", True
+    sync(db, pid, library)
+    assert tip(checkout, "docs") is not None        # its tip was never accepted, so it isn't this machine's to delete
 
 
 def test_owner_builds_the_rest_only_through_take(db, session, library):  # noqa: F811

@@ -392,11 +392,12 @@ def publish(db: DB, plan_id: str, *, due: bool = False, giving_up: bool = False,
     block = resp.get("ownership")
     if isinstance(block, dict):
         po.apply_ownership(db, plan_id, block)
+    now = _share(db, plan_id) or share      # a part's merged code is final: the Library may have kept an earlier commit
     with db.tx() as c:
         c.executemany("INSERT INTO plan_task_work (plan_id, worker_id, pushed) VALUES (?,?,?)"
                       " ON CONFLICT(plan_id, worker_id) DO UPDATE SET pushed=excluded.pushed",
                       [(plan_id, w["id"], w["code"]["sha"]) for w in item["workers"]
-                       if w.get("code") and w["code"] != _shown(share, w["id"])])
+                       if w.get("code") and w["code"] == _shown(now, w["id"]) != _shown(share, w["id"])])
     return True
 
 
