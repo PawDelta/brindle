@@ -400,7 +400,7 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
         const read_seq = Math.max(next.read_seq ?? seq, seq);
         if (read_seq > (latest.read_seq ?? 0)) {
           const mentions = latest.mentions !== current.mentions && (latest.head ?? 0) > read_seq ? latest.mentions : next.mentions;
-          store.dispatch({ type: "chat_read", conv, read_seq, mentions: mentions ?? 0, head: next.head, unread: next.unread });
+          store.dispatch({ type: "chat_read", conv, read_seq, mentions: mentions ?? 0, head: next.head, unread: next.unread, unread_messages: next.unread_messages });
         }
       }
     }, () => {

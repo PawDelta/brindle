@@ -1359,6 +1359,23 @@ def test_c2_partial_read_keeps_mentions_until_the_head(db, monkeypatch):
     assert (full["read_seq"], full["mentions"], full["unread"]) == (100, 0, False)
 
 
+def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(db, monkeypatch):
+    signed_in(monkeypatch, MarksApi(convs={"d_jon": []}))
+    jon = {"kind": "person", "sub": "usr_jon"}
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    def count() -> int:
+        return client.get("/v1/chat").json()["conversations"][0]["unread_messages"]
+
+    # Jon's message, my answer from another computer, and Jon's edit of his: one message is for me.
+    synced(db, "d_jon", [{"t": "message", "seq": 1, "id": "d_jon:1", "at": 1, "by": jon, "text": "hi"},
+                         {"t": "message", "seq": 2, "id": "d_jon:2", "at": 2, "by": ME, "text": "yes"},
+                         {"t": "edit", "seq": 3, "at": 3, "by": jon, "target": 1}])
+    assert count() == 1
+    synced(db, "d_jon", [{"t": "delete", "seq": 4, "at": 4, "by": jon, "target": 1}])
+    assert count() == 0
+
+
 def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
     message = {"t": "message", "seq": 3, "id": "c_general:3", "at": 1, "by": {"kind": "person", "sub": "usr_jon"},
                "text": "hi"}
