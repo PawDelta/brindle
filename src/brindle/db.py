@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 import weakref
+from collections.abc import Iterable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -453,6 +454,20 @@ CREATE TABLE IF NOT EXISTS session_routing_goals (
     weights TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+-- A session only stores the off choice, bounded by the affected quota cycle.
+CREATE TABLE IF NOT EXISTS session_token_saving_overrides (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    resets_at REAL NOT NULL,
+    PRIMARY KEY (root_id, provider, scope, resets_at)
+);
+CREATE TRIGGER IF NOT EXISTS session_token_saving_clear_on_end
+AFTER UPDATE OF status, dismissed_at ON agents
+WHEN NEW.status = 'done' OR NEW.dismissed_at IS NOT NULL
+BEGIN
+    DELETE FROM session_token_saving_overrides WHERE root_id = NEW.id;
+END;
 -- A reviewer agent's verdict on a branch at one commit. A merge gate only
 -- accepts an approval of the commit it is about to merge.
 CREATE TABLE IF NOT EXISTS reviews (
@@ -883,6 +898,12 @@ CREATE INDEX IF NOT EXISTS permission_asks_policy ON permission_asks(ts) WHERE a
 -- learning, which it used, and how the task went (see brindle.savings). Local
 -- only, and like history it has no foreign keys, so it survives session
 -- pruning.
+CREATE TABLE IF NOT EXISTS agent_doctor_acknowledgements (
+    repo TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    finding TEXT NOT NULL,
+    PRIMARY KEY (repo, scope, finding)
+);
 CREATE TABLE IF NOT EXISTS routing_decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     repo_root TEXT NOT NULL,
@@ -4431,6 +4452,31 @@ class DB:
                 c.execute("INSERT INTO session_routing_goals (root_id, weights, updated_at) VALUES (?, ?, ?) "
                           "ON CONFLICT(root_id) DO UPDATE SET weights=excluded.weights, "
                           "updated_at=excluded.updated_at", (root_id, json.dumps(weights), time.time()))
+
+    def session_token_saving(self, root_id: str, *, now: float | None = None) -> bool:
+        """Whether new assignments should save tokens for this session. Off lasts
+        until every limit it covers has reset."""
+        now = time.time() if now is None else now
+        reset, = self.conn.execute(
+            "SELECT MAX(resets_at) FROM session_token_saving_overrides WHERE root_id=?", (root_id,),
+        ).fetchone()
+        return reset is None or reset <= now
+
+    def set_session_token_saving(self, root_id: str, cycles: Iterable[tuple[str, str, float]] = ()) -> None:
+        """Record the provider, scope and reset of each window at its limit. Empty enables saving."""
+        now = time.time()
+        cycles = tuple(cycles)
+        with self.tx() as c:
+            if cycles and not self.session_token_saving(root_id, now=now):
+                return  # A repeated off action leaves the original cycles bound to the choice.
+            c.execute("DELETE FROM session_token_saving_overrides WHERE root_id=?", (root_id,))
+            if cycles and all(math.isfinite(reset) and reset > now for _, _, reset in cycles):
+                c.executemany(
+                    "INSERT OR IGNORE INTO session_token_saving_overrides (root_id, provider, scope, resets_at) "
+                    "SELECT id, ?, ?, ? FROM agents WHERE id=? AND parent_id IS NULL "
+                    "AND mode='interactive' AND status!='done' AND dismissed_at IS NULL",
+                    ((provider, scope, reset, root_id) for provider, scope, reset in cycles),
+                )
 
     def get_session_credentials(self, session_id: str) -> dict[str, str]:
         rows = self.conn.execute(

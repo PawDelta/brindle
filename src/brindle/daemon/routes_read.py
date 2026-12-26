@@ -67,6 +67,9 @@ from brindle.service.dto import (
     AgentDTO,
     CloudOptionsDTO,
     DecisionDTO,
+    DefinitionAuditDTO,
+    DefinitionDTO,
+    DefinitionReadDTO,
     GoalDTO,
     PreflightItemDTO,
     ProfileDTO,
@@ -694,6 +697,35 @@ def get_profile(db: DB, request: Request) -> Any:
 
 
 @_json
+def get_definition(db: DB, request: Request) -> Any:
+    """A personal agent's definition, the version a save must name, the
+    wording suggestions ignored before and the file's own rule packs. Any
+    other agent's comes read-only, with why it can't be changed."""
+    repo, name = _need_repo(request), request.path_params["name"]
+    if why := agents.protection(repo, name):
+        definition, version = agents.view_definition(repo, name)
+        return DefinitionReadDTO(definition=DefinitionDTO(**vars(definition)), version=version,
+                                 protected=why).to_json()
+    definition, version = agents.read_definition(repo, name)
+    return DefinitionReadDTO(definition=DefinitionDTO(**vars(definition)), version=version,
+                             ignored=sorted(agents.ignored_suggestions(repo, name)),
+                             rules=agents.definition_rules(repo, name)).to_json()
+
+
+@_json
+def get_definition_audit(db: DB, request: Request) -> Any:
+    """One definition review from the governance log (Enterprise)."""
+    repo, seq = _need_repo(request), request.path_params["seq"]
+    try:
+        record = agents.definition_audit_record(repo, seq)
+    except PermissionError as e:
+        raise ServiceError("forbidden", str(e), 403) from e
+    except KeyError as e:
+        raise ServiceError("not_found", e.args[0], 404) from e
+    return DefinitionAuditDTO(seq=record["seq"], event=record["event"]).to_json()
+
+
+@_json
 def get_config(db: DB, request: Request) -> Any:
     from brindle import providers
 
@@ -752,6 +784,7 @@ def get_user_settings(db: DB, request: Request) -> Any:
             "opencode_permission_mode": config.opencode_permission_mode(),
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
+            "definition_review": config.definition_review_setting(),
             "paused_session_retention": config.paused_session_retention(),
             **provider_updates.setting_fields()}
 
@@ -820,24 +853,27 @@ def get_routing(db: DB, request: Request) -> Any:
     ``include_repo_orders=1`` also lists saved repo and local orders in the
     order metadata, without changing the user view's effective routing. ``learned=0``
     answers at once, for the app to read the rest after the page is up: no
-    learned picks (each kind's ``learned`` is null; working them out
-    resolves the dispatch for every candidate) and no sign-in probe (each
+    dispatch preview, plan status or learned picks (each kind's ``learned`` is null)
+    and no sign-in probe (each
     ``signed_in`` as an earlier probe found it, else as can't-be-told,
-    true)."""
+    true). Antigravity model skips on this fast read use the cached catalog.
+    It is polled, so it reads no stored model key and runs no model version
+    discovery: the forecast comes from cached quota readings."""
     from brindle import providers
 
     if request.query_params.get("learned") != "0":
         return _routing(db, request, learn=True)
-    with providers.no_sign_in_probes():
+    with providers.no_sign_in_probes(), keystore.no_prompts():
         return _routing(db, request, learn=False)
 
 
 def _routing(db: DB, request: Request, learn: bool) -> Any:
     from concurrent.futures import ThreadPoolExecutor
 
-    from brindle import autopilot, model_catalog, providers
+    from brindle import autopilot, model_access, model_catalog, providers
     from brindle.service.routing import (
-        RoutingPolicy, agent_model_orders, legacy_medium_override, provider_name, saved_routing_orders,
+        RoutingPolicy, RoutingPreview, agent_model_orders, legacy_medium_override, migration_notice,
+        plan_status, provider_name, saved_routing_orders, subscription_forecast,
     )
 
     repo = _need_repo(request)
@@ -850,16 +886,14 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     policy = RoutingPolicy.load(repo, user_library=user, **({"workspace": workspace} if workspace else {}))
     every = profiles.list_profiles(lib)
     refusals = {p.name: policy.refusal(p) for p in every}
+    skips: dict[str, str | None] = {}
     scope_of = {str(path): scope for scope, path in config.scope_paths(repo).items()}
 
     def as_model(name: str) -> RoutingTierModelDTO:
         provider, model = policy.runs(name)
         return RoutingTierModelDTO(profile=name, provider=provider, provider_name=provider_name(provider),
-                                   model=model, allowed=refusals.get(name) is None)
+                                   model=model, allowed=refusals.get(name) is None, skip_reason=skips.get(name))
 
-    tiers = {t: RoutingTierDTO(values=cfg.routing[t], source=scope_of.get(cfg.routing_sources[t], "default"),
-                               models=[as_model(n) for n in cfg.routing[t]])
-             for t in config.WEIGHTS}
     installed = doctor.signin_providers()
     # A provider with no CLI of its own (native) is always there.
     here = {p.name: p.provider not in doctor.CLI_INSTALL or p.provider in installed for p in every}
@@ -889,6 +923,8 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
             _, model = policy.runs(p.name)
         else:
             model = autopilot.effective_profile_model(p, lib) or None
+        if cfg.skip_unrunnable and here[p.name]:
+            skips[p.name] = model_access.profile_unrunnable(p, repo)
         rows.append(RoutingProfileDTO(
             lint_errors=errors, lint_warnings=warnings,
             kind=kind, description=p.description, rules=p.rules,
@@ -897,7 +933,11 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
             role=role, installed=here[p.name],
             signed_in=here[p.name] and signed[(p.provider, tuple(sorted(p.env.items())))],
             excluded=p.provider in cfg.exclude_providers, cost_tier=autopilot.cost_tier(p.name, cfg, lib),
-            allowed=refusals[p.name] is None, refusal=refusals[p.name]))
+            allowed=refusals[p.name] is None, refusal=refusals[p.name], skip_reason=skips.get(p.name)))
+
+    tiers = {t: RoutingTierDTO(values=cfg.routing[t], source=scope_of.get(cfg.routing_sources[t], "default"),
+                               models=[as_model(n) for n in cfg.routing[t]])
+             for t in config.WEIGHTS}
 
     def source(key: str) -> str:
         if user:
@@ -906,8 +946,9 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
 
     # Every candidate's check reads the same stored keys: each from the store once.
     with keystore.reading():
-        context = {"workspace": workspace, "model_fields": policy._model_fields} if workspace else None
-        kinds = _routing_kinds(db, cfg, repo, learn=learn, **({"routing_context": context} if context else {}))
+        sizes, learned_picks = (RoutingPreview(db, cfg, policy, workspace).picks(saving=cfg.make_it_last)
+                                if learn else ({}, {}))
+        kinds = _routing_kinds(db, cfg, repo, learn=learn, learned_picks=learned_picks)
     for row in rows:
         if row.kind == "agent":
             agent_rows[row.name] = RoutingAgentDTO(description=row.description, rules=row.rules, role=row.role,
@@ -917,17 +958,24 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     for name in ("reviewer", "supervisor"):
         if name in agent_rows and legacy_medium_override(cfg, name, pinned=bool(cfg.review_profile)) is not None:
             kinds[name] = kinds[name].model_copy(update=agent_rows[name].models["medium"].to_json())
+    saving: set[str] = set()
+    forecast = subscription_forecast(repo, user_library=user, model_fields=policy._model_fields, saving=saving)
     return RoutingDTO(
+        migration=migration_notice(cfg),
         tiers=tiers,
         reviewer=RoutingSettingDTO(values=[cfg.reviewer], source=source("reviewer")),
         exclude_providers=RoutingSettingDTO(values=cfg.exclude_providers, source=source("exclude_providers")),
         profiles=rows, policy=policy.to_dto(every), kinds=kinds, agents=agent_rows,
         orders=saved_routing_orders(repo, user_only=user and request.query_params.get("include_repo_orders") != "1"),
+        sizes=sizes, plan_status=plan_status(db, repo) if learn else None,
+        forecast=forecast,
+        saving=sorted(saving) if cfg.make_it_last else [],
     ).to_json()
 
 
 def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True, *,
-                   routing_context: dict | None = None) -> dict[str, RoutingKindDTO]:
+                   routing_context: dict | None = None,
+                   learned_picks: dict[str, str | None] | None = None) -> dict[str, RoutingKindDTO]:
     """Per kind of work: the owner's pick, its ordered fallbacks, whether it
     is locked, and the different profile hosted learning runs for it now
     (``learn=False``: none asked for, each null). A locked kind is never
@@ -937,6 +985,8 @@ def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True
     def learned(kind: str, run) -> str | None:
         if not learn or cfg.routing_locked.get(kind):
             return None
+        if learned_picks is not None:
+            return learned_picks.get(kind)
         try:
             return run()
         except Exception:  # noqa: BLE001 - a read never fails on the learner
@@ -962,8 +1012,9 @@ def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True
     def reviewer_pick() -> str | None:
         if cfg.review_profile:      # the owner's explicit choice, not a learned one
             return None
+        baseline = agents.default_review_profile(cfg, None, repo_root=repo)
         pick = agents.default_review_profile(cfg, None, db, repo)
-        return pick if pick != cfg.reviewer else None
+        return pick if pick != baseline else None
 
     kinds["reviewer"] = RoutingKindDTO(model=cfg.review_profile or cfg.reviewer,
                                        fallbacks=cfg.reviewer_fallbacks,
@@ -984,6 +1035,11 @@ def get_storage(db: DB, request: Request) -> Any:
     from brindle.daemon.storage_reports import REPORTS
 
     return REPORTS.get(_repo(request), fresh=request.query_params.get("fresh") in ("1", "true"))
+
+
+@_heavy_json
+def get_agents_doctor(db: DB, request: Request) -> Any:
+    return doctor.agent_findings(db, _need_repo(request), user_only=request.query_params.get("scope") == "user").to_json()
 
 
 @_json
@@ -2171,6 +2227,7 @@ ROUTES = [
     Route("/v1/snapshot", _local_read(snapshot, kind=LocalReadLane.RENDER)),
     Route("/v1/goal", _local_read(goal)),
     Route("/v1/inbox", _local_read(inbox_, kind=LocalReadLane.RENDER)),    # shares the snapshot's rendering
+    Route("/v1/agents/doctor", get_agents_doctor),
     Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
     Route("/v1/agents/{id}/events", agent_events),
@@ -2204,6 +2261,8 @@ ROUTES = [
     Route("/v1/library/folders", library_folders),
     Route("/v1/profiles", list_profiles),
     Route("/v1/profiles/{name}", get_profile),
+    Route("/v1/profiles/{name}/definition", get_definition),
+    Route("/v1/definitions/audit/{seq:int}", get_definition_audit),
     Route("/v1/rules", list_rules),
     Route("/v1/config", get_config),
     Route("/v1/doc-format", doc_format),
