@@ -3301,8 +3301,8 @@ export class DaemonClient {
     return this.get<ShareAccess>(`/library/designs/${encodeURIComponent(id)}/access`, { repo });
   }
 
-  inviteDesignPerson(id: string, sub: string, access: ShareAccessLevel, signOff: boolean, repo?: string) {
-    return this.post<SharedDesign>(`/library/designs/${encodeURIComponent(id)}/people`, { sub, access, sign_off: signOff, ...(repo ? { repo } : {}) });
+  inviteDesignPerson(id: string, sub: string, access: ShareAccessLevel, signOff: boolean, repo?: string, account?: ChatAccount) {
+    return this.post<SharedDesign>(`/library/designs/${encodeURIComponent(id)}/people`, { sub, access, sign_off: signOff, ...(repo ? { repo } : {}) }, expectedAccount(account));
   }
 
   setDesignPersonAccess(id: string, sub: string, access: ShareAccessLevel, repo?: string) {

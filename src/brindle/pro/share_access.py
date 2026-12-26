@@ -277,9 +277,10 @@ def plan_write(db: DB, plan_id: str, work: Callable[[Call], dict | None], *, fir
 # -- a design someone else shared, changed by one of its editors ---------------------------
 
 
-def _design_call(doc_id: str, client, store) -> Call:
+def _design_call(doc_id: str, client, store, *, expect=None) -> Call:
     def call(method: str, tail: str, body: dict | None = None) -> dict:
-        return ad.api(method, ad._doc_path(doc_id, tail), body, client=client, store=store)
+        pin = {} if expect is None else {"expect": expect}
+        return ad.api(method, ad._doc_path(doc_id, tail), body, client=client, store=store, **pin)
     return call
 
 
@@ -290,7 +291,7 @@ def design_access(doc_id: str, *, client=None, store=None) -> dict:
     return {"shared": True, **read(_design_call(doc_id, client, store), names)}
 
 
-def design_write(doc_id: str, work: Callable[[Call], Any], *, client=None, store=None) -> None:
+def design_write(doc_id: str, work: Callable[[Call], Any], *, client=None, store=None, expect=None) -> None:
     client, store = ad._session(client, store)
     ad.require_entitlement(store)
-    work(_design_call(doc_id, client, store))
+    work(_design_call(doc_id, client, store, expect=expect))
