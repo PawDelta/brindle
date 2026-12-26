@@ -134,6 +134,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
   const fullRequest = useMemo(() => ({ client, query, where, sender, since, thread, swept }),
     [client, query, where, sender, since, thread, swept]);
   const request = useMemo(() => ({ fullRequest, gen, reread }), [fullRequest, gen, reread]);
+  // Reached is not everything: the server looks 90 days back (routes_chat.py, SEARCH_DAYS), and the empty answer says so.
   // Match against the current request during render so a cache change immediately hides old snippets.
   const [answer, setAnswer] = useState<{ request: typeof request; hits: ChatHitDTO[] | null }>();
   const [fuller, setFuller] = useState<{ request: typeof fullRequest; reached: boolean }>();
@@ -277,7 +278,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
           {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
         {hits && (
           <ul id={resultsId} ref={list} className="-mx-2 mt-1 grid max-h-[min(44vh,400px)] grid-cols-[minmax(0,1fr)] gap-px overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
-            {hits.length === 0 && full && <li className="px-2 pt-1.5 text-sm text-ink-3">{full.reached ? "Nothing found." : "Nothing found on this device."}</li>}
+            {hits.length === 0 && full && <li className="px-2 pt-1.5 text-sm text-ink-3">{full.reached ? "Nothing found. Threads over 90 days old may be missing." : "Nothing found on this device."}</li>}
             {hits.map((h) => {
               const at = h.conv ? names[h.conv] : undefined;
               return (
@@ -296,7 +297,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
 
   // The portal keeps the results in the conversation's Tab order and bubbles their key events here.
   return (
-    <div role="search" className="flex min-w-[190px] max-w-[520px] flex-[1_10000_280px] items-center gap-1.5 @max-[480px]:min-w-32 @max-[360px]:basis-32" style={fill} data-testid="search-bar" onKeyDown={keys}>
+    <div role="search" className="flex min-w-[190px] max-w-[520px] flex-[1_10000_280px] items-center gap-1.5 @max-[560px]:min-w-32 @max-[440px]:basis-32" style={fill} data-testid="search-bar" onKeyDown={keys}>
       <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[var(--r-ctl)] border border-line bg-[var(--search-field)] px-2.5 text-ink-3 transition-colors focus-within:border-line-strong">
         <SearchIcon size={14} />
         <input ref={field} className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"

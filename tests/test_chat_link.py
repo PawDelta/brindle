@@ -2935,7 +2935,8 @@ def test_login_after_signed_out_startup_wakes_chat_before_the_periodic_check(mon
 
 
 @pytest.mark.parametrize("save_before_wait", [
-    pytest.param(False, id="waiting"),
+    pytest.param(False, id="waiting", marks=pytest.mark.variant(
+        "the save arrives while the link is already waiting out the refusal")),
     pytest.param(True, id="bootstrap-in-flight", marks=pytest.mark.variant(
         "the save arrives before the refused wait starts")),
 ])

@@ -128,7 +128,7 @@ export function ChannelHeader({ conv, onMembers, search, onPlans, plansOpen, pla
   };
   return (
     <header className="@container shrink-0 border-b border-line px-4 min-[420px]:px-8" data-testid="channel-header" data-state={conv.state ?? "active"}>
-      <div className="flex min-h-[51px] items-center gap-3 @max-[480px]:gap-2 @max-[360px]:flex-wrap @max-[360px]:py-2">
+      <div className="flex min-h-[51px] items-center gap-3 @max-[480px]:gap-2 @max-[440px]:flex-wrap @max-[440px]:py-2">
         <div ref={menuArea} className="relative flex min-w-[88px] shrink items-center">
           <h1 className="flex min-w-0 items-baseline text-base font-semibold text-ink">
             {channel && (onEdit || onLeave || conv.topic) ? (
@@ -158,7 +158,7 @@ export function ChannelHeader({ conv, onMembers, search, onPlans, plansOpen, pla
         </div>
         {search}
         {channel && note && <p className="min-w-0 shrink-[100] truncate text-xs text-ink-3 @max-[760px]:hidden" title={note} data-note="no-sessions">{note}</p>}
-        <nav className="ml-auto flex shrink-0 items-center gap-2 @[480px]:gap-5 @max-[360px]:basis-full @max-[360px]:justify-end" aria-label="Conversation">
+        <nav className="ml-auto flex shrink-0 items-center gap-2 @[480px]:gap-5 @max-[440px]:basis-full @max-[440px]:justify-end" aria-label="Conversation">
           <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : memberCountLabel(count)}</button>
           {onMute && <MuteToggle conv={conv} onMute={onMute} />}
           {channel && onPlans && <button ref={plansButtonRef} type="button" className={action} aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}
