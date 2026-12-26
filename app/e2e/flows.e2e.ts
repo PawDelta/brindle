@@ -49,6 +49,8 @@ test("sidebar keeps its goal pinned and its lists reachable when resized", async
   await goal.getByRole("button", { name: "5 pending" }).click();
   for (const [name, width, height] of [["normal", 1440, 960], ["short", 1440, 420], ["narrow", 760, 960]] as const) {
     await page.setViewportSize({ width, height });
+    // A narrow window keeps the rail alone: pressing Sessions opens its list over the page.
+    if (name === "narrow") await sidebar.locator('[data-place="sessions"]').click();
     await milestones.evaluate((el) => { el.scrollTop = 0; });
     const lineHeight = await line.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
     expect((await box(line)).height).toBeLessThanOrEqual(2 * lineHeight + 1); // the goal title clamps to two lines
@@ -71,7 +73,8 @@ test("sidebar keeps its goal pinned and its lists reachable when resized", async
     await fullyInView(sessions.locator("button[data-row]").last());
     await fullyInView(sidebar.getByTestId("sidebar-foot"));
     await fullyInView(sidebar.getByRole("group", { name: "Sidebar foot" }));
-    expect(await sidebar.evaluate((el) => [el, ...el.querySelectorAll<HTMLElement>("*")]
+    // Opened over the page, the list lies outside the rail on purpose: there, only its own content must fit.
+    expect(await (name === "narrow" ? sidebar.getByTestId("side-panel") : sidebar).evaluate((el) => [el, ...el.querySelectorAll<HTMLElement>("*")]
       .filter((node) => node.clientWidth > 0 && getComputedStyle(node).overflowX !== "hidden")
       .filter((node) => node.scrollWidth > node.clientWidth + 1)
       .map((node) => node.className))).toEqual([]);

@@ -304,7 +304,8 @@ const capped = (n: number) => (n > 99 ? "99+" : String(n));
 function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark, ...rest }: { place: Place; label: string; icon: ReactNode; on: boolean; unread?: boolean; says?: string; keys?: string; mark?: ReactNode } & Omit<ComponentProps<"button">, "type">) {
   return (
     <button type="button" className="place group" data-place={place} data-on={on || undefined} data-unread={unread || undefined} aria-label={says ? `${label}, ${says}` : label} {...rest}>
-      <span className="place-icon">{icon}{mark}</span>
+      <span className="place-icon">{icon}</span>
+      {mark}
       {/* The button's name already says it to a screen reader. */}
       <span className={`${TIP} left-full top-1/2 ml-2 -translate-y-1/2 py-1`} data-testid="place-tip" aria-hidden>{label}{says && ` · ${says}`}{keys && ` (${keys})`}</span>
     </button>
@@ -880,7 +881,7 @@ function InboxPlace({ route, on, onOpen }: Pick<SidebarProps, "route"> & { on: b
     <PlaceButton place="inbox" label="Inbox" icon={<InboxPlaceIcon />} on={on} unread={total > 0} says={total > 0 ? needYou(total) : undefined}
       aria-current={route.screen === "inbox" ? "page" : undefined} data-testid="inbox-link" data-walkthrough="inbox" onClick={onOpen}
       mark={total > 0 && (
-        <span key={pulse} className="place-nb" data-inbox data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-hidden>
+        <span key={pulse} className="place-nb" data-inbox data-wide={total > 9 || undefined} data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-hidden>
           {capped(total)}
         </span>
       )} />
@@ -1306,7 +1307,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         {chatPlace.shown && (
           <PlaceButton place="chat" label="Chat" icon={<ChatPlaceIcon />} on={place === "chat"} unread={chatPlace.unread} aria-expanded={place === "chat"} onClick={() => showPanel("chat")}
             says={chatPlace.mentions > 0 ? `${chatPlace.mentions} ${chatPlace.mentions === 1 ? "mention" : "mentions"}` : chatPlace.unread ? "unread" : undefined}
-            mark={chatPlace.mentions > 0 ? <span className="place-nb" data-testid="chat-badge" aria-hidden>{capped(chatPlace.mentions)}</span>
+            mark={chatPlace.mentions > 0 ? <span className="place-nb" data-wide={chatPlace.mentions > 9 || undefined} data-testid="chat-badge" aria-hidden>{capped(chatPlace.mentions)}</span>
               : chatPlace.unread && <span className="place-dot bg-ink-3" data-testid="chat-dot" aria-hidden />} />
         )}
         <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={place === "sessions"} onClick={() => showPanel("sessions")} />
