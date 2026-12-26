@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from sqlite3 import Connection
 
 from brindle import bus
@@ -199,13 +201,15 @@ def _rows(raw: object) -> list[dict]:
     return out
 
 
-def poll(db: DB, *, client=None, store=None, signed=None) -> bool:
+def poll(db: DB, *, client=None, store=None, signed=None,
+         guard: Callable[[], AbstractContextManager[bool]] | None = None) -> bool:
     """Read the signed-in account's feed (``review_queue.account``) and
     remember it under that account. True, with ``inbox.changed`` published,
     when it differs from the last read; a failed read keeps the last one. The
     chat link reads on the server's ``inbox`` event while the watch's own poll
     may be in flight: a read begun before one already kept is older than it,
-    and dropped."""
+    and dropped. ``guard`` is held while the answer is kept and published (never
+    over the network); it yields False when the caller no longer wants it."""
     global _polls_begun
     from brindle import plan_outbox
     from brindle.pro import review_queue
@@ -229,31 +233,34 @@ def poll(db: DB, *, client=None, store=None, signed=None) -> bool:
     rows = _rows(body)
     reopened = _resolved_offer_refusals(db, sub, rows, client, token)
     cleared = []
-    with _lock:
-        # A late feed must not undo a read acknowledgement or restore a removed conversation.
-        if version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
-            return False
-        _polls_applied[sub] = ticket
-        # Check at installation time, including for a feed already in flight when the sweep ran.
-        rows = _retained(sub, rows)
-        previous = _seen.get(sub)
-        threads = _change_threads(rows)
-        if threads and (previous is None or threads != _change_threads(previous)):
-            with db.tx() as c:
-                # A recovered share can be linked after its objections have reached the feed.
-                c.executemany("INSERT OR IGNORE INTO inbox_team_changes (owner, doc_id, thread_id)"
-                              " SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
-                              ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
-        changed = previous != rows
-        _seen[sub] = rows
-        for chat, receipt in reopened:
-            if plan_outbox.clear_stopped_plan_offer(db, sub, receipt):
-                cleared.append(chat)
-    for chat in cleared:
-        bus.publish(db, "chat.changed", org=chat["org"], conv=chat["conv"], what="request", request=chat["request"])
-    changed = changed or bool(cleared)
-    if changed:
-        bus.publish(db, CHANGED)
+    with guard() if guard else nullcontext(True) as wanted:
+        with _lock:
+            # A late feed must not undo a read acknowledgement or restore a removed conversation.
+            if not wanted or version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
+                return False
+            _polls_applied[sub] = ticket
+            # Check at installation time, including for a feed already in flight when the sweep ran.
+            rows = _retained(sub, rows)
+            previous = _seen.get(sub)
+            threads = _change_threads(rows)
+            if threads and (previous is None or threads != _change_threads(previous)):
+                with db.tx() as c:
+                    # A recovered share can be linked after its objections have reached the feed.
+                    c.executemany(
+                        "INSERT OR IGNORE INTO inbox_team_changes (owner, doc_id, thread_id)"
+                        " SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
+                        ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
+            changed = previous != rows
+            _seen[sub] = rows
+            for chat, receipt in reopened:
+                if plan_outbox.clear_stopped_plan_offer(db, sub, receipt):
+                    cleared.append(chat)
+        for chat in cleared:
+            bus.publish(db, "chat.changed", org=chat["org"], conv=chat["conv"], what="request",
+                        request=chat["request"])
+        changed = changed or bool(cleared)
+        if changed:
+            bus.publish(db, CHANGED)
     return changed
 
 
