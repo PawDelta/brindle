@@ -99,9 +99,12 @@ def test_a_start_over_the_size_limit_is_refused_before_it_is_read_whole(db, monk
     assert app.post("/v1/sessions", json={"repo": "x" * 1024 * 1024}).status_code == 413
 
 
-def test_a_file_that_cannot_be_attached_starts_nothing(db, repo, monkeypatch):
+@pytest.mark.parametrize("data", ["not base64", pytest.param(
+    base64.b64encode(b"12345").decode(), marks=pytest.mark.variant("each file fits, and the request does, but not together"))])
+def test_files_that_cannot_be_attached_start_nothing(db, repo, monkeypatch, data):
+    monkeypatch.setattr(attachments, "MAX_START_BYTES", 8)
     with pytest.raises(ServiceError):
-        _start(db, repo, monkeypatch, attachments=[{"name": "spec.pdf", "data_base64": "not base64"}])
+        _start(db, repo, monkeypatch, attachments=[{"name": "a.pdf", "data_base64": data}, {"name": "b.pdf", "data_base64": data}])
     assert db.list_agents() == []
 
 

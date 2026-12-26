@@ -292,7 +292,7 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     nothing starts. Only opening a session that is running now launches
     nothing, so only that isn't checked. ``attachments``: files for the first
     message ({name, data_base64}), refused before anything is created."""
-    from brindle.attachments import decode_clipboard
+    from brindle import attachments
     from brindle.service.dto import ChatAttachmentDTO
 
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
@@ -300,8 +300,8 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
     chat_private = _get(body, "chat_private", bool, False)
     attached = [ChatAttachmentDTO.model_validate(a) for a in _get(body, "attachments", list) or []]
-    for a in attached:
-        decode_clipboard(a.name, a.data_base64)
+    if sum(len(attachments.decode_clipboard(a.name, a.data_base64)) for a in attached) > attachments.MAX_START_BYTES:
+        raise ServiceError("too_large", "the attached files are over the size limit together", 413)
 
     def mark_private(agent):
         # This runs before the pane exists, so no live-session scan can offer it first.

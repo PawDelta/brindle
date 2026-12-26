@@ -92,8 +92,10 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 type StartFields = Omit<StartSession, "repo" | "choice" | "session_id" | "attachments">;
 
-/* Every file of one start together, as the engine takes them (attachments.MAX_START_BYTES). */
+/* A file, and every file of one start together, as the engine takes them (attachments.MAX_BYTES, MAX_START_BYTES). */
+const MAX_FILE_MB = 10;
 const MAX_FILES_MB = 50;
+const MB = 1024 * 1024;
 
 export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pickFolder, refresh, onSignIn = () => undefined, add }: NewSessionProps) {
   const { repos: allRepos, sessions, error: loadError, reload } = useSessions();
@@ -187,22 +189,37 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   // A project being added from the project menu: how, and which ask (each one opens afresh).
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
   const [prompt, setPrompt] = useState("");
-  const [files, setFiles] = useState<Attached[]>([]);
+  const [files, showFiles] = useState<Attached[]>([]);
+  // The files as they are now, for a start that has waited (on a read, on a Git identity) since it was asked for.
+  const filesNow = useRef(files);
+  const setFiles = (next: (now: Attached[]) => Attached[]) => {
+    filesNow.current = next(filesNow.current);
+    showFiles(filesNow.current);
+  };
   const picker = useRef<HTMLInputElement>(null);
   // Files still being read: a start waits for them. Their sizes count toward the limit from the moment they are given.
   const [reading, setReading] = useState<number[]>([]);
-  const addFiles = async (list: File[], pasted = false) => {
-    if (!list.length) return;
+  const reads = useRef<Promise<unknown>>(Promise.resolve());
+  const addFiles = async (given: File[], pasted = false) => {
+    if (!given.length) return;
+    const over = given.filter((f) => f.size > MAX_FILE_MB * MB);
+    const list = given.filter((f) => !over.includes(f));
+    const tooBig = over.length ? `Not attached, over ${MAX_FILE_MB} MB: ${over.map((f) => f.name).join(", ")}.` : null;
     const size = list.reduce((sum, f) => sum + f.size, 0);
-    if ([...reading, size, ...files.map((f) => f.bytes)].reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * 1024 * 1024) {
+    if ([...reading, size, ...files.map((f) => f.bytes)].reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * MB) {
       setError(`The attached files can total ${MAX_FILES_MB} MB at most.`);
       return;
     }
-    setError(null);
+    setError(tooBig);
+    if (!list.length) return;
     setReading((now) => [...now, size]);
-    const { added, error } = await readAttached(list, pasted);
+    const read = readAttached(list, pasted).then((got) => {
+      setFiles((now) => [...now, ...got.added]);
+      return got;
+    });
+    reads.current = Promise.all([reads.current, read]);
+    const { error } = await read;
     setReading((now) => now.filter((_, i) => i !== now.indexOf(size)));
-    setFiles((now) => [...now, ...added]);
     if (error) setError(error);
   };
   useEffect(() => {
@@ -301,9 +318,11 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
      once with `how` ("n", or "p": pause it and start here) for the session
      the daemon names as the default. */
   const post = async (wanted: StartFields, how: SendHow) => {
-    // The files as the composer has them now: a start held for a sign-in goes on without one taken off meanwhile.
-    const fields = files.length ? { ...wanted, attachments: files.map(({ name, data_base64 }) => ({ name, data_base64 })) } : wanted;
     const asked = { clicked: Date.now() / 1000 };   // one click, whichever request starts the session
+    // The files as the composer has them now, every one given read: a start held for a sign-in or a Git identity
+    // goes on without one taken off meanwhile, and with one added.
+    for (let read; read !== reads.current;) await (read = reads.current);
+    const fields = filesNow.current.length ? { ...wanted, attachments: filesNow.current.map(({ name, data_base64 }) => ({ name, data_base64 })) } : wanted;
     if (how === "n" && (sessions[repo] ?? []).length > 0) return client.startSession({ repo, ...fields, choice: "n" }, asked);
     try {
       return await client.startSession({ repo, ...fields }, asked);
@@ -315,10 +334,9 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     }
   };
 
-  const start = async (fields: StartFields, how: SendHow = "n"): Promise<boolean> => {
-    if (reading.length) return false;
+  // `here`: whether the person is still on this page, from when they asked (a Git identity is saved first).
+  const start = async (fields: StartFields, how: SendHow = "n", here = stay()): Promise<boolean> => {
     const attempt = ++attempts.current;
-    const here = stay();
     setBusy(true);
     setStarting(true);
     setError(null);
@@ -364,13 +382,14 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     if (!identity || busy) return;
     const mine = identity;
     const attempt = attempts.current;
+    const here = stay();
     setBusy(true);
     setError(null);
     try {
       await client.setRepoGitIdentity(mine.repo, gitName, gitEmail);
       if (currentRepo.current !== mine.repo || attempt !== attempts.current) return;
       setIdentity(null);
-      await start(mine.fields, mine.how);
+      await start(mine.fields, mine.how, here);
     } catch (e) {
       if (currentRepo.current === mine.repo && attempt === attempts.current) setError(message(e));
     } finally {
@@ -380,7 +399,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
 
   const send = async (how: SendHow) => {
     // The same guard as Send's: ⌘↵ in the prompt and the chevron's menu come here too.
-    if (busy || !repo || !ready) return;
+    if (busy || !repo || !ready || reading.length) return;
     const ok = await start(
       {
         autopilot: true,
@@ -397,7 +416,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     );
     if (ok) {
       setPrompt("");
-      setFiles([]);
+      setFiles(() => []);
       setBranch("");
       setSessionName("");
       setChatPrivate(false);

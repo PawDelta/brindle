@@ -1337,15 +1337,17 @@ describe("App", () => {
     expect(screen.getByTestId("channel-header")).toBeTruthy();
   });
 
-  it.each(["a new session", "a resumed session"])("%s that finishes starting while the person is in the Inbox leaves them there", async (which) => {
-    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: which === "a new session" ? [] : [paused], workspaces: [root], inbox: [] });
+  it.each(["a new session", "a new session held for a Git identity", "a resumed session"])("%s that finishes starting while the person is in the Inbox leaves them there", async (which) => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: which === "a resumed session" ? [paused] : [], workspaces: [root], inbox: [] });
+    const identity = which.endsWith("identity");
+    if (identity) daemon.gitIdentityMissing.add(REPO);
     const fetch = daemon.fetch;
     let answer = () => {};
     const held = new Promise<void>((resolve) => { answer = resolve; });
     let answered = false;
     daemon.fetch = async (input, init) => {
       const path = new URL(String(input)).pathname;
-      if (init?.method !== "POST" || !/\/(sessions|continue)$/.test(path)) return fetch(input, init);
+      if (init?.method !== "POST" || !(identity ? /\/git-identity$/ : /\/(sessions|continue)$/).test(path)) return fetch(input, init);
       await held;
       const got = await fetch(input, init);
       answered = true;
@@ -1353,10 +1355,16 @@ describe("App", () => {
     };
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
-    if (which === "a new session") {
+    if (which !== "a resumed session") {
       fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Fix login" } });
       await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      if (identity) {
+        const form = await screen.findByRole("region", { name: "Git identity" });
+        fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
+        fireEvent.change(within(form).getByLabelText("Email"), { target: { value: "person@example.com" } });
+        fireEvent.click(within(form).getByRole("button", { name: "Save and start" }));
+      }
     } else {
       fireEvent.click(await screen.findByRole("button", { name: /^Paused/ }));
       fireEvent.click(await screen.findByTestId(`session-resume-${paused.id}`));
@@ -1365,6 +1373,7 @@ describe("App", () => {
     const inbox = await screen.findByRole("region", { name: "Inbox" });
     await act(async () => { answer(); await held; });
     await waitFor(() => expect(answered).toBe(true));
+    if (identity) await waitFor(() => expect(daemon.data.sessions).toHaveLength(1));
     await act(async () => { await sync.refresh(); });
     expect(screen.getByRole("region", { name: "Inbox" })).toBe(inbox);
     expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
