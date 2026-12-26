@@ -204,12 +204,13 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       if (recent === next) return;
       recent = next;
       const event = recent.at(-1);
-      if (event && affectsSessionLists(event) && !busy.current.holding) void reload();
+      // Every replay gap replaces the recent events with a fresh empty list,
+      // including another gap on the same connection.
+      if ((!event || affectsSessionLists(event)) && !busy.current.holding) void reload();
     });
   }, [store, reload]);
 
   const connection = useAppState((s) => s.connection);
-  const eventLoss = useAppState((s) => s.eventLossGeneration);
   const readsFree = useAppState((s) => s.readsFree);
   // A session's chat can also exit with no bus event, only a liveness change
   // (sessions.live drops a root whose process is gone): watch the listed roots'.
@@ -221,7 +222,7 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
     const fresh = reload !== loader.current;
     loader.current = reload;
     if (fresh || !busy.current.holding) void reload();
-  }, [reload, connection, eventLoss, rootsAlive]);
+  }, [reload, connection, rootsAlive]);
   // Lists the daemon answered busy load again when their lane frees, and not for another lane's; or
   // when a new events connection opens, which only says a lane is free for reads it saw refused.
   const opens = useAppState((s) => s.connectionOpens);

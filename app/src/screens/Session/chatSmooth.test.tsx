@@ -138,6 +138,23 @@ it("keeps the sessions feed stable through job progress and an equivalent list r
   daemon.data.sessions[0].name = "Renamed";
   await act(async () => { daemon.publish("session.changed", { agent_id: "lead-0" }); });
   expect(feed.find("lead-0")?.name).toBe("Renamed");
+
+  // Repeated replay gaps can arrive on the same connection, with no events between them.
+  repos.mockClear();
+  lists.mockClear();
+  const generation = harness.store.getState().connectionGeneration;
+  for (const [i, name] of ["First missed change", "Second missed change"].entries()) {
+    daemon.data.sessions[0].name = name;
+    await act(async () => {
+      daemon.send({ type: "resnapshot", reason: "events_lost" });
+      await Promise.resolve();
+      await sync.idle();
+    });
+    expect(harness.store.getState().connectionGeneration).toBe(generation);
+    expect(repos).toHaveBeenCalledTimes(i + 1);
+    expect(lists).toHaveBeenCalledTimes(i + 1);
+    expect(feed.find("lead-0")?.name).toBe(name);
+  }
 });
 
 it("never applies an older status while a burst has one snapshot in flight", async () => {
