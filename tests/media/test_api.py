@@ -635,7 +635,8 @@ def test_switch_and_store_sign_in_ends_when_the_server_stalls(api, monkeypatch, 
             waits.append(self)
 
         def get(self, block=True, limit=None):
-            assert limit is not None and limit <= server_client._SIGN_IN_SECONDS
+            # (now + 15) - now rounds a hair past 15 while the clock stands still, as it can on Windows.
+            assert limit is not None and limit <= server_client._SIGN_IN_SECONDS + 0.001
             answer = super().get(True, 30)
             if answer is None:
                 raise queue.Empty

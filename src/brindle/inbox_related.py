@@ -9,7 +9,7 @@ from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from threading import Lock
 from time import monotonic
 from typing import Literal
@@ -100,7 +100,7 @@ def related(db: DB, question: str, *, repo_root: str, person: str | None,
         return None
     if not repo_root or not (question.strip() or (quote or "").strip()):
         return []
-    key = (db.path, repo_root, repo_key if repo_key is not None else paths.key(repo_root), person, claude_identity,
+    key = (db.path, repo_root, repo_key if repo_key is not None else str(Path(repo_root).resolve()), person, claude_identity,
            kb.content_hash(json.dumps([question, quote])))
     shared = frozenset(readable_shared_plans) if person else frozenset()
     with _lock:
@@ -295,7 +295,7 @@ def _search(db: DB, repo: str, repo_key: str, person: str | None, claude_identit
                 matches.append(hit)
 
     if identities is not None:
-        path_key = repo_key == paths.key(repo)
+        path_key = paths.same(repo_key, Path(repo).resolve())     # no remote: the key is the folder (knowledge.repo_key)
         for kind, rows in (("plan", _plans(db, repo, person) if plans_enabled else ()),
                            ("session", _sessions(db, repo, person))):
             for row in rows:

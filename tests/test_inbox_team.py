@@ -493,6 +493,9 @@ def test_answered_work_request_only_returns_with_news(db, library, daemon, actio
                     "exchange": [{"type": entry, "by": {"kind": "person", "sub": ME}, "at": 60}]},
     })
     assert bus.tail(db, last_change, kinds=(inbox_team.CHANGED,))
+    if launch:      # its session has yet to start
+        assert next(i for i in _inbox(daemon) if i["item_key"] == key)["inbox_group"] == "needs_you"
+        db.conn.execute("UPDATE plan_outbox SET launch=NULL, payload=json_set(payload, '$.launch_finished', 1)")
     assert all(i["item_key"] != key for i in _inbox(daemon))
 
     # Asked in the very second it was answered, the feed not yet caught up: still the ask, not news.
