@@ -35,7 +35,7 @@ interface Writing {
 }
 
 /* The last reminder posted: `at` is when it was posted, then when it arrived. `text` is kept until it does. */
-interface Sent { at: number; conv: string; client_id: string; state: "sending" | "sent" | "refused"; text?: string }
+interface Sent { at: number; conv: string; client_id: string; state: "sending" | "sent" | "refused" | "discarded"; text?: string }
 
 /* What became of a posted reminder. The outbox lists every message still waiting or refused, so one it no
    longer lists was delivered, whether or not its body is still cached (deleted, swept, or further back than
@@ -112,7 +112,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
       if (!person.sub) continue;
       const key = sentKey(account, item, person);
       const record = readSaved<Sent>(key);
-      if (!record || record.state === "sent") continue;
+      if (!record || record.state === "sent" || record.state === "discarded") continue;
       outcome(client, account, record).then((next) => {
         const now = readSaved<Sent>(key);
         if (!live || !chatAccountFresh(store.getState().chat, account)
@@ -196,10 +196,10 @@ function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {
   const key = `remind:${JSON.stringify([account.org, account.sub, item.waiting_approval.plan, person.sub])}`;
   const [text, setText] = useDraftText(key);
   const [linked, setLinked] = useDraftLink(key);
-  // A new note starts with the item linked, and with a refused one's text; a kept one stays as it was left.
+  // A new note starts with the item linked, and with an unsent one's text; a kept one stays as it was left.
   useEffect(() => {
     if (text) return;
-    if (kept?.state === "refused" && kept.text) setText(kept.text);
+    if ((kept?.state === "refused" || kept?.state === "discarded") && kept.text) setText(kept.text);
     if (!linked && item.doc) setLinked({ id: item.doc, title: item.detail ?? "" } as AnalysisDoc);
   }, []);
   const name = fullName(person);

@@ -132,6 +132,8 @@ it("gives the day back when the refused message is discarded in Team chat before
   const shelf = await openShelf();
   const button = await shelf.findByRole("button", { name: "Remind Ana" });
   expect(button.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.click(button);
+  expect((shelf.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Ping");
 });
 
 it("does not offer someone Team chat can't message", async () => {

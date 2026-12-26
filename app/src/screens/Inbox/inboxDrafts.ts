@@ -78,10 +78,12 @@ export function readSaved<T>(key: string): T | undefined {
   }
 }
 
-/* A refused message discarded in Team chat was never sent: forget the reminder it carried. */
+/* A refused message discarded in Team chat was never sent: its reminder no longer counts or waits, and
+   keeps its text for the next try. */
 export function discardReminder(clientId: string) {
   for (const key of Object.keys(localStorage)) {
-    if (readSaved<{ client_id?: string }>(key)?.client_id === clientId) save(key, undefined);
+    const record = readSaved<{ client_id?: string }>(key);
+    if (record?.client_id === clientId) save(key, { ...record, state: "discarded" });
   }
 }
 
