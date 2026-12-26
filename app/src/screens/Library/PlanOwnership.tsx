@@ -16,7 +16,7 @@ import { speaksOwnership } from "../../api/engine";
 import type { DesignTaskDTO, PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, PlanPartsDTO, SharePersonDTO } from "../../api/schema";
 import { ReasonForm } from "../../components/ReasonForm";
 import { button, field, main, quiet } from "../../components/ui";
-import { libraryChanged, useLibraryChanges } from "../../store/libraryReader";
+import { libraryChanged, useLibraryChanges, useLibraryPlanChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { CloudLoginStatus, useCloudLogin } from "../Inbox/CloudSignIn";
 import { stageOf } from "./libraryStages";
@@ -568,13 +568,14 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   const means = useOwnership(client, repo, () => recorded);
   // An action here asks the Library again (libraryChanged): this strip reads the plan again with it.
   const changes = useLibraryChanges();
+  const planChanges = useLibraryPlanChanges(true);
   useEffect(() => {
     if (!means) return;
     let live = true;
     client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, features: d.design?.features, rev: d.design?.rev ?? null, stage: stageOfDetail(docId, d), tasks: d.tasks }), () => {});
     return () => { live = false; };
     // Read again when the gate opens or the Library changes, not on every new `means`.
-  }, [client, docId, repo, !!means, changes]);
+  }, [client, docId, repo, !!means, changes, planChanges]);
   const ownership = means?.effective(docId, recorded);
   // Active only while this strip offers a Build itself (as OwnershipActions does): otherwise the reader keeps its own.
   const parts = partsOf({ features: read?.features, ownership });
