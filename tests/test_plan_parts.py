@@ -203,7 +203,8 @@ def test_each_builder_reports_only_their_own_parts_and_pushes_what_merged(db, se
     assert plan_progress.sweep(db, "me") == 0       # nothing new: nothing sent
 
 
-@pytest.mark.parametrize("parts", ["null", pytest.param("missing", marks=pytest.mark.variant(
+@pytest.mark.parametrize("parts", [pytest.param("null", marks=pytest.mark.variant(
+    "today's Library sends a null for a plan with no parts: reading the key's presence as parts breaks its build")), pytest.param("missing", marks=pytest.mark.variant(
     "a Library from before parts sends no key at all: reading it as a block with parts breaks today's build"))])
 def test_a_library_without_parts_gets_exactly_todays_build(db, session, library, parts):  # noqa: F811
     _, started = session
@@ -319,7 +320,8 @@ def test_the_owners_last_part_put_back_leaves_nothing_to_start_until_a_take(db, 
     library.owner, library.doc, library.rev = "me", "doc", 1
     pid = approved_shared_plan(db, boss, SPLIT)
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
-    po.take_parts(db, "doc", 1, ["schema"])
+    assert po.take_parts(db, "doc", 1, ["schema"])["plan_id"] == pid     # the copy written here, no import of it
+    assert plan_progress.building(db, pid) is not None and "Not started" in assign(pid, "docs")
     queued = Task("t_q", str(db.get_workspace("ws1").repo_root), None, "boss", "ws1", "developer", "schema", "assign", 1,
                   None, None, None, None, "pending", 1.0)
     db.add_task(queued)
@@ -363,18 +365,6 @@ def test_a_sync_read_before_a_take_stops_no_worker(db, session, library, checkou
     assert db.get_workspace(ws.id) is not None and plan_parts.refusal(db, pid, "schema") is None
 
 
-def test_the_author_takes_one_part_of_the_plan_written_here(db, session, library):  # noqa: F811
-    boss, started = session
-    library.owner, library.doc, library.rev = "me", "doc", 1
-    pid = approved_shared_plan(db, boss, SPLIT)
-    db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
-    assert po.take_parts(db, "doc", 1, ["schema"])["plan_id"] == pid
-    assert plan_progress.building(db, pid) is not None and library.sent("build") == []
-    assert "Not started" in assign(pid, "docs")
-    assign(pid, "schema")
-    assert started == ["schema"]
-
-
 @pytest.mark.parametrize("then", ["gone", pytest.param("branch moved", marks=pytest.mark.variant(
     "a branch someone pushed onto since is theirs: it must never be deleted")), pytest.param("base rewritten", marks=(
         pytest.mark.variant("the shipped branch was rewritten since the last fetch and lost the commit: the part's "
@@ -400,6 +390,8 @@ def test_a_part_branch_nobody_needs_is_deleted_only_at_the_tip_pushed_here(db, s
     assert (tip(checkout, "docs") is None) == (then == "gone")
 
 
+@pytest.mark.variant("fails before the fix: a commit the Library answered 200 to but didn't record was taken as accepted, "
+                     "and the part branch at it deleted")
 def test_a_merged_commit_the_library_did_not_record_is_not_taken_for_the_parts_code(db, session, library, checkout):  # noqa: F811
     pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
     ws, first = launch(db, pid, "docs", checkout), git.head(checkout)
