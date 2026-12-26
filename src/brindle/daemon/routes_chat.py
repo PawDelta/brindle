@@ -242,8 +242,11 @@ def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, 
         roots = _repo_roots(db, links) if db is not None else {}
     row["links"] = [{"address": a, **({"repo_root": roots[a]} if a in roots else {})} for a in links]
     head = int(row.get("head") or 0)
-    row["unread"] = head > int(row.get("read_seq") or 0)
+    read = int(row.get("read_seq") or 0)
     row["behind"] = bool(cached) and head > int(cached["have"])
+    row["unread"] = head > read and not (
+        db is not None and cached and not row["behind"]
+        and chat_cache.only_plan_events(db, cached["org"], cached["conv"], read, head))
     return ChatConvDTO.model_validate(row).to_json()
 
 
@@ -384,7 +387,7 @@ def chat_state(db: DB, params: Params, body: Body) -> dict:
             roots = _repo_roots(db, addresses)
             settings = chat_cache.person(db, org, "settings")
             features = chat_cache.person(db, org, "features") or []
-            conversations = [_conv_dto(r, roots=roots) for r in rows]
+            conversations = [_conv_dto(r, roots=roots, db=db) for r in rows]
     except ServiceError as e:
         if e.code != "chat_connecting":
             raise
@@ -595,7 +598,7 @@ def _remember_membership(db: DB, org: str, sub: str, link: Any, conv: dict, read
                 link.created.discard(ident)
                 raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
         _keep_version(db, org, conv)
-        return _conv_dto(chat_cache.conv_row(db, org, ident), conv)
+        return _conv_dto(chat_cache.conv_row(db, org, ident), conv, roots={}, db=db)
 
 
 def _is_open_channel(row: dict) -> bool:
@@ -1043,7 +1046,7 @@ def chat_read(db: DB, params: Params, body: Body) -> dict:
         seq = read.seq if read.root else chat_cache.advance_local_read(db, org, conv, read.seq)
         if seq is not None:
             _queue_quiet(db, org, sub, conv, "/read", {"read_seq": seq, **({"root": read.root} if read.root else {})})
-        result = _conv_dto(chat_cache.conv_row(db, org, conv))
+        result = _conv_dto(chat_cache.conv_row(db, org, conv), roots={}, db=db)
     if seq is not None:
         link.wake(conv)
         if read.root:
@@ -1063,7 +1066,7 @@ def chat_prefs(db: DB, params: Params, body: Body) -> dict:
         changed = prefs.muted is not None and chat_cache.set_muted(db, org, conv, prefs.muted)
         if change:
             _queue_quiet(db, org, sub, conv, "/prefs", change)
-        result = _conv_dto(chat_cache.conv_row(db, org, conv))
+        result = _conv_dto(chat_cache.conv_row(db, org, conv), roots={}, db=db)
     if changed:
         _publish(db, org, "conv", conv=conv)
     if change:
@@ -2605,7 +2608,7 @@ def _slack_changed(db: DB, org: str, conv: str, got: dict) -> dict:
     cached = chat_cache.conv_row(db, org, conv)
     row = json.loads(cached["row"]) if cached and cached.get("row") else {}
     links = [a for a in row.get("links") or [] if isinstance(a, str)]
-    return _conv_dto(cached, answered, roots=_repo_roots(db, links))
+    return _conv_dto(cached, answered, roots=_repo_roots(db, links), db=db)
 
 
 def chat_slack(db: DB, params: Params, body: Body) -> dict:

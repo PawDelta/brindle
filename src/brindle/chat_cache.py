@@ -252,6 +252,13 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
                                              (org,))]
 
 
+def only_plan_events(db: DB, org: str, conv: str, after: int, head: int) -> bool:
+    """Only a fully cached run of plan notices can be ignored for the unread badge."""
+    count = db.conn.execute("SELECT count(*) FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
+                            "AND seq>? AND seq<=? AND kind='plan'", (org, conv, after, head)).fetchone()[0]
+    return count == head - after
+
+
 def orgs(db: DB) -> list[str]:
     """Every organization the cache holds anything for, ``WAS_ON`` aside."""
     rows = db.conn.execute("SELECT org FROM chat_convs UNION SELECT org FROM chat_person WHERE name != ? "

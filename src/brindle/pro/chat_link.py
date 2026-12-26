@@ -2084,7 +2084,15 @@ class ChatLink:
             new = [e for e in events if have < e["seq"] <= int(row.get("have") or 0)]
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
-            self._publish(db, "message", conv=conv, seq=row.get("have"))
+            if floor > int(before.get("floor") or 0) or any(e.get("t") != "plan" for e in new):
+                self._publish(db, "message", conv=conv, seq=row.get("have"))
+            docs = dict.fromkeys(e["doc"] for e in new if e.get("t") == "plan" and isinstance(e.get("doc"), str))
+            if docs:
+                from brindle.daemon.library_listings import forget_listings
+
+                forget_listings()
+                for doc in docs:
+                    self._publish(db, "plan", conv=conv, doc=doc)
             # ``@here`` writes no Inbox row (the client notifies), so each new one is said. History is what was
             # there before the person joined, or before chat came on here (a wiped cache reads it all again);
             # with no join date, so is all of a first read (``have`` 0).

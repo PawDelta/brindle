@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AnalysisDocDetail, DaemonClient, SharedDesign } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import type { PlanOwnershipDTO, PlanPartDTO, PlanPartsDTO } from "../../api/schema";
-import { libraryChanged } from "../../store/libraryReader";
+import { libraryChanged, PLAN_EVENTS_SETTLE_MS } from "../../store/libraryReader";
 import { createAppStore } from "../../store/store";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { inTestStore } from "../../test/harness";
@@ -97,6 +97,39 @@ const row = (id: string) => screen.getByTestId("plan-parts").querySelector<HTMLE
 const actions = (id: string) => [...row(id).querySelectorAll("[data-action]")].map((control) => control.getAttribute("data-action"));
 const press = (id: string, action: string) => fireEvent.click(row(id).querySelector(`[data-action="${action}"]`)!);
 const both = ["board", "panel"] as const;
+
+it("refreshes an open part once for a burst of teammate changes and again after a replay gap", async () => {
+  const got = library();
+  await places.panel(got);
+  await waitFor(() => expect(actions("index")).toContain("take-part"));
+  const reads = vi.mocked(got.client.doc).mock.calls.length;
+  const page = row("page");
+  vi.useFakeTimers();
+  try {
+    got.change("index", { holder: SAM, since: 25, state: "queued", can: {} });
+    act(() => {
+      for (const id of [1, 2]) got.store.dispatch({ type: "stream", message: {
+        type: "event", kind: "chat.changed", id, ts: id, repo_root: null, root_id: null,
+        agent_id: null, workspace_id: null, task_id: null,
+        payload: { org: "acme", what: "plan", conv: channel.conv, doc: DOC },
+      } });
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS));
+    expect(row("index").dataset.holder).toBe("sam");
+    expect(row("page")).toBe(page);
+    expect(got.client.doc).toHaveBeenCalledTimes(reads + 1);
+    got.change("index", { holder: null, state: "free", can: { take: true } });
+    act(() => {
+      got.store.dispatch({ type: "connection", state: "open" });
+      got.store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } });
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS));
+    expect(actions("index")).toContain("take-part");
+    expect(got.client.doc).toHaveBeenCalledTimes(reads + 2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each(both)("on the %s, shows who has each part and what it waits on, and Take it moves the part as the Library answers", async (place) => {
   const got = library();
