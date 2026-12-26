@@ -63,14 +63,11 @@ def parse(body: dict) -> Reading | None:
                 continue
             row = {"url": pr["url"], "title": pr["title"], "repository": pr["repository"]["nameWithOwner"]}
             events = pr["timelineItems"]["nodes"]
+            # A row with no request_id is unresolved: its request wasn't in what was read.
             if event := _request(events, login):
                 row.update(_asked(event))
-            else:
-                # Not known to be any request seen before: an identity that the next one asked of anyone changes.
-                newest = events[-1]["id"] if events else None
-                row.update(request_id=f"{pr['id']}:{newest}" if newest else pr["id"], asked_by=None, asked_at=None)
-                if cursor := _cursor(pr["timelineItems"]):
-                    row["earlier"] = (pr["id"], cursor)
+            elif cursor := _cursor(pr["timelineItems"]):
+                row["earlier"] = (pr["id"], cursor)
             rows.append(row)
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
@@ -203,11 +200,9 @@ def refresh(db: DB, *, reader: Callable[[list[str]], Reading | None] = read_gith
     if reading:
         known = {r["url"]: r for r in new["rows"]} \
             if (state.get("account") or "").casefold() == reading.login.casefold() else {}
-        rows = still_open(reading.rows)
-        for r in rows:
-            # Its request wasn't found: what was known of who and when stays, its identity doesn't.
-            if r["asked_at"] is None and (before := known.get(r["url"])):
-                r.update({k: before[k] for k in ("asked_by", "asked_at")})
+        # An unresolved request leaves its row as it was; it becomes a new one only once found.
+        answered = (r if "request_id" in r else known.get(r["url"]) for r in reading.rows)
+        rows = still_open([r for r in answered if r])
         if reading.partial:
             seen = {r["url"] for r in rows}
             rows += [r for url, r in known.items() if url not in seen]
