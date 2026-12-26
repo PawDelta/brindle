@@ -2934,6 +2934,67 @@ def test_login_after_signed_out_startup_wakes_chat_before_the_periodic_check(mon
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("save_before_wait", [
+    pytest.param(False, id="waiting", marks=pytest.mark.variant(
+        "the save arrives while the link is already waiting out the refusal")),
+    pytest.param(True, id="bootstrap-in-flight", marks=pytest.mark.variant(
+        "the save arrives before the refused wait starts")),
+])
+def test_team_chat_on_save_wakes_the_refused_link(monkeypatch, save_before_wait):
+    from brindle.daemon import org_settings
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        refused = asyncio.Event()
+        release = threading.Event()
+        waits = DailyWaits()
+
+        class ChatSettingsApi(FakeApi):
+            enabled = False
+
+            def bootstrap(self):
+                if not self.enabled:
+                    self.calls.append(("bootstrap",))
+                    loop.call_soon_threadsafe(refused.set)
+                    if save_before_wait:
+                        assert release.wait(5)
+                    raise ChatError(403, "chat_off")
+                return super().bootstrap()
+
+            def settings(self):
+                return {"settings": {"team_chat": self.enabled}}
+
+            def put_settings(self, body):
+                self.enabled = body["team_chat"]
+                return self.settings()
+
+        api = ChatSettingsApi()
+        ent = SimpleNamespace(org_id=api.org, sub=api.sub, role="owner")
+        monkeypatch.setattr(org_settings, "_docs_entitlement", lambda repo: ent)
+        monkeypatch.setattr(org_settings, "read", lambda repo, *, expected: api.settings())
+        link = ChatLink(api, FakeTransport(), wait=waits.wait)
+        link.expected_sub = api.sub
+        monkeypatch.setattr(chat_link, "_active", link)
+        link.start()
+        try:
+            if save_before_wait:
+                await asyncio.wait_for(refused.wait(), 5)
+            else:
+                await waits.parked(RECHECK)
+            saved = await asyncio.to_thread(org_settings.save, {
+                "org_id": api.org, "actor_sub": api.sub, "name": "team_chat", "value": "on", "previous": 1,
+            })
+            assert saved["settings"]["team_chat"] is True
+            release.set()
+            await waits.parked(live_docs.BACKOFF[0])
+            assert link.off is None and api.calls.count(("bootstrap",)) == 2
+        finally:
+            release.set()
+            await link.stop()
+
+    asyncio.run(scenario())
+
+
 def test_account_grace_keeps_the_chat_cache_and_queue_refuses_access_and_a_sign_out_still_deletes(monkeypatch):
     """The real sign-in read (stored credentials, a signed entitlement): an entitlement in its offline grace,
     or past it with no renewal yet, is unknown, not a sign-out. The cache and the queued send stay, nothing is

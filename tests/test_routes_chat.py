@@ -759,6 +759,249 @@ def test_c1_search_takes_the_search_bars_date_and_thread_filters(monkeypatch, fi
     assert [(h["root"], h["seq"]) for h in got.json()["hits"]] == found
 
 
+class SearchApi(ThreadApi):
+    """Member search walks newest roots first and resolves sender handles at lookup time."""
+
+    hits: list[str] | None = None
+    error: Exception | None = None
+    cursor_error: Exception | None = None
+    roster: tuple[dict, ...] = ()
+
+    def member_roster(self, conv: str) -> dict:
+        return {"members": list(self.roster)}
+
+    def search(self, args: dict) -> dict:
+        from datetime import date
+
+        self.calls.append(("search", args))
+        if self.error:
+            raise self.error
+        if args.get("cursor") and self.cursor_error:
+            raise self.cursor_error
+        day = 86400
+        epoch = date(1970, 1, 1)
+        low = (date.fromisoformat(args["after"]) - epoch).days * day
+        high = ((date.fromisoformat(args["before"]) - epoch).days + 1) * day if "before" in args else float("inf")
+        if "before" in args and not 0 < high - low <= 91 * day:
+            raise chat_link.ChatError(422, "invalid_request")
+        if self.hits is not None:
+            hits = [{"id": ident, "at": 250} for ident in self.hits]
+        else:
+            hits = []
+            sender = next((p["sub"] for p in self.roster if p["handle"] == args.get("sender")), None)
+            for conv in [args["channel"]] if "channel" in args else self.log:
+                for root in reversed(self.log[conv]):
+                    if root["at"] < low:
+                        break
+                    if root["at"] > high:
+                        continue
+                    for row in [root, *self.threads.get((conv, root["seq"]), [])]:
+                        if (low <= row["at"] <= high and args["query"] in row["text"]
+                                and ("sender" not in args or row["by"]["sub"] == sender)):
+                            hits.append({"id": f"chat:{row['id']}", "at": row["at"]})
+        start = int(args.get("cursor", 0))
+        end = start + args["limit"]
+        return {"hits": hits[start:end], "more": end < len(hits),
+                "cursor": str(end) if end < len(hits) else None}
+
+
+@pytest.mark.variant("over HTTP: without server=1 the reply stays unfound, and a post ranked first must not use up a limit of one")
+def test_search_finds_unopened_thread(monkeypatch):
+    conv = "c" * 32
+    api = SearchApi(convs={conv: [{"t": "message", "seq": 1, "id": f"{conv}:1", "at": 100, "by": ME, "text": "root"}]})
+    api.threads[(conv, 1)] = [{"t": "message", "seq": 1, "id": f"{conv}:1:1", "at": 250, "by": BEA,
+                               "text": "warm reply"}]
+    api.hits = [f"chat:{conv}:1", f"chat:{conv}:1:1"]        # a post ranked ahead of the reply
+    signed_in(monkeypatch, api)
+    synced(DB(), conv, api.log[conv])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    asked = {"q": "warm", "thread": "only", "limit": 1}
+
+    assert client.get("/v1/chat/search", params=asked).json() == {"hits": [], "source": "device"}
+    got = client.get("/v1/chat/search", params={**asked, "server": "1"}).json()
+    assert got["source"] == "server"
+    assert [(h["root"], h["seq"], h["by"]["sub"]) for h in got["hits"]] == [(1, 1, "usr_bea")]
+
+
+@pytest.mark.variant("Root dates, handle ownership, paging bounds and incomplete loads independently hide replies")
+@pytest.mark.parametrize("case", ["older-root", "renamed-sender", "all-channels-sender", "uncached-sender", "left-channel-sender",
+                                  "unverified-sender",
+                                  "next-page", "thread-cap", "capped-next-page", "before-thread-cap", "after-thread-cap",
+                                  "page-cap", "refused-cursor", "partial-thread"])
+def test_search_discovery_covers_unopened_replies(monkeypatch, case):
+    from brindle.daemon.routes_chat import chat_search
+
+    conv, day = "c" * 32, 86400
+    root_at, reply_at = 100 * day, 107 * day
+    roots = list(range(1, 7)) if case.endswith("thread-cap") else list(range(1, 6)) if case == "capped-next-page" else [21] if case == "refused-cursor" else [1]
+    api = SearchApi(convs={conv: [
+        {"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at, "by": BEA,
+         "text": "root"} for seq in roots
+    ]})
+    for root in roots:
+        api.threads[conv, root] = [
+            {"t": "message", "seq": 1, "id": f"{conv}:{root}:1", "at": reply_at, "by": BEA, "text": "warm"},
+            {"t": "message", "seq": 2, "id": f"{conv}:{root}:2", "at": reply_at + 1, "by": ME, "text": "warm"},
+        ]
+    params = {"q": "warm", "server": "1", "conv": conv, "before": str(reply_at + 1), "thread": "only"}
+    expected, source = roots, "server"
+    if case == "older-root":
+        params["after"] = str(reply_at)
+    if case in ("renamed-sender", "all-channels-sender", "unverified-sender"):
+        api.roster = ({"sub": ME["sub"], "handle": "bea"},)
+        if case != "unverified-sender":
+            api.roster += ({"sub": BEA["sub"], "handle": "beatrice"},)
+        params["sender"] = BEA["sub"]
+        params["before"] = str(reply_at + 2)
+    if case == "unverified-sender":     # the old handle's new owner wrote nothing that matches
+        api.threads[conv, 1][1]["text"] = "other"
+    people = [] if case == "all-channels-sender" else [{"sub": BEA["sub"], "handle": "beatrice"}]
+    if case in ("uncached-sender", "left-channel-sender"):      # newer threads would fill the budget
+        api.roster = ({"sub": BEA["sub"], "handle": "beatrice", "former": True},)
+        params.update(sender=BEA["sub"], before=str(reply_at + 2))
+        api.log[conv] = [{"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at, "text": "root",
+                          "by": BEA if case == "left-channel-sender" and seq == 1 else ME} for seq in range(1, 8)]
+        for root in range(2, 8):
+            api.threads[conv, root] = [{"t": "message", "seq": 1, "id": f"{conv}:{root}:1", "at": reply_at, "by": ME,
+                                        "text": "warm"}]
+    if case in ("all-channels-sender", "uncached-sender", "left-channel-sender"):
+        del params["conv"]
+    if case in ("next-page", "page-cap", "refused-cursor", "renamed-sender", "all-channels-sender"):
+        count = 21 if case in ("next-page", "refused-cursor") else 100
+        api.log[conv].extend({"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at,
+                              "by": ME, "text": "warm"} for seq in range(1, count + 1) if seq not in roots)
+        api.log[conv].sort(key=lambda row: row["seq"])
+    if case == "refused-cursor":
+        api.cursor_error = chat_link.ChatError(422, "invalid_cursor")
+        source = "device"
+    if case == "page-cap":
+        expected, source = [], "device"
+    if case == "thread-cap":
+        expected, source = roots[1:], "device"
+    if case == "capped-next-page":      # the first page ends inside the oldest thread; its last match is on the next
+        api.threads[conv, 1] = [
+            {"t": "message", "seq": seq, "id": f"{conv}:1:{seq}", "at": reply_at, "by": BEA,
+             "text": "warm" if seq <= 20 or seq == 250 else "other"} for seq in range(1, 251)]
+        params["limit"] = "100"
+    if case in ("before-thread-cap", "after-thread-cap"):
+        params["after"] = str(reply_at)
+        outside = reply_at + 1 if case == "before-thread-cap" else reply_at - 1
+        for root in roots[1:]:
+            for reply in api.threads[conv, root]:
+                reply["at"] = outside
+        expected = [1]
+    if case == "partial-thread":
+        fetch = api.thread
+
+        def incomplete(conv, root, after, limit):
+            page = fetch(conv, root, after, limit)
+            return {**page, "replies": page["replies"][1:]}
+
+        monkeypatch.setattr(api, "thread", incomplete)
+        expected, source = [], "device"
+
+    signed_in(monkeypatch, api)
+    monkeypatch.setattr(api, "members", api.member_roster)
+    monkeypatch.setattr(api, "people", lambda q: {"people": people}, raising=False)
+    db = DB()
+    synced(db, conv, api.log[conv])
+    got = chat_search(db, params, {})
+    assert got["source"] == source
+    if case == "capped-next-page":
+        assert (1, 250) in [(h["root"], h["seq"]) for h in got["hits"]]
+        return
+    assert sorted((h["root"], h["seq"]) for h in got["hits"]) == [(root, 1) for root in expected]
+
+
+@pytest.mark.variant("a sweep that runs while a thread is being read must win over the page")
+def test_search_does_not_bring_back_a_reply_swept_while_its_thread_was_read(monkeypatch):
+    import time
+
+    conv, now = "c" * 32, int(time.time())
+    api = SearchApi(convs={conv: [{"t": "message", "seq": 1, "id": f"{conv}:1", "at": now, "by": ME, "text": "root"}]})
+    api.threads[conv, 1] = [{"t": "message", "seq": seq, "id": f"{conv}:1:{seq}", "at": at, "by": BEA,
+                             "text": "warm" if seq in (1, 121) else "other"}
+                            for seq, at in [*((n, now - 40 * 86400) for n in range(1, 121)), (121, now)]]
+    signed_in(monkeypatch, api)
+    db = DB()
+    synced(db, conv, api.log[conv])
+    fetch, begin, due = api.thread, DB.tx, []
+
+    def read_first(ident, root, after, limit):
+        if not after:
+            due.append(True)
+        return fetch(ident, root, after, limit)
+
+    def swept_before(self):     # the daily sweep and its new policy, once, just before the first page is written
+        if due:
+            due.clear()
+            chat_cache.set_person(db, ORG, "retention_days", 30)
+            chat_cache.apply_retention(db, ORG, 30, now)
+        return begin(self)
+
+    monkeypatch.setattr(DB, "tx", swept_before)
+    monkeypatch.setattr(api, "thread", read_first)
+    got = TestClient(Starlette(routes=CHAT_ROUTES)).get("/v1/chat/search", params={"q": "warm", "server": "1"}).json()
+    assert [(h["root"], h["seq"]) for h in got["hits"]] == [(1, 121)]      # a first page all expired is read past
+
+
+@pytest.mark.parametrize("status, roots", [
+    pytest.param(403, [None, 2], id="thread-refused", marks=pytest.mark.variant(
+        "a refusal of one thread still lets search load the next thread")),
+    pytest.param(429, [None], id="rate-limited", marks=pytest.mark.variant(
+        "a rate limit stops the remaining reads after server search succeeded")),
+    pytest.param(None, [None], id="loader-raised", marks=pytest.mark.variant(
+        "an exception escaping the loader still allows a response from the cache")),
+])
+def test_search_answers_device_hits_after_thread_read_failure(monkeypatch, status, roots):
+    conv = "c" * 32
+    api = SearchApi(convs={conv: [
+        {"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": 100, "by": ME,
+         "text": "warm post" if seq == 1 else "root"} for seq in (1, 2)
+    ]})
+    api.threads[(conv, 2)] = [
+        {"t": "message", "seq": 1, "id": f"{conv}:2:1", "at": 250, "by": BEA, "text": "warm reply"}
+    ]
+    api.hits = [f"chat:{conv}:1:1", f"chat:{conv}:2:1"]
+    link = signed_in(monkeypatch, api)
+    synced(DB(), conv, api.log[conv])
+    thread = api.thread
+
+    def read_thread(ident, root, after, limit):
+        if root == 1:
+            raise chat_link.ChatError(status, "thread_unavailable")
+        return thread(ident, root, after, limit)
+
+    def unavailable(ident):
+        raise OSError("could not check membership")
+
+    if status is None:
+        monkeypatch.setattr(link, "still_member", unavailable)
+    else:
+        monkeypatch.setattr(api, "thread", read_thread)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    got = client.get("/v1/chat/search", params={"q": "warm", "server": "1"})
+    assert got.status_code == 200
+    assert got.json()["source"] == "device"
+    assert {hit["root"] for hit in got.json()["hits"]} == set(roots)
+
+
+@pytest.mark.variant("the first lookup fails, and a bound past the calendar must not fail before it is asked")
+def test_search_answers_the_device_hits_when_the_server_cannot_be_reached(monkeypatch):
+    api = SearchApi(convs={"c_general": []})
+    api.error = OSError("offline")
+    signed_in(monkeypatch, api)
+    synced(DB(), "c_general", [{"t": "message", "seq": 1, "id": "c_general:1", "at": 100, "by": ME, "text": "warm"}])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    # A bound past any calendar date is one the cache search takes.
+    got = client.get("/v1/chat/search", params={"q": "warm", "server": "1", "before": 10**12})
+    assert got.status_code == 200
+    assert any(call[0] == "search" for call in api.calls)
+    assert (got.json()["source"], [h["seq"] for h in got.json()["hits"]]) == ("device", [1])
+
+
 class VersionedApi(FakeApi):
     """A conversation changed by versioned puts (server.md: ``if_version``, else 409 ``conflict``)."""
 
