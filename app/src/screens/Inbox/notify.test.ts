@@ -1,10 +1,29 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
 import type { ChatStateDTO } from "../../store/chat";
+import { waitingCount } from "../../store/appUpdates";
 import { createAppStore } from "../../store/store";
 import { READY_TITLE, tauriSink, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
+
+it("keeps an outstanding approval quiet when the feed gains one", () => {
+  const store = createAppStore();
+  const notify = vi.fn();
+  const stop = watchInbox(store, { notify, count: () => {} });
+  try {
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [] });
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [{
+      kind: "waiting_approval", reason: "Approval requested", inbox_group: "from_team", doc: "audit", read: false,
+      waiting_approval: { plan: "audit", version: 1, waiting_on: [{ sub: "ana" }], approved_by: [] },
+    }] });
+
+    expect(waitingCount(store.getState())).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+});
 
 function deletedMessage(root: number) {
   return { type: "stream", message: { type: "event", id: 1, ts: 1000, kind: "inbox.changed",
@@ -124,16 +143,83 @@ it("an @here whose message can't be read still notifies, once", async () => {
   stop();
 });
 
-it("a thread mention's notification opens the reply itself", () => {
+it("a thread mention's notification opens the reply itself, and reading in chat clears the icon count", () => {
   const store = createAppStore();
-  store.dispatch({ type: "chat_state", state: signedIn() });
+  store.dispatch({ type: "chat_state", state: { ...signedIn(), conversations: [
+    { conv: "c_general", name: "general", head: 10, read_seq: 3 },
+    { conv: "c_dm", type: "dm", head: 4, read_seq: 3 },
+  ] } });
   const notify = vi.fn();
-  const stop = watchInbox(store, { notify, count: () => {} });
+  const count = vi.fn();
+  const stop = watchInbox(store, { notify, count });
   const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const threadMention: InboxItemDTO = {
+    kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:9",
+    chat: { key: "chat:c_general:9", org: "o_acme", conv: "c_general", seq: 9, root: 7, thread_seq: 3 },
+  };
+  const threadMentionNoSeq: InboxItemDTO = {
+    kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:10",
+    chat: { key: "chat:c_general:10", org: "o_acme", conv: "c_general", seq: 10, root: 7 },
+  };
+  const channelMention: InboxItemDTO = {
+    kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:5",
+    chat: { key: "chat:c_general:5", org: "o_acme", conv: "c_general", seq: 5 },
+  };
+  const dm: InboxItemDTO = {
+    kind: "chat_direct", reason: "Sent you a message", inbox_group: "from_team", read: false, item_key: "chat-dm:c_dm",
+    chat: { key: "chat-dm:c_dm", org: "o_acme", conv: "c_dm", seq: 4 },
+  };
+  const dmNoSeq: InboxItemDTO = {
+    kind: "chat_direct", reason: "Sent you a message", inbox_group: "from_team", read: false, item_key: "chat-dm:c_dm:plain",
+    chat: { key: "chat-dm:c_dm:plain", org: "o_acme", conv: "c_dm" },
+  };
   snapshot();
-  snapshot({ kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:9",
-    chat: { key: "chat:c_general:9", org: "o_acme", conv: "c_general", seq: 9, root: 7, thread_seq: 3 } });
-  expect(notify.mock.calls[0]?.[2]).toBe("brindle://chat/o_acme/c_general?seq=3&root=7");
+  snapshot(threadMention, threadMentionNoSeq, channelMention, dm, dmNoSeq);
+  expect(notify.mock.calls.map(([, , link]) => link)).toEqual([
+    "brindle://chat/o_acme/c_general?seq=3&root=7",
+    "brindle://chat/o_acme/c_general?root=7",
+    "brindle://chat/o_acme/c_general?seq=5",
+    "brindle://chat/o_acme/c_dm?seq=4",
+    "brindle://chat/o_acme/c_dm",
+  ]);
+  expect(count).toHaveBeenLastCalledWith(5);
+
+  // Reading the channel clears the channel mention, not either thread mention.
+  store.dispatch({ type: "chat_read", conv: "c_general", read_seq: 10, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(4);
+  // A subsequent stale snapshot keeps the channel mention read (and retains dmNoSeq).
+  snapshot(threadMention, threadMentionNoSeq, channelMention, dm, dmNoSeq);
+  expect(count).toHaveBeenLastCalledWith(4);
+  // A partial thread read (reply 1) clears neither reply 3 nor the legacy thread mention missing thread_seq.
+  store.dispatch({ type: "chat_read", conv: "c_general", root: 7, read_seq: 1, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(4);
+  // Reading reply 3 clears threadMention; the legacy row without thread_seq waits for authoritative server read state.
+  store.dispatch({ type: "chat_read", conv: "c_general", root: 7, read_seq: 3, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(3);
+  // Reading the old cached head (4) clears the sequenced DM (seq 4), but does NOT clear the sequence-less DM
+  // (which may belong to head 5 before the conv cache catches up).
+  store.dispatch({ type: "chat_read", conv: "c_dm", read_seq: 4, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(2);
+  // A new unread sequence-less DM arriving while the cached DM head is already fully read still notifies and counts.
+  const newerDmNoSeq: InboxItemDTO = {
+    kind: "chat_direct", reason: "Sent you a message", inbox_group: "from_team", read: false,
+    item_key: "chat-dm:c_dm:newer", excerpt: "are you free?",
+    chat: { key: "chat-dm:c_dm:newer", org: "o_acme", conv: "c_dm", count: 2 },
+  };
+  const beforeNotify = notify.mock.calls.length;
+  snapshot(threadMention, threadMentionNoSeq, channelMention, dm, dmNoSeq, newerDmNoSeq);
+  expect(notify).toHaveBeenCalledTimes(beforeNotify + 1);
+  expect(count).toHaveBeenLastCalledWith(3);
+  // Authoritative server read state clears sequence-less DMs and the legacy thread mention once actually read.
+  snapshot(
+    threadMention,
+    { ...threadMentionNoSeq, read: true },
+    channelMention,
+    dm,
+    { ...dmNoSeq, read: true },
+    { ...newerDmNoSeq, read: true },
+  );
+  expect(count).toHaveBeenLastCalledWith(0);
   stop();
 });
 

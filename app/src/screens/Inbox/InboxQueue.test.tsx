@@ -14,6 +14,7 @@ import { WorkRequestCard } from "../Chat/WorkRequest";
 import { useChatSync } from "../Chat/useChat";
 import { routeOf } from "./ChatRows";
 import { InboxScreen } from "./InboxScreen";
+import { itemKey } from "./items";
 import { watchInbox } from "./notify";
 import { QuietThreads } from "./QuietThreads";
 import { resetTriage } from "./queue";
@@ -21,7 +22,7 @@ import { resetTriage } from "./queue";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  // The Inbox remembers its filter and hint on this machine: each test starts from none.
+  // Each test starts with fresh Inbox storage.
   localStorage.clear();
 });
 beforeEach(() => resetTriage());
@@ -32,6 +33,7 @@ const review: InboxItemDTO = {
   kind: "review_requested", reason: "Review requested", inbox_group: "needs_you", doc: "ad_2", detail: "CSV export",
   from_person: { sub: "u_ana", name: "Ana Ruiz" }, item_key: "review:ad_2", read: false,
 };
+const reviewDoc = { doc_id: "ad_2", title: "CSV export", kind: "design" };
 const progress: InboxItemDTO = {
   kind: "signoff_progress", reason: "2 of 3 signed off", inbox_group: "from_team", doc: "ad_5", detail: "Rate limits",
   from_person: { sub: "u_chen", name: "Chen Wei" }, item_key: "signoffs:ad_5", read: false,
@@ -42,7 +44,6 @@ const comment = (thread: number, sub: string, key: string): InboxItemDTO => ({
   from_person: { sub, name: sub }, item_key: key, read: false, thread_id: thread, excerpt: "Then we need a separate cap.",
 });
 
-/* The Inbox as everyone sees it by default: the inbox_queue_v2 switch on. */
 function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDaemon>[0] = {}, wrap?: (daemon: FakeDaemon, client: DaemonClient) => DaemonClient, inboxSession?: string, chatStarting = false) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox, ...data });
   const { client, store, sync } = connectDaemon(daemon, wrap ? wrap(daemon, daemon.client()) : daemon.client());
@@ -50,7 +51,7 @@ function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDae
   const onOpen = vi.fn();
   const onNavigate = vi.fn();
   const openUrl = vi.fn(async () => {});
-  const view = (session?: string) => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} session={session} />, { client, store }, { daemon: true, sessions: true }));
+  const view = (session?: string, workRequest?: string) => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} session={session} workRequest={workRequest} />, { client, store }, { daemon: true, sessions: true }));
   const { unmount } = view(inboxSession);
   return { daemon, client, store, sync, view, unmount, onOpen, onNavigate, openUrl };
 }
@@ -64,15 +65,42 @@ function mountSidebar(client: DaemonClient, store: AppStore) {
 }
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="inbox-row"][data-kind="${kind}"]`)!;
+function expandTeam() {
+  const toggle = within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+}
+function expandThreads() {
+  const fold = screen.getByTestId<HTMLDetailsElement>("inbox-quiet-threads");
+  if (!fold.open) {
+    fold.open = true;
+    fireEvent(fold, new Event("toggle"));
+  }
+}
 /* The row open, where its answers are (the first waiting row opens by itself). */
-const opened = async (kind: string) => {
-  await waitFor(() => expect(row(kind)).toBeTruthy());
+const expandRow = (kind: string) => {
+  if (row(kind).closest("[data-testid=inbox-team]")) expandTeam();
   if (!row(kind).dataset.open) fireEvent.click(within(row(kind)).getByTestId("row-summary"));
   return row(kind);
+};
+const opened = async (kind: string) => {
+  await waitFor(() => expect(row(kind)).toBeTruthy());
+  return expandRow(kind);
 };
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it("keeps separate waiting plan identities within one session", () => {
+    const first: InboxItemDTO = {
+      kind: "waiting_approval", reason: "Approval requested", root_id: "sup1",
+      waiting_approval: { plan: "v_audit", version: 1, waiting_on: [{ sub: "ana" }], approved_by: [] },
+    };
+    const second = { ...first, waiting_approval: { ...first.waiting_approval!, plan: "v_pricing" } };
+    const revised = { ...first, waiting_approval: { ...first.waiting_approval!, version: 2 } };
+
+    expect(itemKey(first)).not.toBe(itemKey(second));
+    expect(itemKey(first)).toBe(itemKey(revised));
+  });
+
   it("opens the weekly digest under Media", async () => {
     const digest: InboxItemDTO = {
       kind: "media_digest", product: "media", inbox_group: "from_team", request_id: "2026-12-07",
@@ -200,8 +228,8 @@ describe("the Inbox queue", () => {
     expect(item.dataset.layout).toBe("stacked");
     const summary = within(item).getByTestId("row-summary");
     const title = summary.querySelector('[data-field="title"]')!;
-    const action = within(summary).getByTestId("row-go");
-    expect(title.compareDocumentPosition(action)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(title.compareDocumentPosition(summary.querySelector(".iq-age")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(within(summary).queryByTestId("row-go")).toBeNull();
 
     act(() => resize?.(1088));
 
@@ -247,6 +275,115 @@ describe("the Inbox queue", () => {
     expect(screen.getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question"]);
   });
 
+  it("keeps the open review draft when the same account's feed clears the request", async () => {
+    let design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "Export a report.", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, store, sync } = mount([review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
+    const reviewRow = within(await opened("review_requested"));
+    fireEvent.click(await reviewRow.findByRole("button", { name: "Comment" }));
+    fireEvent.change(reviewRow.getByRole("textbox", { name: "Your comment" }), { target: { value: "Document the limits." } });
+    fireEvent.click(reviewRow.getByRole("button", { name: "Add comment" }));
+    fireEvent.click(reviewRow.getByTestId("row-summary"));
+    design = { ...design, rev: 3 };
+    await opened("review_requested");
+    expect(await reviewRow.findByText("Document the limits.")).toBeTruthy();
+    fireEvent.click(await reviewRow.findByRole("button", { name: "Request changes" }));
+    fireEvent.change(reviewRow.getByRole("textbox", { name: "Review message" }), { target: { value: "Specify the size limit." } });
+    daemon.data.inbox = [review, { ...review, doc: "ad_next", item_key: "review:ad_next", detail: "Another plan" }];
+    await act(async () => sync.refresh());
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
+    daemon.data.inbox = [review];
+    await act(async () => sync.refresh());
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
+    daemon.data.inbox = [];
+    await act(async () => sync.refresh());
+
+    expect(row("review_requested").dataset.open).toBe("true");
+    expect((reviewRow.getByRole("textbox", { name: "Review message" }) as HTMLTextAreaElement).value).toBe("Specify the size limit.");
+    expect((reviewRow.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_other" } } }));
+    expect(row("review_requested")).toBeNull();
+    sync.stop();
+  });
+
+  it("shows a re-requested plan after the cleared request's receipt", async () => {
+    let design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "", markdown: "# CSV export", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, sync } = mount([review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      client.writeSharedDesign = async (_doc, _tail, body) => {
+        if (body.rev === design.rev) design = { ...design, signed_off: true };
+        return design;
+      };
+      return client;
+    });
+    const first = within(await opened("review_requested"));
+    const approve = await first.findByRole("button", { name: "Approve" });
+    await act(async () => fireEvent.click(approve));
+    expect(row("review_requested")).toBeNull();
+    daemon.data.inbox = [];
+    await act(async () => sync.refresh());
+
+    design = { ...design, rev: 4, signed_off: false,
+      revisions: [
+        { rev: 2, at: 2, author: "ana", source: "edit", changed: ["Old change"] },
+        { rev: 3, at: 3, author: "ana", source: "edit", changed: ["Updated limits"] },
+        { rev: 4, at: 4, author: "ana", source: "edit", changed: ["Updated exports"] },
+      ],
+      threads: [{ id: 1, kind: "comment", author: "person", at: 2, rev: 2, status: "resolved",
+        text: "Specify the size limit.", anchor: { kind: "section", section: "lede" } }] };
+    daemon.data.inbox = [review];
+    await act(async () => sync.refresh());
+    const second = within(await opened("review_requested"));
+    expect(await second.findByText("Specify the size limit.")).toBeTruthy();
+    expect(second.getByText("Updated limits")).toBeTruthy();
+    expect(second.getByText("Updated exports")).toBeTruthy();
+    expect(second.queryByText("Old change")).toBeNull();
+    expect((second.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+    sync.stop();
+  });
+
+  it.each([1, 2])("keeps a withdrawn review draft with %i sibling requests still in the feed", async (siblings) => {
+    const others = Array.from({ length: siblings }, (_, i) => ({
+      ...review, doc: `ad_next_${i}`, item_key: `review:ad_next_${i}`, detail: `Another plan ${i}`,
+    }));
+    const design: SharedDesignDTO = {
+      id: "ad_2", title: "CSV export", rev: 2, state: "open", can_sign_off: true, can_comment: true,
+      created_at: 0, decisions: [], lede: "Export a report.", markdown: "", me: "u_me", queued: 0, sections: [], session: "", split: [],
+    };
+    const { daemon, store, sync } = mount([...others, review], { libraryDocs: [reviewDoc] }, (_daemon, client) => {
+      client.sharedDesign = async () => design;
+      return client;
+    });
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me" } } }));
+    const grouped = within(await opened("review_requested"));
+    const plan = within(grouped.getByTestId("row-body")).getByText("CSV export");
+    fireEvent.click(within(plan).getByRole("button", { name: "Review" }));
+    fireEvent.click(await grouped.findByRole("button", { name: "Request changes" }));
+    const message = grouped.getByRole<HTMLTextAreaElement>("textbox", { name: "Review message" });
+    fireEvent.change(message, { target: { value: "Specify the size limit." } });
+
+    daemon.data.inbox = others;
+    await act(async () => sync.refresh());
+
+    expect(screen.getByRole("textbox", { name: "Review message" })).toBe(message);
+    expect(message.value).toBe("Specify the size limit.");
+    expect(document.querySelector('[data-state="inactive"]')).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByTestId("inbox-row")).toHaveLength(2);
+    sync.stop();
+  });
+
   it("puts each row in its part, threads on one design in one row, sign-off progress as dots", async () => {
     mount([{ ...progress, from_person: { sub: "u_chen", name: null }, signoff: { ...progress.signoff!, waiting: [{ sub: "u_sam", name: null }, { sub: "unknown", name: null }] } },
       { ...comment(11, "u_chen", "c:11"), from_person: { sub: "u_chen", name: null } }, review, asked, comment(12, "u_sam", "c:12"),
@@ -259,7 +396,7 @@ describe("the Inbox queue", () => {
     // What's stopped comes first: the agent's question before the review request.
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "review_requested", "shared_with_you"]);
     expect(within(team).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["signoff_progress", "shared_doc_comment"]);
-    expect(within(row("question")).getByRole("img", { name: "Waiting on you" })).toBeTruthy();
+    expect(within(row("question")).getByRole("img", { name: "Needs you" })).toBeTruthy();
     const pips = within(row("signoff_progress")).getByTestId("signoff-pips");
     expect([pips.dataset.signed, pips.dataset.required]).toEqual(["2", "3"]);
     expect(pips.querySelectorAll("i.on")).toHaveLength(2);
@@ -286,7 +423,7 @@ describe("the Inbox queue", () => {
 
   const menu: InboxItemDTO = { ...asked, request_id: "q7", choices: [{ id: "1", label: "Redis" }, { id: "2", label: "SQLite" }] };
 
-  it("a question with menu choices lists them in order and a click answers with that choice", async () => {
+  it("a question with menu choices lists them in order and sends the selected choice on Answer", async () => {
     const { daemon } = mount([menu]);
     const card = await within(await opened("question")).findByTestId("question-card");
     expect(within(card).queryByTestId("answer-box")).toBeNull();
@@ -295,6 +432,11 @@ describe("the Inbox queue", () => {
     const picks = within(card).getAllByTestId("question-choice");
     expect(picks.map((b) => b.dataset.choice)).toEqual(["1", "2"]);
     fireEvent.click(picks[1]);
+    picks[1].focus();
+    fireEvent.keyDown(picks[1], { key: "h" });
+    expect(screen.getByTestId("later-menu")).toBeTruthy();
+    expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(0);
+    fireEvent.click(within(row("question")).getByTestId("answer-send"));
     await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", choice: "2" }]));
     await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
   });
@@ -338,14 +480,50 @@ describe("the Inbox queue", () => {
     expect([notice.dataset.kind, notice.dataset.new, notice.dataset.read]).toEqual(["plan_moved", "true", undefined]);
     expect(notice.querySelector<HTMLElement>("[data-ownership-by]")?.dataset.ownershipBy).toBe("u_ana");
     expect(notice.querySelector<HTMLElement>("[data-ownership-to]")?.dataset.ownershipTo).toBe("u_chen");
-    fireEvent.click(within(notice).getByTestId("row-go"));
+    await opened("plan_moved");
+    fireEvent.keyDown(window, { key: "Enter" });
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ screen: "shared-design", doc: "ad_9" }));
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toEqual([{ item_keys: ["ownership:ad_9"] }]));
     await waitFor(() => expect(row("plan_moved").dataset.read).toBe("true"));
   });
 
+  it.each(["click", "J"])("Enter runs the notice action after opening the row with %s", async (openWith) => {
+    const notice: InboxItemDTO = { kind: "org_notice", reason: "Policy updated", notice_id: "n1" };
+    const { daemon } = mount(openWith === "J" ? [asked, notice] : [notice]);
+    await waitFor(() => expect(row("org_notice")).toBeTruthy());
+    expandTeam();
+    const summary = within(row("org_notice")).getByTestId("row-summary");
+    if (openWith === "J") {
+      const previous = within(await opened("question")).getByTestId("row-summary");
+      previous.focus();
+      fireEvent.keyDown(previous, { key: "j" });
+      expect(document.activeElement).toBe(summary);
+    } else {
+      summary.focus();
+      fireEvent.click(summary);
+    }
+    fireEvent.keyDown(summary, { key: "Enter" });
+    await waitFor(() => expect(posts(daemon, "/inbox/n1/read")).toHaveLength(1));
+  });
+
+  it("restores the open team row after returning to the Inbox", async () => {
+    const { unmount, view } = mount([asked, progress]);
+    await opened("signoff_progress");
+    await waitFor(() => expect(row("signoff_progress").dataset.read).toBe("true"));
+    unmount();
+    view();
+
+    const team = await screen.findByTestId("inbox-team");
+    expect(within(team).getByRole("button", { expanded: true, name: /from the team/i })).toBeTruthy();
+    expect(row("signoff_progress").dataset.open).toBe("true");
+    expect(within(row("question")).queryByTestId("row-body")).toBeNull();
+  });
+
   it("opens a thread row inline with the Library's thread and posts a reply to that thread", async () => {
-    const item = comment(11, "u_chen", "c:11");
+    const item: InboxItemDTO = { ...comment(11, "u_chen", "c:11"), related: [{
+      kind: "plan", title: "Webhook delivery limits", snippet: "Per-project caps",
+      target: { kind: "local_plan", id: "v_limits", repo: REPO },
+    }] };
     const { client, daemon, store, sync } = mount([item]);
     mountSidebar(client, store);
     const design = {
@@ -360,6 +538,7 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));
     const body = await within(row("shared_doc_comment")).findByTestId("thread-form");
     expect(within(body).getAllByTestId("thread-msg")).toHaveLength(2);
+    expect(within(body).getByText(item.related![0].snippet)).toBeTruthy();
     fireEvent.change(within(body).getByTestId("reply-box"), { target: { value: "A separate cap." } });
     fireEvent.click(within(body).getByTestId("reply-send"));
     await waitFor(() => expect(write).toHaveBeenCalledWith("ad_7", "comments", { rev: 3, parent: 11, text: "A separate cap.", repo: REPO }));
@@ -384,11 +563,81 @@ describe("the Inbox queue", () => {
         anchor: { kind: "text", quote: "Set a cap" }, replies: [{ id: 1, at: 1, author: "teammate:u_chen", author_name: "Chen Wei", text: "Yes." }] }],
     } as SharedDesignDTO);
     const openRow = await opened("shared_doc_comment");
-    const thread = await within(openRow).findByTestId("thread");
+    await waitFor(() => expect(within(openRow).getAllByTestId("thread-msg")).toHaveLength(2));
+    const thread = within(openRow).getByTestId("thread");
     const [author, reply] = within(thread).getAllByTestId("thread-msg");
     expect(author.dataset.author).toBe("brindle");
     expect(author.querySelector('[data-avatar="brindle"]')).toBeTruthy();
     expect(reply.querySelector('[data-avatar="brindle"]')).toBeNull();
+  });
+
+  it("leaves a newer comment unread when the reply to the one before it lands", async () => {
+    const { client, daemon, sync } = mount([{ ...comment(11, "u_chen", "c:11"), created_at: 100 }]);
+    const design = { id: "ad_7", rev: 3, threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0,
+      author: "teammate:u_chen", text: "Any update?", anchor: { kind: "text" }, replies: [] }] } as unknown as SharedDesignDTO;
+    vi.spyOn(client, "sharedDesign").mockResolvedValue(design);
+    let confirm!: () => void;
+    vi.spyOn(client, "writeSharedDesign").mockImplementation(() => new Promise((resolve) => { confirm = () => resolve(design); }));
+    const box = await within(await opened("shared_doc_comment")).findByTestId("reply-box");
+    fireEvent.change(box, { target: { value: "Tomorrow" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const reads = posts(daemon, "/inbox/read").length;
+    daemon.data.inbox = [{ ...comment(11, "u_chen", "c:11"), created_at: 200 }];
+    await act(async () => { await sync.refresh(); });
+    await act(async () => confirm());
+    expect(posts(daemon, "/inbox/read")).toHaveLength(reads);
+  });
+
+  it("settles only the replied thread and keeps the other thread's editor in place", async () => {
+    const { client, daemon } = mount([comment(11, "u_chen", "c:11"), comment(12, "u_sam", "c:12")]);
+    const design = {
+      id: "ad_7", rev: 3,
+      threads: [11, 12].map((id) => ({ id, rev: 3, kind: "comment", status: "open", at: 0, author: "teammate:u_chen",
+        text: `Comment ${id}`, anchor: { kind: "text" }, replies: [] })),
+    } as unknown as SharedDesignDTO;
+    vi.spyOn(client, "sharedDesign").mockResolvedValue(design);
+    let confirm!: () => void;
+    vi.spyOn(client, "writeSharedDesign").mockImplementation(() => new Promise((resolve) => { confirm = () => resolve(design); }));
+    const [first, second] = await within(await opened("shared_doc_comment")).findAllByTestId("thread-form");
+    const readsBeforeReply = posts(daemon, "/inbox/read").length;
+    const waiting = within(second).getByTestId<HTMLTextAreaElement>("reply-box");
+    fireEvent.change(waiting, { target: { value: "Keep this draft" } });
+    const sent = within(first).getByTestId("reply-box");
+    fireEvent.change(sent, { target: { value: "Send this reply" } });
+    fireEvent.keyDown(sent, { key: "Enter" });
+    expect(first.isConnected).toBe(true);
+    expect(within(first).getByRole("status")).toBeTruthy();
+
+    await act(async () => confirm());
+    expect(first.isConnected).toBe(false);
+    expect(waiting.isConnected).toBe(true);
+    expect(waiting.value).toBe("Keep this draft");
+    expect(row("shared_doc_comment").dataset.open).toBe("true");
+    expect(posts(daemon, "/inbox/read").slice(readsBeforeReply).map((r) => r.body)).toEqual([{ item_keys: ["c:11"] }]);
+    expect(screen.getByTestId("inbox-line").dataset.what).toBe("Replied");
+  });
+
+  it("keeps an unsent reply private when a different account opens the same thread", async () => {
+    const { client, store } = mount([comment(11, "u_chen", "c:11")]);
+    const account = (subject: string) => act(() => store.dispatch({
+      type: "account", account: { signed_in: true, subject, email: `${subject}@example.com` },
+    }));
+    vi.spyOn(client, "sharedDesign").mockResolvedValue({
+      id: "ad_7", rev: 3,
+      threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0, author: "teammate:u_chen",
+        text: "Is a separate cap needed?", anchor: { kind: "text" }, replies: [] }],
+    } as unknown as SharedDesignDTO);
+    const reply = async () => within(await opened("shared_doc_comment")).findByTestId<HTMLTextAreaElement>("reply-box");
+    const box = await reply();
+    box.focus();
+    account("first");
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: "My unsent reply" } });
+
+    account("second");
+    expect((await reply()).value).toBe("");
+    account("first");
+    expect((await reply()).value).toBe("My unsent reply");
   });
 
   it("Done (E) clears the open row and keeps it under Done today", async () => {
@@ -402,6 +651,9 @@ describe("the Inbox queue", () => {
     vi.spyOn(client, "inbox").mockReturnValue(pendingRead);
     fireEvent.keyDown(window, { key: "j" });
     expect(row("review_requested").dataset.open).toBe("true");
+    fireEvent.keyDown(window, { key: "k" });
+    expect(row("question").dataset.open).toBe("true");
+    fireEvent.keyDown(window, { key: "j" });
     fireEvent.keyDown(window, { key: "e" });
     await waitFor(() => expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(1));
     await waitFor(() => expect(row("review_requested")).toBeNull());
@@ -417,12 +669,48 @@ describe("the Inbox queue", () => {
     expect(within(done).getAllByTestId("done-entry").map((d) => [d.dataset.key, d.dataset.what])).toEqual([[expect.stringContaining("review_requested"), "Done"]]);
   });
 
+  it("lets a person without an account reach the last of 30 local items", async () => {
+    const inbox = Array.from({ length: 30 }, (_, index) => ({
+      ...asked, agent_id: `worker-${index}`, request_id: String(index), detail: `Question ${index + 1}`,
+    }));
+    mount(inbox, { account: { signed_in: false } });
+    const rows = within(await screen.findByTestId("inbox-waiting")).getAllByTestId("inbox-row");
+    expect(rows).toHaveLength(inbox.length);
+    const last = rows.at(-1)!;
+    fireEvent.click(within(last).getByTestId("row-summary"));
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(document.activeElement).toBe(within(last).getByTestId("answer-box"));
+  });
+
+  it("can scope the Inbox to a session and return to the whole queue", async () => {
+    const outside = { ...asked, agent_id: "other", root_id: "other", request_id: "other" };
+    const { onNavigate, unmount, view } = mount([asked, outside]);
+    const filter = screen.getByRole<HTMLSelectElement>("combobox", { name: /filter inbox/i });
+    await waitFor(() => expect([...filter.options].some((option) => option.value === session.id)).toBe(true));
+    fireEvent.change(filter, { target: { value: session.id } });
+    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "inbox", session: session.id });
+
+    unmount();
+    view(session.id);
+    expect(within(await screen.findByTestId("inbox-waiting")).getAllByTestId("inbox-row")).toHaveLength(1);
+    fireEvent.change(screen.getByRole("combobox", { name: /filter inbox/i }), { target: { value: "" } });
+    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "inbox" });
+  });
+
   it("an answer the engine refuses keeps the row open with the text and one line why", async () => {
     const { client } = mount([asked]);
-    vi.spyOn(client, "inboxAction").mockRejectedValue(new Error("the session closed meanwhile"));
+    let reject!: (reason: Error) => void;
+    const write = vi.spyOn(client, "inboxAction").mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
     const box = within(await opened("question")).getByTestId("answer-box");
     fireEvent.change(box, { target: { value: "Use Redis." } });
-    fireEvent.click(within(row("question")).getByTestId("answer-send"));
+    act(() => {
+      fireEvent.keyDown(box, { key: "Enter" });
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(write).toHaveBeenCalledOnce();
+    expect(row("question").dataset.open).toBe("true");
+    expect(within(row("question")).getByRole("status")).toBeTruthy();
+    await act(async () => reject(new Error("the session closed meanwhile")));
     await waitFor(() => expect(within(row("question")).getByRole("alert").textContent).toContain("the session closed meanwhile"));
     expect(row("question").dataset.open).toBe("true");
     expect((within(row("question")).getByTestId("answer-box") as HTMLTextAreaElement).value).toBe("Use Redis.");
@@ -430,7 +718,7 @@ describe("the Inbox queue", () => {
   });
 
   // Deciding on the cards themselves: InboxScreen.test.tsx's permission tests.
-  it("permission cards lead Waiting on you, above the rows", async () => {
+  it("permission cards lead Needs you, above the rows", async () => {
     const limits = { max_scope: "destination", life: "time", minutes: 30 };
     const pushes: AskGroupDTO = {
       key: `${REPO}|push|* → main @ origin`, repo: REPO, kind: "push", title: "Allow pushes into main?", general: scopesFor("push", "fix/login → main @ origin")[1],
@@ -474,6 +762,7 @@ describe("the Inbox queue", () => {
     try {
       mount([progress]);
       await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
+      expandRow("signoff_progress");
       fireEvent.click(within(row("signoff_progress")).getByTestId("row-later"));
       fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
       expect(row("signoff_progress")).toBeNull();
@@ -488,16 +777,18 @@ describe("the Inbox queue", () => {
 
   it("setting rows aside clears Inbox alerts until they return, even after leaving the Inbox", async () => {
     const { client, store, sync, unmount, view } = mount([asked, progress]);
+    vi.spyOn(client, "markInboxRead").mockRejectedValue(new Error("Library refused the read mark"));
     mountSidebar(client, store);
     const counts: number[] = [];
     onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
-    expect(screen.getByRole("button", { name: "Inbox, 1 needing you" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inbox, 1 item needs you" })).toBeTruthy();
     expect(counts).toEqual([1]);
 
     vi.useFakeTimers();
     try {
       for (const kind of ["question", "signoff_progress"]) {
+        expandRow(kind);
         fireEvent.click(within(row(kind)).getByTestId("row-later"));
         fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
         expect(row(kind)).toBeNull();
@@ -512,7 +803,7 @@ describe("the Inbox queue", () => {
       expect(counts).toEqual([1, 0]);
       act(() => vi.advanceTimersByTime(1));
       expect(screen.getByTestId("inbox-badge").textContent).toBe("1");
-      expect(screen.getByRole("button", { name: "Inbox, 1 needing you" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Inbox, 1 item needs you" })).toBeTruthy();
       expect(counts).toEqual([1, 0, 1]);
       view();
       expect(row("question")).toBeTruthy();
@@ -541,9 +832,11 @@ describe("the Inbox queue", () => {
 
   it.each(["row", "all"])("Done on a team row the Library refuses keeps its error until marked read: %s", async (scope) => {
     const { client } = mount([progress, comment(11, "u_chen", "c:11")]);
-    vi.spyOn(client, "markInboxRead").mockRejectedValueOnce(new Error("Library refused the read mark"));
+    vi.spyOn(client, "markInboxRead")
+      .mockRejectedValueOnce(new Error("Library refused the read mark"))
+      .mockRejectedValueOnce(new Error("Library refused the read mark"));
     await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
-    fireEvent.click(within(row("signoff_progress")).getByTestId("row-done"));
+    fireEvent.click(within(await opened("signoff_progress")).getByTestId("row-done"));
     await waitFor(() => expect(within(row("signoff_progress")).getByRole("alert")).toBeTruthy());
     expect(within(row("shared_doc_comment")).queryByRole("alert")).toBeNull();
     expect(document.querySelector("[data-testid=inbox-line]")).toBeNull();
@@ -559,22 +852,23 @@ describe("the Inbox queue", () => {
   it("a team row's Done is sent once however often it is pressed, and a late answer never hides a row put back since", async () => {
     const { client } = mount([progress]);
     const answers: ((v: { read: string[] }) => void)[] = [];
-    const read = vi.spyOn(client, "markInboxRead").mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const read = vi.spyOn(client, "markInboxRead").mockRejectedValueOnce(new Error("Library refused the read mark"))
+      .mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
     await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
-    const press = within(row("signoff_progress")).getByTestId("row-done");
+    const press = within(await opened("signoff_progress")).getByTestId("row-done");
     // Both presses land before React commits anything: only the guard can stop the second.
     act(() => {
       fireEvent.click(press);
       fireEvent.click(press);
     });
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
     await act(async () => answers[0]({ read: ["signoffs:ad_5"] }));
     fireEvent.click(await screen.findByTestId("put-back"));
     expect(row("signoff_progress")).toBeTruthy();
 
     // Done again, then set aside and put back before the Library answers: its late answer clears nothing.
-    fireEvent.click(within(row("signoff_progress")).getByTestId("row-done"));
-    expect(read).toHaveBeenCalledTimes(2);
+    fireEvent.click(within(await opened("signoff_progress")).getByTestId("row-done"));
+    expect(read).toHaveBeenCalledTimes(3);
     fireEvent.click(within(row("signoff_progress")).getByTestId("row-later"));
     fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
     fireEvent.click(await screen.findByTestId("put-back"));
@@ -594,76 +888,151 @@ describe("the Inbox queue", () => {
     expect(document.querySelector("[data-testid=inbox-line]")).toBeNull();
   });
 
+  it("stopped sessions come before messages from people", async () => {
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
+    const chat = { org: state.org, conv: "c_general", waiting: true };
+    const work: InboxItemDTO = {
+      kind: "chat_work_request", reason: "Asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1",
+      chat: { ...chat, key: "chat-req:wr_1", request: "wr_1", sender_kind: "person" },
+    };
+    const agentQuestion: InboxItemDTO = {
+      kind: "chat_question", reason: "Asks a question", inbox_group: "needs_you", item_key: "chat:c_general:8",
+      chat: { ...chat, key: "chat:c_general:8", seq: 8, sender_kind: "agent" },
+    };
+    const supervisorQuestion: InboxItemDTO = {
+      ...agentQuestion, item_key: "chat:c_general:9",
+      chat: { ...chat, key: "chat:c_general:9", seq: 9, sender_kind: "own_supervisor", sender: { kind: "supervisor" } },
+    };
+    const unsent: InboxItemDTO = {
+      kind: "chat_unsent", reason: "Not sent", item_key: "chat-unsent:c_gone:k_unsent1",
+      request_id: "k_unsent1", detail: "forbidden", excerpt: "Unsent draft", read: true,
+      chat: { ...chat, key: "chat-unsent:c_gone:k_unsent1", conv: "c_gone" },
+    };
+    const { store, unmount, view } = mount([
+      unsent, work, agentQuestion, supervisorQuestion, review, asked,
+    ], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    act(() => store.dispatch({ type: "chat_state", state }));
+
+    const waiting = await screen.findByTestId("inbox-waiting");
+    const keys = () => [...waiting.querySelectorAll<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]')]
+      .map((r) => r.dataset.key);
+    await waitFor(() => expect(keys()).toHaveLength(6));
+    expect(keys()).toEqual([asked, agentQuestion, supervisorQuestion, work, review, unsent].map(itemKey));
+    await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+
+    // A link to the request and a return to that open row still take precedence.
+    const openedRequest = () => screen.getAllByTestId("chat-row").find((r) => r.dataset.request === "wr_1")?.dataset.open;
+    unmount();
+    const linked = view(undefined, "wr_1");
+    await waitFor(() => expect(openedRequest()).toBe("true"));
+    linked.unmount();
+    view();
+    await waitFor(() => expect(openedRequest()).toBe("true"));
+  });
+
   it("c2 each chat Inbox kind renders from its shape", async () => {
     const chat = (kind: string, key: string, fields: Partial<NonNullable<InboxItemDTO["chat"]>> = {}, group = "from_team"): InboxItemDTO => ({
       kind, reason: "said", inbox_group: group, item_key: key, read: false, excerpt: "the cache is warm",
       chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person", ...fields },
     });
-    const items = [
-      { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" },
-      chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null }),
+    const mentionItem = { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" };
+    const dmItem = chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null });
+    const shownItems = [
       chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2, thread_seq: 3 }),
       chat("chat_answer", "chat:c_general:6", { seq: 6 }),
-      chat("chat_told", "chat:c_general:7", { seq: 7 }),
+      { ...chat("chat_told", "chat:c_general:7", { seq: 7 }), excerpt: "@sam, look at sam@example.org" },
       chat("chat_question", "chat:c_general:8", { seq: 8, waiting: true }, "needs_you"),
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
-    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }, { conv: "c_dm" }] };
+    const items = [mentionItem, dmItem, ...shownItems];
+    const state = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" as const }, conversations: [{ conv: "c_general" }, { conv: "c_dm" }] };
     const people = [{ sub: "u_jon", handle: "jon", name: "Jon Park", kind: "person" as const }];
-    const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people } });
+    localStorage.setItem("brindle.inbox.filter:u_me", "yours");
+    const { daemon, onNavigate, sync, store } = mount(shownItems, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people } });
+    const notify = vi.fn();
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify, count: (n) => counts.push(n) }));
     act(() => store.dispatch({ type: "chat_state", state }));
-    await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
+    await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(shownItems.length));
+
+    // Non-waiting mentions and DMs live in chat only: they still notify and raise the app icon count,
+    // without appearing on the Inbox page or inflating its section counts.
+    daemon.data.inbox = items;
+    await act(async () => sync.refresh());
+    expect(notify.mock.calls.map(([, , link]) => link)).toEqual([
+      "brindle://chat/o_acme/c_general?seq=4", "brindle://chat/o_acme/c_dm?seq=4",
+    ]);
+    expect(counts.at(-1)).toBe(items.length);
+    expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(shownItems.length);
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
-    // Each kind is its own row; what someone is stopped on waits, under Waiting on you, the person's first.
-    for (const item of items) expect(chatRow(item.kind), item.kind).toBeTruthy();
+    expect(chatRow("chat_mention")).toBeNull();
+    expect(chatRow("chat_direct")).toBeNull();
+    // Each visible kind keeps its row and section, even with a legacy sender filter saved.
+    for (const item of shownItems) expect(chatRow(item.kind), item.kind).toBeTruthy();
+    const team = within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i });
+    expect(team.textContent).toContain("2");
+    expect(within(screen.getByTestId("inbox-team")).getByTestId("team-count").querySelector("[aria-label]")?.getAttribute("aria-label")).toContain("2");
+    expect(chatRow("chat_told").closest("[hidden]")).toBeTruthy();
+    fireEvent.click(team);
+    expect(chatRow("chat_told").closest("[hidden]")).toBeNull();
     const waiting = within(screen.getByTestId("inbox-waiting")).getAllByTestId("chat-row");
     expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
-      ["chat_question", "waiting"], ["chat_work_request", "waiting"], ["permission", "waiting"]]);
-    expect(chatRow("chat_mention").dataset.state).toBe("unread");
-    await waitFor(() => expect(chatRow("chat_mention").querySelector("[data-avatar]")?.textContent).toBe("JP"));
-    expect(within(chatRow("chat_mention")).getByText(people[0].name)).toBeTruthy();
-    expect([...chatRow("chat_mention").querySelectorAll("[data-mention]")].map((node) => node.textContent)).toEqual(["@sam"]);
+      ["permission", "waiting"], ["chat_question", "waiting"], ["chat_work_request", "waiting"]]);
+    expect(chatRow("chat_told").dataset.state).toBe("unread");
+    await waitFor(() => expect(chatRow("chat_told").querySelector("[data-avatar]")?.textContent).toBe("JP"));
+    expect(within(chatRow("chat_told")).getByText(people[0].name)).toBeTruthy();
+    expect([...chatRow("chat_told").querySelectorAll("[data-mention]")].map((node) => node.textContent)).toEqual(["@sam"]);
 
-    // Each opens what it is about: the message, the direct conversation, the thread; and is read on opening.
-    fireEvent.click(within(chatRow("chat_mention")).getByTestId("row-go"));
-    fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-go"));
-    fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("chat-row-show"));
+    // Each opens what it is about: the message, the thread; and is read on opening.
+    fireEvent.keyDown(within(chatRow("chat_told")).getByTestId("row-summary"), { key: "Enter" });
+    expect(chatRow("chat_told").dataset.open).toBe("true");
+    expect(onNavigate).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Enter" });
+    expandThreads();
+    fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-summary"));
+    expect(chatRow("chat_told").dataset.open).toBeUndefined();
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
     expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
-      { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2, at: 3 }]);
+      { screen: "chat", conv: "c_general", at: 7 }, { screen: "chat", conv: "c_general", thread: 2, at: 3 }]);
     // `at` in a thread counts replies: an older server's row, with no reply number, opens the thread alone.
     expect(routeOf(chat("chat_mention", "k", { root: 2 }))).toEqual({ screen: "chat", conv: "c_general", thread: 2 });
-    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"], expected_sub: "u_me" }));
+    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:7"], expected_sub: "u_me" }));
 
-    expect(chatRow("chat_answer").querySelector("[data-field=title]")?.textContent).toBe(items[3].excerpt);
-    expect(within(chatRow("chat_answer")).getAllByRole("button")).toHaveLength(1);
+    expect(chatRow("chat_answer").querySelector("[data-field=title]")?.textContent).toBe(shownItems[1].excerpt);
+    fireEvent.click(within(chatRow("chat_answer")).getByTestId("row-summary"));
     fireEvent.click(within(chatRow("chat_answer")).getByTestId("row-go"));
     expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:6"], expected_sub: "u_me" });
 
+    // When only hidden mentions and DMs exist, the Inbox page shows All clear and hides From the team.
+    daemon.data.inbox = [mentionItem, dmItem];
+    await act(async () => sync.refresh());
+    expect(screen.getByTestId("all-clear")).toBeTruthy();
+    expect(screen.queryByTestId("inbox-team")).toBeNull();
+    expect(screen.queryByTestId("chat-row")).toBeNull();
+    expect(counts.at(-1)).toBe(2);
+
     // Offline retention removes even an expanded excerpt while outstanding requests remain.
+    daemon.data.inbox = items;
+    await act(async () => sync.refresh());
     await act(async () => sync.idle());
     daemon.data.inbox = items.filter((item) => item.chat?.request || item.chat?.session);
     await act(async () => {
       daemon.publish("inbox.changed");
       await sync.idle();
     });
-    expect(screen.getAllByTestId("chat-row").map((r) => r.dataset.kind)).toEqual(["chat_work_request", "permission"]);
-    fireEvent.click(within(screen.getByTestId("inbox-filter")).getByRole("button", { pressed: false, name: /supervisors/ }));
-    expect([...document.querySelectorAll<HTMLElement>("[data-testid=chat-row]")].map((r) => r.dataset.kind)).toEqual(["permission"]);
-    expect(localStorage.getItem("brindle.inbox.filter:u_me")).toBe("yours");
+    expect(screen.getAllByTestId("chat-row").map((r) => r.dataset.kind)).toEqual(["permission", "chat_work_request"]);
 
-    // Without chat the sender controls disappear, so both sections must be visible.
+    // Local rows remain available when the chat rows leave and return.
     daemon.data.inbox = [review, progress];
     await act(async () => sync.refresh());
-    expect(screen.queryByTestId("inbox-filter")).toBeNull();
     expect(row(review.kind)).toBeTruthy();
     expect(row(progress.kind)).toBeTruthy();
 
     daemon.data.inbox = [...items, review];
     await act(async () => sync.refresh());
     expect(chatRow("permission")).toBeTruthy();
-    expect(row(review.kind)).toBeNull();
+    expect(row(review.kind)).toBeTruthy();
   });
 
   it.each([true, false])("offers Copy and Discard on words never sent in a conversation that is gone (chat on: %s)", async (on) => {
@@ -699,7 +1068,7 @@ describe("the Inbox queue", () => {
     act(() => store.dispatch({ type: "chat_state", state }));
     const found = await screen.findByTestId("chat-row");
     expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
-    const card = within(found).getByTestId("rule-suggestion");
+    const card = await within(found).findByTestId("rule-suggestion");
     await waitFor(() => expect(card.dataset.state).toBe("open"));
     fireEvent.change(within(found).getByRole("combobox"), { target: { value: "org" } });
     await act(async () => { fireEvent.click(within(found).getByRole("button", { name: "Add as a team rule" })); });
@@ -737,11 +1106,15 @@ describe("the Inbox queue", () => {
     const client = { chatPrefs, chatThreads };
     const open = vi.fn();
     render(<StoreContext.Provider value={store}>
-      <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" heading open={open} />
+      <QuietThreads client={client as unknown as DaemonClient} account={{ ...account, gen: store.getState().chat.gen }} shown="c_general:2" stacked open={open} />
     </StoreContext.Provider>);
     const group = await screen.findByTestId("inbox-quiet-threads");
     expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
-    fireEvent.click(within(group).getByRole("button", { name: "Open" }));
+    expandThreads();
+    const summary = within(group).getByTestId("row-summary");
+    summary.focus();
+    fireEvent.click(summary);
+    fireEvent.keyDown(summary, { key: "Enter" });
     expect(open).toHaveBeenCalledWith("c_general", 9);
     hold = true;
     act(() => store.dispatch({ type: "chat_state", state: { ...state, link: "connecting" } as typeof state }));
@@ -752,17 +1125,38 @@ describe("the Inbox queue", () => {
     expect(screen.queryByTestId("inbox-quiet-threads")).toBeNull();
   });
 
-  async function mountThread() {
+  it("shows an unread followed reply and marks it read with the fold closed", async () => {
+    const { daemon, client, store } = mountThreadInbox();
+    mountSidebar(client, store);
+    const fold = await screen.findByTestId<HTMLDetailsElement>("inbox-quiet-threads");
+    expect(fold.open).toBe(false);
+    const unread = within(fold).getByTestId("threads-summary").querySelector('[data-state="dot"]');
+    expect(unread).toBeTruthy();
+    expect(screen.queryByTestId("inbox-badge")).toBeNull();
+    fireEvent.click(screen.getByTestId("mark-all-read"));
+    await waitFor(() => expect(unread?.isConnected).toBe(false));
+    expect(fold.open).toBe(false);
+    expect(posts(daemon, "/inbox/read")).toHaveLength(1);
+  });
+
+  function mountThreadInbox() {
     const key = "chat-thread:c_general:2";
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const { daemon, store, sync } = mount([{
+    const { daemon, client, store, sync } = mount([{
       kind: "chat_thread_reply", reason: "reply", inbox_group: "from_team", item_key: key, read: false,
       chat: { key, org: state.org, conv: "c_general", root: 2 },
     }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { ...state.me } } }));
-    fireEvent.click(await screen.findByTestId("chat-row-show"));
+    return { daemon, client, store, sync, state };
+  }
+
+  async function mountThread() {
+    const inbox = mountThreadInbox();
+    await screen.findByTestId("inbox-quiet-threads");
+    expandThreads();
+    fireEvent.click(within(await screen.findByTestId("chat-row")).getByTestId("row-summary"));
     const unfollow = await screen.findByTestId("row-unfollow");
-    return { daemon, store, sync, state, unfollow };
+    return { ...inbox, unfollow };
   }
 
   it("read_actor keeps the unfollowing person on the read when only the daemon has switched", async () => {
@@ -796,7 +1190,8 @@ describe("the Inbox queue", () => {
       await sync.idle();
     });
     expect(daemon.chatFollows).toHaveLength(1);
-    fireEvent.click(screen.getByTestId("chat-row-show"));
+    expandThreads();
+    fireEvent.click(within(screen.getByTestId("chat-row")).getByTestId("row-summary"));
     expect(screen.getByTestId("row-unfollow").hasAttribute("disabled")).toBe(false);
     expect(daemon.data.inbox[0].read).toBe(false);
   });
@@ -817,35 +1212,6 @@ describe("the Inbox queue", () => {
     expect(within(await screen.findByTestId("permission-card")).getByRole("button", { name: "Later" })).toBeTruthy();
   });
 
-  it("c2 the Inbox remembers the filter last chosen, per person on this device", async () => {
-    const mention: InboxItemDTO = { kind: "chat_mention", reason: "said", inbox_group: "from_team", item_key: "chat:c_general:4", read: false,
-      excerpt: "the cache is warm", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4,
-        sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" } };
-    // The Inbox of the person signed in to Team chat on this device.
-    const signedIn = async (sub: string) => {
-      const state = { on: true, link: "live" as const, org: "o_acme", me: { sub, handle: sub }, conversations: [{ conv: "c_general" }] };
-      const got = mount([mention], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
-      act(() => { got.store.dispatch({ type: "chat_state", state }); });
-      await waitFor(() => expect(screen.getByTestId("inbox-filter")).toBeTruthy());
-      return got;
-    };
-    const pressed = () => within(screen.getByTestId("inbox-filter")).getByRole("button", { pressed: true }).dataset.filter;
-    const first = await signedIn("u_maya");
-    expect(pressed()).toBe("all");
-    fireEvent.click(within(screen.getByTestId("inbox-filter")).getByRole("button", { name: /From people/ }));
-    expect(pressed()).toBe("people");
-    first.unmount();
-
-    // The same person opens the Inbox again: the filter they chose.
-    const again = await signedIn("u_maya");
-    expect(pressed()).toBe("people");
-    again.unmount();
-
-    // Another person on this device starts from their own.
-    await signedIn("u_david");
-    expect(pressed()).toBe("all");
-  });
-
   it.each(["synced", "failed"] as const)("chooses an Inbox row after local rows arrive before chat status (%s)", async (chatRead) => {
     const item: InboxItemDTO = {
       kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", excerpt: "Add a changelog entry",
@@ -862,6 +1228,7 @@ describe("the Inbox queue", () => {
     }, undefined, true);
     await waitFor(() => expect(row("question")).toBeTruthy());
     expect(store.getState().chatInboxSynced).toBe(false);
+    expect(row("question").dataset.open).toBeUndefined();
 
     if (chatRead === "failed") vi.spyOn(client, "chatState").mockRejectedValue(new Error("Chat unavailable"));
     renderHook(() => useChatSync(client, store));
@@ -871,7 +1238,8 @@ describe("the Inbox queue", () => {
     }
     await act(async () => deliver([asked, item]));
     const line = await screen.findByTestId("chat-row");
-    expect(within(line).getByRole("button", { expanded: true })).toBeTruthy();
+    expect(row("question").dataset.open).toBe("true");
+    fireEvent.click(within(line).getByTestId("row-summary"));
     expect(await within(line).findByRole("button", { name: "Accept" })).toBeTruthy();
     expect(row("question").dataset.open).toBeUndefined();
   });
@@ -897,7 +1265,7 @@ describe("the Inbox queue", () => {
     expect(screen.queryByTestId("work-request")).toBeNull();
     act(() => daemon.publish("chat.changed", { payload: { org: state.org, what: "request", request: offer.request } }));
     await waitFor(() => expect(row.dataset.offer).toBe("plan"));
-    expect(within(row).getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(within(row).getByTestId("row-summary").getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("work-request")).toBeNull();
   });
 
@@ -909,7 +1277,18 @@ describe("the Inbox queue", () => {
     const item: InboxItemDTO = { kind: "chat_work_request", reason: "Asked you to take this plan",
       inbox_group: "needs_you", item_key: "chat-req:wr_offer", excerpt: offer.title,
       chat: { key: "chat-req:wr_offer", org: state.org, conv: offer.conv, request: offer.request, waiting: true, offer: "plan" } };
-    vi.stubGlobal("innerWidth", 800);
+    const measures = new Map<Element, (width: number) => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        const measure = (width: number) => this.callback(
+          [{ target, contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver,
+        );
+        measures.set(target, measure);
+        measure(460);
+      }
+      disconnect() {}
+    });
     const { daemon, store, onNavigate } = mount([review, item], {
       chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [offer] },
     }, (_daemon, client) => {
@@ -924,7 +1303,11 @@ describe("the Inbox queue", () => {
     act(() => store.dispatch({ type: "chat_state", state }));
     const card = await screen.findByTestId("work-request");
     expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
+    const viewPlan = within(card).getByRole("button", { name: "View the plan" });
+    const list = screen.getByLabelText("Queue");
+    list.scrollTop = 64;
+    viewPlan.focus();
+    fireEvent.click(viewPlan);
     const plan = within(await screen.findByTestId("request-plan-panel"));
     expect(await plan.findByText("Limit the cache size.")).toBeTruthy();
     expect(plan.getByText(/Current Reviewer/).textContent).not.toContain("Old Reviewer");
@@ -935,8 +1318,12 @@ describe("the Inbox queue", () => {
     await act(async () => { fireEvent.keyDown(window, { key: "e" }); });
     expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(0);
 
-    vi.stubGlobal("innerWidth", 1200);
-    act(() => { fireEvent(window, new Event("resize")); });
+    list.scrollTop = 0;
+    fireEvent.click(plan.getByRole("button", { name: "Back to Inbox" }));
+    expect(list.scrollTop).toBe(64);
+    expect(document.activeElement).toBe(viewPlan);
+    fireEvent.click(viewPlan);
+    act(() => measures.get(screen.getByTestId("inbox-layout"))?.(840));
     expect(screen.getByTestId("inbox-queue").closest("[hidden]")).toBeNull();
     fireEvent.keyDown(window, { key: "j" });
     fireEvent.keyDown(window, { key: "e" });
@@ -977,7 +1364,7 @@ describe("the Inbox queue", () => {
     await act(async () => finish());
     const team = within(await screen.findByTestId("inbox-team"));
     await waitFor(() => expect(team.getByTestId("work-request").dataset.state).toBe("completed"));
-    fireEvent.click(team.getByRole("button", { expanded: true }));
+    fireEvent.click(within(team.getByTestId("chat-row")).getByRole("button", { expanded: true }));
     expect(screen.queryByTestId("work-request")).toBeNull();
   });
 
@@ -1034,6 +1421,7 @@ describe("the Inbox queue", () => {
       expect(found?.dataset.state).toBe("waiting");
       return found!;
     });
+    fireEvent.click(within(line).getByTestId("row-summary"));
     const card = await within(line).findByTestId("work-request");
     expect(within(card).getByText("Please add an entry for 0.7.").dataset.remote).toBe("request-text");
     expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();

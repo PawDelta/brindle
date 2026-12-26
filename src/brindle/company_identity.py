@@ -36,6 +36,7 @@ import json
 import os
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,6 +120,7 @@ def own_signin(claude) -> tuple[str, ...]:
     return ()
 
 _cache: dict[tuple[str, ...], tuple[float, tuple[int, str]]] = {}
+_probe_ran: ContextVar[bool | None] = ContextVar("company_identity_probe_ran", default=None)
 
 
 def reset() -> None:
@@ -291,6 +293,8 @@ def _run_probe(argv: list[str], env: dict[str, str] | None, key: tuple[str, ...]
         code, out = company_login.run_cmd(argv, PROBE_TIMEOUT * RETRY_FACTOR, env=env)
     if code in (124, 127):
         return None
+    if _probe_ran.get() is not None:
+        _probe_ran.set(True)
     _cache[key] = (time.monotonic(), (code, out))     # as of its answer: a slow probe's lasts its full time
     return code, out
 

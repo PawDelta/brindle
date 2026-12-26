@@ -886,7 +886,10 @@ def plan_share(db: DB, params: dict, body: dict) -> Any:
 
 
 def plan_reviewers(db: DB, params: dict, body: dict) -> Any:
-    return _library(db, params["id"], lambda sd: sd.set_reviewers(db, params["id"], body.get("reviewers")))
+    return _library(db, params["id"], lambda sd: sd.set_reviewers(
+        db, params["id"], body.get("reviewers"),
+        expected_version=body.get("expected_version"),
+        expected_reviewers=body.get("expected_reviewers")))
 
 
 def plan_reviewer_put(db: DB, params: dict, body: dict) -> Any:

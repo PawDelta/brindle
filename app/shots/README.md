@@ -13,6 +13,13 @@ node shots/shots.mjs --step x --scene session-done --browser webkit   # in WebKi
 node shots/shots.mjs --step x --scene library --channel chrome        # the Chrome already installed, no download
 ```
 
+Run the Inbox design scenes from `app` on a machine enabled for browser captures.
+
+```sh
+node shots/shots.mjs --out shots/out/inbox-round7 --step 1240 --viewport 1240,820 --theme dark,light --scene inbox-rest,inbox-plan,inbox-related,inbox-shelf,inbox-empty,inbox-offer,inbox-chat
+node shots/shots.mjs --out shots/out/inbox-round7 --step 860 --viewport 860,820 --theme dark --scene inbox-rest,inbox-plan,inbox-related,inbox-shelf,inbox-empty,inbox-offer,inbox-chat
+```
+
 - `shots.mjs` serves `preview.html` with Vite (in-process, on a free port
   from 4178), runs `npx -y playwright@1.49.1 install chromium` (a download
   the first time), and for each scene and theme runs Playwright's
@@ -47,7 +54,7 @@ empty, a draft with two files and a screenshot, a 25-line draft at the
 box's tallest, a 412-line paste as a chip with its preview open, two
 messages queued behind a working Claude, and a screenshot dragged over
 the session), `inbox` (the Inbox page as a queue, `shots/inbox.ts`:
-Waiting on you with the first question open on its answer box, From the
+Needs you with the first question open on its answer box, From the
 team with a design's threads, a notice and sign-off dots, Done today
 folded), and, not in the default list, `inbox-thread` (the thread open
 with its reply box), `inbox-news` (nothing waiting, news only),
