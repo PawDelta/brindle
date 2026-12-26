@@ -36,6 +36,7 @@ function openShelf() {
     plan,
     writes: 0,
     denied: false,
+    preservedOnWrite: undefined as PlanGateRowDTO | undefined,
     lastReviewersRequest: undefined as {
       reviewers: PlanReviewerChoice[];
       expected_version?: number;
@@ -65,9 +66,12 @@ function openShelf() {
           expected_reviewers?: PlanReviewerChoice[];
         } = JSON.parse(String(init?.body));
         library.lastReviewersRequest = body;
-        const next: PlanGateRowDTO[] = body.reviewers.map(({ sub, required }) => ({
-          sub, required, status: library.plan.gate?.reviewers?.find((row) => row.sub === sub)?.status ?? "waiting",
-        }));
+        const next: PlanGateRowDTO[] = [
+          ...body.reviewers.map(({ sub, required }) => ({
+            sub, required, status: library.plan.gate?.reviewers?.find((row) => row.sub === sub)?.status ?? "waiting",
+          })),
+          ...(library.preservedOnWrite ? [library.preservedOnWrite] : []),
+        ];
         library.plan = { ...library.plan, gate: { ...library.plan.gate!, reviewers: next } };
         return Response.json(library.plan);
       }
@@ -156,6 +160,24 @@ it("does not overwrite an optional reviewer added while the picker was open", as
 
   expect(screen.getByRole("alert")).toBeTruthy();
   expect(library.writes).toBe(0);
+});
+
+it("confirms the replacement when an unrelated reviewer added concurrently is preserved in the response", async () => {
+  const library = openShelf();
+  fireEvent.click(screen.getByRole("button", { name: "Change approver" }));
+  const sam = await screen.findByRole("button", { name: "Sam" });
+  library.preservedOnWrite = { sub: "pat", required: false, status: "waiting" };
+
+  await act(async () => fireEvent.click(sam));
+
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(library.plan.gate?.reviewers).toEqual([
+    { sub: "sam", required: true, status: "waiting" },
+    { sub: "chen", required: true, status: "signed_off" },
+    { sub: "bo", required: false, status: "waiting" },
+    { sub: "pat", required: false, status: "waiting" },
+  ]);
 });
 
 it("leaves a request in place when policy denies the withdrawal recheck", async () => {

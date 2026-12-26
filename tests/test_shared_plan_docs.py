@@ -1911,6 +1911,36 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
         assert sd.link(db, pid)["reviewers_wanted"] is None
         assert len(write_calls()) == before_writes
 
+        # 5. A new draft opens between the version check and the quiet-draft check: refused without staging.
+        sd.sync(db, pid, **net)
+        lib.freeze()
+        sd.sync(db, pid, **net)
+        latest3 = db.latest_plan_version(pid)
+        assert latest3["library_rev"] == lib.frozen
+        version3 = latest3["version"]
+        real_is_quiet = plans.is_quiet
+        opened = False
+
+        def open_draft_before_quiet(check_db, check_pid):
+            nonlocal opened
+            if not opened and check_pid == pid:
+                opened = True
+                started = plans.start_draft(check_db, pid, author=plan_docs.PERSON)
+                assert started["started"] is True
+            return real_is_quiet(check_db, check_pid)
+
+        monkeypatch.setattr(plans, "is_quiet", open_draft_before_quiet)
+        before_writes = len(write_calls())
+        draft_opened = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": requested, "expected_version": version3, "expected_reviewers": current_roster,
+        })
+        monkeypatch.setattr(plans, "is_quiet", real_is_quiet)
+        assert opened
+        assert draft_opened.status_code == 409, draft_opened.text
+        assert draft_opened.json()["error"]["code"] == "stale"
+        assert sd.link(db, pid)["reviewers_wanted"] is None
+        assert len(write_calls()) == before_writes
+
 
 def test_an_interrupted_share_or_send_keeps_one_document_and_one_revision(db, parts, backend):
     pid, lib, net = parts

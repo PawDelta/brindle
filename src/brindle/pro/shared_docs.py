@@ -1418,6 +1418,8 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
             _review_open(p)
             latest = _check_local_version(db, p, want_version) if want_version is not None else None
         if plans.is_quiet(db, p["id"]):
+            if want_version is not None:
+                raise _stale_reviewers(p)
             return _want_reviewers(db, p, people, expected_key=want_key)
         client, store = ad._session(client, store)
         share_ = _shared(db, p["id"], store)
