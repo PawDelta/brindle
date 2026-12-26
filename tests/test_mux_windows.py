@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from brindle import agents, cull, doctor, pidctl, sidebar_follow, spawn, tmux, view, workspaces
+from brindle.config import set_local
 from brindle.daemon import pty_view
 from brindle.db import Agent, Workspace
 
@@ -1052,6 +1053,7 @@ def chat(psmux, running_sessions, db, tmp_path):
     pytest.param(True, marks=pytest.mark.variant("a sidebar on the chat's right, too wide, or taking its keys")),
     pytest.param(False, marks=pytest.mark.variant("a chat the app launches keeps its whole window"))])
 def test_a_chat_launched_from_a_terminal_opens_with_the_sidebar_on_its_left(psmux, chat, db, monkeypatch, terminal):
+    set_local(chat.repo_root, "sidebar", "bottom")      # not on psmux: the app's view makes room beside a chat only
     monkeypatch.setattr(agents, "TERMINAL_LAUNCH", terminal)
     agents._ensure_sidebar(db, "root", chat, "%300001")
     if not terminal:

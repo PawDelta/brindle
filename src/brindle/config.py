@@ -277,7 +277,7 @@ class RepoConfig:
     delete_pushed_branches: bool = False  # delete the origin branch brindle pushed once its PR merged
     min_free_disk_gb: float = 10.0     # a new worker or check run waits for disk below this much free (0: never)
     pr_footer: bool = True             # `brindle pr` ends the PR body with one "built with brindle" line
-    sidebar: str = "left"              # where the dashboard sits: "left" of the chat or "bottom"
+    sidebar: str = "left"              # where the dashboard sits: "left" of the chat or "bottom" (always left on Windows)
     # Standing rules for the supervisor ("fix review findings without asking", ...):
     # ~/.brindle/config.json's, then the repo's, then config.local.json's, all kept.
     rules: list[str] = field(default_factory=list)
