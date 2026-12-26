@@ -94,24 +94,18 @@ def _claim_cull() -> bool:
 def _git_stamp(snap: list[dict]) -> dict[str, tuple | None]:
     """Each shown worktree's git stamp now, without git (status_cache.stamp): a
     commit, a stage or a ref move in one of them changes it, and so does its
-    safety look coming due, so a read is due. Nothing for a workspace with no
-    base or no folder."""
-    out = {}
-    for ws in snap:
-        if ws.get("base_branch") and ws.get("path") and os.path.isdir(ws["path"]):
-            out[ws["path"]] = status_cache.stamp(ws["path"], ws["base_branch"])
-    return out
+    safety look coming due, so a read is due. None for a missing folder, nothing
+    for a workspace with no base."""
+    return {ws["path"]: status_cache.stamp(ws["path"], ws["base_branch"])
+            for ws in snap if ws.get("base_branch") and ws.get("path")}
 
 
 def _git_observed(snap: list[dict]) -> dict[str, tuple | None]:
     """The stamps the status cache left when it last counted each shown
     worktree: the baseline a successful read sets, so that a change made since
     the count (even during the read) is a change, not a part of the view."""
-    out = {}
-    for ws in snap:
-        if ws.get("base_branch") and ws.get("path") and os.path.isdir(ws["path"]):
-            out[ws["path"]] = status_cache.observed(ws["path"])
-    return out
+    return {ws["path"]: status_cache.observed(ws["path"])
+            for ws in snap if ws.get("base_branch") and ws.get("path")}
 
 
 def _cull_in_background() -> None:
@@ -1091,6 +1085,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 # A hung server: keep the last snapshot on screen (an empty
                 # pane list would show every agent as stopped) and say so.
                 state.notice = f"{str(e).partition(':')[0]}; showing the last snapshot"
+                refreshed_at = time.time() - TMUX_LOOK_SECONDS + IDLE_SECONDS   # asked again at the idle pace
             else:
                 snap = view.snapshot(db, repo_root, panes=panes, read_screens=look.fresh)
                 pilot = view.autopilot_entry(db, repo_root, panes=panes, root_id=own_root)
@@ -1100,8 +1095,9 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 # Local figures come from the read they were summed over, also while help hides
                 # them (a held key re-reads, so it re-totals too).
                 spend = watch_costs.local(db, repo_root, snap)
+                refreshed_at = look.at      # a read with kept panes doesn't put off the next look
             stale = False
-            seen_version, refreshed_at = version, time.time()
+            seen_version = version
         # Re-rendered every pass: folding, filtering and `?` change it between refreshes.
         drawn_at = time.time()
         if state.help:

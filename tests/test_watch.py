@@ -512,8 +512,12 @@ def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_pa
     """A worktree whose base names no commit fails without git: the baseline its
     read showed is the live stamp, so the next idle check (same stamp) stays quiet
     and a ref move (a new stamp) reads again. A base restored while git was failing
-    on it is not what the read showed: that baseline differs from the live stamp."""
-    from brindle import git, status_cache
+    on it is not what the read showed: that baseline differs from the live stamp.
+    So does a checkout removed right after its count, until a read shows it gone."""
+    import shutil
+
+    from brindle import git, status_cache, view
+    from brindle.db import Workspace
     repo = _repo_on_main(tmp_path, monkeypatch)
     real_compute = status_cache._compute_status
 
@@ -534,6 +538,14 @@ def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_pa
     except git.GitError:
         pass
     assert status_cache.observed(repo) == status_cache.stamp(repo, "gone", now=1_700_000_000.0)
+
+    ws = Workspace("w", str(repo), "w", "worktree", "main", "main", str(repo), None, "", 0)
+    shown = [{"path": ws.path, "base_branch": ws.base_branch}]
+    assert view.git_counts(ws).dirty == 0
+    shutil.rmtree(repo)
+    assert watch._git_observed(shown) != watch._git_stamp(shown)
+    assert view.git_counts(ws).dirty is None
+    assert watch._git_observed(shown) == watch._git_stamp(shown)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")

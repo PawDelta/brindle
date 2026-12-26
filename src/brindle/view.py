@@ -113,7 +113,10 @@ def _counts(st: git.Status) -> GitCounts:
 def git_counts(ws: Workspace, now: float | None = None) -> GitCounts:
     """``ws``'s counts as ``status_cache.cached_status`` has them (git runs
     when nothing is cached); unknown when it has no base or git can't say."""
-    if not ws.base_branch or not os.path.isdir(ws.path):
+    if not ws.base_branch:
+        return GitCounts()
+    if not os.path.isdir(ws.path):
+        status_cache.unreadable(ws.path)
         return GitCounts()
     try:
         return _counts(status_cache.cached_status(ws.path, ws.base_branch, now=now))
