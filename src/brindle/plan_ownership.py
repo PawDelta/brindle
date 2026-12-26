@@ -302,8 +302,7 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
                 # Build is the only one the author's Library reader shows.
                 return _build_written_here(db, doc_id, rev, reply=reply) if new_session else None
             view = _approved_view(doc_id, rev, client=client, store=store)
-            if view.get("as_built") is True:
-                raise plans.nothing_to_build()      # it records the plan as built: nothing claimed or imported
+            _refuse_as_built_there(db, doc_id, view)
             _content(view)                  # an unreadable revision stops here, before the claim
             detail = _detail(doc_id, client=client, store=store)
             view = {**view, "title": detail.get("title")}     # the doc's title, which the design's view lacks
@@ -2709,6 +2708,23 @@ def _refuse_as_built(v: dict | None) -> None:
         raise plans.nothing_to_build(v["version"])
 
 
+def _refuse_as_built_there(db, doc_id: str, view: dict) -> None:
+    """Refuse, before anything is claimed or imported, the Library's revision ``view`` when it is as
+    built: by its mark, or by a version here, as the Library may hold it with none (as_built_write)."""
+    from brindle import plans
+
+    if view.get("as_built") is True or db.conn.execute(
+            "SELECT 1 FROM plan_versions v JOIN plan_shares s ON s.plan_id=v.plan_id"
+            " WHERE s.doc_id=? AND v.library_rev=? AND v.as_built_commit IS NOT NULL", (doc_id, view["rev"])).fetchone():
+        raise plans.nothing_to_build()
+
+
+def _revised_since(v: dict | None, rev: int) -> bool:
+    """Whether the Library's revision ``rev`` is newer than ``v``, a version here that is as built."""
+    return (v is not None and v["as_built_commit"] is not None and type(v["library_rev"]) is int
+            and rev > v["library_rev"])
+
+
 def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> dict:
     """``link_session`` of a shared plan: every check, then the Library's build claim (nothing
     local before it is accepted), then the local copy moved or imported."""
@@ -2735,17 +2751,14 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
             _refuse_other_repo(db, pid, root_id)
             _refuse_busy_holder(db, pid, root_id)
             _refuse_open_draft(db, p, db.latest_plan_version(pid))
-            if p["state"] != TAKEN:     # a taken copy is out of date: the Library's answer below decides
-                _refuse_as_built(db.latest_plan_version(pid))
+            latest = db.latest_plan_version(pid)
+            if p["state"] != TAKEN and latest is not None and latest["library_rev"] is None:
+                _refuse_as_built(latest)        # not on the Library yet; else its answer below decides
         view = _read_design(doc_id, client=client, store=store)
         if type(view.get("rev")) is not int:
             raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
         _content(view)                          # an unreadable revision stops here, before the claim
-        if view.get("as_built") is True:
-            raise plans.nothing_to_build()
-        for v in db.plan_versions(pid) if pid is not None else ():
-            if v["library_rev"] == view["rev"]:     # the Library may hold it with no mark (as_built_write)
-                _refuse_as_built(v)
+        _refuse_as_built_there(db, doc_id, view)
         detail = _detail(doc_id, client=client, store=store)
         view = {**view, "title": detail.get("title")}
         repo_root = None
@@ -2816,12 +2829,13 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
                           " (SELECT id FROM tasks WHERE state<>'merged')", (plan_id,))
         rev = p["rev"]
         stale = view is not None and (v is None or v["library_rev"] != view["rev"] or plans._draft_open(p, v))
-        if stale and v is not None and not plans._draft_open(p, v) and (
+        revised = view is not None and _revised_since(v, view["rev"])
+        if stale and not revised and v is not None and not plans._draft_open(p, v) and (
                 p["markdown"], p["split"], p["decisions"]) == (new["markdown"], new["split"], new["decisions"]):
             c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=? AND version=?",
                       (view["rev"], plan_id, v["version"]))
             stale = False
-        if p["state"] != TAKEN or not stale:
+        if not revised and (p["state"] != TAKEN or not stale):
             _refuse_as_built(v)         # again: it may have been updated during the Library calls
         title = None
         if stale:

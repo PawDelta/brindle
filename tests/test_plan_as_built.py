@@ -674,12 +674,23 @@ def test_update_of_a_shared_plan_tells_the_approvers_and_does_not_wait_for_them(
         "the request the first session hasn't had yet moves with the plan: a second one asks twice")),
     pytest.param("updating", "propose_as_built", marks=pytest.mark.variant(
         "the other request a session can be answering when its plan moves")),
+    pytest.param("asking", "report_plan_differences", marks=pytest.mark.variant(
+        "linked while Compare picks its session: the request went to the one that no longer has the plan")),
 ])
-def test_linking_a_plan_mid_comparison_asks_the_session_it_moves_to(db, session, state, tool):  # noqa: F811
+def test_linking_a_plan_mid_comparison_asks_the_session_it_moves_to(db, session, monkeypatch, state, tool):  # noqa: F811
     boss, _ = session
     pid = written_plan(db, boss, build=True)
     supervisor(db, boss, "other")
-    if state == "undelivered":
+    if state == "asking":
+        real = plan_reattach.working_session
+
+        def then_linked(*args, **kwargs):
+            working = real(*args, **kwargs)
+            plan_ownership.link_session(db, pid, "other")
+            return working
+
+        monkeypatch.setattr(plan_reattach, "working_session", then_linked)
+    if state in ("undelivered", "asking"):
         plan_as_built.compare(db, pid, 1, 0, approval=PERSON_IN_APP)
     else:
         compared(db, pid, state, [("a", "accepted")], commit="abc1234def")
