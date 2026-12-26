@@ -386,13 +386,15 @@ def test_ask_else_copies_the_sender_request_once_without_a_local_session(monkeyp
                 "title": "Export docs", "text": "Cover CSV.", "about": {"repo": "github.com/team/project", "session": "local"}}
     api.request = lambda request: {"request": original}
     delivered = []
+    db = DB()
 
     def send(conv, tail, body):
         delivered.append(body)
+        plan_outbox.refuse_chat(db.conn, f"{ORG}/{conv}")
         return {"request": {"request": "replacement"}}
 
     api.outbox_send = send
-    synced(DB(), "c_general", [first])
+    synced(db, "c_general", [first])
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     path = "/v1/chat/conversations/c_general/ask-teammate"
     body = {"request": "original", "to": "usr_jon", "client_id": K1}
@@ -403,6 +405,49 @@ def test_ask_else_copies_the_sender_request_once_without_a_local_session(monkeyp
     original["from"] = {"sub": "someone-else"}
     assert client.post(path, json={**body, "client_id": K2}).status_code == 403
     assert len(delivered) == 1
+
+
+def test_ask_else_distinguishes_queued_refusal_and_checks_plan_eligibility(monkeypatch):
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
+    api = ThreadApi(convs={"c_general": [first]})
+    signed_in(monkeypatch, api)
+    eligible = False
+
+    def members(conv, plan=None):
+        return {"members": [{"sub": "usr_jon", "can_take_plan": eligible}]}
+
+    api.members = members
+    api.request = lambda _id: {"request": {
+        "request": "original", "state": "submitted", "from": {"sub": api.sub}, "to": {"sub": "usr_sam"},
+        "title": "Export docs", "about": {"plan": "doc_plan"}, "offer": "plan",
+    }}
+    db = DB()
+    synced(db, "c_general", [first])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/ask-teammate"
+    body = {"request": "original", "to": "usr_jon", "client_id": K1}
+    doc = f"{ORG}/c_general"
+    assert client.post(path, json=body).json()["error"]["code"] == "replacement_refused"
+    assert plan_outbox.chat_row_in_doc(db, api.sub, doc, K1) is None
+
+    eligible = True
+
+    def offline(*args):
+        raise chat_link.ChatError(503, "unavailable")
+
+    api.outbox_send = offline
+    assert client.post(path, json=body).status_code == 202
+    plan_outbox.refuse_chat(db.conn, doc)
+    assert client.post(path, json=body).status_code == 202
+    assert plan_outbox.chat_row_in_doc(db, api.sub, doc, K1)["state"] == "waiting"
+
+    def refuse(_tail, _payload):
+        raise chat_link.ChatError(403, "no_plan_access")
+
+    plan_outbox.deliver_chat(db, api.sub, doc, refuse)
+    response = client.post(path, json=body)
+    assert response.json()["error"]["code"] == "replacement_refused"
+    assert plan_outbox.chat_row_in_doc(db, api.sub, doc, K1) is None
 
 
 def test_ask_resend_keeps_refused_request_until_recipient_returns_or_request_is_discarded(monkeypatch):

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { DaemonError } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
 import type { Route } from "../../routes";
 import { chatDraftKey } from "../../store/chat";
@@ -83,11 +84,11 @@ it("alerts on a new set-aside with the same note and date", async () => {
 });
 
 it("confirms a keyboard-selected replacement once and can finish a failed withdrawal after reopening", async () => {
-  const { client, daemon, open } = setup();
+  const { client, daemon, sync, open } = setup();
   const pending = open();
   const shelf = await openShelf();
   fireEvent.click(await shelf.findByRole("button", { name: "Ask someone else" }));
-  const input = shelf.getByRole("combobox");
+  const input = await shelf.findByRole("combobox");
   await shelf.findByRole("option", { name: /Ana Ruiz/ });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(shelf.queryByRole("button", { name: /Ask Ana/ })).toBeNull();
@@ -115,6 +116,9 @@ it("confirms a keyboard-selected replacement once and can finish a failed withdr
   const finish = await checking.findByRole("button", { name: "Finish withdrawal" });
   await waitFor(() => expect((finish as HTMLButtonElement).disabled).toBe(false));
   expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["submitted", "submitted"]);
+  daemon.data.inbox = [{ ...request, set_aside: false, set_aside_at: null }];
+  await act(() => sync.refresh());
+  expect(checking.getByRole("button", { name: "Finish withdrawal" })).toBeTruthy();
   resumed.unmount();
   open();
   const reopened = await openShelf();
@@ -149,16 +153,38 @@ it("keeps the original when the selected person cannot take the plan in their co
   const shelf = await openShelf();
   fireEvent.click(await shelf.findByRole("button", { name: "Ask someone else" }));
   fireEvent.click(await shelf.findByRole("option", { name: /Ana Ruiz/ }));
-  fireEvent.click(shelf.getByRole("button", { name: "Ask Ana" }));
+  const confirm = shelf.getByRole("button", { name: "Ask Ana" });
+  fireEvent.click(confirm);
   expect(await shelf.findByRole("alert")).toBeTruthy();
+  expect(document.activeElement).toBe(confirm);
   expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["submitted"]);
 });
 
-it("keeps the original while the new ask is only queued", async () => {
+it("lets the sender dismiss the notice if the original was taken up before withdrawal", async () => {
+  const { client, daemon, sync, open } = setup();
+  vi.spyOn(client, "chatAct").mockRejectedValueOnce(new Error("Withdrawal failed"));
+  open();
+  const shelf = await openShelf();
+  fireEvent.click(await shelf.findByRole("button", { name: "Ask someone else" }));
+  fireEvent.click(await shelf.findByRole("option", { name: /Ana Ruiz/ }));
+  fireEvent.click(shelf.getByRole("button", { name: "Ask Ana" }));
+  await shelf.findByRole("alert");
+  daemon.data.chat!.requests![0].state = "working";
+  daemon.data.inbox = [{ ...request, set_aside: false, set_aside_at: null }];
+  await act(() => sync.refresh());
+  fireEvent.click(shelf.getByRole("button", { name: "Finish withdrawal" }));
+  const dismiss = await shelf.findByRole("button", { name: "Dismiss" });
+  expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["working", "submitted"]);
+  fireEvent.click(dismiss);
+  expect(shelf.queryByRole("button", { name: "Finish withdrawal" })).toBeNull();
+  expect(shelf.queryByRole("button", { name: "Dismiss" })).toBeNull();
+});
+
+it("keeps the original while queued and restores its actions after a definitive refusal", async () => {
   const { client, daemon, open } = setup();
-  vi.spyOn(client, "chatAskTeammate").mockImplementationOnce(async (conv, ask) => ({
-    conv, client_id: ask.client_id, state: "waiting",
-  }));
+  vi.spyOn(client, "chatAskTeammate")
+    .mockImplementationOnce(async (conv, ask) => ({ conv, client_id: ask.client_id, state: "waiting" }))
+    .mockRejectedValueOnce(new DaemonError("replacement_refused", "That teammate left the conversation.", 403));
   open();
   const shelf = await openShelf();
   fireEvent.click(await shelf.findByRole("button", { name: "Ask someone else" }));
@@ -166,5 +192,8 @@ it("keeps the original while the new ask is only queued", async () => {
   fireEvent.click(shelf.getByRole("button", { name: "Ask Ana" }));
   await shelf.findByRole("alert");
   expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["submitted"]);
-  expect(shelf.getByRole("button", { name: "Check and finish" })).toBeTruthy();
+  fireEvent.click(shelf.getByRole("button", { name: "Check and finish" }));
+  expect(await shelf.findByRole("button", { name: "Ask someone else" })).toBeTruthy();
+  expect(shelf.queryByRole("button", { name: "Check and finish" })).toBeNull();
+  expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["submitted"]);
 });

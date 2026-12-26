@@ -1282,6 +1282,33 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     """Offer a Library plan to a teammate in this conversation (UC-48, server.md's ``CreateRequest``,
     ``about.plan``). Their Accept, or Reject with a reason, comes back on the request's card."""
     org, sub, link = _expected_account(db, params)
+    if not body.get("request"):
+        return _ask_teammate(db, params, body, org, sub, link)
+    conv, key = params["conv"], str(body.get("client_id") or "")
+    doc = f"{org}/{conv}"
+    row = plan_outbox.chat_row_in_doc(db, sub, doc, key)
+    if row and row["kind"] == "request" and row["tail"] == "/requests":
+        if row["state"] == "sent":
+            return {"client_id": key, "conv": conv, "state": "sent"}
+        if (row["state"] == "refused" and row["body"].get("request_refused_by_server")
+                and plan_outbox.discard_chat(db, sub, doc, key, match=row)):
+            reason = {
+                "recipient_not_a_member": "That teammate is no longer in the conversation.",
+                "no_plan_access": "That teammate can’t take the plan with the current access.",
+            }.get(row["code"], "The server refused the new request.")
+            raise ServiceError("replacement_refused", reason, 409)
+    try:
+        return _ask_teammate(db, params, body, org, sub, link)
+    except ServiceError as error:
+        # The Inbox can drop its saved attempt only when no request can still
+        # leave this key. Sent request receipts survive ordinary outbox pruning.
+        if (400 <= error.http_status < 500 and error.http_status not in (401, 408, 429) and error.code != "chat_busy"
+                and plan_outbox.chat_row_in_doc(db, sub, doc, key) is None):
+            raise ServiceError("replacement_refused", error.message, error.http_status) from None
+        raise
+
+
+def _ask_teammate(db: DB, params: Params, body: Body, org: str, sub: str, link: Any) -> Any:
     conv, live = _write_target(db, org, link, params)
     to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
     title = str(body.get("title") or "").strip()[:200]
@@ -1314,7 +1341,7 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
             raise ServiceError("invalid", "to, doc and title are required")
         payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384],
                    "about": {"plan": doc}, "offer": "plan"}
-    return _send_offer(db, org, sub, link, conv, live, client_id, payload)
+    return _send_offer(db, org, sub, link, conv, live, client_id, payload, replacement=bool(body.get("request")))
 
 
 def part_offer(db: DB, conv: str, to: str) -> Callable[[str, list[str], str], Any]:
@@ -1337,7 +1364,8 @@ def part_offer(db: DB, conv: str, to: str) -> Callable[[str, list[str], str], An
     return send
 
 
-def _send_offer(db: DB, org: str, sub: str, link: Any, conv: str, live: Any, client_id: str, payload: dict) -> Any:
+def _send_offer(db: DB, org: str, sub: str, link: Any, conv: str, live: Any, client_id: str, payload: dict,
+                *, replacement: bool = False) -> Any:
     """Queue the offer ``payload`` in ``conv`` and send it now if the server can be reached."""
     from brindle.pro.chat_link import ChatError
 
@@ -1353,6 +1381,11 @@ def _send_offer(db: DB, org: str, sub: str, link: Any, conv: str, live: Any, cli
         if not present and not accepted():
             raise ServiceError("recipient_not_a_member", "that teammate is no longer in this conversation", 403)
         row = _queue_row(db, sub, doc_key, client_id, "/requests", payload, kind="request")
+        if replacement and row["state"] == "refused" and not row["body"].get("request_refused_by_server"):
+            # Local conversation loss says nothing about a POST already in flight.
+            # Now that the conversation is writable again, use its original key.
+            plan_outbox.resend_chat(db, sub, doc_key, client_id)
+            row = plan_outbox.chat_row_in_doc(db, sub, doc_key, client_id) or row
     refusal = None
 
     def send(tail: str, item: dict) -> dict:
@@ -1368,7 +1401,10 @@ def _send_offer(db: DB, org: str, sub: str, link: Any, conv: str, live: Any, cli
         current = plan_outbox.chat_row_in_doc(db, sub, doc_key, client_id)
         row = current if current and all(current[k] == row[k] for k in ("seq", "kind", "tail")) else {}
     if row.get("state") == "refused":
-        plan_outbox.discard_chat(db, sub, doc_key, client_id, match=row)
+        if replacement and not row["body"].get("request_refused_by_server"):
+            row = {}
+        elif not plan_outbox.discard_chat(db, sub, doc_key, client_id, match=row) and replacement:
+            row = {}
     _publish(db, org, "pending", conv=conv, client_id=client_id)
     link.wake(conv)
     if row.get("state") == "refused":

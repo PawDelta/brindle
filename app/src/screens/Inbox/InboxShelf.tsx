@@ -4,7 +4,7 @@ import { formatAgo } from "../Session/GoalPanel";
 import { isSentWork, itemKey, type SentWorkItem } from "./items";
 import type { ShelfRemind } from "./Remind";
 import type { ShelfItem } from "./ShelfDetail";
-import { SetAsideActions, useSetAside, type SetAsideChat } from "./SetAside";
+import { hasUnfinishedReplacement, SetAsideActions, useSetAside, type SetAsideChat } from "./SetAside";
 import "./InboxShelf.css";
 
 type ShelfRow = ShelfItem | SentWorkItem;
@@ -264,8 +264,8 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
           data-alert={alert ? true : undefined}
           data-remind-state={offer ? sent ? "sent" : "ready" : undefined}>
           {row(item)}
-          {alert && chat && isSentWork(item) && <SetAsideActions key={item.set_aside_at} item={item} chat={chat}
-            noteId={`${id}-aside-${key}`} {...alert} />}
+          {open && chat && isSentWork(item) && (alert || hasUnfinishedReplacement(chat.account, item))
+            && <SetAsideActions item={item} chat={chat} noteId={`${id}-aside-${key}`} alert={alert} />}
           {offer && plan && <span className="inbox-shelf-remind">
             <button type="button" className="btn btn-quiet text-xs" data-remind={key} aria-disabled={sent || undefined}
               aria-describedby={sent ? `${id}-${key}` : undefined} onClick={() => {

@@ -45,12 +45,15 @@ export function useSetAside(account?: ChatAccount | null) {
 }
 
 type Person = ChatPrincipalDTO & { sub: string };
-type Replacement = { person: Person; conv: string; id: string; phase: "sending" | "created" | "done" };
+type Replacement = { person: Person; conv: string; id: string; phase: "sending" | "created" | "settled" | "done" };
 const changes = new Set<string>();
-const cannotTake = new Set(["cannot_take_request", "recipient_not_a_member", "no_plan_access"]);
 const replacementKey = (account: ChatAccount, item: SentWorkItem) => storageKey({
   owner: JSON.stringify([account.org, account.sub]), item: `replacement:${item.request_id}`,
 });
+export function hasUnfinishedReplacement(account: ChatAccount, item: SentWorkItem) {
+  const saved = readSaved<Replacement>(replacementKey(account, item));
+  return !!saved && saved.phase !== "done";
+}
 type Name = { name?: string | null; handle?: string | null };
 const name = (p: Name) => p.name || p.handle || "A teammate";
 const first = (p: Name) => (p.name || p.handle)?.trim().split(/\s+/)[0] || "teammate";
@@ -81,11 +84,10 @@ export interface SetAsideChat {
   navigate?: (route: Route) => void;
 }
 
-export function SetAsideActions({ item, noteId, date, accept, chat }: {
+export function SetAsideActions({ item, noteId, alert, chat }: {
   item: SentWorkItem;
   noteId: string;
-  date: string | null;
-  accept(): void;
+  alert?: { date: string | null; accept(): void };
   chat: SetAsideChat;
 }) {
   const { client, account, navigate, refresh } = chat;
@@ -94,6 +96,7 @@ export function SetAsideActions({ item, noteId, date, accept, chat }: {
   const [replacement, setReplacement] = useState(() => readSaved<Replacement>(key));
   const [picking, setPicking] = useState(false);
   const [source, setSource] = useState<ChatRequestDTO>();
+  const [sourceUnavailable, setSourceUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState<{ conv: string; title: string; doc?: string }>();
@@ -105,8 +108,9 @@ export function SetAsideActions({ item, noteId, date, accept, chat }: {
   const returnFocus = useRef(false);
   const mounted = useRef(false);
   const current = () => mounted.current && chatAccountFresh(store.getState().chat, account);
-  const rowCurrent = () => current() && store.getState().inbox.some((row) => row.kind === item.kind
-    && row.request_id === item.request_id && row.set_aside && row.set_aside_at === item.set_aside_at);
+  const rowCurrent = (requireAside = false) => current() && store.getState().inbox.some((row) => row.kind === item.kind
+    && row.request_id === item.request_id && row.to_person?.sub === item.to_person?.sub
+    && (!requireAside || (row.set_aside && row.set_aside_at === item.set_aside_at)));
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -116,7 +120,7 @@ export function SetAsideActions({ item, noteId, date, accept, chat }: {
       returnFocus.current = false;
       ask.current?.focus();
     }
-  }, [picking]);
+  }, [picking, replacement]);
   useLayoutEffect(() => {
     if (replacement && document.activeElement === document.body) progress.current?.focus();
   }, [replacement]);
@@ -130,12 +134,16 @@ export function SetAsideActions({ item, noteId, date, accept, chat }: {
 
   useEffect(() => {
     let live = true;
-    void loadSource().then((got) => { if (live && current()) setSource(got); }, () => undefined);
+    void loadSource().then((got) => {
+      if (live && current()) setSource(got);
+    }, () => {
+      if (live && current()) setSourceUnavailable(true);
+    });
     return () => { live = false; };
   }, [client, key, item.set_aside_at]);
 
   useLayoutEffect(() => {
-    if (!message || !rowCurrent()) return;
+    if (!message || !rowCurrent(true)) return;
     if (message.doc && linked && linked.id !== message.doc) {
       setError("This conversation already has a different link in its draft.");
     } else {
@@ -151,63 +159,76 @@ export function SetAsideActions({ item, noteId, date, accept, chat }: {
     const before = store.getState().chat.rejoins;
     const made = await client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account);
     const now = store.getState().chat;
-    if (!rowCurrent() || !chatCreationFresh(now, before, made.conv)) throw new Error("That conversation changed.");
+    if (!rowCurrent(true) || !chatCreationFresh(now, before, made.conv)) throw new Error("That conversation changed.");
     store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...now.convs[made.conv] } });
     return made.conv;
   }
 
   async function act(person?: Person) {
-    if (!rowCurrent() || changes.has(key)) return;
+    let attempt = person ? readSaved<Replacement>(key) : undefined;
+    if (person && replacement && attempt?.id !== replacement.id) {
+      // The shelf can close and reopen while the previous view finishes.
+      // A stale progress button cannot start a fresh ask.
+      setReplacement(attempt ?? undefined);
+      setPicking(false);
+      return;
+    }
+    if (!rowCurrent(!attempt) || changes.has(key)) return;
     changes.add(key);
     setBusy(true);
     setError("");
     try {
-      const original = await loadSource();
-      if (!rowCurrent()) return;
       if (!person) {
+        const original = await loadSource();
+        if (!rowCurrent(true)) return;
         const conv = await openDirect(item.to_person!.sub);
         setMessage({ conv, title: original.title || item.detail || item.reason, doc: planOf(original) });
         return;
       }
-      let attempt = readSaved<Replacement>(key);
-      const firstPost = !attempt;
       const record = (next: Replacement) => {
         saveDurably(key, next);
         if (current()) setReplacement(next);
         return next;
       };
       if (!attempt) {
+        const original = await loadSource();
+        if (!rowCurrent(true)) return;
         if (!original.conv || original.state !== "submitted" || original.offer === "part" || original.via) {
           throw new Error("The original request is no longer available to move.");
         }
         const asked = await previouslyAsked(client, account, original);
-        if (!rowCurrent()) return;
+        if (!rowCurrent(true)) return;
         if (asked.has(person.sub)) throw new Error(`${name(person)} already has this request.`);
         const roster = await client.chatMembers(original.conv, account);
-        if (!rowCurrent()) return;
+        if (!rowCurrent(true)) return;
         const inConversation = roster.members.some((member) => member.sub === person.sub && member.member !== false);
         const conv = inConversation ? original.conv : await openDirect(person.sub);
         const plan = planOf(original);
         if (plan) {
           const eligible = await client.chatMembers(conv, account, plan);
-          if (!rowCurrent()) return;
+          if (!rowCurrent(true)) return;
           if (!eligible.members.some((member) => member.sub === person.sub && member.member !== false && member.can_take_plan === true)) {
             throw new Error(`${name(person)} can’t take this request.`);
           }
         }
-        if (!rowCurrent()) return;
+        if (!rowCurrent(true)) return;
         attempt = record({ person, conv, id: newClientId(), phase: "sending" });
       }
-      if (attempt.phase === "done") return;
+      if (attempt.phase === "done" || attempt.phase === "settled") {
+        setReplacement(attempt);
+        return;
+      }
       if (attempt.phase === "sending") {
         const result = await client.chatAskTeammate(attempt.conv, {
           to: attempt.person.sub, client_id: attempt.id, request: item.request_id,
         }, account).catch((failure: unknown) => {
-          if (firstPost && failure instanceof DaemonError
-            && (cannotTake.has(failure.code) || failure.code === "request_settled")) {
-            // These refusals reject the first write itself. An ambiguous reply keeps the recorded key and destination.
+          if (failure instanceof DaemonError && failure.code === "replacement_refused") {
             saveDurably(key, null);
-            if (current()) setReplacement(undefined);
+            if (current()) {
+              setReplacement(undefined);
+              returnFocus.current = true;
+              setPicking(false);
+            }
           }
           throw failure;
         });
@@ -217,6 +238,12 @@ export function SetAsideActions({ item, noteId, date, accept, chat }: {
         attempt = record({ ...attempt, phase: "created" });
       }
       if (!rowCurrent()) return;
+      const original = await loadSource();
+      if (!rowCurrent()) return;
+      if (original.state !== "submitted" && original.state !== "canceled") {
+        record({ ...attempt, phase: "settled" });
+        return;
+      }
       if (original.state !== "canceled") {
         const result = await client.chatAct(item.request_id, { action: "delete" }, account);
         if (result.pending || result.request.request !== item.request_id || result.request.state !== "canceled") {
@@ -230,7 +257,6 @@ export function SetAsideActions({ item, noteId, date, accept, chat }: {
       const saved = readSaved<Replacement>(key);
       if (saved?.phase === "created") setError(`${name(saved.person)} was asked. The original withdrawal hasn’t been confirmed.`);
       else if (saved?.phase === "sending") setError("The new request hasn’t been confirmed. The original is still in place.");
-      else if (person && failure instanceof DaemonError && cannotTake.has(failure.code)) setError(`${name(person)} can’t take this request.`);
       else setError(failure instanceof Error ? failure.message : "Couldn’t update the request.");
     } finally {
       changes.delete(key);
@@ -243,29 +269,60 @@ export function SetAsideActions({ item, noteId, date, accept, chat }: {
     setPicking(false);
     setError("");
   };
+  const startPicking = async () => {
+    if (busy || !rowCurrent(true)) return;
+    setError("");
+    if (source) {
+      setPicking(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      const got = await loadSource();
+      if (!rowCurrent(true)) return;
+      setSource(got);
+      if (got.conv && !got.via && got.offer !== "part" && got.state === "submitted") setPicking(true);
+      else setError("The original request is no longer available to move.");
+    } catch (failure) {
+      if (rowCurrent(true)) setError(failure instanceof Error ? failure.message : "Couldn’t read the request.");
+    } finally {
+      if (current()) setBusy(false);
+    }
+  };
   return <div className="inbox-shelf-aside">
-    {item.set_aside_note && <p id={noteId}><q>{item.set_aside_note}</q></p>}
+    {alert && item.set_aside_note && <p id={noteId}><q>{item.set_aside_note}</q></p>}
     {replacement ? <div className="iq-acts">
       <p ref={progress} role="status" tabIndex={-1}>{replacement.phase === "done" ? `Asked ${name(replacement.person)} and withdrew the original.`
+        : replacement.phase === "settled" ? `${name(replacement.person)} was asked. The original request can no longer be withdrawn.`
         : replacement.phase === "created" ? `${name(replacement.person)} was asked.` : `Waiting to confirm the request to ${name(replacement.person)}.`}</p>
-      {replacement.phase !== "done" && <button type="button" className="btn btn-secondary text-xs" disabled={busy}
+      {replacement.phase === "settled" && <button type="button" className="btn btn-quiet text-xs" onClick={(event) => {
+        try {
+          alert?.accept();
+          saveDurably(key, { ...replacement, phase: "done" });
+          setReplacement(undefined);
+          event.currentTarget.closest(".inbox-shelf-item")?.querySelector<HTMLButtonElement>(".inbox-shelf-row")?.focus();
+        } catch {
+          setError("Couldn’t dismiss this notice.");
+        }
+      }}>Dismiss</button>}
+      {(replacement.phase === "sending" || replacement.phase === "created") && <button type="button" className="btn btn-secondary text-xs" disabled={busy}
         onClick={() => void act(replacement.person)}>{replacement.phase === "created" ? "Finish withdrawal" : "Check and finish"}</button>}
-    </div> : picking && source ? <AskElse client={client} account={account} source={source} assignee={first(item.to_person ?? {})}
+    </div> : alert && (picking && source ? <AskElse key={item.set_aside_at} client={client} account={account} source={source} assignee={first(item.to_person ?? {})}
       busy={busy} close={close} confirm={(person) => void act(person)} />
       : <div className="iq-acts">
         <button type="button" className="btn btn-primary text-xs" disabled={busy} onClick={(event) => {
           try {
-            accept();
+            alert.accept();
             event.currentTarget.closest(".inbox-shelf-item")?.querySelector<HTMLButtonElement>(".inbox-shelf-row")?.focus();
           } catch {
             setError("Couldn’t save your response.");
           }
-        }}>{date ? `${date} is fine` : "That’s fine"}</button>
-        {source?.conv && source.offer !== "part" && !source.via && source.state === "submitted" && <button ref={ask} type="button"
-          className="btn btn-secondary text-xs" disabled={busy} onClick={() => { setError(""); setPicking(true); }}>Ask someone else</button>}
+        }}>{alert.date ? `${alert.date} is fine` : "That’s fine"}</button>
+        {((!source && sourceUnavailable) || (source?.conv && source.offer !== "part" && !source.via && source.state === "submitted")) && <button ref={ask} type="button"
+          className="btn btn-secondary text-xs" aria-disabled={busy || undefined} onClick={() => void startPicking()}>Ask someone else</button>}
         {navigate && item.to_person && <button type="button" className="btn btn-quiet text-xs" disabled={busy}
           onClick={() => void act()}>Message {first(item.to_person)}</button>}
-      </div>}
+      </div>)}
     {error && <p role="alert">{error}</p>}
   </div>;
 }
@@ -329,7 +386,8 @@ function AskElse({ client, account, source, assignee, busy, close, confirm }: {
       </button>
       <p className="text-xs">{assignee} is told, and it leaves {assignee}’s Inbox.</p>
       <div className="iq-acts">
-        <button type="button" className="btn btn-primary text-xs" autoFocus disabled={busy} onClick={() => confirm(choice)}>Ask {first(choice)}</button>
+        <button type="button" className="btn btn-primary text-xs" autoFocus aria-disabled={busy || undefined}
+          onClick={() => { if (!busy) confirm(choice); }}>Ask {first(choice)}</button>
         <button type="button" className="btn btn-quiet text-xs" disabled={busy} onClick={close}>Cancel</button>
       </div>
     </> : <>
