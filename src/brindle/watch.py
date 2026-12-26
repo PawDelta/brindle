@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import brindle
 from brindle import (agents, airgap, check_scope, pricing, provider_health, quota, redact, sessions, sidebar_follow,
-                     sidebar_logo, tmux, upgrade, view, watch_costs)
+                     sidebar_logo, status_cache, tmux, upgrade, view, watch_costs)
 from brindle.db import DB
 from brindle.service.inbox import awaiting_review, needs_you, summary  # noqa: F401 - moved; callers keep using watch.*
 
@@ -37,8 +37,9 @@ REPAINT = 12  # Ctrl-L: redraw everything; the follow hook sends it after a sess
 CULL_SECONDS = 60.0
 HOME_SECONDS = 3.0       # how often a sidebar checks it isn't stranded (agents.sidebar_come_home)
 # While nothing changes (no key, no database commit, no tmux look due) a tick reads
-# nothing: the view is read again only with the tmux look (TMUX_LOOK_SECONDS), and
-# the frame is only redrawn this often, for the "ago" ages.
+# no view: every IDLE_SECONDS the shown worktrees' git files are stamped (no git
+# run; see _git_stamp) and the view is read only if a stamp moved, and the frame
+# is redrawn this often, for the "ago" ages.
 IDLE_SECONDS = 10.0
 # The tmux side of an idle refresh (TmuxLook) is kept while nothing changes, and
 # taken again this often anyway, for what changes in tmux alone: a CLI that died
@@ -88,6 +89,17 @@ def _claim_cull() -> bool:
     from brindle import cull
 
     return cull.claim(time.time())
+
+
+def _git_stamp(snap: list[dict]) -> tuple:
+    """The git files of the worktrees a snapshot shows, stamped without git
+    (status_cache.stamp): a commit, a stage or a ref move in one of them changes
+    it, so a read is due. Nothing for a workspace with no base or no folder."""
+    out = []
+    for ws in snap:
+        if ws.get("base_branch") and ws.get("path") and os.path.isdir(ws["path"]):
+            out.append(status_cache.stamp(ws["path"], ws["base_branch"]))
+    return tuple(out)
 
 
 def _cull_in_background() -> None:
@@ -982,6 +994,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
     poller, bar, delivered_at = _start_status(), None, 0.0
     scoped_at = 0.0
     seen_version, refreshed_at, drawn_at, quiet, last_clock = None, 0.0, 0.0, False, ""
+    git_at, git_seen = 0.0, None     # the last git stamp check, and the stamp the view was read with
     last_frame: tuple | None = None  # what is on screen; None forces a repaint
     if poller is not None and (own_pane := tmux.DIALECT.own_pane()):
         from brindle.pro import status as org_status
@@ -1048,10 +1061,18 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         braid = (logo.image(ask=viewed or not quiet) if logo is not None and h >= 18 else None) \
             or ("", 0)
         width = max(1, w - 2)  # text starts at column 1, after the selection bar
-        # The full read: after a key, a commit or a failed pass (stale), or when the
-        # tmux look is due. A tick that is neither only redraws, below.
+        # The git files of the shown worktrees move with no commit or tmux change
+        # (an edit, a stage), so they are stamped on the idle cadence and read again
+        # when a stamp moved.
+        if time.time() - git_at >= IDLE_SECONDS:
+            git_at = time.time()
+            if _git_stamp(snap) != git_seen:
+                stale = True
+        # The full read: after a key, a commit, a failed pass or a git change (stale),
+        # or when the tmux look is due. A tick that is neither only redraws, below.
         snap_changed = stale or time.time() - refreshed_at >= TMUX_LOOK_SECONDS
         if snap_changed:
+            git_seen = _git_stamp(snap)   # before the read: a change during it is seen next time
             try:
                 panes = look.take(time.time())
             except tmux.TmuxTimeout as e:
@@ -1121,13 +1142,14 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
 
         key = _read_key(stdscr, state)
         # A complete frame, nothing typed, nothing committed, no notice to expire, no
-        # redraw due for the ages, and the tmux look not yet due: this tick has nothing
-        # to do. Waiting here, not looping back, keeps a quiet tick from reading or
-        # re-rendering; it ends on a key, a commit, or one of those being due.
+        # redraw due for the ages, no git stamp check or tmux look due: this tick has
+        # nothing to do. Waiting here, not looping back, keeps a quiet tick from
+        # reading or re-rendering; it ends on a key, a commit, or one of those being due.
         quiet = False
         while (key == -1 and last_frame is not None and not stale
                and not (notice and time.time() < notice_until)
                and db.data_version() == seen_version
+               and time.time() - git_at < IDLE_SECONDS
                and time.time() - refreshed_at < TMUX_LOOK_SECONDS
                and time.time() - drawn_at < IDLE_SECONDS
                and time.strftime("%H:%M") == last_clock):

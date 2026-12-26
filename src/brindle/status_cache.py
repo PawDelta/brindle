@@ -957,6 +957,14 @@ def commits(path: str | Path, base: str) -> tuple[str, str | None, str | None] |
             _resolve(private, common, f"ref: refs/remotes/origin/{base}"))
 
 
+def stamp(path: str | Path, base: str) -> tuple | None:
+    """What ``cached_status`` would fingerprint for ``path`` against ``base``:
+    its git files and its top level, stat'ed, with no git run and no tree walk
+    once the base ref is cached. Equal stamps: a status read would find the
+    same as before. None when its git files can't be read."""
+    return _failure_key(Path(path), base)
+
+
 def counted(path: str | Path, base: str) -> tuple[tuple[str, str | None, str | None], git.Status] | None:
     """This process's last status of ``path`` against ``base`` and the
     ``commits`` it was counted for, while they still name what they did when

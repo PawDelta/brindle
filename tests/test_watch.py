@@ -322,15 +322,27 @@ def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
-def test_nothing_changed_means_no_full_read_until_an_event(brindle_home, monkeypatch):
-    """A quiet sidebar reads the view once, not on every 10 s tick: a full read
-    waits for the tmux look, a key or a new event. Counted over a minute of
-    ticks with a minute rollover in it; the event still brings one read."""
+def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brindle_home, tmp_path, monkeypatch):
+    """A quiet sidebar reads the view once, not on every 10 s tick. Over a minute
+    of ticks with a minute rollover in it, a new event brings a read at once, and
+    a file staged in a shown worktree (git's own files move, no commit or tmux
+    change) brings one within an idle check. Nothing else reads."""
     import time as t
     from types import SimpleNamespace
 
-    from brindle import watch_costs
-    now, reads, db = [1_700_000_000 - 1_700_000_000 % 60 + 29.0], [], DB()
+    from brindle import git, watch_costs
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    git.run(["init", "-q", "-b", "main"], repo)
+    (repo / "a.txt").write_text("a\n")
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "init"], repo)
+    shown = [{"path": str(repo), "base_branch": "main", "agents": []}]
+    start = 1_700_000_000 - 1_700_000_000 % 60 + 29.0
+    now, reads, marks, db = [start], [], {}, DB()
     ticks = [0]
 
     class Scr:
@@ -343,16 +355,21 @@ def test_nothing_changed_means_no_full_read_until_an_event(brindle_home, monkeyp
             if ticks[0] == 5:  # another process records an event
                 with sqlite3.connect(db.path) as other:
                     other.execute("INSERT INTO events (ts, kind) VALUES (?, 'test')", (now[0],))
+                marks["event"] = now[0]
+            if ticks[0] == 20:  # the person stages a file in the shown worktree
+                (repo / "b.txt").write_text("b\n")
+                git.run(["add", "b.txt"], repo)
+                marks["git"] = now[0]
             return ord("q") if ticks[0] > 30 else -1
 
     for target, value in {
         "curses.curs_set": lambda *a: None, "curses.mousemask": lambda *a: None,
         "brindle.watch._styles": lambda bg=None: {}, "brindle.watch._start_status": lambda: None,
         "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
-        "brindle.watch_costs.local": lambda *a: watch_costs.Local(),
+        "brindle.watch_costs.local": lambda *a: watch_costs.Local(), "brindle.watch.render": lambda *a, **k: [],
         "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
         "brindle.tmux.list_panes": dict, "brindle.tmux.shared_panes": dict,
-        "brindle.view.snapshot": lambda *a, **k: (reads.append(now[0]), [])[1],
+        "brindle.view.snapshot": lambda *a, **k: (reads.append(now[0]), shown)[1],
         "brindle.view.autopilot_entry": lambda *a, **k: None,
         "brindle.sidebar_logo.viewer": lambda: "tty", "brindle.watch._paint": lambda *a: None,
         "brindle.watch.time": SimpleNamespace(time=lambda: now[0], localtime=t.localtime,
@@ -360,4 +377,6 @@ def test_nothing_changed_means_no_full_read_until_an_event(brindle_home, monkeyp
     }.items():
         monkeypatch.setattr(target, value)
     watch._loop(Scr(), None)
-    assert len(reads) == 2                       # the first read, then the event at tick 5; none on the ticks between
+    assert len(reads) == 3                       # the first read, the event, the staged file: none between
+    assert reads[1] == marks["event"]            # at once
+    assert 0 <= reads[2] - marks["git"] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
