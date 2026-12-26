@@ -52,6 +52,7 @@ const provider = (name: string) => `${id("tokens")} li[data-provider="${name}"]`
 const sessionRow = (root: string) => `[data-row="session:${root}"]`;
 const SWITCH = id("token-saving");
 const ISSUE = `${id("issue")}[data-issue="reviewer"]`;
+const OFFER = id("provider-switch");
 
 /* J1's checks: each size and reviews name a model and why, and nothing needs the person. */
 async function everySizeHasAModel(page: Page, ruled: string[] = []) {
@@ -296,6 +297,42 @@ export const JOURNEYS: Journey[] = [
       await page.press("← Sessions");
       await page.count(id("session-bar"), 1);
       await page.count(SWITCH, 0);
+    },
+  },
+  {
+    name: "J8 the supervisor is asked, then handed off",
+    open: "inbox",
+    scenario: "usage-75",
+    transcript: "J8",
+    async run(page) {
+      const inbox = id("inbox-row");
+      const notice = `${inbox}[data-kind="provider_switch_back"]`;
+      await page.count(sessionRow("session"), 1);
+      // 84% used and forecast to run out: nothing to ask yet.
+      await page.count(inbox, 0);
+      // At 97% it asks, once for that limit.
+      await page.advance();
+      await page.press("Answer");
+      await page.attr(OFFER, "data-state", "ask");
+      await page.press("Not now", OFFER);
+      await page.count(inbox, 0);
+      await page.reload();
+      await page.count(sessionRow("session"), 1);
+      await page.count(inbox, 0);
+      // Used up, it still isn't asked again. Set to switch by itself, the next week's limit hands the session off and pauses it.
+      await page.advance();
+      await page.count(id("tree-session-session"), 0);
+      await page.count(inbox, 0);
+      // The Inbox says where it went.
+      await page.advance();
+      await page.text(notice, /codex/i);
+      await page.count(sessionRow("new1"), 1);
+      // No provider left for the next one: it waits, and says why.
+      const waiting = `${id("quota-wait")}[data-session="waiting"]`;
+      await page.attr(waiting, "data-state", "waiting");
+      await page.text(waiting, /quota/);
+      await page.advance();
+      await page.count(notice, 1);
     },
   },
   {
