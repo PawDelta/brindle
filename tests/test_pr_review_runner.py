@@ -116,6 +116,24 @@ def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review, monke
     shutil.rmtree(Path(ws.path).parent)
 
 
+def test_review_preserves_ignored_file_created_during_head_check(db, repo, review, monkeypatch):
+    (Path(repo) / ".git" / "info" / "exclude").write_text(".late\n")
+    real_head = git.head
+
+    def head(path):
+        if review.seen.get("ws") and str(path) == review.seen["ws"].path:
+            (Path(path) / ".late").write_text("keep")
+        return real_head(path)
+
+    monkeypatch.setattr(git, "head", head)
+    assert review("approve").approved
+    ws, listed, present = _left_behind(db, repo, review.seen)
+    assert ws is not None and listed and present
+    assert (Path(ws.path) / ".late").read_text() == "keep"
+    git.run(["worktree", "remove", "--force", ws.path], repo)
+    shutil.rmtree(Path(ws.path).parent)
+
+
 def _left_behind(db, repo, seen):
     """What of the review is still there: its workspace record, git's worktree entry, its folder."""
     ws = seen["ws"]
