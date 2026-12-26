@@ -62,6 +62,7 @@ export function AskTeammate(props: AskTeammateProps): ReactElement {
 function AskForm({ client, docId, title, convs, account, conversation, panel, onShare, part }: AskTeammateProps): ReactElement | null {
   const store = useStore();
   const partId = part?.id;
+  const takeFlag = part ? "can_take_part" : "can_take_plan";
   // Membership changes arrive as chat.changed messages, even outside the open channel.
   const reread = useAppState((s) => s.chat.reread);
   const { org, sub: me, gen } = account;
@@ -150,7 +151,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       const people = got.members.filter((m) =>
         m.member !== false && (m.kind ?? "person") === "person" && !!m.sub && m.sub !== me);
       setMembers(people);
-      const eligible = people.filter((m) => m.can_take_plan === true);
+      const eligible = people.filter((m) => m[takeFlag] === true);
       setTo((selected) => eligible.some((m) => m.sub === selected) ? selected : "");
       return eligible;
     };
@@ -160,7 +161,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       if (current()) { setMembers([]); setTo(""); setError(e instanceof Error ? e.message : String(e)); }
     });
     return () => { live = false; refresh.current = null; };
-  }, [client, conv, docId, org, me, gen, store, open, active, reread]);
+  }, [client, conv, docId, org, me, gen, store, open, active, reread, takeFlag]);
   if (!convs.length) return null;
   if (state === "queued") return <span className="text-xs text-ink-2" role="status" data-state="queued">Request queued. Check the conversation for updates.</span>;
   if (state === "sent") return <span className="text-xs text-ink-2" role="status" data-state="sent">Plan offered.</span>;
@@ -176,9 +177,9 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       {names.length > 0 && <span className="order-last mt-0.5 basis-full text-xs text-ink-3" role="status">Asked {new Intl.ListFormat("en").format(names)}</span>}
     </>;
   }
-  const eligible = Array.isArray(members) ? members.filter((m) => m.can_take_plan === true) : [];
+  const eligible = Array.isArray(members) ? members.filter((m) => m[takeFlag] === true) : [];
   const cannotTake = Array.isArray(members) ? members.length - eligible.length : 0;
-  const unknown = Array.isArray(members) && members.some((m) => typeof m.can_take_plan !== "boolean");
+  const unknown = Array.isArray(members) && members.some((m) => typeof m[takeFlag] !== "boolean");
   const canSend = active && !asked.has(to) && eligible.some((m) => m.sub === to)
     && state !== "sending";
   const send = async () => {

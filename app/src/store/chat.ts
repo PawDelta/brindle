@@ -232,6 +232,7 @@ export interface ChatMemberDTO extends ChatPrincipalDTO {
   added_by?: string | null;                 // the sub of whoever added them, or "brindle"
   can_open_plan?: boolean;
   can_take_plan?: boolean;
+  can_take_part?: boolean;
 }
 
 /* A checkout on this machine and its chat address (host/owner/name; null: it has none), from GET

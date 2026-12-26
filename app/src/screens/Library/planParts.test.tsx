@@ -52,7 +52,7 @@ function library({ items = SPLIT, features = ["plan_parts"], parts = {} }: { ite
   }));
   vi.spyOn(client, "sharedDesign").mockImplementation(async () => ({ id: DOC, title: plan.title, rev: 4, lede: "", threads: [],
     split: SPLIT.map(({ id, title }) => ({ id, title })) } as unknown as SharedDesign));
-  vi.spyOn(client, "chatMembers").mockResolvedValue({ members: [{ sub: "sam", name: "Sam", can_take_plan: true }] });
+  vi.spyOn(client, "chatMembers").mockResolvedValue({ members: [{ sub: "sam", name: "Sam", can_take_part: true }] });
   const change = (id: string, more: Partial<PlanPartDTO>) => {
     server.items = server.items.map((item) => item.id === id ? { ...item, ...more } : item);
     return { ownership: block() };
@@ -142,11 +142,17 @@ it("puts a part being worked on back only once the person says to stop its worke
 
 it("offers one part to a teammate from the panel, and keeps it when the offer is refused", async () => {
   const got = library();
+  vi.mocked(got.client.chatMembers).mockResolvedValue({ members: [
+    { sub: "sam", name: "Sam", can_take_plan: false, can_take_part: true },
+    { sub: "lee", name: "Lee", can_take_plan: true },
+  ] });
   await places.panel(got);
   await waitFor(() => expect(actions("page")).toContain("ask-teammate"));
   got.offerParts.mockRejectedValueOnce(new DaemonError("unpushed", "no remote", 409));
   press("page", "ask-teammate");
-  fireEvent.click(await within(row("page")).findByRole("radio"));
+  const recipients = await within(row("page")).findAllByRole("radio");
+  expect(recipients.map((radio) => (radio as HTMLInputElement).value)).toEqual(["sam"]);
+  fireEvent.click(recipients[0]);
   press("page", "ask-teammate-send");
   await waitFor(() => expect(within(row("page")).getByRole("alert").dataset.code).toBe("unpushed"));
   press("page", "ask-teammate-send");
