@@ -492,6 +492,8 @@ def chat_send(db: DB, params: Params, body: Body) -> Any:
     payload = _send_payload(send)
     staged = [plan_outbox.chat_row(db, sub, f"{org}/", key) for key in send.files]
     payload["text"] = masked_note(send.text, [r["body"]["name"] for r in staged if r and r["body"].get("masked")])
+    if not send.library and any(prefix in send.text for prefix in ("brindle://doc/", "brindle://plan/", "https://plans.pawdelta.com/")):
+        payload["resolve_library"] = True
     return _queue(db, org, sub, link, conv, live, send.client_id, "/messages", payload)
 
 
@@ -2145,7 +2147,7 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
     with conversation_write(db, sub, link, conv, live):
         plan_outbox.discard_refused_acts(db, sub, doc, request)
         plan_outbox.queue_chat(db, sub, doc, (client_id, f"/requests/{request}/act", act), kind="request", launch=launch)
-    plan_outbox.deliver_chat(db, sub, doc, send)
+    plan_outbox.deliver_chat(db, sub, doc, send, wait=False)
     if "reply" in got:
         return got["reply"].get("request") or view
     row = plan_outbox.chat_row_in_doc(db, sub, doc, client_id) or {}
