@@ -683,8 +683,16 @@ def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
     assert len(set(opened.values())) >= 3
 
 
-def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, monkeypatch):
+def _join_git_sweeps() -> None:
     import threading
+
+    for thread in threading.enumerate():
+        if thread.name == "brindle-git-sweep":
+            thread.join(5)
+            assert not thread.is_alive(), "a git sweep never finished"
+
+
+def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, monkeypatch):
     from brindle import git, status_cache
     from brindle.daemon.events import Feed, GIT_SECONDS
     from brindle.db import Agent, Workspace
@@ -704,9 +712,7 @@ def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, mo
         nonlocal now
         now += GIT_SECONDS
         feed.tick(now)
-        for thread in threading.enumerate():
-            if thread.name == "brindle-git-sweep":
-                thread.join()
+        _join_git_sweeps()
         return feed.tick(now)
 
     def broken(path):
@@ -737,29 +743,24 @@ def test_each_git_count_goes_out_once_read_and_never_from_the_sweep_before(db, t
         read.append(path)
         if len(read) == 4:      # the second sweep's second checkout
             held.set()
-            release.wait()
+            release.wait(5)     # bounded: a sweep run inline fails below instead of hanging here
         return git.Status("s", "main", 1 if len(read) < 3 else 2, 0, [], 0)
 
     def counts(feed, now):
         return [m["status"]["ahead"] for m in feed.tick(now) if m["type"] == "git"]
 
-    def finish():
-        for thread in threading.enumerate():
-            if thread.name == "brindle-git-sweep":
-                thread.join()
-
     feed = Feed(db, panes=list, git_status=status, background_git=True)
     feed.tick(0.0)
-    finish()
+    _join_git_sweeps()
     assert counts(feed, 0.0) == [1, 1]
     try:
         feed.tick(GIT_SECONDS)
-        held.wait()
+        assert held.wait(5), "the second sweep never reached its second checkout"
         assert counts(feed, GIT_SECONDS) == [2]
         assert counts(Feed(db, panes=list, git_status=status, background_git=True), GIT_SECONDS) == [2]
     finally:
         release.set()
-        finish()
+    _join_git_sweeps()
     assert counts(feed, GIT_SECONDS) == [2]
 
 
