@@ -2318,9 +2318,9 @@ def _owed(db, plan_id: str) -> bool:
 
 def prepare_build_claim(db, p: dict, v: dict, *, take: tuple[list[str] | None] | None = None,
                         client=None, store=None):
-    """Send any owed sign-off before the build transaction. Return the Library claim for that transaction.
+    """Send any owed sign-off, then return the Library claim to run after the caller rechecks the build.
 
-    The claim rechecks the share and returns the ownership block for the caller to apply after commit.
+    The claim rechecks the share and returns the ownership block for the caller to apply after the local write.
     A named parts take, or a take of all free parts, requires a Library answer. A whole-plan build can
     still start offline and send its claim during sync."""
     from brindle import plan_parts, plan_progress, plans

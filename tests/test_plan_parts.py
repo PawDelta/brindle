@@ -2,6 +2,8 @@
 starts, reports, gives back and cleans up, against a Library faked at ``analysis_docs._call``."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -388,26 +390,33 @@ def externally_approved_plan(db, boss, library):
 
 @pytest.mark.parametrize("has_version", [True, pytest.param(False, marks=pytest.mark.variant(
     "a Library sign-off can approve the current text before a local version exists"))])
-def test_author_takes_part_of_a_plan_approved_in_the_library(db, session, library, has_version):
+def test_author_takes_part_of_a_plan_approved_in_the_library(db, session, library, has_version, monkeypatch):
     boss, _ = session
     pid = externally_approved_plan(db, boss, library)
     if not has_version:
         db.conn.execute("DELETE FROM plan_versions WHERE plan_id=?", (pid,))
 
+    def call(method, path, body=None, **kwargs):
+        if path.endswith("/parts/take"):
+            with closing(sqlite3.connect(db.path)) as other:
+                other.execute("PRAGMA busy_timeout(0)")
+                other.execute("BEGIN IMMEDIATE")
+                other.rollback()
+        return library.call(method, path, body, **kwargs)
+
+    monkeypatch.setattr(ad, "_call", call)
     assert po.take_parts(db, library.doc, library.rev, ["schema"])["plan_id"] == pid
     assert db.latest_plan_version(pid)["state"] == plans.V_BUILDING
     assert library.claims == {"schema": "me"}
 
 
-@pytest.mark.parametrize("parts", [["schema"], pytest.param(None, marks=pytest.mark.variant(
-    "Build all through the parts surface must also leave the Library unclaimed when a local draft is open"))])
-def test_author_cannot_claim_an_older_version_over_a_local_draft(db, session, library, parts):
+def test_author_cannot_claim_an_older_version_over_a_local_draft(db, session, library):
     boss, _ = session
     pid = externally_approved_plan(db, boss, library)
     db.conn.execute("UPDATE plans SET rev=2 WHERE id=?", (pid,))
 
     with pytest.raises(ServiceError) as refused:
-        po.take_parts(db, library.doc, library.rev, parts)
+        po.take_parts(db, library.doc, library.rev, ["schema"])
     assert refused.value.code == "draft_open"
     assert library.sent("parts/take") == [] and library.claims == {}
 

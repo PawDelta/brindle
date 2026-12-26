@@ -3114,18 +3114,25 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
         p = _row(db, plan_id)
         v = _build_version(db, p, n, expected_hold)
         claim = plan_ownership.prepare_build_claim(db, p, v, take=take, client=client, store=store)
-        with db.tx() as c:
-            # Recheck after signing off and serialize the Library claim with local edits.
-            p = _row(db, plan_id)
-            v = _build_version(db, p, n, expected_hold)
-            started = v["state"] != V_BUILDING
-            if started:
-                archived, paused, queued = _mark_building(db, c, p, v, at)
-                if reply is not None:
-                    reply.hold(db, p["id"], p["root_id"])
-            block = claim(v) if claim is not None else None
-        if block is not None:
-            plan_ownership.apply_ownership(db, plan_id, block)
+        block = None
+        if claim is not None:
+            # Signing off can change the gate. Check again before asking for a claim.
+            v = _build_version(db, _row(db, plan_id), n, expected_hold)
+            block = claim(v)
+        try:
+            with db.tx() as c:
+                # The Library call held no database write lock. Validate against any edits made during it.
+                p = _row(db, plan_id)
+                v = _build_version(db, p, n, expected_hold)
+                started = v["state"] != V_BUILDING
+                if started:
+                    archived, paused, queued = _mark_building(db, c, p, v, at)
+                    if reply is not None:
+                        reply.hold(db, p["id"], p["root_id"])
+        finally:
+            # Keep the Library's answer even if a concurrent local edit stopped the build.
+            if block is not None:
+                plan_ownership.apply_ownership(db, plan_id, block)
     if started:
         if paused is not None:      # the pause is over: its held work goes on under this version
             bus.publish_agent(db, "plan.resumed", p["root_id"], visual=p["id"], version=n, archived=paused)
