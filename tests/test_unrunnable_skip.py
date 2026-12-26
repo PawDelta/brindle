@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import time
 
 import pytest
 from starlette.requests import Request
@@ -162,7 +163,7 @@ def test_antigravity_login_quiet_processes_share_one_models_run(account, monkeyp
             monkeypatch.setenv(name, value)
         assert providers.signed_out("antigravity") is None
         assert providers.agy_account_models(os.environ) == {"gemini-4-hydrogen"}
-        request = model_availability.Request("antigravity", env=os.environ, cwd=os.getcwd())
+        request = model_availability.Request("antigravity", env=os.environ, cwd=os.path.expanduser("~"))
         assert model_availability._isolated_discovery(request, 1.0).models == {"gemini-4-hydrogen"}
 
     for terminal in ("one", "two", "three"):
@@ -174,6 +175,55 @@ def test_antigravity_login_quiet_processes_share_one_models_run(account, monkeyp
     assert len(runs) == 2
     process(GOOGLE_CLOUD_PROJECT="other")     # never another account's answer
     assert runs[2:] == ["other"]
+
+
+def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatch):
+    from brindle import provider_homes
+
+    now = [time.time()]
+    monkeypatch.setattr(providers.time, "time", lambda: now[0])
+    runs = []
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: runs.append(args) or
+                        (1, "Please sign in to view available models"))
+    why = providers.signed_out("antigravity")
+    assert why and [providers.signed_out("antigravity") for _ in range(3)] == [why] * 3
+    assert len(runs) == 1
+    now[0] += providers.SIGNED_OUT_TTL
+    assert providers.signed_out("antigravity") == why
+    assert len(runs) == 2
+    # A launch's refresh, and a sign-in opened in the app, both make the next check ask agy.
+    now[0] += 1
+    providers.invalidate_signed_in()
+    for provider in (None, "antigravity"):
+        os.utime(providers._invalidation_file(provider), (now[0], now[0]))
+    now[0] += 1
+    assert [providers.signed_out("antigravity") for _ in range(2)] == [why] * 2
+    assert len(runs) == 3
+    provider_homes.login_env("antigravity")
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: (0, "gemini-4-hydrogen\n"))
+    assert providers.signed_out("antigravity") is None
+
+
+def test_antigravity_login_quiet_catalog_never_waits_or_crosses_projects(account, monkeypatch, tmp_path):
+    runs = []
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: runs.append(args) or (0, "gemini-4-hydrogen\n"))
+    home, project = tmp_path / "home", tmp_path / "home" / "project"
+    (project / ".gemini").mkdir(parents=True)
+    (project / ".gemini" / "settings.json").write_text("{}")
+    monkeypatch.setattr(model_availability.Path, "home", lambda: home)
+
+    def discover(cwd):
+        request = model_availability.Request("antigravity", env=os.environ, cwd=str(cwd))
+        return model_availability._isolated_discovery(request, model_availability.PROVISIONING_TIMEOUT)
+
+    with pytest.raises(model_availability._DiscoveryError):
+        discover(home)          # nothing read yet: no answer, rather than a probe past its budget
+    assert runs == []
+    assert providers.agy_account_models(os.environ)
+    assert discover(home).models == {"gemini-4-hydrogen"}
+    with pytest.raises(model_availability._DiscoveryError):
+        discover(project)
+    assert len(runs) == 1
 
 
 def test_unknown_account_access_keeps_profiles_usable(repo, account, monkeypatch):

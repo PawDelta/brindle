@@ -180,8 +180,9 @@ def test_antigravity_nonzero_exit_is_not_trusted(monkeypatch):
 
     monkeypatch.setattr(antigravity, "binary", lambda: "/mock/agy")
     monkeypatch.setattr(providers, "_auth_probe", lambda argv, env: (1, "gemini-test\n"))
+    providers.agy_account_models({})
     with pytest.raises(ma._DiscoveryError):
-        ma._antigravity_catalog({})
+        ma._antigravity_catalog(ma.Request("antigravity", env={}, cwd=str(ma.Path.home())))
 
 
 def test_ollama_native_tags_uses_configured_server_and_never_pulls():

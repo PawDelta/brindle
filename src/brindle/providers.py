@@ -3116,8 +3116,10 @@ def _auth_probe(argv: list[str], env: dict[str, str] | None = None) -> tuple[int
 
     # A read: no room, a request deadline passed or the client gone is "can't tell", like a timeout.
     models = argv[1:] == ["models"]
+    # `agy models` reads the project's settings: always the same folder, whichever process asks.
     try:
-        out = spawn.read(argv, env=env, timeout=AUTH_PROBE_LIMIT, **({"reap": True} if models else {}))
+        out = spawn.read(argv, env=env, timeout=AUTH_PROBE_LIMIT,
+                         **({"reap": True, "cwd": str(Path.home())} if models else {}))
     except (OSError, ValueError, subprocess.TimeoutExpired, spawn.Busy):
         return None
     if models and out.returncode == 0:
@@ -3234,6 +3236,28 @@ class _AgyProbe:
 
 
 _AGY_PROBES = SingleFlight()
+SIGNED_OUT_TTL = 60     # seconds a definite "agy isn't signed in" is shared; a launch asks again (it invalidates)
+
+
+def _agy_login_file() -> Path:
+    return Path(brindle_home()) / ".agy_login_started"
+
+
+def agy_login_opened() -> None:
+    """A sign-in to agy is starting in brindle. It ends in the keychain, which brindle doesn't
+    watch: for SIGNED_IN_TTL no signed-out answer is reused, so its end shows at the next check."""
+    path = _agy_login_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+
+def _agy_login_may_end() -> bool:
+    try:
+        return time.time() - _agy_login_file().stat().st_mtime < SIGNED_IN_TTL
+    except OSError:
+        return False
+
+
 # What picks agy's account and models. The rest of an environment (its terminal, its session)
 # differs between processes on the same account; ANTIGRAVITY_* is what agy sets for its own children.
 _AGY_ACCOUNT_ENV = re.compile(r"HOME|USERPROFILE|XDG_CONFIG_HOME|(HTTPS?|ALL|NO)_PROXY"
@@ -3291,7 +3315,8 @@ def agy_account_models(env: Mapping[str, str]) -> frozenset[str]:
 def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
     """What `agy models` says of the account ``env`` selects. The answer is kept in brindle's
     home, so all its processes (one or more per session) share a run: a sign-in is confirmed
-    again after SIGNED_IN_TTL, the models are read again at the usage refresh's pace."""
+    again after SIGNED_IN_TTL, a signed-out one after SIGNED_OUT_TTL, and the models are read
+    again at the usage refresh's pace."""
     from brindle import antigravity, launch_health, model_availability, quota
 
     binary = antigravity.binary()
@@ -3303,7 +3328,8 @@ def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
     identity = sorted((k, v) for k, v in env.items() if _AGY_ACCOUNT_ENV.fullmatch(k))
     account = hashlib.sha256(json.dumps([binary, identity]).encode()).hexdigest()
     path = brindle_home() / f"agy-models.{account[:32]}.json"
-    rev = launch_health.account_revision("antigravity", env)
+    rev = (f"{launch_health.account_revision('antigravity', env)}:"
+           f"{model_availability.provisioning_context('antigravity', str(Path.home()), env)}")
 
     def models_fresh(kept: _AgyProbe) -> bool:
         return 0 <= time.time() - kept.models_at < quota.CLAUDE_USAGE_REFRESH_SECONDS
@@ -3311,7 +3337,10 @@ def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
     def reusable(kept: _AgyProbe) -> bool:
         if not sign_in:
             return models_fresh(kept)
-        return kept.confirmed and 0 <= time.time() - kept.checked_at < SIGNED_IN_TTL
+        age = time.time() - kept.checked_at
+        if kept.reason:     # definitely signed out (no answer is never reused)
+            return 0 <= age < SIGNED_OUT_TTL and not _agy_login_may_end()
+        return kept.confirmed and 0 <= age < SIGNED_IN_TTL
 
     def ask() -> _AgyProbe:
         before = _read_agy_probe(path, rev)
