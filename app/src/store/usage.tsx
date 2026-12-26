@@ -1,5 +1,5 @@
 /* Each provider's usage (GET /usage), for the whole app: the Account page's
-   Usage section and the sidebar's status-line reading near a limit. The
+   Usage section and the session header's usage reading. The
    numbers move with the providers' own CLIs, not with brindle's bus, so
    they are asked for gently: on start, reconnect, and wake, then once a
    minute, and when the Account page opens; never per event. As in the

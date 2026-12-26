@@ -10502,7 +10502,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             cfg = load_repo_config(ws.repo_root) if ws else RepoConfig()
             profile = limit_report._agent_route_profile(agent, ws)
             _note_health(quota.record_limit, agent.provider, cfg,
-                         until=quota.parse_limit_reset(raw_err),
+                         until=payload.get("limited_until") or quota.parse_limit_reset(raw_err),
                          repo_root=ws.repo_root if ws else None,
                          env=profile.env or None if profile else None, auth=profile.auth if profile else None,
                          model=limit_report.model_of(agent, ws) or None)

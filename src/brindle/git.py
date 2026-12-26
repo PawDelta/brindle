@@ -1756,19 +1756,36 @@ def _pushed(path: str | Path, args: list[str], branch: str) -> None:
     raise PushRefused(branch, "\n".join(lines))
 
 
-def push(path: str | Path, branch: str, sha: str | None = None, track: bool = True) -> None:
+def push(path: str | Path, branch: str, sha: str | None = None, track: bool = True,
+         lease: str | None = None) -> None:
     """Push ``branch``; with ``sha``, exactly that commit to it (the local
     branch never moves; ``track``: the local ``branch`` follows the pushed
-    one). Signed in to github.com through brindle's connection when the
+    one; ``lease``: replace what is there, only while the remote branch is
+    still at that commit). Signed in to github.com through brindle's connection when the
     person made one. ``PushRefused`` when a pre-push hook or the remote
     turns it down."""
     signed_in = connected_github_config()
     if sha is None:
         _pushed(path, [*signed_in, "push", "--set-upstream", "origin", branch], branch)
         return
-    _pushed(path, [*signed_in, "push", "origin", f"{sha}:refs/heads/{branch}"], branch)
+    held = [f"--force-with-lease=refs/heads/{branch}:{lease}"] if lease else []
+    _pushed(path, [*signed_in, "push", *held, "origin", f"{sha}:refs/heads/{branch}"], branch)
     if track:
         run(["branch", "--set-upstream-to", f"origin/{branch}", branch], path, check=False)
+
+
+def remote_tip(path: str | Path, branch: str) -> str | None:
+    """The commit ``branch`` is at on ``origin`` now, asked of the remote; None when it has no such
+    branch. GitError when the remote can't be asked."""
+    ref = f"refs/heads/{branch}"
+    said = out([*connected_github_config(), "ls-remote", "origin", ref], path)
+    return next((sha for sha, _, name in (line.partition("\t") for line in said.splitlines()) if name == ref), None)
+
+
+def delete_remote_branch(path: str | Path, branch: str, sha: str) -> None:
+    """Delete ``branch`` on ``origin``, only while it is still at commit ``sha``."""
+    _pushed(path, [*connected_github_config(), "push", f"--force-with-lease=refs/heads/{branch}:{sha}", "origin",
+                   f":refs/heads/{branch}"], branch)
 
 
 def remote_web_url(root: str | Path) -> str | None:

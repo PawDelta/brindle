@@ -2446,7 +2446,10 @@
             "offer": {
               "anyOf": [
                 {
-                  "const": "plan",
+                  "enum": [
+                    "plan",
+                    "part"
+                  ],
                   "type": "string"
                 },
                 {
@@ -4302,7 +4305,10 @@
         "offer": {
           "anyOf": [
             {
-              "const": "plan",
+              "enum": [
+                "plan",
+                "part"
+              ],
               "type": "string"
             },
             {
@@ -7455,7 +7461,10 @@
         "offer": {
           "anyOf": [
             {
-              "const": "plan",
+              "enum": [
+                "plan",
+                "part"
+              ],
               "type": "string"
             },
             {
@@ -7803,7 +7812,10 @@
             "offer": {
               "anyOf": [
                 {
-                  "const": "plan",
+                  "enum": [
+                    "plan",
+                    "part"
+                  ],
                   "type": "string"
                 },
                 {
@@ -10946,7 +10958,10 @@
             "offer": {
               "anyOf": [
                 {
-                  "const": "plan",
+                  "enum": [
+                    "plan",
+                    "part"
+                  ],
                   "type": "string"
                 },
                 {
@@ -12187,6 +12202,18 @@
           ],
           "default": null,
           "title": "Notice Id"
+        },
+        "part": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Part"
         },
         "permission": {
           "anyOf": [
@@ -18729,6 +18756,32 @@
           "title": "PlanPausedDTO",
           "type": "object"
         },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        },
         "PlanPointDTO": {
           "description": "A spot in a diagram's drawing, in its viewBox units.",
           "properties": {
@@ -19463,6 +19516,29 @@
               },
               "title": "Files",
               "type": "array"
+            },
+            "held": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Held"
+            },
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "id": {
               "title": "Id",
@@ -21692,6 +21768,220 @@
           "title": "PlanOwnershipCanDTO",
           "type": "object"
         },
+        "PlanPartCanDTO": {
+          "description": "What this viewer may do to the part now, by the server's own checks.",
+          "properties": {
+            "offer": {
+              "default": false,
+              "title": "Offer",
+              "type": "boolean"
+            },
+            "put_back": {
+              "default": false,
+              "title": "Put Back",
+              "type": "boolean"
+            },
+            "take": {
+              "default": false,
+              "title": "Take",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanPartCanDTO",
+          "type": "object"
+        },
+        "PlanPartCodeDTO": {
+          "description": "A part's code on the repository's own remote. ``merged``: the part is finished.",
+          "properties": {
+            "branch": {
+              "title": "Branch",
+              "type": "string"
+            },
+            "merged": {
+              "default": false,
+              "title": "Merged",
+              "type": "boolean"
+            },
+            "sha": {
+              "title": "Sha",
+              "type": "string"
+            }
+          },
+          "required": [
+            "branch",
+            "sha"
+          ],
+          "title": "PlanPartCodeDTO",
+          "type": "object"
+        },
+        "PlanPartDTO": {
+          "description": "One part of a shared plan: who took it (None: nobody), where it stands and its code.",
+          "properties": {
+            "after": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "After",
+              "type": "array"
+            },
+            "can": {
+              "$ref": "#/$defs/PlanPartCanDTO"
+            },
+            "code": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPartCodeDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "ready": {
+              "default": false,
+              "title": "Ready",
+              "type": "boolean"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
+            },
+            "state": {
+              "default": "free",
+              "enum": [
+                "free",
+                "queued",
+                "working",
+                "in review",
+                "merged",
+                "cancelled"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "waits_on": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanPartWaitDTO"
+              },
+              "title": "Waits On",
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ],
+          "title": "PlanPartDTO",
+          "type": "object"
+        },
+        "PlanPartWaitDTO": {
+          "description": "An earlier part this one waits on, and who holds it.",
+          "properties": {
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPartWaitDTO",
+          "type": "object"
+        },
+        "PlanPartsCanDTO": {
+          "properties": {
+            "build": {
+              "default": false,
+              "title": "Build",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanPartsCanDTO",
+          "type": "object"
+        },
+        "PlanPartsDTO": {
+          "description": "The parts of a shared plan's approved (or building) revision ``rev``. ``newer_rev``: a\nlater approved revision than the one being built.",
+          "properties": {
+            "can": {
+              "$ref": "#/$defs/PlanPartsCanDTO"
+            },
+            "items": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanPartDTO"
+              },
+              "title": "Items",
+              "type": "array"
+            },
+            "newer_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Newer Rev"
+            },
+            "ready_to_ship": {
+              "default": false,
+              "title": "Ready To Ship",
+              "type": "boolean"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "rev"
+          ],
+          "title": "PlanPartsDTO",
+          "type": "object"
+        },
         "PlanPersonDTO": {
           "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
           "properties": {
@@ -21743,7 +22033,7 @@
           "type": "object"
         }
       },
-      "description": "A shared plan's ownership block (the Library's design detail ``ownership``): its author,\nits owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:\napproved before ownership existed, and locked until its owner's upgraded app syncs it.",
+      "description": "A shared plan's ownership block (the Library's design detail ``ownership``): its author,\nits owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:\napproved before ownership existed, and locked until its owner's upgraded app syncs it.\n``parts``: None from a Library that doesn't offer them, or with nothing approved.",
       "properties": {
         "assigned": {
           "anyOf": [
@@ -21798,6 +22088,17 @@
               "type": "null"
             }
           ]
+        },
+        "parts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPartsDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -22029,7 +22330,7 @@
           "type": "object"
         },
         "PlanOwnershipDTO": {
-          "description": "A shared plan's ownership block (the Library's design detail ``ownership``): its author,\nits owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:\napproved before ownership existed, and locked until its owner's upgraded app syncs it.",
+          "description": "A shared plan's ownership block (the Library's design detail ``ownership``): its author,\nits owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:\napproved before ownership existed, and locked until its owner's upgraded app syncs it.\n``parts``: None from a Library that doesn't offer them, or with nothing approved.",
           "properties": {
             "assigned": {
               "anyOf": [
@@ -22084,6 +22385,17 @@
                   "type": "null"
                 }
               ]
+            },
+            "parts": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPartsDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             }
           },
           "required": [
@@ -22092,6 +22404,220 @@
             "can"
           ],
           "title": "PlanOwnershipDTO",
+          "type": "object"
+        },
+        "PlanPartCanDTO": {
+          "description": "What this viewer may do to the part now, by the server's own checks.",
+          "properties": {
+            "offer": {
+              "default": false,
+              "title": "Offer",
+              "type": "boolean"
+            },
+            "put_back": {
+              "default": false,
+              "title": "Put Back",
+              "type": "boolean"
+            },
+            "take": {
+              "default": false,
+              "title": "Take",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanPartCanDTO",
+          "type": "object"
+        },
+        "PlanPartCodeDTO": {
+          "description": "A part's code on the repository's own remote. ``merged``: the part is finished.",
+          "properties": {
+            "branch": {
+              "title": "Branch",
+              "type": "string"
+            },
+            "merged": {
+              "default": false,
+              "title": "Merged",
+              "type": "boolean"
+            },
+            "sha": {
+              "title": "Sha",
+              "type": "string"
+            }
+          },
+          "required": [
+            "branch",
+            "sha"
+          ],
+          "title": "PlanPartCodeDTO",
+          "type": "object"
+        },
+        "PlanPartDTO": {
+          "description": "One part of a shared plan: who took it (None: nobody), where it stands and its code.",
+          "properties": {
+            "after": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "After",
+              "type": "array"
+            },
+            "can": {
+              "$ref": "#/$defs/PlanPartCanDTO"
+            },
+            "code": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPartCodeDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "ready": {
+              "default": false,
+              "title": "Ready",
+              "type": "boolean"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
+            },
+            "state": {
+              "default": "free",
+              "enum": [
+                "free",
+                "queued",
+                "working",
+                "in review",
+                "merged",
+                "cancelled"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "waits_on": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanPartWaitDTO"
+              },
+              "title": "Waits On",
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ],
+          "title": "PlanPartDTO",
+          "type": "object"
+        },
+        "PlanPartWaitDTO": {
+          "description": "An earlier part this one waits on, and who holds it.",
+          "properties": {
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPartWaitDTO",
+          "type": "object"
+        },
+        "PlanPartsCanDTO": {
+          "properties": {
+            "build": {
+              "default": false,
+              "title": "Build",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanPartsCanDTO",
+          "type": "object"
+        },
+        "PlanPartsDTO": {
+          "description": "The parts of a shared plan's approved (or building) revision ``rev``. ``newer_rev``: a\nlater approved revision than the one being built.",
+          "properties": {
+            "can": {
+              "$ref": "#/$defs/PlanPartsCanDTO"
+            },
+            "items": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanPartDTO"
+              },
+              "title": "Items",
+              "type": "array"
+            },
+            "newer_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Newer Rev"
+            },
+            "ready_to_ship": {
+              "default": false,
+              "title": "Ready To Ship",
+              "type": "boolean"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "rev"
+          ],
+          "title": "PlanPartsDTO",
           "type": "object"
         },
         "PlanPersonDTO": {
@@ -22147,6 +22673,30 @@
       },
       "description": "The daemon's answer to a board action (take, assign, build, release, admin release):\nthe plan's ownership block as the Library left it. A Build also names the local plan it\nimported and the session it started. A release or assign that stopped workers names those whose\nuncommitted edits it committed on their branch (``work_saved``) and those whose edits went to the\ntrash because that commit couldn't be made (``work_trashed``), with the trash entry each one's\nwent to where one was made (``work_trashed_entries``: ``{\"worker\", \"entry\"}``, the id\n``brindle trash restore`` takes), and the paths of the stopped workers' worktrees it left in\nplace because something was in them (``worktrees_left``).",
       "properties": {
+        "client_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Id"
+        },
+        "conv": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conv"
+        },
         "ownership": {
           "$ref": "#/$defs/PlanOwnershipDTO"
         },
@@ -22173,6 +22723,22 @@
           ],
           "default": null,
           "title": "Session"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "enum": [
+                "waiting",
+                "sent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State"
         },
         "work_saved": {
           "items": {
@@ -22210,6 +22776,547 @@
         "ownership"
       ],
       "title": "PlanOwnershipReplyDTO",
+      "type": "object"
+    },
+    "PlanPartCanDTO": {
+      "description": "What this viewer may do to the part now, by the server's own checks.",
+      "properties": {
+        "offer": {
+          "default": false,
+          "title": "Offer",
+          "type": "boolean"
+        },
+        "put_back": {
+          "default": false,
+          "title": "Put Back",
+          "type": "boolean"
+        },
+        "take": {
+          "default": false,
+          "title": "Take",
+          "type": "boolean"
+        }
+      },
+      "title": "PlanPartCanDTO",
+      "type": "object"
+    },
+    "PlanPartCodeDTO": {
+      "description": "A part's code on the repository's own remote. ``merged``: the part is finished.",
+      "properties": {
+        "branch": {
+          "title": "Branch",
+          "type": "string"
+        },
+        "merged": {
+          "default": false,
+          "title": "Merged",
+          "type": "boolean"
+        },
+        "sha": {
+          "title": "Sha",
+          "type": "string"
+        }
+      },
+      "required": [
+        "branch",
+        "sha"
+      ],
+      "title": "PlanPartCodeDTO",
+      "type": "object"
+    },
+    "PlanPartDTO": {
+      "$defs": {
+        "PlanPartCanDTO": {
+          "description": "What this viewer may do to the part now, by the server's own checks.",
+          "properties": {
+            "offer": {
+              "default": false,
+              "title": "Offer",
+              "type": "boolean"
+            },
+            "put_back": {
+              "default": false,
+              "title": "Put Back",
+              "type": "boolean"
+            },
+            "take": {
+              "default": false,
+              "title": "Take",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanPartCanDTO",
+          "type": "object"
+        },
+        "PlanPartCodeDTO": {
+          "description": "A part's code on the repository's own remote. ``merged``: the part is finished.",
+          "properties": {
+            "branch": {
+              "title": "Branch",
+              "type": "string"
+            },
+            "merged": {
+              "default": false,
+              "title": "Merged",
+              "type": "boolean"
+            },
+            "sha": {
+              "title": "Sha",
+              "type": "string"
+            }
+          },
+          "required": [
+            "branch",
+            "sha"
+          ],
+          "title": "PlanPartCodeDTO",
+          "type": "object"
+        },
+        "PlanPartWaitDTO": {
+          "description": "An earlier part this one waits on, and who holds it.",
+          "properties": {
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPartWaitDTO",
+          "type": "object"
+        },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        }
+      },
+      "description": "One part of a shared plan: who took it (None: nobody), where it stands and its code.",
+      "properties": {
+        "after": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "can": {
+          "$ref": "#/$defs/PlanPartCanDTO"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPartCodeDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "ready": {
+          "default": false,
+          "title": "Ready",
+          "type": "boolean"
+        },
+        "since": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Since"
+        },
+        "state": {
+          "default": "free",
+          "enum": [
+            "free",
+            "queued",
+            "working",
+            "in review",
+            "merged",
+            "cancelled"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "waits_on": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanPartWaitDTO"
+          },
+          "title": "Waits On",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "title": "PlanPartDTO",
+      "type": "object"
+    },
+    "PlanPartWaitDTO": {
+      "$defs": {
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        }
+      },
+      "description": "An earlier part this one waits on, and who holds it.",
+      "properties": {
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "PlanPartWaitDTO",
+      "type": "object"
+    },
+    "PlanPartsCanDTO": {
+      "properties": {
+        "build": {
+          "default": false,
+          "title": "Build",
+          "type": "boolean"
+        }
+      },
+      "title": "PlanPartsCanDTO",
+      "type": "object"
+    },
+    "PlanPartsDTO": {
+      "$defs": {
+        "PlanPartCanDTO": {
+          "description": "What this viewer may do to the part now, by the server's own checks.",
+          "properties": {
+            "offer": {
+              "default": false,
+              "title": "Offer",
+              "type": "boolean"
+            },
+            "put_back": {
+              "default": false,
+              "title": "Put Back",
+              "type": "boolean"
+            },
+            "take": {
+              "default": false,
+              "title": "Take",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanPartCanDTO",
+          "type": "object"
+        },
+        "PlanPartCodeDTO": {
+          "description": "A part's code on the repository's own remote. ``merged``: the part is finished.",
+          "properties": {
+            "branch": {
+              "title": "Branch",
+              "type": "string"
+            },
+            "merged": {
+              "default": false,
+              "title": "Merged",
+              "type": "boolean"
+            },
+            "sha": {
+              "title": "Sha",
+              "type": "string"
+            }
+          },
+          "required": [
+            "branch",
+            "sha"
+          ],
+          "title": "PlanPartCodeDTO",
+          "type": "object"
+        },
+        "PlanPartDTO": {
+          "description": "One part of a shared plan: who took it (None: nobody), where it stands and its code.",
+          "properties": {
+            "after": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "After",
+              "type": "array"
+            },
+            "can": {
+              "$ref": "#/$defs/PlanPartCanDTO"
+            },
+            "code": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPartCodeDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "ready": {
+              "default": false,
+              "title": "Ready",
+              "type": "boolean"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
+            },
+            "state": {
+              "default": "free",
+              "enum": [
+                "free",
+                "queued",
+                "working",
+                "in review",
+                "merged",
+                "cancelled"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "waits_on": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanPartWaitDTO"
+              },
+              "title": "Waits On",
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ],
+          "title": "PlanPartDTO",
+          "type": "object"
+        },
+        "PlanPartWaitDTO": {
+          "description": "An earlier part this one waits on, and who holds it.",
+          "properties": {
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPartWaitDTO",
+          "type": "object"
+        },
+        "PlanPartsCanDTO": {
+          "properties": {
+            "build": {
+              "default": false,
+              "title": "Build",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanPartsCanDTO",
+          "type": "object"
+        },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        }
+      },
+      "description": "The parts of a shared plan's approved (or building) revision ``rev``. ``newer_rev``: a\nlater approved revision than the one being built.",
+      "properties": {
+        "can": {
+          "$ref": "#/$defs/PlanPartsCanDTO"
+        },
+        "items": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanPartDTO"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "newer_rev": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Newer Rev"
+        },
+        "ready_to_ship": {
+          "default": false,
+          "title": "Ready To Ship",
+          "type": "boolean"
+        },
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev"
+      ],
+      "title": "PlanPartsDTO",
       "type": "object"
     },
     "PlanPausedDTO": {
@@ -22730,6 +23837,32 @@
           "title": "PlanOptionDTO",
           "type": "object"
         },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        },
         "PlanSectionDTO": {
           "description": "One section of a plan's revision: what a comment anchors to.\n``kind``: markdown, or a diagram (``markdown`` then holds its mermaid or\nSVG source, and ``caption`` its figure caption).",
           "properties": {
@@ -22806,6 +23939,29 @@
               },
               "title": "Files",
               "type": "array"
+            },
+            "held": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Held"
+            },
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "id": {
               "title": "Id",
@@ -24932,6 +26088,32 @@
           "title": "PlanPausedDTO",
           "type": "object"
         },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        },
         "PlanPointDTO": {
           "description": "A spot in a diagram's drawing, in its viewBox units.",
           "properties": {
@@ -25667,6 +26849,29 @@
               "title": "Files",
               "type": "array"
             },
+            "held": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Held"
+            },
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "id": {
               "title": "Id",
               "type": "string"
@@ -26003,6 +27208,32 @@
           "title": "PlanOptionDTO",
           "type": "object"
         },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        },
         "PlanSectionDTO": {
           "description": "One section of a plan's revision: what a comment anchors to.\n``kind``: markdown, or a diagram (``markdown`` then holds its mermaid or\nSVG source, and ``caption`` its figure caption).",
           "properties": {
@@ -26079,6 +27310,29 @@
               },
               "title": "Files",
               "type": "array"
+            },
+            "held": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Held"
+            },
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "id": {
               "title": "Id",
@@ -26484,6 +27738,34 @@
       "type": "object"
     },
     "PlanWorkerDTO": {
+      "$defs": {
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        }
+      },
       "description": "One worker of the proposed split: the files it expects to change and\nthe one test that proves its task done.",
       "properties": {
         "after": {
@@ -26513,6 +27795,29 @@
           },
           "title": "Files",
           "type": "array"
+        },
+        "held": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "id": {
           "title": "Id",
@@ -31294,6 +32599,32 @@
           "title": "PlanPausedDTO",
           "type": "object"
         },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        },
         "PlanPointDTO": {
           "description": "A spot in a diagram's drawing, in its viewBox units.",
           "properties": {
@@ -32028,6 +33359,29 @@
               },
               "title": "Files",
               "type": "array"
+            },
+            "held": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Held"
+            },
+            "holder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPersonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "id": {
               "title": "Id",
@@ -34320,6 +35674,18 @@
     {
       "method": "POST",
       "path": "/v1/library/designs/{id}/ownership/build"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/parts/offer"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/parts/put-back"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/parts/take"
     },
     {
       "method": "POST",

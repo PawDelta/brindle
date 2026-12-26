@@ -1,6 +1,5 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocHistoryEntry, SharedDesign } from "../../api/client";
-import { DaemonError } from "../../api/errors";
 import type { InboxItemDTO } from "../../api/schema";
 import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
@@ -10,9 +9,10 @@ import { useLibraryChanges, useLibraryPlanChanges, useLibrarySignIn } from "../.
 import { itemDecision, itemKey } from "../Inbox/items";
 import { QuestionMenu } from "../Inbox/QuestionMenu";
 import type { InboxActions } from "../Inbox/useInboxActions";
-import { asksTeammate, changedAgo, signOffRows, signOffs, stageOf, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
+import { asksTeammate, changedAgo, signOffRows, signOffs, stageOf, taskProgress, temporaryPlanReadFailure, versionLine, type DesignRecord } from "../Library/libraryStages";
 import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
-import { OwnershipActions, type Ownership } from "../Library/PlanOwnership";
+import { OwnershipActions, partsOf, type Ownership } from "../Library/PlanOwnership";
+import { PlanParts } from "../Library/PlanParts";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { useAppState } from "../../store/useStore";
 import { planTitle, type StuckPlan } from "./channelPlans";
@@ -26,6 +26,7 @@ interface PlanDetailProps {
   client: DaemonClient;
   plan: AnalysisDoc;
   record: DesignRecord;
+  source: DesignRecord;
   history?: readonly DocHistoryEntry[];
   mine: boolean;
   me: string;
@@ -46,21 +47,24 @@ interface PlanDetailProps {
   onMessage(conv: string): void;
 }
 
-export function PlanDetail({ client, plan, record, mine, me, question, wait, actions, held, history, means, nameOf, related,
+export function PlanDetail({ client, plan, record, source, mine, me, question, wait, actions, held, history, means, nameOf, related,
   building, approved, conversation, onBack, onClose, onOpen, onSelect, onMessage }: PlanDetailProps) {
   const id = plan.id;
   const repo = plan.plan_repo;
-  const [read, setRead] = useState<{ record: DesignRecord; design: SharedDesign | null }>();
-  const design = read?.record === record ? read.design : undefined;
+  const scope = useMemo(() => ({ client, id, repo }), [client, id, repo]);
+  const [read, setRead] = useState<{ scope: typeof scope; design: SharedDesign | null }>();
+  const design = read?.scope === scope ? read.design : undefined;
   const peerIds = JSON.stringify(related.filter((doc) => doc.id !== plan.id && (!repo || !doc.plan_repo || doc.plan_repo === repo)).map((doc) => doc.id).sort());
   const [matches, setMatches] = useState<{ design: SharedDesign; ids: string; files: ReadonlyMap<string, readonly string[]> }>();
   useEffect(() => {
     let live = true;
     void client.sharedDesign(id, repo).then((design) => {
-      if (live) setRead({ record, design });
-    }, () => { if (live) setRead({ record, design: null }); });
+      if (live) setRead({ scope, design });
+    }, (error) => {
+      if (live) setRead((prior) => temporaryPlanReadFailure(error) && prior?.scope === scope ? prior : { scope, design: null });
+    });
     return () => { live = false; };
-  }, [client, id, repo, record]);
+  }, [client, id, repo, scope, source]);
   useEffect(() => {
     if (!design) return;
     const files = new Set(design.split.flatMap((step) => step.files ?? []));
@@ -78,6 +82,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   }, [client, design, peerIds]);
 
   const ownership = record.design?.ownership;
+  const parts = partsOf(record.design);
   const ask = useAskTeammate(client);
   const owner = ownership?.owner;
   const canOffer = ask && approved && !building && (!owner || owner.id === ask.account.sub)
@@ -136,7 +141,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       <h2 className="text-base font-semibold text-ink">{planTitle(plan)}</h2>
       {statusLine && <p className="text-xs text-ink-3">{statusLine}</p>}
       {approved && !held && (canOffer || (means && ownership)) && <div className="mt-3 flex flex-wrap items-start gap-1.5">
-        {means && ownership ? <OwnershipActions docId={id} ownership={ownership} means={means}
+        {means && ownership ? <OwnershipActions docId={id} ownership={ownership} parts={parts} means={means}
           rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved panelAsk={askAction} /> : askAction}
       </div>}
       {held && !question && <div className={`-mx-2 mt-4 space-y-2 rounded-md p-2 ${planTint}`}>
@@ -148,7 +153,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
         <div className="flex flex-wrap items-start gap-1.5 [&_.text-sap]:text-ink-2">
           {held.who && held.who !== me && <MessagePerson key={held.who} client={client} sub={held.who}
             label={`Message ${named(held.who, held.name).split(/\s+/)[0]}`} onOpen={onMessage} />}
-          {means && ownership && <OwnershipActions docId={id} ownership={ownership} means={means}
+          {means && ownership && <OwnershipActions docId={id} ownership={ownership} parts={parts} means={means}
             rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved={false} />}
         </div>
       </div>}
@@ -159,7 +164,10 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       </div>}
       {(design?.lede || plan.summary) && <p className="mt-4 whitespace-pre-wrap">{design?.lede || plan.summary}</p>}
       {design === null && <p role="status" className="mt-4 text-xs text-ink-3">Couldn't read the full plan.</p>}
-      {(steps.length > 0 || progress) && <section className="mt-6" aria-label="Steps">
+      {parts ? <PlanParts className="mt-6" docId={id} title={planTitle(plan)} parts={parts} means={means} ask={ask} conversation={conversation}
+        asking={question?.agent_id ? design?.split.find((step) => step.agent_id === question.agent_id)?.id : undefined}
+        build={!approved && !held} onOpen={onOpen} />
+        : (steps.length > 0 || progress) && <section className="mt-6" aria-label="Steps">
         <h3 className={`flex items-center justify-between gap-2 ${heading}`}>
           <span className="flex items-center gap-2">{!mine && building && <PlanMark record={record} building />}Steps</span>
           {progress && <span className="font-normal">{progress.merged} of {progress.total} merged</span>}
@@ -214,11 +222,6 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       </div>}
     </article>
   </>;
-}
-
-function temporaryPlanReadFailure(error: unknown): boolean {
-  return error instanceof DaemonError && error.code !== "account_changed" &&
-    (error.status === 0 || error.status === 429 || error.status >= 500);
 }
 
 /* A request can link to a plan outside the channel's board. Read it with the same

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
+import { PLAN_EVENTS_SETTLE_MS } from "../../store/libraryReader";
 import { createAppStore } from "../../store/store";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { StoreContext, useAppState } from "../../store/useStore";
@@ -132,6 +133,21 @@ describe("l2 Library in chat", () => {
     expect(chatLibraryLinks).toHaveBeenCalledTimes(3);
     await act(async () => resolveOld({ links: [{ doc: "doc_plan", stage: "in-review" }] }));
     expect(stages()).toEqual(["approved", "approved", "drafting"]);
+
+    vi.useFakeTimers();
+    try {
+      chatLibraryLinks.mockImplementation(async (doc) => ({ links: [{ doc, stage: "building" }] }));
+      // Standalone ChatScope forwards bus messages without a stream cursor.
+      for (const ts of [2, 3]) await act(async () => store.dispatch({ type: "stream", message: {
+        type: "event", id: 0, ts, kind: "chat.changed", payload: { org: "team", what: "plan", conv: "c_general", doc: "doc_plan" },
+        root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+      } }));
+      await act(async () => vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS));
+      expect(stages()).toEqual(["building", "building", "drafting"]);
+      expect(chatLibraryLinks).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows current approvals and opens review for the reader whose approval is missing", async () => {
