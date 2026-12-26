@@ -86,7 +86,7 @@ def account(client=None, store=None, *, include_org: bool = False) -> (
 def poll(*, client=None, store=None, signed=None, signin: str | None = None) -> bool:
     """Read the signed-in account's queue (see ``account``) and remember it
     under that account. True when the queue read differs from the last one, or
-    its access was just refused (the caller tells the app, which only re-reads
+    its access was just refused or confirmed again after lapsing (the caller tells the app, which only re-reads
     its Inbox on an event);
     False when it is unchanged, or when logged out, offline, refused, not
     entitled or switched."""
@@ -116,8 +116,11 @@ def poll(*, client=None, store=None, signed=None, signin: str | None = None) -> 
             return False
         changed = _seen.get(sub) != items
         if signin is not None:
-            changed |= sub not in _verified or _verified[sub][0] != signin
-            _verified[sub] = (signin, monotonic())
+            now = monotonic()
+            was = _verified.get(sub)
+            # Links shown on this proof went when it lapsed, and can come back now.
+            changed |= was is None or was[0] != signin or now - was[1] >= _READABLE_FOR
+            _verified[sub] = (signin, now)
         else:
             _verified.pop(sub, None)
         _seen[sub] = items

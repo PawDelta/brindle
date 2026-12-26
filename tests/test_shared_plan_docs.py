@@ -1974,6 +1974,21 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
             assert (overtaken.status_code, len(made), made[-1]) == (409, i + 1, step)
             lib.reviewers, lib.rev = list(roster), rev
 
+        # A Library too old for {sign_off} refuses it; an answer landing by then stops the older grant too.
+        def refuse_sign_off(form, headers):
+            if "sign_off" not in form:
+                return put_replacement({"sign_off": "required"}, headers)
+            lib.sign_offs.append({"sub": "u_c", "rev": lib.rev, "at": 8.0})
+            return 422, {"error": "invalid_request"}
+
+        backend.routes[f"PUT {DESIGN}/permissions/u_a"] = refuse_sign_off
+        before_writes = len(write_calls())
+        overtaken = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": [*others, {"sub": "u_a", "required": True}], **swap})
+        backend.routes[f"PUT {DESIGN}/permissions/u_a"] = put_replacement
+        assert (overtaken.status_code, len(write_calls()) - before_writes, lib.reviewers) == (409, 1, roster)
+        lib.sign_offs.pop()
+
         # 3. Owner withdraws the ask locally between read and write: refused before staging on the draft or writing.
         current_roster = list(lib.reviewers)
         plans.withdraw_ask(db, pid, version, by=plan_docs.PERSON)

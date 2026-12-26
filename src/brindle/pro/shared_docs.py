@@ -1359,7 +1359,7 @@ def set_reviewer(db: DB, plan_id: str, sub: str, required: bool | None, *, clien
         return link(db, p["id"])
 
 
-def ask_to_sign(call, sub: str, required: bool) -> dict:
+def ask_to_sign(call, sub: str, required: bool, check=None) -> dict:
     """Make ``sub`` a signer of the design, leaving their access as it is; the
     design view after. ``call(method, tail, body)`` asks under ``/design``.
 
@@ -1370,7 +1370,8 @@ def ask_to_sign(call, sub: str, required: bool) -> dict:
     which also takes edit away. There an editor, who can already comment, is
     only added to the reviewer list, and anyone else gets the legacy grant,
     which raises them to comment. Their grant is read just before: on such a
-    Library, edit given in between is lost, as with any client of its time."""
+    Library, edit given in between is lost, as with any client of its time.
+    ``check`` is given that read, to refuse before anything is written."""
     from urllib.parse import quote
 
     person = quote(sub, safe="")
@@ -1379,7 +1380,10 @@ def ask_to_sign(call, sub: str, required: bool) -> dict:
     except ad.Refused as e:
         if (e.status, e.code) != (422, "invalid_request"):
             raise
-    grant = (call("GET", "").get("permissions") or {}).get(sub)
+    current = call("GET", "")
+    if check is not None:
+        check(current)
+    grant = (current.get("permissions") or {}).get(sub)
     if isinstance(grant, dict) and grant.get("can_edit"):
         return call("PUT", f"/reviewers/{person}", {"required": required})
     return call("PUT", f"/permissions/{person}", {"role": "reviewer", "required": required})
@@ -1497,7 +1501,7 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
         try:
             for sub, required in to_set:
                 check_current(final_view, to_remove)
-                final_view = ask_to_sign(call, sub, required)
+                final_view = ask_to_sign(call, sub, required, lambda fresh: check_current(fresh, to_remove))
                 want_reviewer(db, p, sub, required, notify=False)
             for i, sub in enumerate(to_remove):
                 check_current(final_view, to_remove[i:])

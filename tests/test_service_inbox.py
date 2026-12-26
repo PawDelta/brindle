@@ -219,6 +219,13 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
             assert read() == [("local_plan", "plan")]
             review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation())
             assert read() == [target]
+            # Unconfirmed for too long, the link goes; confirmed again, the app is told once.
+            lapsed = review_queue.monotonic() + review_queue._READABLE_FOR
+            monkeypatch.setattr(review_queue, "monotonic", lambda: lapsed)
+            assert read() == [("local_plan", "plan")]
+            polls = [review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation()) for _ in range(2)]
+            assert polls == [True, False]
+            assert read() == [target]
             # Keep the same account, but replace its sign-in and the associated access proof.
             auth._write_marker()
             assert read() == [("local_plan", "plan")]
