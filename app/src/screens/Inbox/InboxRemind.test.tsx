@@ -113,8 +113,8 @@ it("sends a discarded refusal again, and it arrives once", async () => {
   await press((await write("Ping")).box);
   first.unmount();
   await refuse(daemon);
-  const thread = render(inTestContext(<PendingRow client={client} pending={daemon.data.chat!.pending[0]} me="owner" />,
-    { store, client }));
+  const [original] = daemon.data.chat!.pending;
+  const thread = render(inTestContext(<PendingRow client={client} pending={original} me="owner" />, { store, client }));
   await act(async () => { fireEvent.click(thread.getByRole("button", { name: "Discard" })); });
   thread.unmount();
 
@@ -124,11 +124,13 @@ it("sends a discarded refusal again, and it arrives once", async () => {
   await vi.waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
   fireEvent.click(button);
   await press(shelf.getByRole("textbox"));
+  expect(daemon.data.chat!.pending).toMatchObject([{ client_id: original.client_id, conv: original.conv }]);
   await deliver(daemon);
   expect(sentPings(daemon)).toHaveLength(1);
 });
 
-it("posts one message when a discard fails and Team chat delivers it before the Inbox looks again", async () => {
+// `discarded` is a state an earlier build of this screen saved.
+it.each(["refused", "discarded"])("posts one message when Team chat delivered a %s reminder the Inbox hasn't looked up", async (saved) => {
   const { daemon, client, store, open } = setup();
   const first = open();
   await press((await write("Ping")).box);
@@ -141,8 +143,10 @@ it("posts one message when a discard fails and Team chat delivers it before the 
   await act(async () => { fireEvent.click(thread.getByRole("button", { name: "Send again" })); });
   thread.unmount();
   await deliver(daemon);
+  const key = Object.keys(localStorage).find((k) => k.includes("remind") && localStorage.getItem(k)!.includes("client_id"))!;
+  localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), state: saved }));
 
-  // The Inbox's own look is held open, so Remind is still offered on the saved refusal.
+  // The Inbox's own look is held open, so Remind is still offered on the saved state.
   const lookup = client.chatMessages.bind(client);
   let answer!: () => void;
   const held = new Promise<void>((done) => { answer = done; });

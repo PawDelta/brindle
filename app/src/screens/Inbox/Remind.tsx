@@ -176,7 +176,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
     // An unsent one may have been sent again from Team chat since, and a posting one may have arrived with its
     // reply lost: ask before posting another. A failed question throws, so nothing is posted and the draft stays.
     const last = readSaved<Sent>(record);
-    if (last?.state === "refused" || last?.state === "posting") {
+    if (last && last.state !== "sent") {
       const now = await outcome(client, to.account, last);
       check();
       saveIfCurrent(record, last, now);
@@ -272,7 +272,7 @@ function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {
   // A new note starts with the item linked, and with an unsent one's text; a kept one stays as it was left.
   useEffect(() => {
     if (text) return;
-    if ((kept?.state === "refused" || kept?.state === "posting") && kept.text) setText(kept.text);
+    if (kept?.text) setText(kept.text);
     // A reminder still posting comes back with the link it was saved with, or none; a new one starts with the item's.
     const doc = kept?.state === "posting" ? kept.library : item.doc;
     if (!linked && doc) setLinked({ id: doc, title: item.detail ?? "" } as AnalysisDoc);
