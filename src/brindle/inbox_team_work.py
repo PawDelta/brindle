@@ -23,6 +23,7 @@ class Wait:
     actor: str
     waiter: str
     since: int
+    asked_at: int | None
     state: str | None
     set_aside: bool
     until: str | None
@@ -52,17 +53,28 @@ def clear() -> None:
         _pending.clear()
 
 
+def _epoch(text: str) -> int:
+    at = datetime.fromisoformat(text)
+    if at.tzinfo is None:
+        raise ValueError("wait time has no time zone")
+    return int(at.timestamp())
+
+
 def _wait(raw: dict) -> Wait:
     kind = raw["kind"]
     id_ = raw["item_id"]
     target = "request" if kind == "work_request" else "library"
     if not id_ or kind not in ("work_request", "plan") or raw["link_target"] != f"{target}:{id_}":
         raise ValueError("invalid wait link")
-    since = datetime.fromisoformat(raw["since"])
-    if since.tzinfo is None:
-        raise ValueError("wait time has no time zone")
-    return Wait(kind, id_, mask(raw["title"]), raw["actor_id"], raw["waiting_id"], int(since.timestamp()),
-                raw.get("request_state"), raw.get("set_aside") is True,
+    since = _epoch(raw["since"])
+    set_aside = raw.get("set_aside") is True
+    asked = raw.get("asked_at")
+    # Older servers report the ask in since until set-aside resets that clock.
+    asked_at = None if set_aside else since
+    if asked is not None:
+        asked_at = _epoch(asked)
+    return Wait(kind, id_, mask(raw["title"]), raw["actor_id"], raw["waiting_id"], since, asked_at,
+                raw.get("request_state"), set_aside,
                 raw.get("set_aside_until"), raw.get("set_aside_note"))
 
 
@@ -116,17 +128,9 @@ def _sent(read, waits: tuple[Wait, ...], previous: Snapshot | None) -> tuple[Inb
         old = old_rows.get(request)
         if teammate and not teammate.name and old and old.to_person and teammate.sub == old.to_person.sub:
             teammate = old.to_person
-        asked = wait.since
-        if wait.set_aside:
-            # The shared wait clock starts over when set aside. The shelf shows the original ask.
-            asked = old.created_at if old else None
-            if asked is None:
-                try:
-                    status, body = read(f"/requests/{quote(request, safe='')}")
-                    if status == 200:
-                        asked = int(body["request"]["created_at"])
-                except (KeyError, TypeError, ValueError, auth.AuthError, OSError):
-                    pass
+        asked = wait.asked_at
+        if asked is None and old is not None:
+            asked = old.created_at
         rows.append(InboxItemDTO(kind=inbox_team.SENT_WORK, reason="Work requested", detail=wait.title, created_at=asked,
                                  to_person=teammate, item_key=key, request_id=request, read=True,
                                  set_aside=wait.set_aside, set_aside_until=wait.until, set_aside_note=wait.note))
@@ -172,7 +176,7 @@ def poll(db, signed, *, org: str | None, signin: str | None) -> None:
 def incoming_request(wait: Wait, org: str) -> InboxItemDTO:
     key = f"chat-req:{wait.id}"
     return InboxItemDTO(kind="chat_work_request", reason="Asked for work", excerpt=wait.title, item_key=key,
-                        created_at=wait.since, from_person=person(wait.waiter, {}),
+                        created_at=wait.asked_at, from_person=person(wait.waiter, {}),
                         chat=ChatInboxDTO(key=key, org=org, conv="", request=wait.id, request_role="assignee",
                                           waiting=wait.state == "submitted"),
                         set_aside=wait.set_aside, set_aside_until=wait.until, set_aside_note=wait.note)

@@ -41,8 +41,6 @@ class Library:
             return 400, {"error": "device_required"}
         if url.path.endswith("/people"):
             return 200, {"people": [{"sub": "ana", "name": "Ana"}]}
-        if url.path.endswith("/requests/export"):
-            return 200, {"request": {"created_at": 1798282800}}
         if url.path.endswith("/waits"):
             if self.status != 200:
                 return self.status, {}
@@ -77,7 +75,8 @@ def sent(db):
 
 
 def test_shared_work_waits_enter_and_leave_the_inbox(db, server):
-    server.sent = [work("export", set_aside=True, set_aside_until="2026-12-30", set_aside_note="After close")]
+    server.sent = [work("export", asked_at="2026-12-26T11:00:00Z", set_aside=True, set_aside_until="2026-12-30",
+                        set_aside_note="After close", future_field={"example": True})]
     server.received = [work("audit", actor="person:me", waiter="org:team")]
     lifecycle._poll_review_queue()
 
@@ -91,6 +90,20 @@ def test_shared_work_waits_enter_and_leave_the_inbox(db, server):
     server.sent = []
     lifecycle._poll_review_queue()
     assert sent(db) == []
+
+
+def test_set_aside_without_asked_at_uses_only_a_known_original_time(db, server):
+    server.sent = [work("export")]
+    lifecycle._poll_review_queue()
+    before, = sent(db)
+    assert before.created_at is not None
+
+    server.sent = [work("export", set_aside=True), work("audit", set_aside=True)]
+    for wait in server.sent:
+        wait["since"] = "2026-12-26T13:00:00Z"
+    lifecycle._poll_review_queue()
+
+    assert {row.request_id: row.created_at for row in sent(db)} == {"export": before.created_at, "audit": None}
 
 
 def test_failed_and_incomplete_reads_keep_the_last_complete_rows(db, server):
