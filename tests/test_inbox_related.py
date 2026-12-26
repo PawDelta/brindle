@@ -139,6 +139,7 @@ def test_cached_plan_is_filtered_after_access_is_revoked(db, repo, tmp_path, mon
     assert len(searches) == 1
 
 
+@pytest.mark.variant("a cached hit must follow Library access gained and lost since")
 def test_linked_plan_prefers_confirmed_library_target_on_each_lookup(db, repo):
     plan_id = "v_0123456789ab"
     doc_id = "doc_rotation"
@@ -162,6 +163,7 @@ def test_linked_plan_prefers_confirmed_library_target_on_each_lookup(db, repo):
     assert inbox_related.related(db, query, readable_shared_plans={doc_id}, **options) == [local]
 
 
+@pytest.mark.variant("a cached session hit must not outlive a switch of Claude identity")
 def test_related_uses_current_claude_identity(db, repo, monkeypatch):
     _plan(db, repo, "v_0123456789ab", "Certificate Rotation", owner=None)
     _plan(db, repo, "v_0123456789ac", "Certificate Rotation")

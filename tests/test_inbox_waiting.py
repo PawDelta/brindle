@@ -86,6 +86,7 @@ def test_waiting_plans_show_current_signoffs_and_include_zero_approvals(db, add_
     assert rows[empty].holding_up is None
 
 
+@pytest.mark.variant("a locked session, a refused share and another owner must each stay out")
 def test_waiting_plans_exclude_inaccessible_plans(db, add_plan):
     visible, _ = add_plan(1)
     _, locked = add_plan(2)
@@ -139,6 +140,7 @@ def test_waiting_plans_follow_the_active_organization(db, add_plan, monkeypatch)
     assert shelf() == {legacy}
 
 
+@pytest.mark.variant("a lapse still in its grace period looks like one that has ended")
 def test_recorded_lapse_in_grace_does_not_hide_a_wait(db, add_plan, monkeypatch):
     plan, _ = add_plan(1)
     monkeypatch.setattr(inbox_waiting.shared_docs, "time", SimpleNamespace(time=lambda: 100))
@@ -148,6 +150,7 @@ def test_recorded_lapse_in_grace_does_not_hide_a_wait(db, add_plan, monkeypatch)
     assert [r.plan for r in inbox_waiting.items(db, "me", can_open_session=lambda _: True)] == [plan]
 
 
+@pytest.mark.variant("a plan reopened and asked again keeps its old freeze event")
 def test_reasked_plan_does_not_use_the_earlier_freeze_time(db, add_plan):
     reasked, _ = add_plan(1)
     db.conn.execute("UPDATE plan_versions SET version=2, asked_at=40 WHERE plan_id=?", (reasked,))
@@ -244,7 +247,10 @@ def test_revision_wait_keeps_offline_state_and_clears_after_not_found(db, revisi
     assert inbox._waiting_approval_items(db, None, "me") == []
 
 
-@pytest.mark.parametrize("source", ["refresh", "signoff"])
+@pytest.mark.parametrize("source", [
+    pytest.param("refresh", marks=pytest.mark.variant("the newest request settling in the background must reveal the older one")),
+    "signoff",
+])
 def test_revision_wait_falls_back_to_my_older_open_request(db, revision_wait, source):
     doc, view = revision_wait
     [older] = view["threads"]

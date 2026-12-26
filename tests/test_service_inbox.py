@@ -18,7 +18,10 @@ from test_plans import asked
 _REAL_SIGNIN_CHECK = signin_pause.check
 
 
-@pytest.mark.parametrize("kind", ["question", inbox_team.COMMENT])
+@pytest.mark.parametrize("kind", [
+    pytest.param("question", marks=pytest.mark.variant("a stopped supervisor's question finds its project through its workspace")),
+    inbox_team.COMMENT,
+])
 def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     repo = str(tmp_path)
     owner = "reader"
@@ -421,6 +424,7 @@ def test_dismissal_only_hides_the_current_occurrence(db, repo, kind, monkeypatch
         restarted.conn.close()
 
 
+@pytest.mark.variant("progress on a dismissed version stays hidden, a new version doesn't")
 def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatch):
     waiting = WaitingApprovalDTO(plan="v_audit", version=1, waiting_on=[PersonDTO(sub="ana")], approved_by=[])
     row = InboxItemDTO(kind="waiting_approval", reason="Approval requested", detail="Audit log", root_id="sup1",

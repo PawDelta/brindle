@@ -516,7 +516,8 @@ def _setup_without_a_brindle_login_keeps_agents_adoptable(w, brindle_login, monk
 @pytest.mark.parametrize("scenario", [
     _an_unused_org_route_checks_the_personal_signin,
     _cloud_signin_resumes_only_after_the_fingerprint_changes,
-    _cloud_sweep_verifies_after_agent_launch,
+    pytest.param(_cloud_sweep_verifies_after_agent_launch, id="cloud_sweep_verifies_after_agent_launch",
+                 marks=pytest.mark.variant("race: a cloud answer cached by a launch must not stand in for the sweep's own check")),
     pytest.param(_setup_without_a_brindle_login_keeps_agents_adoptable,
                  id="setup_without_a_brindle_login_keeps_agents_adoptable",
                  marks=pytest.mark.variant("identity: company setup without a Brindle login cannot lock otherwise adoptable agents")),
