@@ -1939,4 +1939,22 @@ describe("Chat screens", () => {
     ] });
     expect(screen.queryByTestId("library-linked")).toBeNull();        // the next message links nothing
   });
+
+  it("Enter saves an edited message; Shift+Enter and an input method's Enter do not", async () => {
+    const onEdit = vi.fn(async () => undefined);
+    render(<MessageRow message={{ seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_me", handle: "me2" }, text: "before", kind: "message" }}
+      me="u_me" onEdit={onEdit} client={{} as DaemonClient} navigate={vi.fn()} />);
+    const row = screen.getByTestId("message-row");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const box = within(row).getByLabelText("Edit message");
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    fireEvent.change(box, { target: { value: "  " } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onEdit).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: "after" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(row.querySelector('[data-state="editing"]')).toBeNull());
+    expect(onEdit.mock.calls).toEqual([["after"]]);
+  });
 });
