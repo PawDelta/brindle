@@ -138,7 +138,14 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
   const run = (docId: string, action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent: Sent = {}) => {
     if (out.current.has(docId)) return false;
     out.current.add(docId);
-    const base = ownershipKey(current(docId));
+    const base = ownershipKey(current(docId)), shown = recordKey(current(docId));
+    // The answer goes over what was on screen when it was asked for: a part that moved on since then is
+    // newer than the answer, and the re-read shows the rest.
+    const apply = (ownership: PlanOwnershipDTO) => {
+      if (recordKey(current(docId)) !== shown) return;
+      const over = { base: recordKey(recordedNow.current(docId)), ownership };
+      setApplied((had) => new Map(had).set(docId, over));
+    };
     setRequest(docId, { busy: action, refused: null });
     // Who was signed in when the request started, and when its answer came: an unreadable one counts as someone else.
     const before = readViewer().catch(() => null);
@@ -157,8 +164,7 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
         return;
       }
       if (reply) {
-        const over = { base: recordKey(recordedNow.current(docId)), ownership: reply.ownership };
-        setApplied((had) => new Map(had).set(docId, over));
+        apply(reply.ownership);
         // Workers stopped for it: said on the card, through its own re-read, as a refusal is.
         const stopped = stoppedWork(reply);
         setRequest(docId, stopped ? { ...IDLE, stopped } : IDLE);
@@ -171,7 +177,7 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       // The plan changed hands since the card was read: the Library sent its block as it is now. The card
       // shows it at once (and its re-read confirms it); the request is not sent again.
       const latest = code === "conflict" ? daemonError?.ownership : undefined;
-      if (latest) setApplied((had) => new Map(had).set(docId, { base: recordKey(recordedNow.current(docId)), ownership: latest }));
+      if (latest) apply(latest);
       const held = latest ? latest.owner : daemonError?.holder;
       const holder = held ? givenName(held.id, held.name) ?? "A teammate" : null;
       const signedOut = code === "signed_out" || (code === "not_entitled" && account?.signed_in === false);

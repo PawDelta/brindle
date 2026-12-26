@@ -11,14 +11,15 @@ import { AskTeammate, partLink, type AskTeammateProps } from "./AskTeammate";
 import { buildLabel, canBuildParts, nameOf, refusalText, type Action, type Ownership, type Sent } from "./PlanOwnership";
 import { useWho } from "./people";
 
-/* Where a part stands, in a word. A free one's holder line says it; a held one not started waits, or is ready. */
+/* Where a part stands, in a word. One not started, held or not, waits or is ready, as the Library says. */
 function stateWord(part: PlanPartDTO): string | null {
   switch (part.state) {
     case "working": return "Working";
     case "in review": return "In review";
     case "merged": return "Merged";
     case "cancelled": return "Cancelled";
-    case "queued": return part.waits_on?.length ? "Waiting" : part.ready ? "Ready to start" : "Queued";
+    case "free":
+    case "queued": return part.waits_on?.length ? "Waiting" : part.ready ? "Ready to start" : part.state === "queued" ? "Queued" : null;
     default: return null;
   }
 }
@@ -84,7 +85,7 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
           className="-mx-1 grid grid-cols-[12px_minmax(0,1fr)_auto] items-baseline gap-x-2 rounded px-1 py-0.5 data-[focused]:bg-here">
           <StateMark mark={mark.mark} fraction={mark.fraction} className="mt-[5px] self-start" />
           <span className="text-ink">{part.title}</span>
-          {word && <span className={`text-xs ${mark.wordClass}`}>{word}</span>}
+          {word && <span data-field="part-state" className={`text-xs ${mark.wordClass}`}>{word}</span>}
           <div className="col-start-2 col-end-4 text-xs text-ink-3">
             <p data-field="part-holder">{!part.holder ? "Nobody has it"
               : part.state === "merged" ? `Built by ${person(part.holder)}` : mine ? "You have it" : `${person(part.holder)} has it`}</p>

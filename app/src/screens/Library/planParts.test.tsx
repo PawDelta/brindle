@@ -2,11 +2,12 @@
    The daemon is mocked at the client boundary and holds the plan, as the Library does. Asserts state and
    roles, never wording. */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AnalysisDocDetail, DaemonClient, SharedDesign } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import type { PlanOwnershipDTO, PlanPartDTO, PlanPartsDTO } from "../../api/schema";
+import { libraryChanged } from "../../store/libraryReader";
 import { createAppStore } from "../../store/store";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { inTestStore } from "../../test/harness";
@@ -152,6 +153,37 @@ it("offers one part to a teammate from the panel, and keeps it when the offer is
   await waitFor(() => expect(row("page").dataset.state).toBe("queued"));
   expect(got.offerParts).toHaveBeenLastCalledWith(DOC, ["page"], "sam", channel.conv);
   expect(within(row("page")).queryByRole("group")).toBeNull();
+});
+
+it("keeps a part merged when the answer to an earlier offer arrives after the list showed it", async () => {
+  const got = library();
+  await places.panel(got);
+  await waitFor(() => expect(actions("page")).toContain("ask-teammate"));
+  let answer = () => {};
+  got.offerParts.mockImplementationOnce((_doc, [id]) => {
+    const reply = got.change(id, { state: "queued" });
+    return new Promise((resolve) => { answer = () => resolve(reply); });
+  });
+  press("page", "ask-teammate");
+  fireEvent.click(await within(row("page")).findByRole("radio"));
+  press("page", "ask-teammate-send");
+  await waitFor(() => expect(got.offerParts).toHaveBeenCalled());
+  got.change("schema", { state: "merged" });
+  act(() => libraryChanged());
+  await waitFor(() => expect(row("schema").dataset.state).toBe("merged"));
+
+  // No later read puts the list right.
+  vi.spyOn(got.client, "doc").mockImplementation(() => new Promise(() => {}));
+  await act(async () => answer());
+  await waitFor(() => expect(row("page").querySelector<HTMLButtonElement>('[data-action="put-back"]')!.disabled).toBe(false));
+  expect(row("schema").dataset.state).toBe("merged");
+});
+
+it("marks a part nobody has as ready only when the Library says it is", async () => {
+  await places.board(library({ items: [part("now"), part("later", { ready: false })] }));
+  await found(() => document, '[data-part="now"]');
+  expect(row("now").querySelector('[data-field="part-state"]')).not.toBeNull();
+  expect(row("later").querySelector('[data-field="part-state"]')).toBeNull();
 });
 
 it.each(both)("on the %s, Build takes every part nobody has", async (place) => {
