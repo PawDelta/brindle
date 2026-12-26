@@ -337,6 +337,9 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     viewing, back, stale_touches = [""], [], []
 
     def panes(server=None):
+        if server == "hung":
+            n["hung"] += 1
+            raise tmux.TmuxTimeout("tmux list-panes didn't answer")
         n["listed"] += 1
         found = tmux.PaneSnapshot(tmux.current_server())
         found.update({"%5": True} if ticks[0] < 32 else {})
@@ -344,6 +347,9 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     hit = lambda name: lambda *a, **k: n.update([name])  # noqa: E731
     # Another session of the repo at work, outside this sidebar's own tree.
     db.add_workspace(Workspace("w", "/repo", "w", "main", "main", None, "/repo", None, "", 0))
+    for i in (1, 2):   # busy rows on a hung server, asked about first
+        db.add_agent(Agent(f"stuck{i}", "w", "supervisor", "claude", None, "interactive", "processing", f"%{i}",
+                           None, 0, tmux_server="hung"))
     db.add_agent(Agent("other", "w", "supervisor", "claude", None, "interactive", "processing", "%5", None, 0,
                        tmux_server=tmux.current_server()))
     # An idle agent of another repo on another tmux server: not this sidebar's to ask about.
@@ -396,7 +402,7 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     appeared, unseen_reads, unseen = shown_at[0]
     assert unseen_reads == 0 and unseen["paint"] == 0
     assert unseen["notice"] >= 2 and unseen["home"] >= 10 and unseen["touch"] >= 1
-    assert unseen["listed"] <= 2 and n["remote"] == 0
+    assert unseen["listed"] <= 2 and unseen["hung"] == 1 and n["remote"] == 0
     assert reads[0] == appeared and n["paint"] >= 1
     returned, before = back[0]
     assert reads[before] == returned

@@ -948,19 +948,21 @@ def _agents_running(db: DB, repo_root: str | None) -> bool:
     """Whether any agent of the view's workspaces is at work: marked busy and,
     as a row may outlive its pane, running. Only the busy rows are checked,
     with one pane listing for each tmux server they are on."""
-    listed: dict[str | None, tmux.PaneSnapshot] = {}
+    # Each server's panes and their owners; None for one that couldn't be
+    # listed, which isn't asked again (a hung one would stall for every row).
+    listed: dict[str | None, tuple[tmux.PaneSnapshot, dict[str, str]] | None] = {}
     for ws in view.session_workspaces(db, repo_root):
         for a in db.list_agents(ws.id):
             if a.status not in ("processing", "starting") or view.past_worker(a):
                 continue
             server = agents.server_of(a)
-            try:
-                if server not in listed:
-                    listed[server] = tmux.list_panes(server=server)
-            except tmux.TmuxError:
-                continue
-            panes = listed[server]
-            if agents.is_alive(a, panes) and agents.owns_pane(db, a, agents.pane_owners(db, panes)):
+            if server not in listed:
+                try:
+                    panes = tmux.list_panes(server=server)
+                    listed[server] = panes, agents.pane_owners(db, panes)
+                except tmux.TmuxError:
+                    listed[server] = None
+            if (found := listed[server]) and agents.is_alive(a, found[0]) and agents.owns_pane(db, a, found[1]):
                 return True
     return False
 
