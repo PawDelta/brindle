@@ -89,8 +89,6 @@ export interface AppState {
   /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
      begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
   settledVisuals: Record<string, number>;
-  /* Each visual's newest published revision heard of here: a reply about an older one leaves its card. */
-  publishedVisuals: Record<string, number>;
   /* Confirmed message deletions for this chat account, including replies never opened here. */
   deletedMessages: ReadonlySet<string>;
   /* The newest bus events, oldest first (for notifications). */
@@ -148,7 +146,6 @@ export const initialState: AppState = {
   sessionViews: {},
   panes: {},
   settledVisuals: {},
-  publishedVisuals: {},
   deletedMessages: new Set(),
   recent: [],
   error: null,
@@ -244,8 +241,6 @@ function chatForAccount({ chat, account, chatAccount }: AppState, next: AccountI
     : { generation, sub: next.subject || sub, org: nextOrg || org } };
 }
 
-const withoutVisual = (inbox: InboxItemDTO[], id: string) => inbox.filter((i) => i.visual_id !== id);
-
 function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
@@ -309,9 +304,9 @@ function reduceApp(state: AppState, action: Action): AppState {
         settledVisuals, sessionViews, panes };
     }
     case "visual_read":
-      // Published again while the reply was on its way: the card is the newer revision's.
-      if ((state.publishedVisuals[action.id] ?? 0) > action.rev) return state;
-      return { ...state, inbox: withoutVisual(state.inbox, action.id) };
+      // Published again while the reply was on its way, the card is a newer revision's and stays.
+      return { ...state, inbox: state.inbox.filter((i) =>
+        i.visual_id !== action.id || i.visual_rev == null || i.visual_rev > action.rev) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
       if (state.snapshotBegan > action.began) return state;
@@ -514,11 +509,6 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       const panes = { ...state.panes, [e.agent_id]: pane };
       return { ...state, stale: true, panes, workspaces: withPanes(state.workspaces, panes) };
     }
-    case "visual.published": {
-      const { visual, rev } = e.payload;
-      if (typeof visual !== "string" || typeof rev !== "number") return { ...state, stale: true };
-      return { ...state, stale: true, publishedVisuals: { ...state.publishedVisuals, [visual]: rev } };
-    }
     case "visual.read":
     case "visual.answered":
     case "visual.dismissed": {
@@ -529,7 +519,7 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       return {
         ...state,
         stale: true,
-        inbox: withoutVisual(state.inbox, id),
+        inbox: state.inbox.filter((i) => i.visual_id !== id),
         settledVisuals: { ...state.settledVisuals, [id]: e.id },
       };
     }

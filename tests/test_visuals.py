@@ -373,7 +373,7 @@ def test_dismiss_tells_the_agent_once_clears_the_inbox_and_a_new_revision_asks_a
     assert visuals.get(db, answered["id"])["answer"]["option"] == "A"
 
     visuals.publish(db, worker, "Release flow", "<p>flow 2</p>", "Which flow?", OPTIONS, visual_id=v["id"])
-    assert [i.visual_id for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [v["id"]]
+    assert [(i.visual_id, i.visual_rev) for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [(v["id"], 2)]
 
     # A supervisor that can't be told doesn't undo the publisher's dismissal or make a repeat re-tell it.
     real = agents.send_message

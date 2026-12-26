@@ -475,21 +475,17 @@ describe("inbox", () => {
     ["a read doc leaves the Inbox before any event says so", {}, false],
     ["a question stays once read, until it is answered", { options: [{ id: "a", label: "A" }] }, true],
     ["a doc published again since stays", { unread: true }, true],
-    ["a doc published again before the older read's reply lands stays", {}, true, 1],
-    ["and stays when that publication is no longer among the recent events", {}, true, 60],
-  ])("%s", async (_, reply, stays, published = 0) => {
+    ["a doc whose newer card came before the older read's reply stays", {}, true, 2],
+  ])("%s", async (_, reply, stays, newest = 1) => {
     const visual: VisualDTO = { id: "v_8f2c", session: "sup1", kind: "visual", title: "Flow A", rev: 1, unread: true, by: "sup1", created_at: now, kept: false };
-    const item: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: visual.id, reason: "visual is ready", detail: "Flow A" };
+    const item: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: visual.id, visual_rev: 1, reason: "visual is ready", detail: "Flow A" };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [item] });
     const client = daemon.client();
     const { store, sync } = mount(daemon, client);
     const read = vi.spyOn(client, "markVisualRead").mockImplementation(async () => {
-      for (let n = 0; n < published; n++) {
-        store.dispatch({ type: "stream", message: { type: "event", id: 9000 + n, ts: now, kind: n ? "agent.status" : "visual.published", repo_root: REPO,
-          root_id: "sup1", agent_id: null, workspace_id: null, task_id: null, payload: n ? {} : { visual: visual.id, rev: 2 } } });
-      }
-      if (published) await sync.idle();
-      if (!stays) daemon.data.inbox = [];
+      // The Inbox is read again before the reply lands, and no publication event has come.
+      daemon.data.inbox = [{ ...item, visual_rev: newest }];
+      await sync.refresh();
       return { ...visual, unread: false, ...reply };
     });
     await waitFor(() => expect(card("visual")).toBeTruthy());
@@ -497,7 +493,6 @@ describe("inbox", () => {
     await act(async () => { render(inTestContext(<Reader />, { client, store })); });
     expect(read).toHaveBeenCalledWith(visual.id, 1);
     await act(async () => { await read.mock.results[0]!.value; });
-    if (stays) await act(() => sync.idle());
     expect(store.getState().inbox.some((i) => i.visual_id === visual.id)).toBe(stays);
   });
 
