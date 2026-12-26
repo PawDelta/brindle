@@ -89,6 +89,8 @@ export interface AppState {
   /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
      begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
   settledVisuals: Record<string, number>;
+  /* Each visual's newest published revision heard of here: a reply about an older one leaves its card. */
+  publishedVisuals: Record<string, number>;
   /* Confirmed message deletions for this chat account, including replies never opened here. */
   deletedMessages: ReadonlySet<string>;
   /* The newest bus events, oldest first (for notifications). */
@@ -146,6 +148,7 @@ export const initialState: AppState = {
   sessionViews: {},
   panes: {},
   settledVisuals: {},
+  publishedVisuals: {},
   deletedMessages: new Set(),
   recent: [],
   error: null,
@@ -307,8 +310,7 @@ function reduceApp(state: AppState, action: Action): AppState {
     }
     case "visual_read":
       // Published again while the reply was on its way: the card is the newer revision's.
-      if (state.recent.some((e) => e.kind === "visual.published" && e.payload.visual === action.id
-        && typeof e.payload.rev === "number" && e.payload.rev > action.rev)) return state;
+      if ((state.publishedVisuals[action.id] ?? 0) > action.rev) return state;
       return { ...state, inbox: withoutVisual(state.inbox, action.id) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
@@ -511,6 +513,11 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       const pane = { event: e.id, window, tmux_server: typeof server === "string" ? server : null, row: paneRow(row) };
       const panes = { ...state.panes, [e.agent_id]: pane };
       return { ...state, stale: true, panes, workspaces: withPanes(state.workspaces, panes) };
+    }
+    case "visual.published": {
+      const { visual, rev } = e.payload;
+      if (typeof visual !== "string" || typeof rev !== "number") return { ...state, stale: true };
+      return { ...state, stale: true, publishedVisuals: { ...state.publishedVisuals, [visual]: rev } };
     }
     case "visual.read":
     case "visual.answered":
