@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 from brindle import agents, git, mcp_server, plan_parts, plan_progress, plans, tasks, workspaces
 from brindle import plan_ownership as po
 from brindle.daemon.app import build_app
-from brindle.db import Agent, Task
+from brindle.db import Task
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth
 from brindle.service.errors import ServiceError
@@ -253,79 +253,93 @@ def test_a_part_is_stopped_and_pushed_before_it_leaves(db, session, library, che
         assert e.value.code == po.TASK_RUNNING and library.sent("parts/put-back") == []
         assert db.get_workspace(docs.id) is not None
     library.before_put_back = lambda: at_the_time.append(
-        (db.get_workspace(docs.id), tip(checkout, "docs"), library.reported["docs"], library.code["docs"]["sha"]))
+        (db.get_agent("a_docs").status, tip(checkout, "docs"), library.reported["docs"], library.code["docs"]["sha"]))
     give(db, how, library, **({"stop_workers": True} if how == "put back" else {}))
-    assert at_the_time == [(None, work, "queued", work)]
+    assert at_the_time == [("paused", work, "queued", work)]
+    assert db.get_workspace(docs.id) is None and git.branch_exists(checkout, docs.branch)
     assert plans._task_state(db, db.get_task("t_schema")) == "working"      # the other part runs on
     assert (plan_parts.refusal(db, pid, "docs") is None) == (how == "offer")    # offered, it is still theirs
 
 
 @pytest.mark.parametrize("how", ["put back", pytest.param("offer", marks=pytest.mark.variant(
     "the chat refusing the offer, after the stop, must leave the worker going like a refused put-back"))])
-def test_a_refused_put_back_or_offer_leaves_the_worker_going_on_its_branch(db, session, library, checkout, monkeypatch,  # noqa: F811
-                                                                           how):
+def test_a_refused_put_back_or_offer_changes_nothing_here(db, session, library, checkout, monkeypatch, how):  # noqa: F811
     pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
-    ws, base = launch(db, pid, "docs", checkout), git.head(checkout)
-    (Path(ws.path) / "unsaved.txt").write_text("not committed yet")
+    ws = launch(db, pid, "docs", checkout)
+    db.conn.execute("UPDATE tasks SET depends_on='[\"t_before\"]', done_when='it passes' WHERE id='t_docs'")
+    (Path(ws.path) / "staged.txt").write_text("staged")
+    sh("git add staged.txt && echo edited > docs.txt && echo new > untracked.txt", Path(ws.path))
+    resumed = []
 
-    def delegate(db_, caller, caller_ws, profile, task, mode, *, branch=None, **kw):     # a worktree as the real one cuts
-        its = workspaces.create(db_, str(checkout), branch, "main", fetch=False, run_setup=False, reuse_registered=True)
-        worker = Agent("w_again", its.workspace.id, profile, "claude", caller.id, mode, "processing", "%9", None, 1.0)
-        db_.add_agent(worker)
-        return worker, its.workspace
-    monkeypatch.setattr(agents, "delegate", delegate)
+    def relaunch(db_, a, its, *, resume=None, **kw):
+        resumed.append((a.id, its.id))
+        db_.set_status(a.id, "processing")
+    monkeypatch.setattr(agents, "_launch", relaunch)
+
+    def here():
+        return ([tuple(row) for t in ("tasks", "plan_tasks") for row in db.conn.execute(f"SELECT * FROM {t}")],
+                db.get_agent("a_docs").status, git.head(ws.path), git.head(checkout),
+                git.run(["status", "--porcelain"], ws.path).stdout, git.out(["diff"], ws.path), len(messages(db)))
 
     def refuse():
         raise ServiceError("recipient_not_a_member", "gone", 403)
     library.before_put_back = refuse
-    library.refuse = {"parts/put-back": (409, {"error": "conflict"})}
-    before = len(messages(db))
+    before, kw = here(), {"stop_workers": True} if how == "put back" else {}
     with pytest.raises(ServiceError):
-        give(db, how, library, **({"stop_workers": True} if how == "put back" else {}))
-    sync(db, pid, library)
-    assert plans.get(db, pid)["state"] == "approved" and plan_parts.refusal(db, pid, "docs") is None
-    (card,) = [w for w in plans._board(db, plans._row(db, pid)) if w["id"] == "docs"]
-    task = db.get_task(card["task_id"])
-    assert (card["state"], task.branch, task.profile) == ("working", ws.branch, "developer")
-    at = Path(db.get_workspace(db.get_agent(task.agent_id).workspace_id).path)
-    assert (at / "docs.txt").exists() and (at / "unsaved.txt").read_text() == "not committed yet"
-    assert git.head(checkout) == base               # unfinished work isn't merged into the session's branch
-    assert len(messages(db)) == before + 1          # the supervisor hears once who works on it now
+        give(db, how, library, **kw)
+    assert here() == before and resumed == [("a_docs", ws.id)]
+    assert library.reported["docs"] == "working" and plan_parts.refusal(db, pid, "docs") is None
     with pytest.raises(ServiceError) as e:          # someone else's part: refused with nothing asked of the server
         give(db, how, library, ["schema"] if how == "offer" else ["nope"])
     assert e.value.code == (po.FORBIDDEN if how == "offer" else po.INVALID_WORKER)
 
+    refused = library.code["docs"]["sha"]           # what was pushed for it isn't in what the worker does next
+    sh(f"{GIT} commit -qam more", Path(ws.path))
+    done = git.head(ws.path)
+    library.before_put_back = lambda: None
+    (Path(ws.path) / "untracked.txt").unlink()
+    give(db, how, library, **kw)
+    now = tip(checkout, "docs")
+    assert library.code["docs"]["sha"] == now and git.is_ancestor(checkout, refused, now)      # never forced
+    assert git.is_ancestor(checkout, done, now) and git.out(["diff", done, now], checkout) == ""
 
-@pytest.mark.variant("the request fails and whose the part is can't be read: starting it again could build a part that "
-                     "someone else may take")
-def test_a_put_back_whose_answer_is_lost_starts_nothing(db, session, library, checkout, monkeypatch):  # noqa: F811
-    _, started = session
+
+@pytest.mark.parametrize("how", ["put back", pytest.param("offer", marks=pytest.mark.variant(
+    "the request is there to accept though its answer was lost, and the Library still shows the part as the sender's"))])
+def test_a_put_back_or_offer_whose_answer_is_lost_starts_nothing(db, session, library, checkout, monkeypatch, how):  # noqa: F811
     pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
-    ws = launch(db, pid, "docs", checkout)
+    ws, resumed = launch(db, pid, "docs", checkout), []
+    monkeypatch.setattr(agents, "_launch", lambda db_, a, its, **kw: resumed.append(a.id))
 
-    def offline(method, path, body=None, **kw):
+    def offline(*a, **kw):
         raise auth.TransportError("no route", network=auth.NETWORK_OFFLINE)
 
-    def lost():         # the put-back lands; its answer, and every read after it, doesn't come
-        monkeypatch.setattr(ad, "_call", offline)
-        raise auth.TransportError("no route", network=auth.NETWORK_OFFLINE)
+    def lost():         # it lands, and its answer doesn't come; after a put-back no read does either
+        if how == "put back":
+            library.claims.clear()
+            monkeypatch.setattr(ad, "_call", offline)
+        offline()
     library.before_put_back = lost
-    with pytest.raises(ServiceError):
-        po.put_back_parts(db, DOC, ["docs"], stop_workers=True)
-    assert started == [] and ws.branch in messages(db)[-1]
+    with pytest.raises((ServiceError, auth.TransportError)):
+        give(db, how, library, **({"stop_workers": True} if how == "put back" else {}))
+    assert resumed == [] and db.get_workspace(ws.id) is None and ws.branch in messages(db)[-1]
 
 
-def test_the_owners_last_part_put_back_leaves_nothing_to_start_until_a_take(db, session, library):  # noqa: F811
+@pytest.mark.parametrize("took", [["schema"], pytest.param(["schema", "api", "docs"], marks=pytest.mark.variant(
+    "a build held whole and put back at once never looked split: only the claim that went says so"))])
+def test_the_owners_last_part_put_back_leaves_nothing_to_start_until_a_take(db, session, library, took):  # noqa: F811
     boss, started = session
     library.owner, library.doc, library.rev = "me", "doc", 1
     pid = approved_shared_plan(db, boss, SPLIT)
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
-    assert po.take_parts(db, "doc", 1, ["schema"])["plan_id"] == pid     # the copy written here, no import of it
-    assert plan_progress.building(db, pid) is not None and "Not started" in assign(pid, "docs")
+    assert po.take_parts(db, "doc", 1, took)["plan_id"] == pid     # the copy written here, no import of it
+    assert plan_progress.building(db, pid) is not None
+    if "docs" not in took:
+        assert "Not started" in assign(pid, "docs")
     queued = Task("t_q", str(db.get_workspace("ws1").repo_root), None, "boss", "ws1", "developer", "schema", "assign", 1,
                   None, None, None, None, "pending", 1.0)
     db.add_task(queued)
-    po.put_back_parts(db, "doc", ["schema"])
+    po.put_back_parts(db, "doc", took)
     assert library.block()["build"] is None and plans.get(db, pid)["state"] != po.TAKEN
     for part in ("schema", "docs"):
         assert "Not started" in assign(pid, part)

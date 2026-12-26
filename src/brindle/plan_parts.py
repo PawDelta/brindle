@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from brindle import plan_ownership as po
@@ -25,7 +27,7 @@ from brindle.service.errors import ServiceError
 log = logging.getLogger(__name__)
 
 # plan_shares.review's own note beside the block: ``split``, the claim (build.at) known to be split,
-# which the block alone can't always say; ``unclaimed``, that a split build's last claim is gone, so
+# which the block alone can't always say; ``unclaimed``, that the build's last part was put back, so
 # nothing of this copy is anyone's to build until parts are taken again; ``lost`` and ``gained``, parts
 # that left or came to this account and that ``settle`` has yet to act on.
 HERE = "parts_here"
@@ -95,7 +97,10 @@ def note(old: dict, new: dict, account: str | None) -> None:
     claim = plan_progress.claim_of(new)
     if here.get("split") != claim:
         here.pop("split", None)
-    was = _split(old)
+    # A claim gone with no release of the build: every part was put back, all at once if nobody else held one.
+    put_back = (claim is None and offered(new) and offered(old) and plan_progress.claim_of(old) is not None
+                and po._released_at(new) == po._released_at(old))
+    was = _split(old) or put_back
     here["unclaimed"] = claim is None and (was or bool(here.get("unclaimed")))
     now_split = _split({**new, HERE: here})
     if now_split:
@@ -286,19 +291,31 @@ def _session_ws(db: DB, plan_id: str):
     return db.get_workspace(row["workspace_id"]) if row else None
 
 
-def _push(where: str, branch: str, sha: str, shown: dict | None) -> None:
-    """Put commit ``sha`` on the part's ``branch``. While the block shows code for the part the branch
-    is only ever moved forward; when it shows none, what is there is nobody's and is replaced, held to
-    the tip just read."""
+def _push(db: DB, plan_id: str, part_id: str, where: str, branch: str, sha: str, shown: dict | None) -> str:
+    """Put commit ``sha`` on the part's ``branch``, and return the commit it is at. While the block shows
+    code for the part the branch is only ever moved forward; when it shows none, what is there is nobody's
+    and is replaced, held to the tip just read. Work this machine pushed for a put-back or offer that was
+    then refused isn't in ``sha`` (``_undo``): the branch moves on to a commit of ``sha``'s files that
+    follows both, the same one each time."""
     from brindle import git
 
-    if shown is not None:
-        if shown["sha"] != sha:
-            git.push(where, branch, sha, track=False)
-        return
-    tip = git.remote_tip(where, branch)
-    if tip != sha:
-        git.push(where, branch, sha, track=False, lease=tip)
+    if shown is None:
+        tip = git.remote_tip(where, branch)
+        if tip != sha:
+            git.push(where, branch, sha, track=False, lease=tip)
+        return sha
+    if shown["sha"] == sha:
+        return sha
+    ours = db.conn.execute("SELECT 1 FROM plan_task_work WHERE plan_id=? AND worker_id=? AND pushed=?",
+                           (plan_id, part_id, shown["sha"])).fetchone()
+    if ours and not git.is_ancestor(where, shown["sha"], sha):
+        at = git.out(["show", "-s", "--format=%cI", sha], where)
+        who = {f"GIT_{role}_{k}": v for role in ("AUTHOR", "COMMITTER")
+               for k, v in (("NAME", "brindle"), ("EMAIL", "brindle@localhost"), ("DATE", at))}
+        sha = git.run_env(["commit-tree", f"{sha}^{{tree}}", "-p", sha, "-p", shown["sha"], "-m",
+                           f"Part {part_id}"], where, {**os.environ, **who}).stdout.strip()
+    git.push(where, branch, sha, track=False)
+    return sha
 
 
 def _merged_sha(db: DB, plan_id: str, part_id: str, ws) -> str:
@@ -332,8 +349,7 @@ def _merged_code(db: DB, plan_id: str, doc_id: str, item: dict) -> dict | None:
         return None
     try:
         sha = _merged_sha(db, plan_id, item["id"], ws)
-        _push(ws.path, branch, sha, shown)
-        return {"branch": branch, "sha": sha}
+        return {"branch": branch, "sha": _push(db, plan_id, item["id"], ws.path, branch, sha, shown)}
     except git.GitError:
         log.warning("brindle: couldn't push part %s of plan %s; it is reported in review until it is", item["id"],
                     plan_id, exc_info=True)
@@ -558,12 +574,72 @@ def _refuse(block: Any, parts: list[str], account: str, offering: bool) -> list[
     return [i for i in parts if i in mine]
 
 
+@dataclass
+class _Stopped:
+    """A worker stopped for a put-back or offer that may yet be refused: what it takes to undo that."""
+    task: Task
+    ws: Any = None
+    agents: list[tuple[str, str]] = field(default_factory=list)     # (id, status) of those stopped
+    head: str | None = None         # with uncommitted edits: the commit they were made on,
+    index: str | None = None        # and the tree of what was staged
+
+
+def _halt(db: DB, part_id: str, stopped: _Stopped) -> None:
+    """Stop the part's worker with its task, worktree and conversation kept (``agents.pause_worker``), and
+    commit its uncommitted edits on its branch. Refused, with ``_undo`` left to the caller, when they can't
+    be: a merge under way, a commit hook that says no, or a file that is still changed after it."""
+    from brindle import agents, git
+
+    stopped.ws = ws = po._worker_ws(db, stopped.task)
+    if ws is None:
+        raise po._still_running()       # it works in the session's own checkout: only its end leaves that be
+    for a in db.list_agents(ws.id):
+        if agents.is_alive(a):
+            stopped.agents.append((a.id, a.status))
+            agents.pause_worker(db, a)
+    if not git.dirty_files(ws.path):
+        return
+    index = git.out(["write-tree"], ws.path)        # GitError with a conflict in it
+    if git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], ws.path, check=False).returncode == 0:
+        raise git.GitError(f"part {part_id}'s worker is in the middle of a merge")
+    stopped.head, stopped.index = git.out(["rev-parse", "HEAD"], ws.path), index
+    if not po._save_wip(ws) or git.dirty_files(ws.path):
+        raise ServiceError(po.UNPUSHED, f"Part {part_id}'s uncommitted edits couldn't be committed.", 409,
+                           workers=[part_id])
+
+
+def _undo(stopped: _Stopped) -> None:
+    """The worktree as ``_halt`` found it: the same commit, staged files and uncommitted edits."""
+    from brindle import git
+
+    if stopped.head:
+        git.run(["reset", "-q", "--soft", stopped.head], stopped.ws.path)
+        git.run(["read-tree", stopped.index], stopped.ws.path)
+
+
+def _finish(db: DB, plan_id: str, stopped: dict[str, _Stopped]) -> None:
+    """The parts have left, or may have: end the stopped workers' tasks, their branches kept. One that
+    can't be ended stays stopped, and the supervisor is told."""
+    left = []
+    for i, was in stopped.items():
+        try:
+            if _stop_worker(db, plan_id, i, was.task, []):
+                continue
+        except Exception:  # noqa: BLE001 - the parts have left all the same
+            log.warning("brindle: couldn't clean up after part %s of plan %s", i, plan_id, exc_info=True)
+        left.append(i)
+    if left:
+        _tell(db, plan_id, f"The workers of these parts of plan {plan_id} are stopped, but brindle couldn't clean up after "
+              f"them: {_on_branches(db, plan_id, left)}. Any edits they hadn't committed are in their worktree or the trash.")
+
+
 def _leave(db: DB, doc_id: str, parts: list[str], block: dict, account: str, *, stop_workers: bool,
-           stopped: dict[str, bool], client=None, store=None) -> str | None:
+           stopped: dict[str, _Stopped], client=None, store=None) -> str | None:
     """Get this account's named ``parts`` ready for someone else: each running worker stopped, its
     branch pushed as the part's code, and the parts reported queued with it. Returns the local plan, or
     None when this machine doesn't build them (then the Library alone decides). ``stopped`` collects the
-    workers stopped, and whether all they did is on their branch, for ``_go_on`` should a later step fail."""
+    workers stopped: their tasks and worktrees stay, for ``_finish`` once the parts have left, or for
+    ``_go_on`` should they not."""
     from brindle import git, plan_progress, plans
 
     plan_id = po._local(db, doc_id)
@@ -581,7 +657,7 @@ def _leave(db: DB, doc_id: str, parts: list[str], block: dict, account: str, *, 
     now = running()
     if now and not stop_workers:
         raise po._still_running()
-    ws, known, codes, left = _session_ws(db, plan_id), items(block), {}, []
+    ws, known, codes = _session_ws(db, plan_id), items(block), {}
     if ws is None:
         raise ServiceError(po.UNPUSHED, "The session's checkout is gone, so its work can't be pushed.", 409,
                            workers=parts)
@@ -589,11 +665,9 @@ def _leave(db: DB, doc_id: str, parts: list[str], block: dict, account: str, *, 
         if now:
             git.remote_tip(ws.path, branch_of(doc_id, next(iter(now))))     # no remote to push to: nothing is stopped
         for i, task in now.items():
-            stopped[i] = _stop_worker(db, plan_id, i, task, left)
-            if not stopped[i]:
-                raise ServiceError(po.UNPUSHED, f"Part {i}'s uncommitted edits couldn't be committed; they are in "
-                                   "the trash.", 409, workers=[i])
-        if running():
+            stopped[i] = _Stopped(task)
+            _halt(db, i, stopped[i])
+        if running().keys() - stopped.keys():
             raise po._still_running()
         kept = po._kept(db, plan_id)
         for i in parts:
@@ -603,8 +677,8 @@ def _leave(db: DB, doc_id: str, parts: list[str], block: dict, account: str, *, 
                 continue        # never started: there is nothing of it here
             tip = git.out(["rev-parse", "--verify", f"refs/heads/{branch}"], ws.path)
             if not git.is_ancestor(ws.path, tip, f"refs/heads/{ws.branch}"):
-                _push(ws.path, branch_of(doc_id, i), tip, _code(doc_id, known[i]))
-                codes[i] = {"branch": branch_of(doc_id, i), "sha": tip}
+                into = branch_of(doc_id, i)
+                codes[i] = {"branch": into, "sha": _push(db, plan_id, i, ws.path, into, tip, _code(doc_id, known[i]))}
     except git.GitError as e:
         raise ServiceError(po.UNPUSHED, f"The part's work couldn't be pushed: {e}", 409, workers=parts) from e
     po.apply_ownership(db, plan_id, block)      # the report goes out under the claim just read
@@ -615,71 +689,53 @@ def _leave(db: DB, doc_id: str, parts: list[str], block: dict, account: str, *, 
     return plan_id
 
 
-def _go_on(db: DB, doc_id: str, what: str, stopped: dict[str, bool], e: Exception, *, client=None, store=None) -> None:
-    """A put-back or offer that didn't go through leaves this machine as it was: each worker stopped for
-    it is started again, by a new task with the same brief, on the branch that has all it did. Only once
-    the Library, read again, says the part is still this account's (a request that failed may have
-    landed). One whose edits went to the trash is left to the supervisor, who is told of them all."""
+def _go_on(db: DB, doc_id: str, what: str, stopped: dict[str, _Stopped], e: Exception, *, unknown: bool = False,
+           client=None, store=None) -> None:
+    """A put-back or offer that was refused leaves this machine as it was: each worker stopped for it goes
+    on, the same task in the same worktree. Only once the Library, read again, says the part is still this
+    account's (a request that failed may have landed). When that can't be read, or an offer may have gone
+    out all the same (``unknown``), nothing is started: the supervisor is told."""
+    from brindle import agents, plan_progress, plans
+
     plan_id = po._local(db, doc_id)
     if plan_id is None or not stopped:
         return
-    said = f"Plan {plan_id}'s parts weren't {what} ({getattr(e, 'code', type(e).__name__)})."
+    why = getattr(e, "code", type(e).__name__)
     try:
+        if unknown:
+            raise e
         account, block = _read(doc_id, client=client, store=store)
         if not offered(block):
             raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
         po.apply_ownership(db, plan_id, block)
-    except Exception:  # noqa: BLE001 - offline: whose they are now isn't known, so nothing is started
-        log.info("brindle: couldn't read plan %s after its parts weren't %s", plan_id, what, exc_info=True)
-        _tell(db, plan_id, f"{said} brindle couldn't check whether they are still yours. These workers were stopped for it; "
-              f"what they did is on their branches: {_on_branches(db, plan_id, list(stopped))}. Once the plan's card "
-              "shows the parts as yours, restart them with assign.")
+    except Exception:  # noqa: BLE001 - whose they are, or will be, isn't known
+        log.info("brindle: couldn't tell whether plan %s's parts were %s", plan_id, what, exc_info=True)
+        _finish(db, plan_id, stopped)
+        _tell(db, plan_id, f"brindle couldn't tell whether parts of plan {plan_id} were {what} ({why}). Their workers were "
+              f"stopped for it; what they did is on their branches: {_on_branches(db, plan_id, list(stopped))}. Restart "
+              "them with assign only once the person says the parts are still theirs.")
         return
-    mine = held_ids(block, account)
-    again, left = [], []
-    for i in [i for i in stopped if i in mine]:
+    mine, left = held_ids(block, account), []
+    again = {i: was for i, was in stopped.items() if i in mine}
+    for i, was in again.items():
         try:
-            if stopped[i]:
-                again.append(f"{i} (task {_again(db, plan_id, i)})")
-                continue
-        except Exception:  # noqa: BLE001 - the supervisor is told, and can assign it
+            _undo(was)
+            if ids := {a for a, _ in was.agents}:
+                agents.resume(db, plans._row(db, plan_id)["root_id"], only=ids)
+            for a, status in was.agents:
+                now = db.get_agent(a)
+                if now is not None and now.status in ("paused", "failed"):
+                    left.append(i)
+                elif status == "done":
+                    db.set_status(a, status)        # its work is over: it was only open to be read
+        except Exception:  # noqa: BLE001 - the supervisor is told
             log.warning("brindle: couldn't start part %s of plan %s again", i, plan_id, exc_info=True)
-        left.append(i)
-    if again:
-        said += f" They are still yours, and their workers, stopped for it, go on where they were: {', '.join(again)}."
+            left.append(i)
     if left:
-        said += (f" These workers were stopped for it and are not running: {_on_branches(db, plan_id, left)}. What they "
-                 "committed is on their branches; uncommitted edits that couldn't be committed are in the trash. Restart "
-                 "them with assign.")
-    if again or left:
-        _tell(db, plan_id, said)
+        _tell(db, plan_id, f"Parts of plan {plan_id} weren't {what} ({why}) and are still yours, but these workers, stopped "
+              f"for it, couldn't be started again: {', '.join(dict.fromkeys(left))}. Their tasks and worktrees are kept.")
+    plan_progress.publish_progress(db, plan_id, client=client, store=store)     # they were reported queued
     settle_now(db, plan_id, client=client, store=store)
-
-
-def _again(db: DB, plan_id: str, part_id: str) -> str:
-    """Queue the part's stopped task again, on its worker's branch, and start it as any queued task
-    (``waits`` and ``before_start`` hold for it too). Returns the new task's id."""
-    from brindle import tasks
-
-    old = _task_of(db, plan_id, part_id)
-    branch = po._branch_of(db, old, (po._kept(db, plan_id).get(part_id) or {}).get("branch")) if old else None
-    caller = db.get_agent(old.caller_id) if old and old.caller_id else None
-    ws = db.get_workspace(old.caller_ws_id) if old else None
-    if not branch or caller is None or ws is None:
-        raise ServiceError("not_found", f"part {part_id}'s task or session is gone", 404)
-    note = f"(Continue the work on branch `{branch}`: what was done is committed there, in your checkout.)"
-    new = tasks.enqueue(
-        db, caller, ws, old.profile, old.task_text if note in old.task_text else f"{old.task_text}\n\n{note}", old.mode,
-        isolate=True, branch=branch, done_when=old.done_when, files=tasks._loads(old.files), depends_on=[],
-        plan_first=None if old.plan_first is None else bool(old.plan_first), weight=old.weight,
-        milestone=db.task_milestone(old.id), agent=tasks.task_agent(db, old.id), unanswered=True, explicit_plan_worker=True)
-    with db.tx() as c:
-        c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?)"
-                  " ON CONFLICT(plan_id, worker_id) DO UPDATE SET task_id=excluded.task_id", (plan_id, part_id, new.id))
-        c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND handed_on=?",
-                  (plan_id, part_id, old.id))
-    tasks.answered(db, [new.id], {new.id})
-    return new.id
 
 
 def _read(doc_id: str, *, client=None, store=None) -> tuple[str, Any]:
@@ -705,6 +761,7 @@ def put_back(db: DB, doc_id: str, parts: Any, *, stop_workers: bool = False, cli
             _go_on(db, doc_id, "put back", stopped, e, client=client, store=store)
             raise
         if plan_id is not None:
+            _finish(db, plan_id, stopped)
             po.apply_ownership(db, plan_id, block)
             settle_now(db, plan_id, client=client, store=store)
     return po._reply(block, plan_id)
@@ -714,7 +771,7 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
     """The person's Offer of parts they hold to a teammate, whose Accept moves them on the Library.
     Their workers are stopped and their code pushed first. ``send(doc_id, parts, title)`` sends the chat
     request; whether it can be sent was checked by the caller (``routes_chat.part_offer``)."""
-    parts, stopped = checked(parts), {}
+    parts, stopped, asked = checked(parts), {}, False
     with po._building(db, doc_id):
         account, block = _read(doc_id, client=client, store=store)
         _refuse(block, parts, account, True)
@@ -722,10 +779,14 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
             plan_id = _leave(db, doc_id, parts, block, account, stop_workers=True, stopped=stopped, client=client,
                              store=store)
             titles = [items(block)[i].get("title") or i for i in parts]
+            asked = True
             send(doc_id, parts, ("Take this part: " if len(parts) == 1 else "Take these parts: ") + ", ".join(titles))
         except Exception as e:
-            _go_on(db, doc_id, "offered", stopped, e, client=client, store=store)
+            refused = isinstance(e, ServiceError) and e.http_status < 500     # else the offer may be there to accept
+            _go_on(db, doc_id, "offered", stopped, e, unknown=asked and not refused, client=client, store=store)
             raise
+        if plan_id is not None:
+            _finish(db, plan_id, stopped)
         if stopped:
             _tell(db, plan_id, f"The person offered parts of plan {plan_id} to a teammate: {', '.join(parts)}. Their "
                   f"workers were stopped and their work pushed. Don't assign them again unless the person asks.")
