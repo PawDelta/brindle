@@ -141,7 +141,7 @@ def request(action: str, doc_id: str, body: dict[str, Any] | None = None) -> dic
     the supervisor's agent id}``; sync ``{repo_key?}`` (the plan's repository key, sent until
     the server holds one); parts/take ``{rev, parts?}`` (none named: every free part);
     parts/put-back ``{parts}``; parts/progress as progress, of the caller's own parts, a worker
-    also with ``code?: {branch, sha}``."""
+    also with ``code?: {branch, sha}`` and ``since?``, the part's own in the block."""
     return {"method": SERVER_METHOD[action], "path": SERVER_PATH.format(doc_id=doc_id, action=action),
             "body": {k: v for k, v in (body or {}).items() if v is not None}}
 

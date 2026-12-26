@@ -411,7 +411,8 @@ def body(db: DB, plan_id: str, claim: int, named: dict[str, dict] | None = None)
         elif w["state"] == "merged":
             code = _merged_code(db, plan_id, doc_id, parts[w["id"]])
             w = {**w, "code": code} if code else {**w, "state": "in review"}
-        workers.append(w)
+        # The claim it is reported under: the Library refuses a late report from before a part was taken again.
+        workers.append({**w, "since": parts[w["id"]]["since"]} if parts[w["id"]].get("since") else w)
     return {**item, "workers": workers}
 
 

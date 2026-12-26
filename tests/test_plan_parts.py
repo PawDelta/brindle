@@ -261,7 +261,8 @@ def test_each_builder_reports_only_their_own_parts_and_pushes_what_merged(db, se
     assert plan_progress.sweep(db, "me") == 1
     code = {"branch": plan_parts.branch_of(DOC, "docs"), "sha": git.head(checkout)}
     assert [r["workers"] for r in library.sent("parts/progress")] == [
-        [{"id": "docs", "state": "working"}], [{"id": "docs", "state": "merged", "code": code}]]
+        [{"id": "docs", "state": "working", "since": AT}],
+        [{"id": "docs", "state": "merged", "code": code, "since": AT}]]
     assert library.sent("progress") == []           # never the whole plan's route
     assert tip(checkout, "docs") == code["sha"]     # pushed before it was reported merged
     assert library.reported["schema"] == "working"
