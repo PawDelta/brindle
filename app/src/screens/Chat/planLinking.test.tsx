@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Route } from "../../routes";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { connectDaemon, inTestStore } from "../../test/harness";
+import { savePlansPanelOpen } from "../../store/storage";
 import { clearChatDrafts } from "../Session/Chat/Composer";
 import { DocsView } from "../Knowledge/DocsView";
 import { ChannelView } from "./ChannelView";
@@ -11,8 +12,10 @@ import { ChannelView } from "./ChannelView";
 beforeEach(() => {
   localStorage.clear();
   clearChatDrafts();
+  savePlansPanelOpen(true);
+  vi.stubGlobal("innerWidth", 1280);   // wide enough for the panel beside the conversation
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const conv = "c_search";
 const mine = { kind: "user", id: "u_me" };
