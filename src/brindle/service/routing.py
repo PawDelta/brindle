@@ -7,14 +7,17 @@ be refused. Models are named as the org policy and the website name them
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 
-from brindle import config, profiles
-from brindle.db import Workspace
-from brindle.pro import managed_models, team_policy
+from brindle import agents, autopilot, cascade, config, doctor, profiles, quota, routing_rules
+from brindle.db import DB, Workspace
+from brindle.pro import license, managed_models, team_policy
 from brindle.service.dto import (
-    RoutingLockDTO, RoutingModelOrderDTO, RoutingPolicyDTO, RoutingSavedOrderDTO, RoutingSizeOrdersDTO,
+    RoutingConvertedDTO, RoutingLockDTO, RoutingMigrationDTO, RoutingModelOrderDTO, RoutingPickDTO, RoutingPlanDTO,
+    RoutingPolicyDTO, RoutingSavedOrderDTO, RoutingSizeOrdersDTO, SkippedModelDTO,
 )
 from brindle.service.errors import ServiceError
 
@@ -29,6 +32,17 @@ def saved_profile_orders(pools, library: str | None) -> dict[str, list[str]]:
     return {size: [profiles.current_name(n, library) for n in names if isinstance(n, str)]
             for tier, names in pools.items() if isinstance(names, list)
             and (size := config.normalize_weight(tier)) in config.WEIGHTS}
+
+
+def pins_in_scope(repo: str, scope: str, agent: str) -> dict[str, list[str]]:
+    """``agent``'s pins saved in ``scope``: its order by job size, and under the
+    role's own name the model an older review_profile / supervisor_profile pins."""
+    library = None if scope == "user" else repo
+    settings = config._read_json(config.scope_paths(repo)[scope])
+    models = settings.get("agent_models")
+    pins = saved_profile_orders(models.get(agent) if isinstance(models, dict) else None, library)
+    older = settings.get({"reviewer": "review_profile", "supervisor": "supervisor_profile"}.get(agent, ""))
+    return {**pins, agent: [profiles.current_name(older, library)]} if isinstance(older, str) and older else pins
 
 
 def saved_picker_order(value) -> list[str] | None:
@@ -68,6 +82,31 @@ def saved_routing_orders(repo: str, *, user_only: bool) -> dict[str, RoutingSize
                     orders[size].saved.append(RoutingSavedOrderDTO(
                         scope=scope, setting="picker", order=names, locked=locked.get(size, False)))
     return orders
+
+
+def saved_pins(cfg: config.RepoConfig) -> dict[str, dict[str, list[str]]]:
+    """Each agent's own pinned order by size, the older reviewer and supervisor pins included."""
+    pins = {agent: sizes for agent, sizes in cfg.agent_models.items()
+            if sizes and (agent != "reviewer" or not cfg.reviewer_models_inherited)}
+    if cfg.review_profile:
+        pins["reviewer"] = {size: [cfg.review_profile, *cfg.reviewer_fallbacks] for size in config.WEIGHTS}
+    if cfg.supervisor_profile and "supervisor" not in pins:
+        pins["supervisor"] = {"supervisor": [cfg.supervisor_profile, *cfg.supervisor_fallbacks]}
+    return pins
+
+
+# The user setting that keeps the "What's changed" notice closed.
+MIGRATION_DISMISSED = "routing_migration_dismissed"
+
+
+def migration_notice(cfg: config.RepoConfig) -> RoutingMigrationDTO | None:
+    """What loading ``cfg`` converted from tier lists and which pins it kept, or None:
+    nothing to convert, tier lists still in use (``routing_rules: false``) or dismissed."""
+    if cfg.routing_rules is False or not cfg.migrated_lists or config.user_settings().get(MIGRATION_DISMISSED):
+        return None
+    converted = {size: RoutingConvertedDTO(models=cfg.migrated_lists[size][0], rule=cfg.migrated_lists[size][1])
+                 for size in config.ROUTING_KINDS if size in cfg.migrated_lists}
+    return RoutingMigrationDTO(converted=converted, pins=saved_pins(cfg))
 
 
 def legacy_medium_override(cfg: config.RepoConfig, name: str, *, pinned: bool) -> list[str] | None:
@@ -114,8 +153,11 @@ def parse_agent_model_changes(agents: dict, known: set[str], library: str | None
         models = spec.get("models") if isinstance(spec, dict) else None
         if not isinstance(models, dict):
             raise ServiceError("invalid", f"{name}: models must map sizes to overrides")
+        # The doctor names a role's whole pin by the role, not a job size: it can only be cleared.
+        if name == "reviewer" and "reviewer" in models and models["reviewer"] is None:
+            models = {**dict.fromkeys(config.WEIGHTS), **{k: v for k, v in models.items() if k != "reviewer"}}
         for size, order in models.items():
-            if size not in config.WEIGHTS:
+            if size not in config.WEIGHTS and not (name == size == "supervisor" and order is None):
                 raise ServiceError("invalid", f"{name}: size must be one of {', '.join(config.WEIGHTS)}")
             names = None
             if order is not None:
@@ -272,3 +314,170 @@ class RoutingPolicy:
 
 def _list(v):
     return None if v is None else list(v)
+
+
+def subscription_forecast(repo: str, *, user_library: bool = False,
+                          model_fields: Callable[[str], tuple[str, str | None] | None] | None = None,
+                          saving: set[str] | None = None) -> list[quota.Forecast]:
+    """Plan windows and named model caps, using the same scope as dispatch: a
+    profile's own subscription (its env or auth) is forecast beside the default.
+    ``saving``, when given, gets the providers token saving moves work off now."""
+    now = time.time()
+    readings = {provider: reading for provider in quota.PROVIDERS if provider != "native"
+                if (reading := quota.get(provider, repo_root=repo, now=now)) is not None}
+    forecasts = [quota.forecast(reading, now=now) for reading in readings.values()]
+    if saving is not None:
+        saving.update(f.provider for f in forecasts if autopilot.saves_tokens(f, repo, now))
+    capped = {provider for provider, reading in readings.items() if any(w.name for w in reading.windows)}
+    for profile in profiles.list_profiles(None if user_library else repo):
+        if profile.provider not in capped and not (profile.env or profile.auth != "auto"):
+            continue
+        try:
+            projection = autopilot._saving_forecast(
+                profile.name, repo, model_fields(profile.name) if model_fields else None, now,
+                user_library=user_library, shown=readings,
+            )
+        except (KeyError, profiles.ProfileError):
+            continue
+        if saving is not None and autopilot.saves_tokens(projection, repo, now, env=profile.env, auth=profile.auth):
+            saving.add(projection.provider)
+        if projection is not None and projection not in forecasts:
+            forecasts.append(projection)
+    return forecasts
+
+
+def plan_status(db: DB, repo: str) -> RoutingPlanDTO:
+    try:
+        entitlement = license.current(refresh=False)
+    except license.LicenseError:
+        entitlement = None
+    plan = entitlement.plan if entitlement else "free"
+    return RoutingPlanDTO(
+        plan=plan if plan in ("pro", "team", "enterprise") else "free",
+        learning_entitled=bool(entitlement and "learning" in entitlement.features),
+        learned_picks=sum(bool(row.learned) for row in db.list_routing_decisions(repo)),
+    )
+
+
+class RoutingPreview:
+    """The dispatch cascade for a representative task, without launching a workspace."""
+
+    def __init__(self, db: DB, cfg: config.RepoConfig, policy: RoutingPolicy, workspace: Workspace | None):
+        self.db, self.cfg, self.policy, self.workspace = db, cfg, policy, workspace
+        self.repo = policy.repo_root
+        self.library = None if policy.user_library else self.repo
+        self.availability = lru_cache(maxsize=None)(self._availability)
+
+    def _availability(self, name: str) -> str | None:
+        try:
+            profile = profiles.load_profile(name, self.library)
+        except (KeyError, profiles.ProfileError):
+            return f"Profile {name} is unavailable"
+        return self.policy.refusal(profile) or autopilot._unavailable(
+            name, self.cfg, self.repo, workspace=self.workspace, user_library=self.policy.user_library,
+            resolved=self.policy._model_fields(name) if self.policy._model_fields else None,
+        )
+
+    def _reviewer(self, cfg: config.RepoConfig, availability, *, learned: str | None = None
+                  ) -> tuple[cascade.Result, list[str]]:
+        ws = self.workspace or Workspace("preflight", self.repo, "preflight", "root", "", None,
+                                         self.repo, None, "", 0.0)
+        candidates = agents._reviewer_pool(self.db, ws, cfg, None, preferred_profile=learned,
+                                           preview=True, user_library=self.policy.user_library)
+        rule = cfg.routing_rules.get("reviewer", {}) if cfg.routing_rules else {}
+
+        def why_not(name):
+            if name in rule.get("avoid", ()):
+                return f"Avoid rule for reviewer, skipped {name}"
+            return availability(name)
+
+        lead = next(iter(candidates.names), None)
+        result = cascade.run("reviewer", candidates.names, why_not, repo_root=self.library,
+                             lead=lead, pinned=candidates.locked)
+        if rule or candidates.pins:
+            result.order = routing_rules.apply_rule("reviewer", rule, result.order, pins=candidates.pins)
+            result.preferred = result.first in routing_rules.preferences(rule, candidates.pins)
+        if lead in result.order and not result.preferred:
+            # Initial reviews use the first configured candidate when it can run.
+            result.order.remove(lead)
+            result.order.insert(0, lead)
+        return result, candidates.pins
+
+    def validate(self, size: str, rule: routing_rules.RoutingRule, *, undo: bool = False) -> None:
+        """Raise ValueError for a rule that can't be saved. ``undo``: it was saved before,
+        so its models needn't be able to run now; the org's policy still applies."""
+        routing_rules.check_structure(size, rule)
+        if not rule:
+            return
+        if undo:
+            for name in routing_rules.preferences(rule):
+                try:
+                    profile = profiles.load_profile(name, self.library)
+                except (KeyError, profiles.ProfileError):
+                    continue
+                if reason := self.policy.refusal(profile):
+                    raise ValueError(reason)
+
+        def eligible(name):
+            reason = self.availability(name)
+            return None if isinstance(reason, autopilot._QuotaWait) else reason
+
+        cfg = replace(self.cfg, routing_rules={})
+        if size == "reviewer":
+            review, _ = self._reviewer(cfg, eligible)
+            pool = review.order
+            # A pin's backups are pinned too: Avoid would drop them from its order.
+            pins = [cfg.review_profile, *cfg.reviewer_fallbacks] if cfg.review_profile else []
+            if not cfg.reviewer_models_inherited:
+                pins.extend(name for names in cfg.agent_models.get("reviewer", {}).values() for name in names)
+        else:
+            pool = cascade.workers(cfg, self.library, size, availability=eligible).order
+            pins = [name for agent in cfg.agent_models if agent != "reviewer"
+                    for name in cascade.agent_pool(cfg, self.library, agent, size) or []]
+        routing_rules.validate_rule(size, rule, None if undo else pool, pins=[name for name in pins if eligible(name) is None])
+
+    def picks(self, *, saving: bool) -> tuple[dict[str, RoutingPickDTO], dict[str, str | None]]:
+        rows = {}
+        learned_picks = {}
+        for size in (*config.WEIGHTS, "reviewer"):
+            rule = self.cfg.routing_rules.get(size, {}) if self.cfg.routing_rules else {}
+            decision = {}
+            pin_reason = None
+            if size == "reviewer":
+                reviewer_learned = None
+                if (not self.cfg.review_profile and not self.cfg.routing_locked.get(size)
+                        and self.cfg.reviewer_models_inherited):
+                    baseline = agents.default_review_profile(self.cfg, None, repo_root=self.repo)
+                    candidate = agents.default_review_profile(self.cfg, None, self.db, self.repo)
+                    if candidate != baseline:
+                        reviewer_learned = candidate
+                learned_picks[size] = reviewer_learned
+                result, pins = self._reviewer(self.cfg, self.availability, learned=reviewer_learned)
+                pick = result.first
+                learned = pick is not None and pick == reviewer_learned and not result.preferred
+                if pins and (reason := dict(result.skipped).get(pins[0])) and not isinstance(reason, autopilot._QuotaWait):
+                    pin_reason = doctor.preference_reason(reason, pins[0])
+                    result.skipped = [(name, pin_reason if name == pins[0] else why) for name, why in result.skipped]
+            else:
+                pick, learned, _ = autopilot._route_by_weight(
+                    self.db, self.cfg, self.repo, size, None, None, decision,
+                    policy={"workspace": self.workspace,
+                            "model_fields": self.policy._fields if self.policy.user_library else self.policy._model_fields,
+                            "availability": self.availability},
+                    preview=True, user_library=self.policy.user_library, saving=saving,
+                )
+                result = decision["cascade"]
+                learned_picks[size] = decision.get("learned_pick")
+            source = "table"
+            if decision.get("token_saving"):
+                source = "saving"
+            elif learned:
+                source = "learned"
+            elif pick in routing_rules.preferences(rule) or set(rule.get("avoid", ())).intersection(result.pool):
+                source = "rule"
+            rows[size] = RoutingPickDTO(
+                pick=pick, fallback=next((name for name in result.order if name != pick), None),
+                source=source, rule=rule, skipped=[SkippedModelDTO(model=name, reason=reason)
+                                                  for name, reason in result.skipped], pin_reason=pin_reason,
+            )
+        return rows, learned_picks

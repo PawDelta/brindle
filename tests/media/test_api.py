@@ -577,7 +577,7 @@ def signing_in(monkeypatch, stores):
         vault.save = lambda record: None
         monkeypatch.setattr(server_client, "_vault", lambda: vault)
         monkeypatch.setattr(server_client.keystore, "backend_name", lambda: "keychain")
-        monkeypatch.setattr(server_client, "_redeem_code", lambda code, verifier: "next-session")
+        monkeypatch.setattr(server_client, "_redeem_code", lambda *args: "next-session")
 
     return start
 
@@ -665,8 +665,9 @@ def test_switch_and_store_sign_in_ends_when_the_server_stalls(api, monkeypatch, 
         release.set()
     assert response.status_code == status
     assert (store != "team-a") is (status == 200)
-    if stalled == "PUT":
-        assert sent == []       # turning on, once nobody waits for it, could undo an Off pressed since
+    if stalled != "GET":
+        # Once nobody waits for it, a code would be spent for nothing, and turning on could undo an Off pressed since.
+        assert sent == []
 
 
 @pytest.mark.parametrize(("status", "stalls"), [

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 
-type Field = "visuals" | "visuals_enabled";
+type Field = "visuals" | "visuals_enabled" | "definition_review";
 type Client = Pick<DaemonClient, "userSettings" | "patchUserSettings">;
 
 const COPY: Record<Field, { label: string; text: string }> = {
   visuals_enabled: { label: "Docs feature", text: "Let agents make docs and plans. Changes take effect in running sessions at once." },
   visuals: { label: "Docs", text: "Offer “Make a visual?” for choices that are hard to read. Docs are made only when you accept or ask." },
+  /* Shown once the person has been asked, on their first agent save. */
+  definition_review: { label: "Agent review", text: "Send a saved agent’s instructions to Claude Haiku on your Claude sign-in, to check acceptable use." },
 };
 
 export function VisualsSetting({ client, field = "visuals" }: { client: Client; field?: Field }) {

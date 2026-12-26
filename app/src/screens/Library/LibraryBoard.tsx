@@ -21,16 +21,18 @@ import { useOpenRequests, type RequestsClient } from "../Chat/useOpenRequests";
 import { PlanRequest, planRequests, type PlanRequestClient } from "./PlanRequest";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
-import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { archiveCall, Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 import { BoardTaskWindow, type TaskClient, type TaskDraft } from "./BoardTaskWindow";
+import { givenName, useWho } from "./people";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /* The card's middle line: what moves the design on from where it is. */
 function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; record?: DesignRecord | null }) {
+  const who = useWho();
   const threads = openItems(doc, record).threads;
   const comments = threads > 0 && (
     <>
@@ -66,7 +68,7 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
     return (
       <span className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-3">
         <Face sub={doc.created_by} />
-        <span className="truncate">by {doc.created_by.split("@")[0]}</span>
+        <span className="truncate">by {who(doc.created_by)}</span>
         {comments}
       </span>
     );
@@ -361,6 +363,7 @@ const BOTH = ["assignee", "sender"] as const;
 function Board({ docs, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, proposals: proposing, chat,
   taskClient, taskRepo, taskDraftState, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
+  const who = useWho();
   const taking = useOpenRequests(takes, BOTH);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
@@ -378,7 +381,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
-    const archive = d.local_plan_id && archiveClient?.archivePlan ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
+    const archive = archiveCall(d, archiveClient) ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);
@@ -425,7 +428,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   const builtBy = (d: AnalysisDoc): ReactNode => {
     const owner = records.get(d.id)?.design?.ownership?.owner;
     if (!owner) return null;
-    return <span key="builder" className="text-[11.5px] text-ink-2" data-testid="card-builder">Built by {nameOf(owner, means?.viewer)}</span>;
+    return <span key="builder" className="text-[11.5px] text-ink-2" data-testid="card-builder">Built by {nameOf(owner, means?.viewer, who)}</span>;
   };
   const withFooter = (got: { owner?: ReactNode; mine?: boolean; footer?: ReactNode }, ...more: ReactNode[]) => {
     const extra = more.filter(Boolean);
@@ -435,16 +438,17 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   const changedBy = board.order?.changed_by;
   const changedAt = board.order?.changed_at;
   const viewer = chat ? { id: chat.account.sub, org: chat.account.org } : means?.viewer;
-  let changer = changedBy && changedBy === viewer?.id ? nameOf({ id: changedBy }, viewer) : undefined;
+  let changer = changedBy && changedBy === viewer?.id ? nameOf({ id: changedBy }, viewer, who) : undefined;
   if (changedBy && !changer) {
     for (const record of records.values()) {
       const ownership = record.design?.ownership;
       const person = [ownership?.author, ownership?.owner].find((p) => p?.id === changedBy && p.name);
       if (person) {
-        changer = nameOf(person, viewer);
+        changer = nameOf(person, viewer, who);
         break;
       }
     }
+    changer ??= givenName(changedBy, who(changedBy));
   }
   const orderNote = changer || changedAt
     ? `Order last changed${changer ? ` by ${changer}` : ""}${changedAt ? `${changer ? "," : ""} ${changedAgo(changedAt)}` : ""}.`

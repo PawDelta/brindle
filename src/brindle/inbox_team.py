@@ -42,9 +42,13 @@ WAITING_APPROVAL = "waiting_approval"  # a local, quiet row for approval I asked
 # (ownership:<doc_id>), a newer change replacing an older one, holding who did it ("by") and the owner now.
 TAKEN, RELEASED = "plan_taken", "plan_released"
 ASSIGNED, MOVED, ADMIN_RELEASED = "plan_assigned", "plan_moved", "plan_admin_released"
-OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED)
+# The owner updated a plan this person approves to match the code (plan_as_built): told, not asked. Its row
+# is like the ones above, with no owner; the feed names who did it "sender".
+AS_BUILT = "plan_as_built"
+OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED, AS_BUILT)
 OWNERSHIP_REASON = {TAKEN: "Took your plan", RELEASED: "Released the plan", ASSIGNED: "Assigned to you",
-                    MOVED: "Moved the plan", ADMIN_RELEASED: "An admin released the plan"}
+                    MOVED: "Moved the plan", ADMIN_RELEASED: "An admin released the plan",
+                    AS_BUILT: "Updated the plan to match the code"}
 FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
 # Team chat (docs/design/team-chat/spec.md 5.9, card c2): rows that point at no design, each holding the
 # message's organization, conversation, sequence and sender. The server's kind -> the Inbox's.
@@ -60,7 +64,7 @@ NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds th
 # waits on them, a review request among them: the plan can't go on until they review it,
 # and a plan assigned to them: it is theirs to build now.
 TEAM_KINDS = (PROGRESS, WAITING_APPROVAL, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
-              TAKEN, RELEASED, MOVED, ADMIN_RELEASED)
+              "plan_compared", TAKEN, RELEASED, MOVED, ADMIN_RELEASED, AS_BUILT)
 MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()
@@ -170,7 +174,7 @@ def _rows(raw: object) -> list[dict]:
                 continue
             row.update(requester=person(r["requester"]), role=r["role"])
         elif r["kind"] in OWNERSHIP:
-            row.update(by=person(r.get("by")), owner=person(r.get("owner")))
+            row.update(by=person(r.get("sender" if r["kind"] == AS_BUILT else "by")), owner=person(r.get("owner")))
         elif r["kind"] in (REVIEW, SHARED):
             row["sender"] = person(r.get("sender"))
             count = r.get("decision_count")
