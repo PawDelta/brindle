@@ -1366,6 +1366,7 @@ class _HookConnection:
     """A hook's connection to the daemon's Unix socket, served by the real app
     as an agent's own process reaches it: a peer pid, and no token."""
     paths: list[str] = []
+    replies: list[tuple] = []
     tcp = False
 
     def __init__(self, path, timeout):
@@ -1374,6 +1375,7 @@ class _HookConnection:
     def request(self, method, url, body, headers):
         self.reply = _send(method, url, json.loads(body), peer_pid=310, token=TOKEN if self.tcp else None,
                            tcp=self.tcp)
+        _HookConnection.replies.append((url.rsplit("/", 1)[-1], *self.reply))
 
     def getresponse(self):
         status, data = self.reply
@@ -1402,7 +1404,7 @@ def answering(db, world, monkeypatch):
     from brindle.service import inbox
 
     config.set_local(world.repo_root, "permission_hold_seconds", HOLD)
-    _HookConnection.paths = []
+    _HookConnection.paths, _HookConnection.replies = [], []
     monkeypatch.setattr(events, "connected", 1)      # the app is open
     monkeypatch.setattr(holds, "_UnixConnection", _HookConnection)
     monkeypatch.setattr(holds, "_TcpConnection", _HookTcpConnection)
@@ -1577,7 +1579,8 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
     out, held, started = [], db.get_agent(agent_id), time.time()
     hook = threading.Thread(target=lambda: out.append(run(DB(), held)))
     hook.start()
-    assert asked.wait(HANG_GUARD)    # the hook holds the request for the app's answer
+    # The hook holds the request for the app's answer.
+    assert asked.wait(HANG_GUARD), (hook.is_alive(), out, _HookConnection.replies)
     request_id = db.hook_permission_request(agent_id)["tool_use_id"]
     def shown_now():    # what the app's inbox item carries
         return next(p.dto for p in inbox.pending_permissions(db, held) if p.dto.request_id == request_id)
