@@ -80,6 +80,16 @@ def _running_action(terminal_id: str) -> str | None:
     return None
 
 
+def action_shown(kind: str) -> bool:
+    """Whether the app (or a terminal) shows ``kind``'s action terminal now: its
+    card is open. One left running with nobody looking is not."""
+    try:
+        return any(name == kind and tmux.pane_input(pane) is not None
+                   for pane, name, _, _ in tmux.tagged_panes(ACTION_SESSION, ACTION_TAG))
+    except (OSError, tmux.TmuxError):
+        return False
+
+
 def close_action(terminal_id: str) -> bool:
     """Close the action terminal ``terminal_id``'s window, running or exited.
     False when there is no such terminal. Only action terminals."""

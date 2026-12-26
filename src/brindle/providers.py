@@ -3257,8 +3257,10 @@ def agy_login_opened() -> None:
 
 def _signed_out_fresh(kept: _AgyProbe, env: Mapping[str, str]) -> bool:
     """Whether a signed-out answer still stands. A sign-in opened in brindle since voids it, and
-    ends in the keychain, which brindle doesn't watch (agy itself stays open): while one may be
-    under way a new answer is shared for less than the app's wait between two checks of it."""
+    ends in the keychain, which brindle doesn't watch (agy itself stays open): while its card is
+    on screen a new answer is shared for less than the app's wait between two checks of it."""
+    from brindle.daemon import terminal
+
     age, limit = time.time() - kept.checked_at, SIGNED_OUT_TTL
     if kept.reason != _AGY_NO_KEY:      # signing in doesn't supply a missing key
         try:
@@ -3268,7 +3270,8 @@ def _signed_out_fresh(kept: _AgyProbe, env: Mapping[str, str]) -> bool:
             same_home = False
         if same_home and kept.checked_at <= opened:
             return False
-        if same_home and time.time() - opened < SIGNED_IN_TTL:
+        if (same_home and LOGIN_CHECK_TTL <= age < limit and time.time() - opened < SIGNED_IN_TTL
+                and terminal.action_shown("login antigravity")):
             limit = LOGIN_CHECK_TTL
     return 0 <= age < limit
 

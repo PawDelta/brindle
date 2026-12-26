@@ -7,7 +7,7 @@ import pytest
 from starlette.requests import Request
 
 from brindle import (agents, antigravity, cascade, config, doctor, mcp_server, model_availability, provider_health,
-                     providers, quota, spawn, workspaces)
+                     providers, quota, spawn, tmux, workspaces)
 from brindle.daemon import routes_read
 from brindle.db import Agent
 
@@ -218,11 +218,18 @@ def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatc
     now[0] += 1
     assert providers.signed_out("antigravity", other) and providers.signed_out("antigravity", keyless)
     assert len(runs) == 5
-    # Left unfinished, checks share its fresh answer; finished, the app's next check sees it.
-    assert [providers.signed_out("antigravity") for _ in range(3)] == [why] * 3
+    # Left unfinished with its card gone, though agy still runs, checks go on sharing one answer.
+    panes = [("%1", "login antigravity", True, "t-1")]
+    shown = []
+    monkeypatch.setattr(tmux, "tagged_panes", lambda *args: panes)
+    monkeypatch.setattr(tmux, "pane_input", lambda pane: 0.0 if pane in shown else None)
+    for _ in range(5):
+        assert providers.signed_out("antigravity") == why
+        now[0] += providers.LOGIN_CHECK_TTL
     assert len(runs) == 6
+    # With the card on screen, the app's next check sees a finished sign-in.
+    shown.append("%1")
     signed_in.append(True)
-    now[0] += providers.LOGIN_CHECK_TTL
     assert providers.signed_out("antigravity") is None
     assert len(runs) == 7
 
