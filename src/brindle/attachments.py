@@ -239,6 +239,6 @@ def attach(worktree: str, provider: providers.Provider, body: dict,
                     directory.unlink(temporary)
             path = str(destination / final)
             return {"paths": [path], "text": provider.format_attachment(path)}
-    except (OSError, ValueError):
+    except (OSError, ValueError, git.GitError):
         # OS errors may contain paths; never expose source contents or internal details.
         raise ServiceError("invalid", f"{name} could not be copied; use a readable regular file.") from None

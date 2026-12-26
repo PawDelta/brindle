@@ -77,14 +77,15 @@ def test_a_new_session_starts_with_its_attached_files_in_its_checkout(db, repo, 
 
 
 def test_a_file_that_cannot_be_saved_leaves_the_session_started_and_says_so(db, repo, monkeypatch):
-    attach = attachments.attach
+    exclude = git.exclude
+    broken = [git.GitError("fatal: /private/place is not a repository")]
 
-    def full(worktree, provider, body, **kw):
-        if body["name"] == "big.pdf":
-            raise ServiceError("invalid", "big.pdf could not be copied; use a readable regular file.")
-        return attach(worktree, provider, body, **kw)
+    def failing_once(*a, **kw):
+        if broken:
+            raise broken.pop()
+        return exclude(*a, **kw)
 
-    monkeypatch.setattr(attachments, "attach", full)
+    monkeypatch.setattr(git, "exclude", failing_once)
     launched = {}
     data = base64.b64encode(b"x").decode()
     root = _start(db, repo, monkeypatch, launched=launched, prompt="Build it",
