@@ -113,7 +113,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   );
   return (
     <RailShell label="Plans" testId="plans-panel" folded={folded} replaceWhenFolded railStyle="w-[300px] bg-canvas-2">
-      {open && openRecord ? <PlanDetail key={open.id} client={client} plan={open} record={openRecord} mine={mine}
+      {open && openRecord ? <PlanDetail key={open.id} client={client} plan={open} record={openRecord} source={read.get(open.id)!} mine={mine}
         question={questions.get(open.id)} actions={actions} held={openWait === "review" ? undefined : stuckPlan(open, input)} me={me} wait={openWait}
         history={history.get(open.id)} means={means} nameOf={nameOf} onMessage={(conv) => message(conv, open)}
         related={activePlans} building={stage(open) === "building"} approved={stage(open) === "approved"}

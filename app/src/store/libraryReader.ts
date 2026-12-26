@@ -90,9 +90,8 @@ export function useLibrarySignIn() {
 }
 
 export function useLibraryDocChanges(doc: string): number {
-  const store = useContext(StoreContext);
-  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () =>
-    store?.getState().libraryDocChanges.get(doc) ?? 0);
+  const reader = usePlanReader(true);
+  return useSyncExternalStore(reader?.subscribe ?? noSubscribe, () => reader?.documents().get(doc) ?? 0);
 }
 
 /* How long a plan's events must stop before the Library reads again. One action (a plan shared, signed off,
@@ -111,27 +110,37 @@ function planChanges(store: AppStore) {
   };
   const listeners = new Set<() => void>();
   let settled = read(), pending = settled;
+  let documents = store.getState().libraryDocChanges;
   let since: number | undefined, timer: number | undefined;
   let stop: (() => void) | undefined;
   const changed = () => {
     const next = read();
     if (pending === next) return;
     pending = next;
+    // Local actions update their message cards immediately. Channel notices arrive in bursts.
+    const state = store.getState();
+    if (documents !== state.libraryDocChanges && state.recent.at(-1)?.kind !== "chat.changed") {
+      documents = state.libraryDocChanges;
+      listeners.forEach(notify => notify());
+    }
     since ??= Date.now();
     window.clearTimeout(timer);
     const wait = Math.min(PLAN_EVENTS_SETTLE_MS, Math.max(0, since + PLAN_EVENTS_MOST_MS - Date.now()));
     timer = window.setTimeout(() => {
       since = undefined;
       settled = pending;
+      documents = store.getState().libraryDocChanges;
       listeners.forEach(notify => notify());
     }, wait);
   };
   return {
     snapshot: () => stop ? settled : read(),
+    documents: () => stop ? documents : store.getState().libraryDocChanges,
     subscribe: (notify: () => void) => {
       listeners.add(notify);
       if (!stop) {
         settled = pending = read();
+        documents = store.getState().libraryDocChanges;
         stop = store.subscribe(changed);
       }
       return () => {
@@ -150,12 +159,17 @@ function planChanges(store: AppStore) {
 const readers = new WeakMap<AppStore, ReturnType<typeof planChanges>>();
 const noPlan = () => "";
 
-export function useLibraryPlanChanges(active: boolean): string {
+function usePlanReader(active: boolean) {
   const store = useContext(StoreContext);
   let reader = active && store ? readers.get(store) : undefined;
   if (active && store && !reader) {
     reader = planChanges(store);
     readers.set(store, reader);
   }
+  return reader;
+}
+
+export function useLibraryPlanChanges(active: boolean): string {
+  const reader = usePlanReader(active);
   return useSyncExternalStore(reader?.subscribe ?? noSubscribe, reader?.snapshot ?? noPlan);
 }

@@ -9,6 +9,7 @@
                 "merged": 0, "total": 0, "last_heard": null, "session": null},
       "last_release": null,
       "awaiting_owner_sync": false,
+      "parts": null,
       "can": {"take": false, "assign": true, "build": true, "release": true, "admin_release": false}
     },
     "plan_id": "v_imported1",

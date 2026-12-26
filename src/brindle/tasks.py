@@ -1702,7 +1702,7 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     behalf of ``caller`` (its caller or session root). Only a worker start can
     be forced, and only one forced start may be in flight (a forced worker
     still starting): else ``ValueError`` says why."""
-    from brindle import autopilot, session_sync
+    from brindle import autopilot, plan_parts, session_sync
 
     t = db.get_task(task_id)
     if t is None:
@@ -1724,6 +1724,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     caller_ws = db.get_workspace(t.caller_ws_id)
     if not caller_ws or not db.task_owner_open(t.caller_id) or session_paused(db, t):
         raise ValueError(f"Task {task_id} can't start now (its session is paused or gone).")
+    if why := plan_parts.waits(db, t):
+        raise ValueError(f"Task {task_id} can't start: {why}")
     if open_plan_holds(db, t):
         raise ValueError(f"Task {task_id} waits on the session's plan: it starts when the person approves it "
                          "(or chooses not to plan first).")
@@ -1876,9 +1878,12 @@ def plan_work(db: DB, t: Task, plan_id: str) -> bool:
 
 
 def open_plan_holds(db: DB, t: Task) -> bool:
-    """Whether the session's open plan (or unanswered offer to plan first) holds ``t``."""
-    from brindle import autopilot, plans
+    """Whether the session's open plan (or unanswered offer to plan first) holds ``t``, or its part of
+    a plan built by several people can't start here yet (``plan_parts.waits``)."""
+    from brindle import autopilot, plan_parts, plans
 
+    if plan_parts.waits(db, t) is not None:
+        return True
     held = plans.holding(db, autopilot.root_of(db, t.caller_id))
     if held is None:
         return False
@@ -2182,7 +2187,7 @@ def start_queued(db: DB, task: Task) -> Agent | None:
 
 def _start_owned_task(db: DB, task: Task, *, guard: str | None = None) -> Agent | None:
     """Launch the admitted profile, including normal provider preflight."""
-    from brindle import cascade, preflight, session_switch
+    from brindle import cascade, plan_parts, preflight, session_switch
 
     current = db.get_task(task.id)
     # Direct starts use the same policy and model resolution as a queue sweep.
@@ -2213,12 +2218,14 @@ def _start_owned_task(db: DB, task: Task, *, guard: str | None = None) -> Agent 
     agent_name = task_agent(db, task.id)
 
     branch = _queued_branch(task, profile)
+    start = _holder_start(db, caller_ws, _loads(task.depends_on), task.caller_id)
+    plan_parts.before_start(db, task, caller_ws, start, branch)
     try:
         worker, _wws = agents.delegate(
             db, caller, caller_ws, profile, task.task_text, task.mode,
             isolate=bool(task.isolate), branch=branch, done_when=task.done_when,
             plan_first=None if task.plan_first is None else bool(task.plan_first),
-            start=_holder_start(db, caller_ws, _loads(task.depends_on), task.caller_id), files=_loads(task.files),
+            start=start, files=_loads(task.files),
             weight=launch_weight, milestone=db.task_milestone(task.id), task_id=task.id,
             **({"agent_name": agent_name} if agent_name else {}),
             admit=False,   # every caller has just looked for room (_start_if_ready, requeue)

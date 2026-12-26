@@ -47,10 +47,14 @@ ASSIGNED, MOVED, ADMIN_RELEASED = "plan_assigned", "plan_moved", "plan_admin_rel
 # The owner updated a plan this person approves to match the code (plan_as_built): told, not asked. Its row
 # is like the ones above, with no owner; the feed names who did it "sender".
 AS_BUILT = "plan_as_built"
-OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED, AS_BUILT)
+# Parts of a plan (brindle.plan_parts): what this person's part waited on is merged, or someone moved a
+# part they held. One row per person and part (part:<doc_id>:<part_id>), naming the part.
+PART_READY, PART_MOVED = "part_ready", "part_moved"
+OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED, AS_BUILT, PART_READY, PART_MOVED)
 OWNERSHIP_REASON = {TAKEN: "Took your plan", RELEASED: "Released the plan", ASSIGNED: "Assigned to you",
                     MOVED: "Moved the plan", ADMIN_RELEASED: "An admin released the plan",
-                    AS_BUILT: "Updated the plan to match the code"}
+                    AS_BUILT: "Updated the plan to match the code", PART_READY: "Your part is ready to start",
+                    PART_MOVED: "Moved your part"}
 FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
 # Team chat (docs/design/team-chat/spec.md 5.9, card c2): rows that point at no design, each holding the
 # message's organization, conversation, sequence and sender. The server's kind -> the Inbox's.
@@ -66,7 +70,7 @@ NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds th
 # waits on them, a review request among them: the plan can't go on until they review it,
 # and a plan assigned to them: it is theirs to build now.
 TEAM_KINDS = (PROGRESS, WAITING_APPROVAL, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
-              "plan_compared", TAKEN, RELEASED, MOVED, ADMIN_RELEASED, AS_BUILT)
+              "plan_compared", TAKEN, RELEASED, MOVED, ADMIN_RELEASED, AS_BUILT, PART_MOVED)
 MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()
@@ -145,7 +149,7 @@ def _chat_row(r: dict) -> dict | None:
                              handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
         waiting=r.get("waiting") is True, request=request,
-        offer="plan" if request and r.get("offer") == "plan" and not r.get("via") else None,
+        offer=r["offer"] if request and r.get("offer") in ("plan", "part") and not r.get("via") else None,
         via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm,
         suggestion=_text(r.get("suggestion")))
     return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
@@ -178,6 +182,10 @@ def _rows(raw: object) -> list[dict]:
             row.update(requester=person(r["requester"]), role=r["role"])
         elif r["kind"] in OWNERSHIP:
             row.update(by=person(r.get("sender" if r["kind"] == AS_BUILT else "by")), owner=person(r.get("owner")))
+            if r["kind"] in (PART_READY, PART_MOVED):
+                row["part"] = _text(r.get("part"))
+                if row["part"] is None:
+                    continue
         elif r["kind"] in (REVIEW, SHARED):
             row["sender"] = person(r.get("sender"))
             count = r.get("decision_count")
@@ -696,9 +704,9 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                         chat = chat.model_copy(update={"waiting": False})
             # Their own request waits on the person when a question about it is open: asked, not asked for work.
             said = "question" if chat.waiting and chat.request_role == "sender" else r["kind"]
-            offered = chat.offer == "plan" and chat.request_role != "sender"     # not their own offer
+            offered = chat.offer if chat.request_role != "sender" else None     # not their own offer
             out.append((r["created_at"], InboxItemDTO(
-                kind=CHAT_KINDS[r["kind"]], reason="Asked you to take this plan" if offered else CHAT_REASON[said],
+                kind=CHAT_KINDS[r["kind"]], reason=f"Asked you to take this {offered}" if offered else CHAT_REASON[said],
                 inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
                 read=_chat_read_in_conv(r, chat, sub, read_seqs, thread_reads),
@@ -717,7 +725,7 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
         if r["kind"] in OWNERSHIP:
             out.append((r["created_at"], InboxItemDTO(
                 kind=r["kind"], reason=OWNERSHIP_REASON[r["kind"]], inbox_group=group(r["kind"]),
-                doc=r["doc_id"], detail=r["title"], from_person=r["by"], to_person=r["owner"],
+                doc=r["doc_id"], detail=r["title"], from_person=r["by"], to_person=r["owner"], part=r.get("part"),
                 item_key=r["key"], read=r["read"], created_at=r["created_at"] or None,
                 # One key for every change to the plan: its time tells a newer change from one cleared.
                 request_id=str(r["created_at"]),

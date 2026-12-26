@@ -29,6 +29,15 @@ describe("chat_pages", () => {
 
   const conv = "c_general";
 
+  it("re-reads a plan notice that arrives before the first conversation list", () => {
+    const store = createAppStore();
+    const before = store.getState().chat.reread;
+    store.dispatch({ type: "stream", message: { type: "event", kind: "chat.changed", id: 1, ts: 1,
+      repo_root: null, root_id: null, task_id: null, agent_id: null, workspace_id: null,
+      payload: { org: "org_a", what: "plan", conv: "c_general" } } });
+    expect(store.getState().chat.reread).toBe(before + 1);
+  });
+
   it("keeps a delivered replay out of pending before the message syncs", async () => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: await daemonWithChat().client().chatState() });

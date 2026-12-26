@@ -559,6 +559,8 @@ export interface GoalEnabledAck {
 }
 
 export interface Meta {
+  /* This daemon has the library plan-parts routes; absent on older API-compatible engines. */
+  plan_parts?: boolean;
   visuals?: boolean;
   model_choice_input_terms?: string[];
   /* The engine takes the session message box's messages (the /agents/{id}/chat routes): the app shows
@@ -1194,6 +1196,8 @@ export interface AnalysisDocDetail extends AnalysisDoc {
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
     can_edit?: boolean; can_comment?: boolean;
+    /* What the Library offers for this design ("plan_parts": its parts can be shared out). */
+    features?: string[];
     /* Every version frozen so far, and the newest one's number. */
     versions?: DesignVersion[]; latest_version?: number;
     /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */
@@ -3341,6 +3345,22 @@ export class DaemonClient {
   /* Claims the build at `rev`, imports the approved plan and starts its session (`plan_id`, `session`). */
   buildFromBoard(docId: string, rev: number) {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/build`, { rev });
+  }
+
+  /* Parts of a plan several people build: takes the named ones, or with none named every part nobody
+     has, and starts their work here as Build does. `rev` is the parts' own (PlanPartsDTO). */
+  takeParts(docId: string, rev: number, parts?: string[]) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/parts/take`, { rev, ...(parts ? { parts } : {}) });
+  }
+
+  /* `stopWorkers` answers a 409 "task_running": the parts' own workers are stopped first. */
+  putBackParts(docId: string, parts: string[], stopWorkers = false) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/parts/put-back`, { parts, ...(stopWorkers ? { stop_workers: true } : {}) });
+  }
+
+  /* Asks the teammate `to`, in conversation `conv`, to take over parts held here; they move once accepted. */
+  offerParts(docId: string, parts: string[], to: string, conv: string) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/parts/offer`, { parts, to, conv });
   }
 
   releasePlan(docId: string, options: PlanHandOver & { note?: string } = {}) {

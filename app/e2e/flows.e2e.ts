@@ -82,22 +82,25 @@ test("sidebar keeps its goal pinned and its lists reachable when resized", async
   }
 });
 
-test("sidebar foot pill stays compact in calm and busy states", async ({ page }, testInfo) => {
+test("sidebar foot pill stays compact, and the header reads the session's usage, in calm and busy states", async ({ page }, testInfo) => {
   for (const state of ["calm", "busy"]) {
     await open(page, `sidebar-foot-${state}`);
     const foot = page.getByTestId("sidebar-foot");
     const pill = foot.getByTestId("profile-pill");
+    const usage = page.getByTestId("session-bar").getByTestId("session-usage");
     const busy = state === "busy";
-    await expect(pill).toContainText(busy ? "88%" : "41%");
+    await expect(pill.getByTestId("profile-name")).toBeVisible();
+    await expect(foot.getByTestId("session-usage")).toHaveCount(0);
+    await expect(usage.getByTestId("usage-meter").locator("span")).toHaveAttribute("style", new RegExp(`width: ${busy ? 98 : 41}%`));
+    await expect(usage).toHaveAttribute("data-tone", busy ? "warn" : "ok");
     await expect(foot.getByTestId("provider-problem")).toHaveCount(0);
-    await expect(pill.getByTestId("usage-warning-dot")).toHaveCount(busy ? 1 : 0);
     await expect(foot.getByTestId("app-update-pill")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`sidebar-foot-${state}.png`) });
     // The pill and strip shrink inside even a sidebar narrower than the app's usual rail.
     await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = "190px"; });
     expect(await foot.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = ""; });
-    await pill.getByTestId("profile-usage").click();      // the avatar beside it opens the photo's sheet
+    await usage.click();
     await expect(page.getByRole("tab", { name: "Usage", exact: true })).toHaveAttribute("aria-selected", "true");
   }
 });
