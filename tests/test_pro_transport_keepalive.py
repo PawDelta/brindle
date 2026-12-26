@@ -71,6 +71,21 @@ def test_requests_reuse_one_connection(server):
     assert len(srv.connections) == 1
 
 
+@pytest.mark.parametrize("jump", [
+    3600,     # the Mac slept: only the wall clock kept counting
+    pytest.param(-3600, marks=pytest.mark.variant("a wall clock set back can't vouch for idle time")),
+])
+def test_chat_reliability_wall_clock_jump_drops_pooled_connection(server, monkeypatch, jump):
+    srv, base = server
+    t = auth.UrllibTransport()
+    assert t.request("GET", base + "/me", None, {}) == (200, {"ok": True})
+    wall, mono = auth.time.time(), auth.time.monotonic()
+    monkeypatch.setattr(auth.time, "monotonic", lambda: mono)
+    monkeypatch.setattr(auth.time, "time", lambda: wall + jump)
+    assert t.request("POST", base + "/members", {"a": "b"}, {}) == (200, {"ok": True})
+    assert len(srv.connections) == 2
+
+
 def test_a_response_that_does_not_decode_drops_its_connection(server):
     srv, base = server
     t = auth.UrllibTransport()

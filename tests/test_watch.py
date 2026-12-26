@@ -417,8 +417,10 @@ def test_nobody_viewing_is_only_what_tmux_says_it_is(monkeypatch, answer, seen):
     from brindle import sidebar_logo
 
     monkeypatch.setenv("TMUX_PANE", "%1")
-    monkeypatch.setattr(sidebar_logo, "_tmux_format", lambda fmt: answer)
-    assert (sidebar_logo.viewer() != "") is seen
+    monkeypatch.setattr(sidebar_logo, "_tmux_format", lambda fmt: answer if "window_active_clients_list" in fmt else "")
+    viewer = sidebar_logo.viewer()
+    assert viewer is not None
+    assert bool(viewer) is seen
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")

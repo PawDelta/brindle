@@ -253,19 +253,20 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
 
 
 def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
-    """What the cache holds of the conversation past the read position ``after``. First: whether it is
-    only plan notices, all of them cached; only such a run can be ignored for the unread badge. Second:
-    how many messages by someone else it has. An edit, a deletion or a notice is not a message, and a
-    deleted message is not counted. While the cache is short of ``head`` that number is a minimum."""
+    """Whether the complete tail consists of plan notices and the account's own message activity, and how
+    many live messages by someone else the tail contains. While the cache is short of ``head`` that
+    count is a minimum."""
     row = conv_row(db, org, conv)
     after = max(after, int(row["floor"]) - 1) if row else after
     me = person(db, org, "me")
     sub = me.get("sub") if isinstance(me, dict) else None
-    plans, messages = db.conn.execute(
-        "SELECT COALESCE(SUM(kind='plan'), 0), COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=?), 0) "
+    quiet, messages = db.conn.execute(
+        "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
+        "AND by_kind IN ('person', 'supervisor') AND by_sub=?)), 0), "
+        "COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=?), 0) "
         "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",
-        (sub or "", org, conv, after, head)).fetchone()
-    return plans == head - after, int(messages) if sub else 0
+        (sub, sub or "", org, conv, after, head)).fetchone()
+    return quiet == head - after, int(messages) if sub else 0
 
 
 def orgs(db: DB) -> list[str]:
@@ -313,7 +314,13 @@ def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
 
 
 def _drop_message_files(c: sqlite3.Connection, org: str, conv: str, thread: int, seq: int) -> list[str]:
+    from brindle import plan_outbox
+
     args = (conv, thread, seq)
+    sent = c.execute("SELECT by_sub, json_extract(message, '$.client_id') FROM chat_messages WHERE org=? AND conv=? "
+                     "AND thread=? AND seq=? AND kind='message' AND message!=''", (org, *args)).fetchone()
+    if sent and sent[1]:        # its cached copy was all that said the sent row had arrived
+        plan_outbox.clear_cached_messages(c, sent[0], f"{org}/{conv}", [sent[1]])
     paths = _drop_files(c, org, "conv=? AND thread=? AND seq=? AND kind='message'", args)
     paths.extend(r[0] for r in c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND thread=? AND seq=? "
                                          "RETURNING path", (org, *args)))

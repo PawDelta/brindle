@@ -283,6 +283,20 @@ describe("the chat slice", () => {
     expect(s.chat.reread).toBe(before + 1);
   });
 
+  it("keeps a newer read when an older conversation snapshot arrives", () => {
+    const row = { conv: "c_general", type: "channel", head: 3, read_seq: 2, unread: true, mentions: 1 };
+    const state = { on: true, org: "org_a", me: { sub: "usr_me" }, conversations: [row] };
+    let s = reduce(initialState, { type: "chat_state", state });
+    s = reduce(s, { type: "chat_read", conv: row.conv, read_seq: 3, head: 3, mentions: 0, unread: false });
+    const older = { ...row, head: 2, read_seq: 1 };
+    s = reduce(s, { type: "chat_state", state: { ...state, conversations: [older] } });
+    expect(s.chat.convs.c_general).toMatchObject({ head: 3, read_seq: 3, unread: false, mentions: 0 });
+    s = reduce(s, { type: "chat_conv", conv: row.conv, row: older });
+    expect(s.chat.convs.c_general).toMatchObject({ head: 3, read_seq: 3, unread: false, mentions: 0 });
+    s = reduce(s, { type: "chat_read", conv: row.conv, read_seq: 2, head: 3, mentions: 1, unread: true });
+    expect(s.chat.convs.c_general).toMatchObject({ read_seq: 3, unread: false, mentions: 0 });
+  });
+
   it("c1 a message arriving by event lands in the open channel once, and an answer for a window since left or moved from is dropped", async () => {
     const daemon = daemonWithChat();
     const client = daemon.client();
