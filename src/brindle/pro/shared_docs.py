@@ -403,14 +403,15 @@ def send_wanted_reviewers(db: DB, plan_id: str, *, client=None, store=None) -> b
     """Ask the reviewers named while the plan was a draft, once it no longer is (the person
     asked for approval). Returns whether they were asked; until then the gate waits on them,
     and the background pass (sync_open) tries again."""
-    row = db.conn.execute("SELECT reviewers_wanted, doc_id FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
-    if row is None or row["reviewers_wanted"] is None or row["doc_id"] is None or plans.is_quiet(db, plan_id):
-        return False
-    set_reviewers(db, plan_id, json.loads(row["reviewers_wanted"]), client=client, store=store)
-    with db.tx() as c:
-        c.execute("UPDATE plan_shares SET reviewers_wanted=NULL WHERE plan_id=? AND reviewers_wanted=?",
-                  (plan_id, row["reviewers_wanted"]))
-    return True
+    with plan_docs.revision_guard(db, plan_id):     # the list read here is the one sent
+        row = db.conn.execute("SELECT reviewers_wanted, doc_id FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+        if row is None or row["reviewers_wanted"] is None or row["doc_id"] is None or plans.is_quiet(db, plan_id):
+            return False
+        set_reviewers(db, plan_id, json.loads(row["reviewers_wanted"]), client=client, store=store)
+        with db.tx() as c:
+            c.execute("UPDATE plan_shares SET reviewers_wanted=NULL WHERE plan_id=? AND reviewers_wanted=?",
+                      (plan_id, row["reviewers_wanted"]))
+        return True
 
 
 def try_send_wanted_reviewers(db: DB, plan_id: str, *, client=None, store=None) -> bool:
@@ -1316,15 +1317,16 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         send()
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
-    if people is not None and plans.is_quiet(db, p["id"]):
-        _want_reviewers(db, p, people)      # a draft is quiet: they are asked with the ask for approval
-        people = None
-    if people or permissions:
-        _grant(db, p, doc_id, people or [], permissions, client, store)
-    if people is not None:
-        _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(doc_id, "/reviewers"), {"reviewers": people},
-                                                   document=False, client=client, store=store))
-        _sent_reviewers(db, p)
+    with plan_docs.revision_guard(db, p["id"]) if people is not None else nullcontext():
+        if people is not None and plans.is_quiet(db, p["id"]):
+            _want_reviewers(db, p, people)      # a draft is quiet: they are asked with the ask for approval
+            people = None
+        if people or permissions:
+            _grant(db, p, doc_id, people or [], permissions, client, store)
+        if people is not None:
+            _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(doc_id, "/reviewers"), {"reviewers": people},
+                                                       document=False, client=client, store=store))
+            _sent_reviewers(db, p)
     if folder is not None:
         _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(doc_id, "/folder"), {"folder": folder},
                                                    document=False, client=client, store=store))
@@ -1423,12 +1425,11 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
     want_version = None if expected_version is None else plans._version_number(expected_version)
     want_key = None if expected_reviewers is None else _roster_key(_expected_reviewers(expected_reviewers))
     guarded = want_version is not None or want_key is not None
-    # Exclusive: two windows replacing the same reviewer would each add theirs.
-    with (plan_docs.revision_guard(db, p["id"], withdrawing=True) if guarded else nullcontext()):
-        if guarded:
-            p = plan_docs._plan(db, plan_id)
-            _review_open(db, p)
-            latest = _check_local_version(db, p, want_version) if want_version is not None else None
+    # Exclusive when guarded: two windows replacing the same reviewer would each add theirs.
+    with plan_docs.revision_guard(db, p["id"], withdrawing=guarded):
+        p = plan_docs._plan(db, plan_id)
+        _review_open(db, p)
+        latest = _check_local_version(db, p, want_version) if want_version is not None else None
         if plans.is_quiet(db, p["id"]):
             if want_version is not None:
                 raise _stale_reviewers(p)
