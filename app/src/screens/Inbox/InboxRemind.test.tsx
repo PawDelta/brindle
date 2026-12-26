@@ -295,3 +295,54 @@ it("sends again with the same key when a lost reply means the engine never got t
   expect(daemon.chatSent).toHaveLength(1);
   expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
 });
+
+it("does not start a second reminder while the first is still setting up its conversation", async () => {
+  const { daemon, client, open } = setup();
+  const create = client.chatCreate.bind(client);
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  vi.spyOn(client, "chatCreate").mockImplementationOnce(async (...args) => {
+    await held;
+    return create(...args);
+  });
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  open();
+  const { box } = await write("Ping");
+  await press(box);
+  expect(daemon.chatSent).toEqual([]);
+  expect((box as HTMLTextAreaElement).value).toBe("Ping");
+
+  await act(async () => release());
+  expect(daemon.chatSent).toHaveLength(1);
+});
+
+it("posts nothing when the reminder cannot be saved first", async () => {
+  const { daemon, open } = setup();
+  open();
+  const { shelf, box } = await write("Ping");
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
+  await press(box);
+  setItem.mockRestore();
+
+  expect(daemon.chatSent).toEqual([]);
+  expect((box as HTMLTextAreaElement).value).toBe("Ping");
+  expect(shelf.getByRole("alert")).toBeTruthy();
+});
+
+it("keeps the reminder unsent when the engine refuses it before queuing it", async () => {
+  const { daemon, client, open } = setup();
+  vi.spyOn(client, "chatPost").mockRejectedValueOnce(new DaemonError("chat_connecting", "Team chat is connecting.", 503));
+  open();
+  const { shelf, box } = await write("Ping");
+  await press(box);
+  expect(daemon.chatSent).toEqual([]);
+
+  await press(box);
+  expect(daemon.chatSent).toHaveLength(1);
+  expect(rowText(shelf)).not.toContain("reminded");
+});

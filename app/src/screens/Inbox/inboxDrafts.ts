@@ -97,6 +97,13 @@ export function save(key: string, value: unknown) {
   }
 }
 
+/* A write that must survive a restart: it throws where storage refuses, since the in-memory fallback of `save`
+   would not. */
+export function saveDurably(key: string, value: unknown) {
+  localStorage.setItem(key, JSON.stringify(value));
+  memory.delete(key);
+}
+
 function read(key: string | null): Draft {
   const value = key ? readSaved<Partial<Draft>>(key) : undefined;
   return typeof value?.text === "string" ? { ...empty, ...value } : empty;

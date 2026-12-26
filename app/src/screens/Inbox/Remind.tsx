@@ -13,7 +13,7 @@ import { chatAccountFresh, chatCreationFresh, chatServed, verifiedChatAccount, t
 import { useAppState, useStore } from "../../store/useStore";
 import { newClientId, postChat, refusedBeforeQueue } from "../Chat/Pending";
 import { Composer, useDraftLink, useDraftText, type ComposerSend } from "../Session/Chat/Composer";
-import { readSaved, save, storageKey } from "./inboxDrafts";
+import { readSaved, save, saveDurably, storageKey } from "./inboxDrafts";
 import { isWaitingApproval } from "./items";
 import type { ShelfItem } from "./ShelfDetail";
 
@@ -74,9 +74,8 @@ const blocking = (key: string) => {
   return sent && (sent.state === "sending" || (sent.state === "sent" && today(sent.at))) ? sent : undefined;
 };
 
-/* The message a saved reminder was posted with: the same text, mentions and linked item. */
-const sameMessage = (saved: Sent, message: ComposerSend, linked?: string) => saved.text === message.text
-  && JSON.stringify(saved.mentions) === JSON.stringify(message.mentions) && saved.library === linked;
+/* Reminders being set up or posted in this process, by record: a second one would post under its own key. */
+const inFlight = new Set<string>();
 
 /* The same wait, still on this person. */
 const stillWaiting = (inbox: readonly InboxItemDTO[], { item, person }: Writing) => inbox.some((now) =>
@@ -154,6 +153,18 @@ export function useRemind(client: DaemonClient, session: string | null) {
     ? item.waiting_approval.waiting_on.find(({ sub }) => sub && sub !== account.sub && listed.subs.has(sub)) : undefined;
 
   async function send(to: Writing, key: string, linked: string | undefined, message: ComposerSend) {
+    const record = sentKey(to.account, to.item, to.person);
+    // Checked before anything awaits, so a second send (a reopened box) cannot take its own key meanwhile.
+    if (inFlight.has(record)) throw new Error(`Your reminder to ${fullName(to.person)} is already being sent.`);
+    inFlight.add(record);
+    try {
+      await deliver(to, record, key, linked, message);
+    } finally {
+      inFlight.delete(record);
+    }
+  }
+
+  async function deliver(to: Writing, record: string, key: string, linked: string | undefined, message: ComposerSend) {
     const check = () => {
       if (!chatAccountFresh(store.getState().chat, to.account) || store.getState().chatAccount.generation !== to.generation) {
         throw new Error("Your account changed, so nothing was sent.");
@@ -161,7 +172,6 @@ export function useRemind(client: DaemonClient, session: string | null) {
       if (!stillWaiting(store.getState().inbox, to)) throw new Error(`${fullName(to.person)} is no longer waiting on this.`);
     };
     check();
-    const record = sentKey(to.account, to.item, to.person);
     // An unsent one may have been sent again from Team chat since, and a posting one may have arrived with its
     // reply lost: ask before posting another. A failed question throws, so nothing is posted and the draft stays.
     const last = readSaved<Sent>(record);
@@ -176,13 +186,16 @@ export function useRemind(client: DaemonClient, session: string | null) {
     if (blocked) throw new Error(blocked.state === "sending"
       ? `Your last reminder to ${fullName(to.person)} is still on its way.`
       : `You already reminded ${fullName(to.person)} today.`);
-    // Still posting: the same message replays its key, which the engine answers with the one message. Any other
-    // text waits until that key is known, so it is not posted under a new one.
+    // Still posting: the same text replays its key with what it was saved with (mentions and linked item too), which
+    // the engine answers with the one message. Any other text waits until that key is known, so it is not posted
+    // under a new one.
     const latest = readSaved<Sent>(record);
     const pending = latest?.state === "posting" ? latest : undefined;
-    if (pending && !sameMessage(pending, message, linked)) {
+    if (pending && pending.text !== message.text) {
       throw new Error(`Your last reminder to ${fullName(to.person)} may not have arrived. Send it again unchanged.`);
     }
+    const outgoing: ComposerSend = pending ? { ...message, mentions: pending.mentions ?? [] } : message;
+    const doc = pending ? pending.library : linked;
     const { rejoins } = store.getState().chat;
     // A replay goes to the conversation it was posted in: the key is only the same message there.
     let conv = pending?.conv;
@@ -197,13 +210,15 @@ export function useRemind(client: DaemonClient, session: string | null) {
     const target = conv;
     const client_id = pending?.client_id ?? newClientId();
     const keep = (state: Sent["state"]): Sent => ({ at: Date.now(), conv: target, client_id, state,
-      ...(state === "sent" ? {} : { text: message.text, mentions: message.mentions, ...(linked ? { library: linked } : {}) }) });
+      ...(state === "sent" ? {} : { text: outgoing.text, mentions: outgoing.mentions, ...(doc ? { library: doc } : {}) }) });
+    // What the record held before this post: a refusal before the outbox took the key leaves it as it was.
+    const prior = readSaved<Sent>(record);
     let answer: Awaited<ReturnType<typeof postChat>>;
     try {
       answer = await postChat(store, client, { conv: target, account: to.account, membership: rejoins.get(target),
-        draft: key, library: () => linked ?? null, clientId: client_id, posting: () => save(record, keep("posting")) }, message);
+        draft: key, library: () => doc ?? null, clientId: client_id, posting: () => saveDurably(record, keep("posting")) }, outgoing);
     } catch (error) {
-      if (refusedBeforeQueue(error)) save(record, keep("refused"));
+      if (refusedBeforeQueue(error)) save(record, prior);
       throw error;
     }
     if (answer.state === "refused") {
