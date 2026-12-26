@@ -425,8 +425,8 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
         u = None
     if past_worker(a) or not agents.runs_process(a):
         status = a.status  # history and supervisor-owned subagents need no pane probe
-    elif a.status == "failed":
-        status = "failed"
+    elif a.status in ("done", "failed"):
+        status = a.status
     elif agents.is_alive(a, panes) if alive is None else alive:
         if read_screen:
             a = agents.reconcile(db, a, samples=1)

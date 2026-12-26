@@ -387,6 +387,72 @@ def test_long_running_command_reaches_the_supervisor_once(db, ws, monkeypatch, e
         assert "41 min" in sent[0][1]
 
 
+@pytest.mark.parametrize("unavailable", [
+    pytest.param(None, id="gone"),
+    pytest.param("ps", id="process-list-unavailable"),
+    pytest.param("tmux", id="pane-list-unavailable"),
+])
+def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
+    ws = workspaces.adopt_root(db, str(repo), private_name="pr-review-" + "a" * 32)
+    now = time.time()
+    for aid, pane in (("97c214ab", "%1"), ("c324d784", "%2"), ("d0f3a031", "%3"), ("97c214ac", "%4")):
+        add(db, ws, aid, mode="review", status="processing", tmux_window=pane,
+            result="APPROVED", status_since=now - 7200)
+    db.update_agent("97c214ac", dismissed_at=now - 3600)
+    live = [db.get_agent(aid) for aid in ("c324d784", "d0f3a031")]
+    initial = tmux.PaneSnapshot(tmux.current_server())
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    panes["%2"] = True
+    snapshots = iter([initial, panes])
+    monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: next(snapshots, panes))
+    # The third reviewer still has a process even though its pane disappeared.
+    env = f"BRINDLE_AGENT_ID=d0f3a031\0BRINDLE_HOME={os.environ['BRINDLE_HOME']}\0"
+    proc = procs.Proc.from_posix(4242, 1, b"brindle\0mcp\0", os.fsencode(env))
+    monkeypatch.setattr(procs, "table", lambda: {proc.pid: proc})
+    stopped = []
+    stand_in_for_stopping(monkeypatch, stopped)
+
+    if unavailable:
+        with monkeypatch.context() as probe:
+            if unavailable == "ps":
+                def broken_ps(table=None):
+                    if table is not None:
+                        return procs_ids(table)
+                    with monkeypatch.context() as command:
+                        command.setattr(procs.spawn, "read", lambda *a, **k: subprocess.CompletedProcess([], 1, ""))
+                        procs._ps("xww")
+                    return set()
+
+                procs_ids = procs.all_agent_ids
+                probe.setattr(procs, "all_agent_ids", broken_ps)
+            else:
+                def no_panes(agent):
+                    raise tmux.PanesUnknown("pane listing unavailable", {})
+
+                probe.setattr(agents, "own_panes", no_panes)
+            cull.sweep(db, now)
+            assert db.get_agent("97c214ab").status == "processing"
+            assert db.get_agent("97c214ab").dismissed_at is None
+
+    notes = cull.sweep(db, now)
+
+    finished = db.get_agent("97c214ab")
+    assert finished.status == "done"
+    assert view.agent_entry(db, finished, panes=panes)["status"] == "done"
+    assert not agents.counts_as_load(db, finished)
+    assert not agents.counts_as_load(db, finished, active_only=False)
+    dismissed = db.get_agent("97c214ac")
+    assert dismissed.status == "done" and dismissed.dismissed_at == now - 3600
+    assert [db.get_agent(a.id) for a in live] == live
+    assert stopped == [], notes
+
+    # Explicit pruning also encounters old rows whose checkout disappeared.
+    db.conn.execute("UPDATE workspaces SET path=? WHERE id=?", (str(repo / "missing"), ws.id))
+    assert cull.prune_stale_agents(db, now) == []
+    assert [db.get_agent(a.id) for a in live] == live
+    assert stopped == []
+
+
 @pytest.mark.parametrize("case,exit_,cause", [
     pytest.param("sweep", (143, None), "status 143 (SIGTERM)", marks=pytest.mark.variant("Sweep records wrapper exit 143 as failed and notifies")),
     ("leftover", (None, 15), "signal 15 (SIGTERM)"),    # the CLI itself was the pane's program
