@@ -223,12 +223,14 @@ def exchange_session(code: str, verifier: str, enable: bool | None = None) -> st
         raise ServiceError("unavailable", "Media sign-in is unavailable.", 503)
     with _local_runner() as store:
         _require_empty_local_queue(store)
-        token = _in_time(lambda: _redeem_code(code, verifier), time.monotonic() + _SIGN_IN_SECONDS, _sign_in_requests)
+        until = time.monotonic() + _SIGN_IN_SECONDS
+        token = _in_time(lambda: _redeem_code(code, verifier, until), until, _sign_in_requests)
         return set_session(token, locked_store=store, enable=enable)
 
 
-def _redeem_code(code: str, verifier: str) -> str:
-    with BytesIO(json.dumps({"code": code, "code_verifier": verifier}).encode()) as body, _ShortReply() as output:
+def _redeem_code(code: str, verifier: str, until: float) -> str:
+    payload = json.dumps({"code": code, "code_verifier": verifier}).encode()
+    with _TimelyBody(payload, until) as body, _ShortReply() as output:
         http_status, _ = _request("POST", "/auth/signin/brindle/exchange", {"Content-Type": "application/json"}, body, output)
         if http_status != 200:
             raise ServiceError("media_sign_in", "The Media server refused the sign-in.", 403 if http_status == 401 else 502)
@@ -266,7 +268,7 @@ class _ShortReply(BytesIO):
 
 
 class _TimelyBody(BytesIO):
-    """A request nobody waits for any more isn't sent: it could undo what the person did since."""
+    """A request nobody waits for any more isn't sent: it could undo what the person did since, or spend a code for nothing."""
 
     def __init__(self, data: bytes, until: float):
         super().__init__(data)
