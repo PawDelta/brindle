@@ -107,6 +107,10 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   const draft = useNewDraft();
   /* The project to start in: as opened, else the one a draft left here was for; or the one just added. */
   const [chosen, setChosen] = useState(() => initialRepo ?? draft.leftFor());
+  const choose = (repo: string) => {
+    setChosen(repo);
+    draft.set({ picked: true });
+  };
   /* The way of adding a project this screen was opened for, until a project is added: the
      composer that mounts once there is one must not open the picker or the clone form again. */
   const [intent, setIntent] = useState(add);
@@ -115,7 +119,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   const [dropping, setDropping] = useState(false);
   const added = (repo: Repo) => {
     setIntent(undefined);
-    setChosen(repo.repo_root);
+    choose(repo.repo_root);
     void reload();
   };
   useEffect(() => {
@@ -146,7 +150,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
           <div className="mx-auto flex min-h-full w-full max-w-[672px] flex-col pb-7 pt-s8">
             <h1 className={title}>Start a session</h1>
             <p className={`${lede} mt-1.5`}>Say what you want done. The supervisor plans it and hands out the work.</p>
-            <Composer client={client} draft={draft} repos={repos} sessions={sessions} reload={reload} refresh={refresh} onOpen={onOpen} onStarted={onStarted} chosen={chosen} onChoose={setChosen} pickFolder={pickFolder} onAdded={added} onSignIn={onSignIn} add={intent} dropped={dropped} dropping={dropping} />
+            <Composer client={client} draft={draft} repos={repos} sessions={sessions} reload={reload} refresh={refresh} onOpen={onOpen} onStarted={onStarted} chosen={chosen} onChoose={choose} pickFolder={pickFolder} onAdded={added} onSignIn={onSignIn} add={intent} dropped={dropped} dropping={dropping} />
             <div className="mt-auto pt-s4">
               <PracticeRow client={client} refresh={refresh} onStarted={onStarted} />
             </div>
@@ -353,7 +357,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
       const got = await post(on, how);
       // Before anything else: the session started, whichever project or page is shown by now. Its draft is
       // spent, and its warnings are said app-wide.
-      draft.sent();
+      draft.sent(repo);
       if (!("opened" in got)) warn(got.notes);
       if (!stillHere()) return;
       setIdentity(null);

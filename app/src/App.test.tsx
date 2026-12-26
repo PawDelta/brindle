@@ -1434,6 +1434,22 @@ describe("App", () => {
     expect(screen.getByTestId("attachment-chip")).toBeTruthy();
   });
 
+  it("a project picked in New session is still picked after the Inbox, with nothing written yet", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], sessions: [], workspaces: [root], inbox: [] });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
+    const project = () => screen.findByRole("button", { name: /^Project: / });
+    const first = (await project()).getAttribute("aria-label");
+    fireEvent.click(await project());
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getAllByRole("menuitemradio").find((el) => el.getAttribute("aria-checked") === "false")!);
+    const picked = (await project()).getAttribute("aria-label");
+    expect(picked).not.toBe(first);
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-place="sessions"]')!);
+    expect((await project()).getAttribute("aria-label")).toBe(picked);
+  });
+
   it("a held start that went through leaves an empty draft", async () => {
     const { daemon, prompt, saveAndStart, answer } = await drafted({ identity: true });
     await saveAndStart();
