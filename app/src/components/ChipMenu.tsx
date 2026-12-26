@@ -64,6 +64,18 @@ const SHAPES = {
 };
 export const CHIP = `${CHIP_BASE} text-ink ${SHAPES.app.chip} ${SHAPES.app.focus}`;
 
+/* The space an outline menu keeps from its chip and from the clipping pane's edges. */
+const OUTLINE_GAP = 8;
+
+/* The nearest ancestor that clips or scrolls its overflow (the pane a menu must stay inside), else the window. */
+function clipBounds(el: HTMLElement): { top: number; bottom: number; left: number; right: number } {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const s = getComputedStyle(p);
+    if (/hidden|auto|scroll|clip/.test(`${s.overflow} ${s.overflowX} ${s.overflowY}`)) return p.getBoundingClientRect();
+  }
+  return { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight };
+}
+
 /* A choice whose label is text is kept when it holds the query, ignoring case;
    actions, rules and choices with no text label always stay. */
 function matches(item: Entry, query: string) {
@@ -100,14 +112,22 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
   const menu = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const id = useId();
-  // An outline menu opened from a chip near the pane's right edge hangs from its right side instead, when its
-  // left-hung box would run past the window. Measured before paint, so it never shows in the wrong place.
-  const [hangRight, setHangRight] = useState(false);
+  // An outline menu is placed inside the nearest clipping ancestor (the pane that scrolls or hides overflow), not
+  // the window: it hangs from the chip's right when its left-hung box would pass that edge, opens upward when
+  // the room below is short, and is capped to the room it gets. Measured before paint; reset on close.
+  const [place, setPlace] = useState<{ hang: boolean; up: boolean; maxH: number; maxW: number }>();
   useLayoutEffect(() => {
-    if (!open) { setHangRight(false); return; }
-    if (!outline) return;
-    const r = menu.current?.getBoundingClientRect();
-    if (r && r.right > window.innerWidth - 8) setHangRight(true);
+    const m = menu.current;
+    const b = button.current;
+    if (!open || !outline || !m || !b) { setPlace(undefined); return; }
+    const clip = clipBounds(b);
+    if (clip.right <= clip.left || clip.bottom <= clip.top) return;     // not laid out (no geometry to place by)
+    const c = b.getBoundingClientRect();
+    const r = m.getBoundingClientRect();
+    const below = clip.bottom - c.bottom - OUTLINE_GAP;
+    const above = c.top - clip.top - OUTLINE_GAP;
+    const up = r.height > below && above > below;
+    setPlace({ hang: r.right > clip.right - OUTLINE_GAP, up, maxH: up ? above : below, maxW: clip.right - clip.left - 2 * OUTLINE_GAP });
   }, [open, outline]);
 
   useEffect(() => {
@@ -193,8 +213,8 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
           id={id}
           role="menu"
           aria-label={label}
-          className={`absolute ${hangRight ? "right-0" : "left-0"} top-[calc(100%+8px)] z-20 flex flex-col ${shape.menu} ${shape.scroll} border border-line-strong bg-surface-2 p-1.5 shadow-xl`}
-          style={{ width }}
+          className={`absolute ${place?.hang ? "right-0" : "left-0"} ${place?.up ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"} z-20 flex flex-col ${shape.menu} ${shape.scroll} border border-line-strong bg-surface-2 p-1.5 shadow-xl`}
+          style={place ? { width, maxHeight: place.maxH, maxWidth: place.maxW } : { width }}
           onKeyDown={keys}
         >
           {searchable && (
