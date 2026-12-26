@@ -1,13 +1,13 @@
 /* System notifications and the tray badge for the Inbox. An item whose key
    wasn't in the previous snapshot is new. PR openings and decisions survive
-   push gaps and relaunches. The first snapshot records what is already waiting. */
+   push gaps and relaunches. The first owned read catches up on missed mentions and DMs. */
 
 import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, onAction, registerActionTypes, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
-import { CHAT_PREFIX, chatLink } from "../../lib/deeplink";
+import { CHAT_PREFIX, INBOX_LINK, chatLink } from "../../lib/deeplink";
 import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
 import type { ChatHere, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -78,6 +78,21 @@ function savePrHistory(storageKey: string, history: string[]): void {
   }
 }
 
+// Only an Inbox read owned by this person can advance their last-seen time.
+function recordChatRead(org: string, sub: string, first: boolean): number | null {
+  const key = `brindle.inbox.chat-last-seen.${JSON.stringify([org, sub])}`;
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    const saved = first ? localStorage.getItem(key) : null;
+    localStorage.setItem(key, JSON.stringify(now));
+    if (!saved) return null;
+    const previous = JSON.parse(saved);
+    return Number.isSafeInteger(previous) && previous > 0 && previous <= now ? previous : null;
+  } catch {
+    return null;
+  }
+}
+
 export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader | null): () => void {
   // @here messages already looked at, those a pause kept waiting, and the messages (org/conv/seq) a
   // notification was raised for.
@@ -92,15 +107,16 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
   const seenDecisions = savedPrDecisions();
   let last: InboxItemDTO[] | null = null;
   let counted: number | null = null;
-  // Team chat's pause (card c2): the chat rows that arrived while paused, by key, raised when it ends.
-  const held = new Set<string>();
+  // Missed messages are grouped on the first owned read. A pause defers both these and live rows.
+  const held = new Map<string, "missed" | "live">();
   // The chat generation (store/chat.ts gen) they were held under.
   let heldGen = store.getState().chat.gen;
   let wake: ReturnType<typeof setTimeout> | undefined;
   let wakeFor = 0;
 
   let stopped = false;
-  const raise = (item: InboxItemDTO) => {
+  type Notice = { title: string; body: string; link?: string; session?: string; current: () => boolean };
+  const raise = (item: InboxItemDTO, missed?: Notice[]) => {
     const body = describe(item);
     const title = item.kind === "pr_ready" ? READY_TITLE : kindLabel(item);
     if (!item.chat) {
@@ -124,18 +140,21 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
       // A thread's link numbers the reply (thread_seq), not the channel; a row without it opens the thread.
       link = chatLink({ org, conv, ...(root ? { root, seq: thread_seq ?? undefined } : seq ? { seq } : {}) });
     }
-    sink.notify(title, body, link, item.root_id ?? undefined, () => {
+    const current = () => {
       const state = store.getState();
       const now = state.chat;
       if (stopped || !state.chatInboxSynced || !chatAccountFresh(now, account)
         || now.removed.get(org)?.has(conv) || now.rejoins.get(conv) !== membership) return false;
       const prefs = chatPrefs(state);
+      if (missed && prefs.muted?.has(conv)) return false;
       if (chatPaused(prefs) || (prefs.notify !== "all" && prefs.notify !== "mentions")) return false;
       return activeRows(state.inbox, partOf(item), null, prefs).some((row) => row.items.some((live) =>
         live.chat?.org === org && live.chat.conv === conv && itemKey(live) === key && live.kind === item.kind
         && (live.chat.root ?? 0) === (root ?? 0) && live.chat.seq === seq
         && !live.read && chatNotifies(live, prefs) && describe(live) === body));
-    });
+    };
+    if (missed) missed.push({ title, body, link, session: item.root_id ?? undefined, current });
+    else sink.notify(title, body, link, item.root_id ?? undefined, current);
   };
 
   /* A new @here message has no Inbox row: it notifies like a mention, under the same level, mute, pause
@@ -222,7 +241,9 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     if (inbox !== last) {
       last = inbox;
       const keys = new Set(inbox.map(itemKey));
-      for (const key of held) if (!keys.has(key)) held.delete(key);
+      for (const key of held.keys()) if (!keys.has(key)) held.delete(key);
+      const account = state.chatInboxSynced && verifiedChatAccount(chat);
+      const since = account ? recordChatRead(account.org, account.sub, !seenChat) : null;
       const active = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       let prsChanged = false;
       let decisionsChanged = false;
@@ -244,8 +265,12 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
-        if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing && canNotify(item)) {
-          if (item.chat && paused) held.add(itemKey(item));
+        if (since !== null && item.chat && (item.kind === "chat_mention" || item.kind === "chat_direct")
+          && (item.created_at ?? 0) > since && !item.read && active.has(item) && !prefs.muted?.has(item.chat.conv)
+          && allowed(item, prefs)) {
+          held.set(itemKey(item), "missed");
+        } else if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing && canNotify(item)) {
+          if (item.chat && paused) held.set(itemKey(item), "live");
           else raise(item);
         }
         // A failure card also establishes that the PR is already open.
@@ -270,8 +295,21 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     // badge and the Inbox still update, and a wake is set for its end.
     if (held.size && !paused) {
       const shown = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
-      for (const item of inbox) if (held.has(itemKey(item)) && shown.has(item) && item.read !== true && canNotify(item)) raise(item);
+      const missed: Notice[] = [];
+      for (const item of inbox) {
+        const source = held.get(itemKey(item));
+        if (!source || !shown.has(item) || item.read || !canNotify(item)) continue;
+        if (source === "live") raise(item);
+        else if (item.chat && !prefs.muted?.has(item.chat.conv)) raise(item, missed);
+      }
       held.clear();
+      if (missed.length === 1) {
+        const { title, body, link, session, current } = missed[0];
+        sink.notify(title, body, link, session, current);
+      } else if (missed.length > 1) {
+        sink.notify("Team chat", `${missed.length} new messages for you`, INBOX_LINK, undefined,
+          () => missed.every((notice) => notice.current()));
+      }
     }
     const until = paused && (held.size || chat.here.some((e) => !heard.has(e))) ? (prefs.pauseUntil ?? 0) * 1000 : 0;
     if (until !== wakeFor) {
@@ -324,6 +362,7 @@ export interface NotificationApi {
 }
 
 const PR_ACTIONS = "pr-opened";
+const inAppLink = (link: string) => link === INBOX_LINK || link.startsWith(CHAT_PREFIX);
 export const OPEN_ON_GITHUB = "open-github";
 
 /* A notification the shell shows itself (src-tauri notifications.rs). */
@@ -355,7 +394,7 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
         if (event.actionId !== OPEN_ON_GITHUB && event.actionId !== "tap") return;
         reveal();
         if (typeof url !== "string") return;
-        if (url.startsWith(CHAT_PREFIX)) inApp(url);
+        if (inAppLink(url)) inApp(url);
         else void open(url);
       }),
     ]).catch(() => {
@@ -377,7 +416,7 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
         if (link) await listen();
         if (!current()) return;
         if (link) {
-          api.sendNotification({ title, body, ...(link.startsWith(CHAT_PREFIX) ? {} : { actionTypeId: PR_ACTIONS }), extra: { url: link } });
+          api.sendNotification({ title, body, ...(inAppLink(link) ? {} : { actionTypeId: PR_ACTIONS }), extra: { url: link } });
         } else api.sendNotification({ title, body });
       });
     },
