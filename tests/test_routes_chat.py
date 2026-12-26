@@ -824,7 +824,8 @@ def test_search_finds_unopened_thread(monkeypatch):
 
 
 @pytest.mark.variant("Root dates, handle ownership, paging bounds and incomplete loads independently hide replies")
-@pytest.mark.parametrize("case", ["older-root", "renamed-sender", "all-channels-sender", "uncached-sender", "unverified-sender",
+@pytest.mark.parametrize("case", ["older-root", "renamed-sender", "all-channels-sender", "uncached-sender", "left-channel-sender",
+                                  "unverified-sender",
                                   "next-page", "thread-cap", "capped-next-page", "before-thread-cap", "after-thread-cap",
                                   "page-cap", "refused-cursor", "partial-thread"])
 def test_search_discovery_covers_unopened_replies(monkeypatch, case):
@@ -854,15 +855,16 @@ def test_search_discovery_covers_unopened_replies(monkeypatch, case):
         params["before"] = str(reply_at + 2)
     if case == "unverified-sender":     # the old handle's new owner wrote nothing that matches
         api.threads[conv, 1][1]["text"] = "other"
-    if case == "uncached-sender":       # nothing of Bea's is here yet, and newer threads would fill the budget
-        api.roster = ({"sub": BEA["sub"], "handle": "beatrice"},)
+    people = [] if case == "all-channels-sender" else [{"sub": BEA["sub"], "handle": "beatrice"}]
+    if case in ("uncached-sender", "left-channel-sender"):      # newer threads would fill the budget
+        api.roster = ({"sub": BEA["sub"], "handle": "beatrice", "former": True},)
         params.update(sender=BEA["sub"], before=str(reply_at + 2))
-        api.log[conv] = [{"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at, "by": ME, "text": "root"}
-                         for seq in range(1, 8)]
+        api.log[conv] = [{"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at, "text": "root",
+                          "by": BEA if case == "left-channel-sender" and seq == 1 else ME} for seq in range(1, 8)]
         for root in range(2, 8):
             api.threads[conv, root] = [{"t": "message", "seq": 1, "id": f"{conv}:{root}:1", "at": reply_at, "by": ME,
                                         "text": "warm"}]
-    if case in ("all-channels-sender", "uncached-sender"):
+    if case in ("all-channels-sender", "uncached-sender", "left-channel-sender"):
         del params["conv"]
     if case in ("next-page", "page-cap", "refused-cursor", "renamed-sender", "all-channels-sender"):
         count = 21 if case in ("next-page", "refused-cursor") else 100
@@ -900,7 +902,7 @@ def test_search_discovery_covers_unopened_replies(monkeypatch, case):
 
     signed_in(monkeypatch, api)
     monkeypatch.setattr(api, "members", api.member_roster)
-    monkeypatch.setattr(api, "people", lambda q: {"people": list(api.roster)}, raising=False)
+    monkeypatch.setattr(api, "people", lambda q: {"people": people}, raising=False)
     db = DB()
     synced(db, conv, api.log[conv])
     got = chat_search(db, params, {})

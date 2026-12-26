@@ -854,25 +854,25 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
         if conv:
             ask["channel"] = conv
         if sender:
-            # A cached message can point to a roster. Only a live roster can verify the handle
-            # and membership in one of the channels the server will search. Everywhere, someone with
-            # no message here yet is looked up in the live people list the filter offered them from.
-            roster_conv = conv
-            if roster_conv is None:
+            # Only a live list verifies the handle: the channel's, or Everywhere the organization's people.
+            # Those are capped, so someone left out is looked for in the channel they last wrote in.
+            places = [conv]
+            if conv is None:
                 row = db.conn.execute(
                     "SELECT conv FROM chat_messages WHERE org=? AND by_sub=? AND kind='message' "
                     "ORDER BY at DESC LIMIT 1", (org, sender)).fetchone()
-                if row is not None:
-                    roster_conv = row[0]
-            try:
-                roster = (link.api.members(roster_conv).get("members") if roster_conv
-                          else link.api.people("").get("people")) or []
-            except Exception:  # noqa: BLE001 - without a verified handle, filter by subject in the cache
-                roster = []
-            for person in roster:
-                if (isinstance(person, dict) and person.get("sub") == sender and not person.get("former")
-                        and not person.get("ai") and isinstance(person.get("handle"), str) and person["handle"]):
-                    ask["sender"] = person["handle"]
+                places += [row[0]] if row is not None else []
+            for place in places:
+                try:
+                    listed = (link.api.members(place).get("members") if place
+                              else link.api.people("").get("people")) or []
+                except Exception:  # noqa: BLE001 - without a verified handle, filter by subject in the cache
+                    continue
+                handle = next((p["handle"] for p in listed if isinstance(p, dict) and p.get("sub") == sender
+                               and not p.get("former") and not p.get("ai")
+                               and isinstance(p.get("handle"), str) and p["handle"]), None)
+                if handle:
+                    ask["sender"] = handle
                     break
 
         def cached_hit(ident: str, root: int, seq: int) -> bool:
