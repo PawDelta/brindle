@@ -148,9 +148,11 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   });
 
   /* `people` is a list of names from current servers, or a count from older ones: one name is shown as is. */
-  const names = Array.isArray(rule.people) ? rule.people.filter((n) => typeof n === "string" && n.trim() !== "" && !n.includes("@")) : [];
-  const peopleCount = Array.isArray(rule.people) ? names.length : rule.people ?? 0;
-  const seenBy = names.length === 1 ? names[0] : peopleCount ? `${peopleCount} ${peopleCount === 1 ? "person" : "people"}` : "";
+  // Everyone counts; an address is counted but never shown as a name.
+  const listed = Array.isArray(rule.people) ? rule.people.filter((n) => typeof n === "string" && n.trim() !== "") : [];
+  const peopleCount = Array.isArray(rule.people) ? listed.length : rule.people ?? 0;
+  const named = listed.filter((n) => !n.includes("@"));
+  const seenBy = listed.length === 1 && named.length === 1 ? named[0] : peopleCount ? `${peopleCount} ${peopleCount === 1 ? "person" : "people"}` : "";
   const seen = [rule.branches ? `${rule.branches} branch${rule.branches === 1 ? "" : "es"}` : "", seenBy].filter(Boolean);
   const decision = known?.decision ?? null;
   const resolved = !!decision;
