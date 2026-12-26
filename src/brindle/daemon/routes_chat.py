@@ -246,9 +246,9 @@ def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, 
     row["behind"] = bool(cached) and head > int(cached["have"])
     row["unread"] = head > read
     if db is not None and cached:
-        plans_only, row["unread_messages"] = (
+        quiet_tail, row["unread_messages"] = (
             chat_cache.unread_tail(db, cached["org"], cached["conv"], read, head) if head > read else (False, 0))
-        row["unread"] = head > read and (row["behind"] or not plans_only)
+        row["unread"] = head > read and (row["behind"] or not quiet_tail)
     return ChatConvDTO.model_validate(row).to_json()
 
 

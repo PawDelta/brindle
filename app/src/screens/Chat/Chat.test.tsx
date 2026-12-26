@@ -8,7 +8,7 @@ import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
 import type { Route } from "../../routes";
-import { isHeld, threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
+import { convMark, isHeld, threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
 import { SessionsContext, SessionsProvider, type SessionsFeed } from "../../store/sessions";
 import { plansPanelOpen, savePlansPanelOpen } from "../../store/storage";
 import { createAppStore } from "../../store/store";
@@ -20,7 +20,7 @@ import { connectDaemon, inTestContext, renderApp } from "../../test/harness";
 import { clearChatDrafts } from "../Session/Chat/Composer";
 import { Notifications } from "../Settings/Notifications";
 import { DirectPeopleProvider } from "./sidebarPeople";
-import { ChannelView, LINK_GRACE_MS, READ_EVERY_MS, useReadMarker } from "./ChannelView";
+import { ChannelView, LINK_GRACE_MS, useReadMarker } from "./ChannelView";
 import { ChannelsPage } from "./ChannelsPage";
 import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
@@ -149,7 +149,7 @@ describe("Chat", () => {
     expect(reads.at(-1)).toBe("c_general:1");                         // read after the newest, not reloaded
   });
 
-  it("keeps the newest message in view as a card grows unless the reader scrolled up", async () => {
+  it("marks a viewed chat read", async () => {
     const observed = new Map<Element, () => void>();
     vi.stubGlobal("ResizeObserver", class {
       constructor(private resize: () => void) {}
@@ -157,10 +157,15 @@ describe("Chat", () => {
       unobserve(target: Element) { observed.delete(target); }
       disconnect() { for (const [el, cb] of observed) if (cb === this.resize) observed.delete(el); }
     });
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     try {
+      const store = createAppStore();
       const { client } = fakeChat([message(1, "last message")]);
-      render(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />);
+      store.dispatch({ type: "chat_state", state: await client.chatState() });
+      render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
       await screen.findByText("last message");
+      const mark = () => convMark(store.getState().chat.convs.c_general).state;
+      expect(mark()).toBe("unread");
       const log = screen.getByRole("log", { name: "Messages" });
       let height = 300;
       Object.defineProperty(log, "scrollHeight", { get: () => height });
@@ -169,22 +174,22 @@ describe("Chat", () => {
       const resize = () => act(() => {
         for (const [el, callback] of observed) if (log.contains(el)) callback();
       });
-      height = 500;
-      resize();
-      expect(log.scrollTop).toBe(500);
-
       // The scroll event from pinning the list can arrive after the card grows again.
-      height = 543;
+      height = 500;
       fireEvent.scroll(log);
-      resize();
-      expect(log.scrollTop).toBe(543);
+      expect(mark()).toBe("unread");
+      focus.mockReturnValue(true);
+      await act(async () => { resize(); });
+      expect(log.scrollTop).toBe(500);
+      expect(mark()).toBe("none");
 
-      fireEvent.scroll(log, { target: { scrollTop: 518 } });
+      log.scrollTop = 475; // The browser has moved the viewport but has yet to send the scroll event.
       height = 700;
       resize();
-      expect(log.scrollTop).toBe(518);
+      expect(log.scrollTop).toBe(475);
     } finally {
       cleanup();
+      focus.mockRestore();
       vi.unstubAllGlobals();
     }
   });
@@ -491,7 +496,6 @@ describe("Chat draft_isolation", () => {
   });
 
   it("failed_marker another look at the same end can mark it read after a failed PUT", async () => {
-    vi.useFakeTimers();
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     try {
       const store = createAppStore();
@@ -509,28 +513,21 @@ describe("Chat draft_isolation", () => {
         wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider>,
       });
       result.current(2);
-      await vi.advanceTimersByTimeAsync(READ_EVERY_MS);
       result.current(2);
       expect(attempts).toBe(1);
       await act(async () => first.done());
-      await vi.advanceTimersByTimeAsync(READ_EVERY_MS);
       expect(attempts).toBe(1);
 
       await act(async () => result.current(2));
       expect(attempts).toBe(2);
-      result.current(2);
-      await vi.advanceTimersByTimeAsync(READ_EVERY_MS - 1);
-      expect(attempts).toBe(2);
-      await vi.advanceTimersByTimeAsync(1);
+      await act(async () => result.current(2));
       expect(store.getState().chat.convs.c_general.read_seq).toBe(2);
     } finally {
-      vi.useRealTimers();
       vi.restoreAllMocks();
     }
   });
 
   it("stale_channel an outstanding read neither marks the next account nor sends its queued followup", async () => {
-    vi.useFakeTimers();
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     try {
       const store = createAppStore();
@@ -546,11 +543,9 @@ describe("Chat draft_isolation", () => {
       result.current(2);
       act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
       await act(async () => read.done({ conv: "c_general", read_seq: 1, mentions: 0 }));
-      await vi.advanceTimersByTimeAsync(READ_EVERY_MS);
       expect(reads).toEqual([1]);
       expect(store.getState().chat.convs.c_general.read_seq).toBeUndefined();
     } finally {
-      vi.useRealTimers();
       vi.restoreAllMocks();
     }
   });
@@ -1024,10 +1019,18 @@ describe("Chat event_reads", () => {
   });
 
   it("event_reads message 1 then an edit at 2: opening the channel reads through 2 and clears unread", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
     const { store, reads } = open({ head: 2, have: 2 });
     await screen.findByText("first", { selector: "p" });
     await waitFor(() => expect(reads).toContainEqual({ seq: 2, root: undefined }));
     await waitFor(() => expect(store.getState().chat.convs.c_general.unread).toBe(false));
+
+    const { gen, open: windows } = store.getState().chat;
+    await act(async () => {
+      store.dispatch({ type: "chat_page", conv: "c_general", gen, opened: windows.c_general.opened, asked: 3,
+        page: { messages: [message(3, "arrived while open")], pending: [], have: 3, head: 3, more: false } });
+    });
+    expect(store.getState().chat.convs.c_general.read_seq).toBe(3);
   });
 
   it("event_reads a log the daemon has not synced past 2 is read through 2 only, never through its head", async () => {

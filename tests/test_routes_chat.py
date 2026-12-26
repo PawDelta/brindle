@@ -18,6 +18,7 @@ from brindle import chat_cache, plan_outbox
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.pro import chat_link
+from brindle.pro.auth import TransportError
 
 K1, K2 = "1" * 32, "2" * 32       # idempotency keys, as the app makes them
 ME = {"kind": "person", "sub": "usr_me", "device": "d1"}
@@ -1364,16 +1365,26 @@ def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(
     jon = {"kind": "person", "sub": "usr_jon"}
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
-    def count() -> int:
-        return client.get("/v1/chat").json()["conversations"][0]["unread_messages"]
+    def row() -> dict:
+        return client.get("/v1/chat").json()["conversations"][0]
 
     # Jon's message, my answer from another computer, and Jon's edit of his: one message is for me.
     synced(db, "d_jon", [{"t": "message", "seq": 1, "id": "d_jon:1", "at": 1, "by": jon, "text": "hi"},
                          {"t": "message", "seq": 2, "id": "d_jon:2", "at": 2, "by": ME, "text": "yes"},
                          {"t": "edit", "seq": 3, "at": 3, "by": jon, "target": 1}])
-    assert count() == 1
+    assert row()["unread_messages"] == 1
+    assert row()["unread"] is True
     synced(db, "d_jon", [{"t": "delete", "seq": 4, "at": 4, "by": jon, "target": 1}])
-    assert count() == 0
+    assert row()["unread_messages"] == 0
+
+    client.put("/v1/chat/conversations/d_jon/read", json={"seq": 4}).raise_for_status()
+    # The same account's message from another device must leave the read conversation clear.
+    synced(db, "d_jon", [{"t": "message", "seq": 5, "id": "d_jon:5", "at": 5, "by": ME, "text": "mine"}])
+    assert row()["unread"] is False
+    synced(db, "d_jon", [{"t": "thread", "seq": 6, "at": 6, "by": ME, "root": 5, "thread_seq": 1}])
+    assert row()["unread"] is False
+    synced(db, "d_jon", [{"t": "thread", "seq": 7, "at": 7, "by": jon, "root": 5, "thread_seq": 2}])
+    assert row()["unread"] is True
 
 
 def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
@@ -1391,6 +1402,14 @@ def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_whi
     muted = client.put("/v1/chat/conversations/c_general/prefs", json={"muted": True})
     assert muted.json()["muted"] is True
     assert not [c for c in api.calls if c[0] in ("read", "prefs")]       # nothing has reached the server yet
+
+    def disconnected(*_args):
+        raise TransportError("offline", network="offline")
+
+    with monkeypatch.context() as offline:
+        offline.setattr(api, "set_read", disconnected)
+        asyncio.run(link.deliver("c_general"))
+        assert client.get("/v1/chat").json()["conversations"][0]["unread"] is False
 
     asyncio.run(link.deliver("c_general"))
     # One read row (the one that moved the marker back was never queued), then the mute, without the key.

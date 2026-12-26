@@ -48,7 +48,10 @@ function mount() {
   // What the server sends: the conversation's new head (and mention count), and any Inbox row.
   const arrive = async (conv: string, fields: Partial<ChatConvDTO>, ...inbox: InboxItemDTO[]) => {
     daemon.data.inbox = [...(daemon.data.inbox ?? []), ...inbox];
-    store.dispatch({ type: "chat_conv", conv, row: { ...store.getState().chat.convs[conv], ...fields } });
+    const row = { ...store.getState().chat.convs[conv], ...fields };
+    const chat = daemon.data.chat!;
+    chat.state.conversations = chat.state.conversations?.map((current) => current.conv === conv ? { ...row } : current);
+    store.dispatch({ type: "chat_conv", conv, row });
     await act(async () => { await sync.refresh(); });
   };
   const side = (conv: string) => document.querySelector<HTMLElement>(`button[data-conv="${conv}"]`)!;
