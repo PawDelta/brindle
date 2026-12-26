@@ -689,16 +689,23 @@ describe("SessionScreen", () => {
     const types = ["Files"];
     const area = screen.getByTestId("terminal-surface");
     const lit = () => within(box).getByTestId("chat-composer").hasAttribute("data-dropping");
+    // The screen-reader announcement lives in a region mounted before any drag: it gains the drop word on enter and loses it on leave.
+    const announcer = within(box).getByTestId("chat-drop-live");
+    const announced = () => announcer.textContent !== "";
+    expect(announced()).toBe(false);
     fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
     expect(lit()).toBe(true);
+    expect(announced()).toBe(true);
     // The draft has text, so the placeholder is hidden: the prompt shows in the box's status line instead.
     expect(within(box).getByTestId("chat-drop-prompt").hasAttribute("data-dropping")).toBe(true);
     fireEvent.dragLeave(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
     expect(lit()).toBe(false);
+    expect(announced()).toBe(false);
     fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
     fireEvent.drop(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
     await waitFor(() => expect(within(box).getAllByTestId("attachment-chip")).toHaveLength(1));
     expect(lit()).toBe(false);
+    expect(announced()).toBe(false);
     expect(draft.value).toBe("Look at this");
     fireEvent.paste(draft, { clipboardData: { getData: () => "", files: [shot("b.png")] } });
     await waitFor(() => expect(within(box).getAllByTestId("attachment-chip")).toHaveLength(2));
