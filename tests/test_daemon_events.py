@@ -541,18 +541,21 @@ class _EventClient:
             if predicate(msg):
                 return msg, seen
 
-    async def close(self, limit: float = 5.0) -> None:
+    async def close(self, limit: float = 5.0, *, force: bool = False) -> None:
         import asyncio
 
-        if self._closed:
+        if not self._closed:
+            self._closed = True
+            self._in.put_nowait({"type": "websocket.disconnect", "code": 1000})
+        if self.task.done():
+            await self.task
             return
-        self._closed = True
-        self._in.put_nowait({"type": "websocket.disconnect", "code": 1000})
         try:
-            await asyncio.wait_for(self.task, limit)
+            await asyncio.wait_for(asyncio.shield(self.task), limit)
         except asyncio.TimeoutError:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+            if force:
+                self.task.cancel()
+                await asyncio.gather(self.task, return_exceptions=True)
             raise AssertionError(f"event route did not shut down within {limit}s") from None
 
 
@@ -668,7 +671,7 @@ def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
         finally:
             release.set()
             clients = [c for c in (ws1, ws2) if c is not None]
-            await asyncio.gather(*(c.close() for c in clients), return_exceptions=True)
+            await asyncio.gather(*(c.close(force=True) for c in clients), return_exceptions=True)
 
     asyncio.run(main())
 
@@ -756,7 +759,7 @@ def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, mo
             await ws.close()
         finally:
             head_moved.set()
-            await asyncio.gather(ws.close(), return_exceptions=True)
+            await asyncio.gather(ws.close(force=True), return_exceptions=True)
 
     asyncio.run(main())
 
