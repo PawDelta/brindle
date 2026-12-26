@@ -48,13 +48,16 @@ class Library:
         self.sign_offs, self.author, self.refuse_accept = [], "u_e", False
         self.answer_status, self.refuse_suggest = 200, False     # once committed, answer this; refuse before committing
         self.refuse_vote, self.draft, self.reject_section = False, None, None
-        self.frozen = None                          # the version frozen out of the live draft right now
+        self.frozen, self.seq = None, 1             # the version frozen out of the live draft right now; its last write
+        self.as_built, self.before_mark = [], False     # revisions marked as built; a server without the mark
         self.title = "Cloud workers"               # the doc's entry; the design view carries no title
         remote.routes.update({
             f"GET {DESIGN}/people": lambda f, h: (200, {"people": []}),
             f"GET {BASE}": lambda f, h: (200, {"id": DOC, "version": self.rev, "title": self.title}),
-            f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "frozen": self.frozen, "snapshot": base64.b64encode(
-                self.draft.export_snapshot()).decode()}),
+            f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "seq": self.seq, "frozen": self.frozen, "snapshot": base64.b64encode(
+                self.draft.export_snapshot()).decode(), "texts": {    # an empty text has no container, so no entry
+                    sid: text for sid in ["lede", *(s["id"] for s in self.content["sections"])]
+                    if (text := self.draft.text(sid))}}),
             **{f"POST {DESIGN}/threads/{n}": functools.partial(self.act, n) for n in range(1, 12)},
             f"POST {DESIGN}/comments": self.comment, f"POST {DESIGN}/suggestions": self.suggest,
             f"POST {DESIGN}/votes": self.vote,
@@ -175,18 +178,29 @@ class Library:
             return 409, {"error": "live_draft"}
         if refused := self._section_refusal(form):
             return refused
+        if refused := self.mark(form):
+            return refused
         if form["rev"] != self.rev:
             return 409, {"error": "stale", "rev": self.rev}
-        self.rev, self.content = self.rev + 1, {k: copy.deepcopy(v) for k, v in form.items() if k != "rev"}
+        self.rev, self.content = self.rev + 1, {k: copy.deepcopy(v) for k, v in form.items()
+                                                if k not in ("rev", "as_built")}
+        self.as_built += [self.rev] if form.get("as_built") else []
         self.votes = {}                                    # votes belong to the revision they were cast on
         if self.lose_answer:
             raise auth.AuthError("offline", code="network")
         return 200, self.view()
 
+    def mark(self, form):
+        """The refusal of a version marked as built by a server from before the mark, else None."""
+        if "as_built" in form and self.before_mark:
+            return 422, {"detail": [{"type": "extra_forbidden", "loc": ["body", "as_built"]}]}
+        return None
+
     def open_draft(self):
-        """As the relay: the head's text, seeded once, becomes the live draft."""
-        self.draft = SharedDoc.new({"lede": self.content["lede"],
-                                    **{s["id"]: s["markdown"] for s in self.content["sections"]}})
+        """As the relay: the head's text, seeded once, becomes the live draft. An empty text gets no
+        container in it."""
+        texts = {"lede": self.content["lede"], **{s["id"]: s["markdown"] for s in self.content["sections"]}}
+        self.draft = SharedDoc.new({sid: text for sid, text in texts.items() if text})
 
     def freeze(self):
         """The author freezes the draft: its text is the next version."""
@@ -619,6 +633,7 @@ def test_ask_the_supervisor_on_a_local_doc(db, parts):
 
 def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(db, parts, backend, monkeypatch):
     """Sharing, editing reviewers, a teammate's sign-off and the build, as the app drives them."""
+    from brindle import bus
     from brindle.pro import library_folders
 
     pid, lib, net = parts
@@ -654,7 +669,10 @@ def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(d
         assert post("decide", rev=1, approved=True).json()["error"]["code"] == "gate_closed"
 
         # The owner signs from the doc; a teammate signs in the Library and the sync brings it back.
+        before_sign_off = bus.tail(db)[-1]["id"]
         assert post("sign-off", rev=1).json()["gate"]["signed"] == 1
+        assert any(e["payload"].get("doc_id") == DOC
+                   for e in bus.tail(db, before_sign_off, kinds=("visual.plan_changed",)))
         lib.sign_offs.append({"rev": 1, "sub": "u_a", "at": 9.0})
         assert post("sync").json()["gate"]["state"] == "ready"
         from brindle.pro import shared_reader
@@ -1396,11 +1414,14 @@ def test_an_accept_the_library_refuses_holds_the_text_until_it_goes_through(db, 
     assert len(sent(backend, f"POST {DESIGN}/threads/1")) == 2
 
 
-def test_acceptances_replay_in_order_on_the_text_each_was_made_on(db, parts, backend):
+def test_acceptances_replay_in_order_on_the_text_each_was_made_on(db, parts, backend, monkeypatch):
     pid, lib, net = parts
     sd.share(db, pid, TEAM, **net)
-    plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 1, "summary", 0, "Workers", "Hosts"), 1)
-    plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 2, "summary", 0, "Hosts", "Agents"), 2)
+    with monkeypatch.context() as m:        # both in one tick of a coarse clock, as on Windows
+        tick = time.time()
+        m.setattr(time, "time", lambda: tick)
+        plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 1, "summary", 0, "Workers", "Hosts"), 1)
+        plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 2, "summary", 0, "Hosts", "Agents"), 2)
 
     # The suggestion can't be made yet: nothing goes past it, and the text waits.
     lib.refuse_suggest = True

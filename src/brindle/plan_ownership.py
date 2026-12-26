@@ -751,12 +751,19 @@ def _builder(db, doc_id: str) -> str | None:
     return row["id"] if row else None
 
 
-def _start_session(db, repo_root: str) -> str:
+def _start_session(db, repo_root: str, *, start: str | None = None) -> str:
     """A new supervisor session in its own worktree of ``repo_root``, its CLI launched behind
-    the answer, with no first message: the session's root agent id."""
+    the answer, with no first message: the session's root agent id. ``start``: the commit its
+    branch starts at, else the default branch as just fetched."""
+    from concurrent.futures import Future
+
     from brindle.service import sessions as svc
 
-    got = svc.start(db, repo_root, choice="n", defer=True)
+    at: Future[str] | None = None
+    if start is not None:
+        at = Future()
+        at.set_result(start)
+    got = svc.start(db, repo_root, choice="n", defer=True, fetched=at)
     if not isinstance(got, svc.Started):
         raise ServiceError("conflict", "a session to build this plan in couldn't be started", 409)
     return got.agent.id
@@ -2126,9 +2133,12 @@ def _sign_off_owed(db, plan_id: str, review: dict, me: str, rev: int | None) -> 
 
 def _building_unclaimed(db, p: dict, v: dict | None, review: dict) -> bool:
     """Whether version ``v`` builds here with no claim of it stored: none at all, or this account's
-    own on an earlier version. Never when the claim is on a later one: another copy builds that."""
+    own on an earlier version. Never when the claim is on a later one: another copy builds that.
+    Never for a version updated to as-built: the claim stays on the one that was built."""
     from brindle import plan_progress
 
+    if v is not None and v["as_built_commit"] is not None:
+        return False
     if v is None or v["state"] not in plan_progress.BUILDING or p["state"] not in plan_progress.BUILT_STATES:
         return False
     if plan_progress.claim_of(review) is None:

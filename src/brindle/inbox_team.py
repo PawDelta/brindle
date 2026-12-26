@@ -24,7 +24,7 @@ from sqlite3 import Connection
 
 from brindle import bus
 from brindle.db import DB
-from brindle.service.dto import InboxItemDTO, PersonDTO, SignoffDTO
+from brindle.service.dto import ChatInboxDTO, ChatSenderDTO, InboxItemDTO, PersonDTO, SignoffDTO
 
 log = logging.getLogger(__name__)
 
@@ -41,26 +41,46 @@ PROGRESS = "signoff_progress"       # the Inbox's own kind for a design's sign-o
 # (ownership:<doc_id>), a newer change replacing an older one, holding who did it ("by") and the owner now.
 TAKEN, RELEASED = "plan_taken", "plan_released"
 ASSIGNED, MOVED, ADMIN_RELEASED = "plan_assigned", "plan_moved", "plan_admin_released"
-OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED)
+# The owner updated a plan this person approves to match the code (plan_as_built): told, not asked. Its row
+# is like the ones above, with no owner; the feed names who did it "sender".
+AS_BUILT = "plan_as_built"
+OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED, AS_BUILT)
 OWNERSHIP_REASON = {TAKEN: "Took your plan", RELEASED: "Released the plan", ASSIGNED: "Assigned to you",
-                    MOVED: "Moved the plan", ADMIN_RELEASED: "An admin released the plan"}
+                    MOVED: "Moved the plan", ADMIN_RELEASED: "An admin released the plan",
+                    AS_BUILT: "Updated the plan to match the code"}
 FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
+# Team chat (docs/design/team-chat/spec.md 5.9, card c2): rows that point at no design, each holding the
+# message's organization, conversation, sequence and sender. The server's kind -> the Inbox's.
+CHAT_KINDS = {"mention": "chat_mention", "direct": "chat_direct", "thread_reply": "chat_thread_reply",
+              "question": "chat_question", "answer": "chat_answer", "told": "chat_told",
+              "work_request": "chat_work_request", "permission": "permission", "rule_suggestion": "chat_rule_suggestion"}
+CHAT_REASON = {"mention": "Mentioned you", "direct": "Sent you a message", "thread_reply": "Replied in a thread",
+               "question": "Asked you", "answer": "Answered", "told": "Sent you a request",
+               "work_request": "Asked for work", "permission": "Asks permission", "rule_suggestion": "Suggests a rule"}
 NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds that only exist with the team Inbox
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind
 # waits on them, a review request among them: the plan can't go on until they review it,
 # and a plan assigned to them: it is theirs to build now.
-TEAM_KINDS = (PROGRESS, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
-              TAKEN, RELEASED, MOVED, ADMIN_RELEASED)
+TEAM_KINDS = (PROGRESS, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved", "plan_compared",
+              TAKEN, RELEASED, MOVED, ADMIN_RELEASED, AS_BUILT)
 MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()
 _seen: dict[str, list[dict]] = {}      # account sub -> the feed rows as last read
-_read_versions: dict[str, int] = {}   # acknowledgements since a feed request began
+_expired_before: dict[tuple[str, str], int] = {}  # (account, org) -> last message retention cutoff
+_deleted: set[tuple[str, str, str, int, int]] = set()  # account, org, conversation, thread, sequence
+_read_versions: dict[str, int] = {}   # acknowledgements and removals since a feed request began
+_polls_begun = 0                      # feed reads begun, in order (any account)
+_polls_applied: dict[str, int] = {}   # account sub -> the newest begun read whose rows were kept
 
 
-def group(kind: str, share_role: str | None = None) -> str:
+def group(kind: str, share_role: str | None = None, chat: ChatInboxDTO | None = None) -> str:
     """The Inbox group a row belongs in."""
+    # A chat row waits on the person while its question, work request or permission is open; once it is
+    # answered it is news from the team.
+    if chat is not None:
+        return NEEDS_YOU if chat.waiting else FROM_TEAM
     # The share panel uses Comment to invite feedback. Reviewers have their
     # own waiting row from the review queue, which clears when they act.
     if kind == SHARED and share_role == "comment":
@@ -82,11 +102,63 @@ def _int(raw: object, default: int = 0) -> int:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) else default
 
 
+_unattributed: set[str] = set()     # chat rows already logged as having no organization
+
+
+def _text(raw: object) -> str | None:
+    return raw if isinstance(raw, str) and raw else None
+
+
+def _chat_row(r: dict) -> dict | None:
+    """A Team chat row: its key, organization and conversation, with the message's sequence, root and
+    sender (the server's ``from``). A row naming no organization is dropped, never taken to be the
+    current one's: a person can belong to more than one."""
+    key, org, conv = _text(r.get("item_key")), _text(r.get("org")), _text(r.get("conv"))
+    if key is None or conv is None:
+        return None
+    if org is None:
+        if key not in _unattributed:
+            _unattributed.add(key)
+            log.warning("brindle: a Team chat Inbox row names no organization; not shown (%s)", key)
+        return None
+    request, session, perm = _text(r.get("request")), _text(r.get("session")), _text(r.get("id"))
+    # Fallback, to remove once every server sends `request`, `session` and `id` (they arrived together):
+    # read them from the key, chat-req:<request> and chat-perm:<session>:<id>.
+    parts = key.split(":")
+    if r["kind"] == "work_request" and request is None and parts[0] == "chat-req" and len(parts) == 2:
+        request = parts[1]
+    if r["kind"] == "permission" and parts[0] == "chat-perm" and len(parts) == 3:
+        session, perm = session or parts[1], perm or parts[2]
+    sender = r.get("from") if isinstance(r.get("from"), dict) else {}
+    seq, root, reply = r.get("seq"), r.get("root"), r.get("thread_seq")
+    role = r.get("request_role")
+    chat = ChatInboxDTO(
+        request_role=role if role in ("assignee", "sender") else None,
+        key=key, org=org, conv=conv, conv_name=_text(r.get("conv_name")),
+        seq=seq if _int(seq, -1) >= 0 else None, root=root if _int(root) > 0 else None,
+        thread_seq=reply if _int(reply) > 0 else None,
+        sender=ChatSenderDTO(kind=_text(sender.get("kind")) or "person", sub=_text(sender.get("sub")),
+                             handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
+        sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
+        waiting=r.get("waiting") is True, request=request,
+        offer="plan" if request and r.get("offer") == "plan" and not r.get("via") else None,
+        via=_text(r.get("via")) if request or r["kind"] == "told" else None, session=session, id=perm,
+        suggestion=_text(r.get("suggestion")))
+    return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
+            "at": _int(r.get("at")) or _int(r.get("created_at")),
+            "excerpt": _text(r.get("excerpt")) or "", "chat": chat.model_dump()}
+
+
 def _rows(raw: object) -> list[dict]:
-    """The usable feed rows: a known kind, a key and the doc they are about."""
+    """The usable feed rows: a known kind, a key and the doc they are about (a Team chat row: the
+    conversation it is in)."""
     rows = raw.get("items") if isinstance(raw, dict) else None
     out = []
     for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and r.get("kind") in CHAT_KINDS and r.get("conv") is not None:
+            if (found := _chat_row(r)) is not None:
+                out.append(found)
+            continue
         if not isinstance(r, dict) or r.get("kind") not in FEED_KINDS:
             continue
         doc, key = r.get("doc_id"), r.get("item_key")
@@ -101,7 +173,7 @@ def _rows(raw: object) -> list[dict]:
                 continue
             row.update(requester=person(r["requester"]), role=r["role"])
         elif r["kind"] in OWNERSHIP:
-            row.update(by=person(r.get("by")), owner=person(r.get("owner")))
+            row.update(by=person(r.get("sender" if r["kind"] == AS_BUILT else "by")), owner=person(r.get("owner")))
         elif r["kind"] in (REVIEW, SHARED):
             row["sender"] = person(r.get("sender"))
             count = r.get("decision_count")
@@ -128,7 +200,12 @@ def _rows(raw: object) -> list[dict]:
 def poll(db: DB, *, client=None, store=None) -> bool:
     """Read the signed-in account's feed (``review_queue.account``) and
     remember it under that account. True, with ``inbox.changed`` published,
-    when it differs from the last read; a failed read keeps the last one."""
+    when it differs from the last read; a failed read keeps the last one. The
+    chat link reads on the server's ``inbox`` event while the watch's own poll
+    may be in flight: a read begun before one already kept is older than it,
+    and dropped."""
+    global _polls_begun
+    from brindle import plan_outbox
     from brindle.pro import review_queue
 
     try:
@@ -138,6 +215,8 @@ def poll(db: DB, *, client=None, store=None) -> bool:
         client, sub, token = signed
         with _lock:
             version = _read_versions.get(sub, 0)
+            _polls_begun += 1
+            ticket = _polls_begun
         status, body = client.call("GET", FEED, None, token=token)
     except Exception:  # noqa: BLE001 - offline or refused: keep what we have; the next pass tries again
         log.debug("brindle: couldn't read the team inbox", exc_info=True)
@@ -145,10 +224,15 @@ def poll(db: DB, *, client=None, store=None) -> bool:
     if status != 200:
         return False
     rows = _rows(body)
+    reopened = _resolved_offer_refusals(db, sub, rows, client, token)
+    cleared = []
     with _lock:
-        # A feed captured before a successful read must not undo its acknowledgement.
-        if version != _read_versions.get(sub, 0):
+        # A late feed must not undo a read acknowledgement or restore a removed conversation.
+        if version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
             return False
+        _polls_applied[sub] = ticket
+        # Check at installation time, including for a feed already in flight when the sweep ran.
+        rows = _retained(sub, rows)
         previous = _seen.get(sub)
         threads = _change_threads(rows)
         if threads and (previous is None or threads != _change_threads(previous)):
@@ -159,9 +243,112 @@ def poll(db: DB, *, client=None, store=None) -> bool:
                               ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
         changed = previous != rows
         _seen[sub] = rows
+        for chat, receipt in reopened:
+            if plan_outbox.clear_stopped_plan_offer(db, sub, receipt):
+                cleared.append(chat)
+    for chat in cleared:
+        bus.publish(db, "chat.changed", org=chat["org"], conv=chat["conv"], what="request", request=chat["request"])
+    changed = changed or bool(cleared)
     if changed:
         bus.publish(db, CHANGED)
     return changed
+
+
+def _resolved_offer_refusals(db: DB, sub: str, rows: list[dict], client, token) -> list[tuple[dict, dict]]:
+    """Recheck blocked offers on the existing Library refresh, under the feed's account."""
+    from brindle import plan_outbox
+    from brindle.pro import shared_docs
+
+    availability = {}
+    resolved = []
+    for row in rows:
+        if row["kind"] != "work_request" or not (chat := row.get("chat")) or not chat["request"] or chat["via"]:
+            continue
+        receipt = plan_outbox.refused_act(db, sub, f"{chat['org']}/{chat['conv']}", chat["request"])
+        if not plan_outbox.stopped_plan_offer(receipt):
+            continue
+        if not chat["waiting"]:
+            resolved.append((chat, receipt))
+            continue
+        plan = receipt["body"].get("plan")
+        if not isinstance(plan, str) or not plan:
+            continue
+        key = chat["org"], plan
+        if key not in availability:
+            try:
+                status, design = client.call("GET", shared_docs._path(plan), None, token=token)
+            except Exception:  # noqa: BLE001 - keep the refusal when the Library couldn't be read
+                status, design = None, {}
+            block = design.get("ownership") if status == 200 and isinstance(design, dict) else None
+            eligible_owner = None
+            can = block.get("can") if isinstance(block, dict) else None
+            owner = block.get("owner") if isinstance(block, dict) else None
+            if isinstance(owner, dict) and not block.get("build") and not block.get("awaiting_owner_sync"):
+                latest, rev = design.get("latest_version"), design.get("rev")
+                versions = design.get("versions")
+                # Ordinary Take covers unowned plans. For an owned plan, require the
+                # current approved revision and the offer's own sender below.
+                if (type(latest) is int and type(rev) is int and isinstance(versions, list)
+                        and any(isinstance(version, dict) and version.get("version") == latest
+                                and version.get("rev") == rev and version.get("state") == "approved"
+                                for version in versions)):
+                    eligible_owner = owner.get("id")
+            can_take = isinstance(block, dict) and "owner" in block and owner is None and not block.get("build") \
+                and isinstance(can, dict) and can.get("take") is True
+            availability[key] = can_take, eligible_owner
+        can_take, eligible_owner = availability[key]
+        if can_take or (eligible_owner and eligible_owner == receipt["body"].get("sender")):
+            resolved.append((chat, receipt))
+    return resolved
+
+
+def _message_chat(row: dict) -> dict | None:
+    return None if row["kind"] in ("work_request", "permission") else row.get("chat")
+
+
+def _retained(sub: str, rows: list[dict]) -> list[dict]:
+    return [r for r in rows if not (chat := _message_chat(r))
+            or (not 0 < r["at"] < _expired_before.get((sub, chat["org"]), 0)
+                and (sub, chat["org"], chat["conv"], chat["root"] or 0, chat["seq"]) not in _deleted)]
+
+
+def forget_message(db: DB, sub: str, org: str, conv: str, root: int, seq: int) -> None:
+    """Fence even a first feed still in flight. The app may hold an older snapshot than ours."""
+    key = sub, org, conv, root, seq
+    with _lock:
+        if key in _deleted:
+            return
+        _deleted.add(key)
+        if sub in _seen:
+            _seen[sub] = _retained(sub, _seen[sub])
+    bus.publish(db, CHANGED, deleted_message={"sub": sub, "org": org, "conv": conv, "root": root, "seq": seq})
+
+
+def expire_messages(db: DB, sub: str, org: str, before: int) -> None:
+    """An excerpt can outlive its message or arrive without it, even after a sweep."""
+    with _lock:
+        _expired_before[sub, org] = max(before, _expired_before.get((sub, org), 0))
+        rows = _seen.get(sub, [])
+        kept = _retained(sub, rows)
+        if len(kept) == len(rows):
+            return
+        _seen[sub] = kept
+    bus.publish(db, CHANGED)
+
+
+def forget_conv(db: DB, sub: str, org: str, conv: str | None) -> None:
+    """Evict one conversation's excerpts, or the whole org's on reset.
+    Work and permission requests have their own lifetimes."""
+    with _lock:
+        # Even the first poll for this account could be carrying a message from before removal.
+        _read_versions[sub] = _read_versions.get(sub, 0) + 1
+        rows = _seen.get(sub, [])
+        kept = [r for r in rows if not (chat := _message_chat(r)) or chat["org"] != org
+                or (conv is not None and chat["conv"] != conv)]
+        if len(kept) == len(rows):
+            return
+        _seen[sub] = kept
+    bus.publish(db, CHANGED)
 
 
 def _change_threads(rows: list[dict]) -> set[tuple[str, int]]:
@@ -207,7 +394,7 @@ def _progress_key(doc_id: str) -> str:
     return f"signoffs:{doc_id}"
 
 
-def mark_read(db: DB, keys: list[str], *, client=None, store=None) -> list[str]:
+def mark_read(db: DB, keys: list[str], *, expected_sub: str | None = None, client=None, store=None) -> list[str]:
     """Mark the Inbox rows ``keys`` (as ``items`` and ``review_row`` give them)
     read for the signed-in account, in the Library first: a progress row's key
     stands for every sign-off it covers. Returns the keys now read; the next
@@ -222,6 +409,8 @@ def mark_read(db: DB, keys: list[str], *, client=None, store=None) -> list[str]:
     if signed is None:
         raise ServiceError("signed_out", "sign in to brindle Pro to mark Inbox rows read", 401)
     client, sub, token = signed
+    if expected_sub is not None and expected_sub != sub:
+        raise ServiceError("account_changed", "The Inbox is signed in as another account now", 409)
     with _lock:
         groups = {_progress_key(doc): [r["key"] for r in found]
                   for doc, found in _signoffs(_seen.get(sub, [])).items()}
@@ -253,18 +442,15 @@ def review_row(sub: str | None, doc_id: str) -> dict | None:
                      if r["kind"] == REVIEW and r["doc_id"] == doc_id), None)
 
 
-RELEASE_SKEW = 300     # seconds between a release's last_release.at and its Inbox row's created_at
-
-
 def _release_reason(db: DB | None, sub: str, row: dict) -> str | None:
     """An admin release's reason, from the plan's ownership block as last synced
     to one of ``sub``'s copies here (plan_shares.review's last_release): the feed
-    row holds only ids. Only the newest release by the notice's admin, made when
-    the notice was, counts: an older copy or an earlier release says nothing."""
+    row holds only ids. Require the same admin and release time. A nearby
+    release can belong to a different assignment of the same plan."""
     by = row["by"].sub if row.get("by") else None
     if db is None or by is None:
         return None
-    found: list[tuple[int, str]] = []
+    found: set[str] = set()
     for share in db.conn.execute("SELECT review FROM plan_shares WHERE doc_id=? AND owner=?", (row["doc_id"], sub)):
         try:
             review = json.loads(share["review"] or "{}")
@@ -276,10 +462,10 @@ def _release_reason(db: DB | None, sub: str, row: dict) -> str | None:
         who = last.get("by")
         who = who.get("id") if isinstance(who, dict) else who
         at, reason = last.get("at"), last.get("reason")
-        if who == by and isinstance(at, (int, float)) and abs(at - row["created_at"]) <= RELEASE_SKEW \
+        if who == by and row["created_at"] > 0 and not isinstance(at, bool) and at == row["created_at"] \
                 and isinstance(reason, str) and reason.strip():
-            found.append((at, reason))
-    return max(found)[1] if found else None
+            found.add(reason)
+    return found.pop() if len(found) == 1 else None
 
 
 def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
@@ -301,6 +487,35 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
             signoff=SignoffDTO(rev=newest["rev"], signed=newest["signed"], required=newest["required"],
                                waiting=newest["waiting"]))))
     for r in rows:
+        if "chat" in r:
+            chat = ChatInboxDTO.model_validate(r["chat"])
+            if r["kind"] == "work_request" and chat.request and db is not None and not chat.via:
+                from brindle import plan_outbox
+
+                refused = plan_outbox.refused_act(db, sub, f"{chat.org}/{chat.conv}", chat.request)
+                if plan_outbox.stopped_plan_offer(refused):
+                    chat = chat.model_copy(update={"offer": "plan", "waiting": False})
+            # The Library feed can lag a locally delivered answer. The outbox receipt
+            # belongs to this account and conversation and survives a daemon restart.
+            # Once the feed says the request is settled, its row reads as news again.
+            if r["kind"] == "work_request" and chat.waiting and chat.request and db is not None and db.conn.execute(
+                "SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
+                "AND tail=? AND client_id IN (?, ?, ?) AND launch IS NULL "
+                "AND (json_extract(payload, '$.launch_recorded') IS NOT 1 OR json_extract(payload, '$.launch_finished') = 1)",
+                (sub, f"{chat.org}/{chat.conv}", f"/requests/{chat.request}/act", f"act-accept-{chat.request}",
+                 f"act-reject-{chat.request}", f"act-delete-{chat.request}"),
+            ).fetchone():
+                continue
+            sender = chat.sender
+            # Their own request waits on the person when a question about it is open: asked, not asked for work.
+            said = "question" if chat.waiting and chat.request_role == "sender" else r["kind"]
+            offered = chat.offer == "plan" and chat.request_role != "sender"     # not their own offer
+            out.append((r["created_at"], InboxItemDTO(
+                kind=CHAT_KINDS[r["kind"]], reason="Asked you to take this plan" if offered else CHAT_REASON[said],
+                inbox_group=group(r["kind"], chat=chat),
+                from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
+                read=r["read"], excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))
+            continue
         if r["kind"] in (SHARED, ACCESS):
             access = r["kind"] == ACCESS
             share_role = r.get("share_role")
@@ -334,4 +549,8 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
 def clear() -> None:
     with _lock:
         _seen.clear()
+        _expired_before.clear()
+        _deleted.clear()
         _read_versions.clear()
+        _polls_applied.clear()
+        _unattributed.clear()

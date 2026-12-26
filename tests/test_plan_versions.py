@@ -287,12 +287,15 @@ def test_a_freeze_made_by_the_person_on_a_teammates_words_is_asked_by_the_person
     with db.tx() as c:          # a live draft whose Library r2 is this plan's r1
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
                   " VALUES (?, 'doc1', 'me', 2, 1, ?)", (PID, json.dumps(review)))
+        # Sent back before, to a session that stopped: asking leaves that behind, whoever records it.
+        c.execute("UPDATE plans SET decision=? WHERE id=?", (json.dumps({"approved": False, "note": "Shorter."}), PID))
     shared_docs.remember_live_state(db, "doc1", 2, "me", clock.tick())     # the relay: the person froze r2
 
     # The sync's guess is who last wrote the text, a teammate.
     plans.record_library_freeze(db, plan, plan_docs.TEAMMATE + "kim", now=clock.tick())
 
     assert db.latest_plan_version(plan)["asked_by"] == plan_docs.PERSON
+    assert plans.get(db, plan)["decision"] is None
 
 
 def test_no_approval_carries_to_a_later_version(db, plan, clock):

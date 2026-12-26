@@ -1,6 +1,8 @@
 """A single Claude subscription can fill every configured review slot."""
 
 import time
+from pathlib import Path
+from shutil import copyfile
 
 import pytest
 from typer.testing import CliRunner
@@ -120,8 +122,13 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
     assert not pipeline.second_review_pending(db, cfg, worker, ws)
 
 
-def test_dead_reviewer_can_restart_on_another_claude_model(db, branch, monkeypatch):
+def test_dead_reviewer_can_restart_on_another_claude_model(db, branch, repo, monkeypatch):
     ws, started, _, dead = branch
+    scenarios = Path(__file__).parent / "fixtures" / "agents_routing"
+    library = repo / ".brindle" / "agents"
+    library.mkdir(parents=True, exist_ok=True)
+    copyfile(scenarios / "review.gpt-luna.md", library / "review.gpt-luna.md")
+    copyfile(scenarios / "unavailable-reviewer/config.json", library.parent / "config.local.json")
     first = agents.request_review(db, db.get_agent("boss"), ws, "reviewer", second=True, slot="review.gpt")
     dead.add(first.id)
     monkeypatch.setattr(launch_health, "last_error", lambda a: "Error: connection refused")

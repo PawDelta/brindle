@@ -1,6 +1,7 @@
 import type { DecisionDTO } from "../../api/schema";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { DocScope, KbSource, KnowledgeMap, MapEdge, MapNode } from "../../api/client";
+import { useWho, type Who } from "../Library/people";
 import { bounds, createSim, docGraph, heatAt, moveTo, pointOf, settle, step, type DocEdge, type Group, type Point, type Sim } from "./graphLayout";
 
 export type LocalNode = ({ id: string; kind: "decision"; title: string; decision: DecisionDTO } | { id: string; kind: "imported"; title: string; source: KbSource; path: string }) & { paths?: string[]; topics?: string[] };
@@ -178,7 +179,7 @@ export function joinLocal(
 
 /* Where a node came from. With `unrecorded` false (the details panel), a
    missing field is left out instead of named. */
-function provenance(node: GraphNode, unrecorded = true): string[] {
+function provenance(node: GraphNode, who: Who, unrecorded = true): string[] {
   const missing = (text: string) => (unrecorded ? text : "");
   const line = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(" · ");
   const date = (seconds?: number) => {
@@ -193,7 +194,7 @@ function provenance(node: GraphNode, unrecorded = true): string[] {
   const source = node.source;
   return [
     line(source?.ref, source?.session && `Session ${source.session}`) || missing("Session/branch unrecorded"),
-    node.created_by || missing("Author/agent unrecorded"),
+    node.created_by ? who(node.created_by) : missing("Author/agent unrecorded"),
     line(`${scope(node.scope?.kind)}${node.scope && node.scope.kind !== "user" ? ` ${node.scope.name || node.scope.id}` : ""}`, date(node.created_at)),
   ].filter(Boolean);
 }
@@ -236,7 +237,7 @@ const MAX_ZOOM = 4, MIN_ZOOM = 0.2, FIT_PAD = 0.04, FIT_MAX = 2, LEGEND_GROUPS =
 /* The frame fills a parent that has a height, and otherwise (the Knowledge
    page scrolls) takes most of the window. */
 const FRAME_H = "max(380px, 70vh)";
-const control = "grid h-7 w-7 place-items-center rounded-md border border-line-strong bg-canvas-2 text-sm leading-none text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch";
+const control = "grid h-7 w-7 place-items-center rounded-md border border-line-strong bg-canvas-2 text-sm leading-none text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 const halo = { textShadow: "0 0 3px var(--canvas-2), 0 0 2px var(--canvas-2), 0 0 1px var(--canvas-2)" };
 
 /* Fit with about 4% padding on each side, above the legend. */
@@ -252,6 +253,7 @@ function fitView(s: Sim, w: number, h: number): View {
    where clicking one narrows the map to it. */
 export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, preview, onDoc }: { nodes: GraphNode[]; edges: MapEdge[]; onOpen(node: GraphNode): void; onDeselect?(): void; preview?: { node: string; summary: string } | null; onDoc?(): void }) {
   const { nodes, edges, paths } = useMemo(() => docGraph(given, givenEdges), [given, givenEdges]);
+  const who = useWho();
   const frame = useRef<HTMLDivElement>(null);
   /* The frame's width, and its height above the legend. */
   const [size, setSize] = useState({ w: 800, h: 420, frameH: 480 });
@@ -494,7 +496,7 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
       <div data-testid="graph-stage" className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
         <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1" aria-label="Connections">
           <defs>
-            {[["", "text-ink-3"], ["-on", "text-branch"]].map(([suffix, tone]) => (
+            {[["", "text-ink-3"], ["-on", "text-ink"]].map(([suffix, tone]) => (
               <marker key={suffix} id={`${uid}${suffix}`} className={tone} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
                 <path d="M0 1L10 5L0 9z" fill="currentColor" />
               </marker>
@@ -503,14 +505,14 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
           {lines.map(({ edge, a, b }, j) => {
             const supersedes = edge.kind === "supersedes";
             const on = active !== null ? edge.source === active || edge.target === active : inGroup(a) && inGroup(b);
-            return <g key={j} data-source={edge.source} data-target={edge.target} data-kind={edge.kind} className={on ? "text-branch" : "text-ink-3"} style={{ opacity: on ? 0.9 : lit ? 0.06 : supersedes ? 0.55 : 0.35, transition: "opacity 150ms" }}>
+            return <g key={j} data-source={edge.source} data-target={edge.target} data-kind={edge.kind} data-state={on ? "highlighted" : undefined} className={on ? "text-ink" : "text-ink-3"} style={{ opacity: on ? 0.9 : lit ? 0.06 : supersedes ? 0.55 : 0.35, transition: "opacity 150ms" }}>
               <path ref={(el) => { edgeEls.current[j] = el; }} d={curve(pointOf(sim, a), pointOf(sim, b), supersedes)} fill="none" stroke="currentColor" strokeWidth={Math.min(4, 1 + 0.75 * ((edge as DocEdge).weight ?? 1) - 0.75) + (on ? 0.5 : 0)} vectorEffect="non-scaling-stroke" strokeDasharray={supersedes ? "4 3" : undefined} markerEnd={supersedes ? `url(#${uid}${on ? "-on" : ""})` : undefined} />
               <title>{(edge as DocEdge).shared ? `Shares ${(edge as DocEdge).shared!.join(", ")}` : edge.kind.replace(/_/g, " ")}</title>
             </g>;
           })}
         </svg>
         {nodes.map((node, i) => {
-          const kind = KINDS[node.kind], p = pointOf(sim, i), { full, label } = sim.labels[i], about = provenance(node);
+          const kind = KINDS[node.kind], p = pointOf(sim, i), { full, label } = sim.labels[i], about = provenance(node, who);
           const dim = lit !== null && node.id !== active && !lit.has(node.id), on = node.id === active;
           /* Zoomed out, labels give way to the dots, except around the node in focus. */
           const labelled = view.k >= LABEL_ZOOM || on || node.id === selected || (lit !== null && lit.has(node.id));
@@ -530,7 +532,7 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
             style={{ left: p.x - p.w / 2, top: p.y - p.r, width: p.w, opacity: dim ? 0.2 : 1 }}
             className={`group absolute flex cursor-pointer flex-col items-center outline-none transition-opacity duration-150 ${on ? "z-10" : ""}`}
           >
-            <span className={`shrink-0 rounded-full ring-branch ring-offset-2 ring-offset-canvas-2 group-hover:ring-2 group-focus-visible:ring-2 ${node.id === selected ? "ring-2" : ""}`}>
+            <span className={`shrink-0 rounded-full ring-ink ring-offset-2 ring-offset-canvas-2 group-hover:ring-2 group-focus-visible:ring-2 ${node.id === selected ? "ring-2" : ""}`}>
               <Mark kind={node.kind} size={2 * p.r} colour={toneOf(sim.groups[sim.group[i]])} />
             </span>
             <span className={`mt-[3px] text-[11px] leading-[13px] whitespace-nowrap ${on ? "text-ink" : "max-w-full truncate text-ink-2"} ${labelled ? "" : "invisible"}`} style={halo}>{on ? full : label}</span>
@@ -579,13 +581,14 @@ export function MapGraph({ nodes: given, edges: givenEdges, onOpen, onDeselect, 
 /* The selected node's details, beside the graph like an inspector. */
 function Details({ node, full, group, summary, onDoc, paths, onPath, neighbours, onClose }: { node: GraphNode; full: string; group: Group; summary: string; onDoc?(): void; paths: string[]; onPath(path: string): void; neighbours: { node: GraphNode; full: string; group: Group }[]; onClose(): void }) {
   const kind = KINDS[node.kind];
+  const who = useWho();
   return <aside aria-label="Node details" className="absolute inset-y-0 right-0 flex max-w-[85%] cursor-auto select-text flex-col gap-2 overflow-auto border-l border-line bg-surface p-3 text-xs" style={{ width: PANEL_W }}>
     <div className="flex items-center justify-between gap-2">
       <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-ink-3"><Mark kind={node.kind} size={10} colour={toneOf(group)} />{kind.label}</span>
       <button type="button" aria-label="Close details" title="Close details" className="rounded-md px-1.5 text-sm leading-none text-ink-3 hover:bg-surface-2 hover:text-ink" onClick={onClose}>×</button>
     </div>
     <p className="break-words text-sm font-medium text-ink">{full}</p>
-    {provenance(node, false).map((line, i) => <p key={i} data-provenance className="break-words text-ink-3">{line}</p>)}
+    {provenance(node, who, false).map((line, i) => <p key={i} data-provenance className="break-words text-ink-3">{line}</p>)}
     {summary && <p data-summary className="break-words text-ink-2">{summary}</p>}
     {onDoc && <button type="button" className="self-start rounded-md border border-line px-2 py-1 text-ink hover:bg-surface-2" onClick={onDoc}>Open document</button>}
     <p className="flex min-w-0 items-center gap-1.5 text-ink-3">

@@ -1,6 +1,6 @@
 /** Pane owner's contract: approved framed live CLI above ChatBox, no new sidebar.
  * Own this file and terminal integration; send/queue/attach own ChatBox regions.
- * The frame is 10px rounded, hairline, padded, with the composer's field colour.
+ * The frame is 10px rounded, hairline, padded, with the canvas colour.
  * Use brindle's ANSI palette in both themes (chat-ui4 table); verify Claude's
  * ANSI-only setting/orange slot live before activation, using supported settings.
  * Clip only Claude's prompt + footer rows; permission/selection rows stay usable.
@@ -33,7 +33,7 @@ export interface ChatPaneProps {
 
 // -- frame/drop integration: whole session is a green drop target --------------
 // The live CLI in a card (hairline frame, 10px corners, room around its text, on
-// the field colour its palette's background is), the composer a second card under it.
+// the canvas colour), the composer a second card under it.
 // While the CLI's prompt is cropped, what's typed or pasted in its card goes to the
 // composer (onComposeText); a permission question or picker has the keyboard back.
 // Files dropped anywhere on the pane go to the composer's attachments (onDropFiles),
@@ -95,21 +95,21 @@ export function TerminalFrame({ ground, children, ...rest }: { ground?: string; 
 
 // -- ANSI palette: apply to the mounted terminal and update on theme changes --
 /* brindle's tokens (styles.css) as Claude Code's named colours, per the approved
-   table: background is the message box's field, text ink, dim text ink-3, green
+   table: background is the app canvas, text ink, dim text ink-3, green
    pass, orange sap (brightYellow: the slot the working line takes), red fail,
    magenta branch, blue group-1, yellow thread-in, cyan group-4. The slots the
    table leaves open follow the same tokens: their bright twins the same hue, and
    black/white the ground and text ends of each theme (black the ground's in dark,
-   the text's in light; white the reverse). In light white is a grey that still reads on the field, since
+   the text's in light; white the reverse). In light white is a grey that still reads on the canvas, since
    SGR 37/97 text is drawn with it, so a program's default text in either ANSI-only theme lands on ink. */
 const PALETTES: Record<ChatTheme, ITheme> = {
   dark: {
-    background: "#070b09", foreground: "#e8f0eb", cursor: "#afbfb6", cursorAccent: "#070b09", selectionBackground: "#889a9040",
+    background: "#0b110e", foreground: "#e8f0eb", cursor: "#afbfb6", selectionBackground: "#889a9040",
     black: "#121a16", red: "#f08c88", green: "#34d399", yellow: "#d7af87", blue: "#6ea8fe", magenta: "#a99be0", cyan: "#5ccfc4", white: "#afbfb6",
     brightBlack: "#889a90", brightRed: "#f08c88", brightGreen: "#34d399", brightYellow: "#e8875a", brightBlue: "#6ea8fe", brightMagenta: "#a99be0", brightCyan: "#5ccfc4", brightWhite: "#e8f0eb",
   },
   light: {
-    background: "#ffffff", foreground: "#0e1716", cursor: "#06744f", cursorAccent: "#ffffff", selectionBackground: "#dcebe5", selectionInactiveBackground: "#dcebe5",
+    background: "#f4f6f6", foreground: "#0e1716", cursor: "#06744f", selectionBackground: "#dcebe5", selectionInactiveBackground: "#dcebe5",
     black: "#0e1716", red: "#a63e3a", green: "#06744f", yellow: "#86572a", blue: "#2d69b5", magenta: "#6350b3", cyan: "#1a756d", white: "#556b68",
     brightBlack: "#4c615e", brightRed: "#a63e3a", brightGreen: "#06744f", brightYellow: "#9b4724", brightBlue: "#2d69b5", brightMagenta: "#6350b3", brightCyan: "#1a756d", brightWhite: "#3a4d4a",
   },
@@ -133,7 +133,8 @@ export function chatTheme(theme: ChatTheme): ITheme {
     // slot), which the cube makes a pink, rgb(255,175,215) at 330°: drawn as its light red neighbour 217 (0°) instead.
     extendedAnsi[218 - 16] = "#ffafaf";
   }
-  return { ...PALETTES[theme], extendedAnsi };
+  const palette = PALETTES[theme];
+  return { ...palette, cursorAccent: palette.background, extendedAnsi };
 }
 
 /* How a pane lifts text to WCAG AA (4.5:1), per theme, as PtyTerminal's two contrast props.

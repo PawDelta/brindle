@@ -96,18 +96,37 @@ def source_reads(repo_root: str):
 
 
 @contextmanager
-def reading():
+def reading(*, draft: tuple[str, str] | None = None, join: bool = False):
     """Share profile text and resolution within a read, never across requests.
 
     Routing and diagnostics visit the same profiles through config, policy,
     lint and display helpers. Reuse the files and profiles already read;
     the next read sees edits to profiles, connections and org settings.
+    A (name, text) draft substitutes that definition only within this read.
+    With ``join``, a read already open is kept (its draft included); without
+    it, this one starts fresh whatever the caller holds.
     """
-    token = _request_reads.set({})
+    if join and _request_reads.get() is not None:
+        yield
+        return
+    token = _request_reads.set({"draft": draft} if draft else {})
     try:
         yield
     finally:
         _request_reads.reset(token)
+
+
+@contextmanager
+def reading_for_routing(*, join: bool = False):
+    """One read of what judging a candidate looks at: the profiles
+    (``reading``), the Pro entitlement they are looked up with
+    (``license.reading``) and the window environment
+    (``agents.reading_launch_environment``), ``join`` as for each."""
+    from brindle import agents
+    from brindle.pro import license
+
+    with reading(join=join), license.reading(join=join), agents.reading_launch_environment(join=join):
+        yield
 
 
 def _request_cached(fn):
@@ -656,6 +675,9 @@ def _read_exact(name: str, repo_root: str | None) -> tuple[str, str] | None:
     """The text of ``<name>.md`` and where it came from, by lookup order:
     the repo, the user, the org's library, the built-ins. A pinned org
     profile comes before the repo and user files."""
+    reads = _request_reads.get()
+    if reads and (draft := reads.get("draft")) and draft[0] == name:
+        return draft[1], str(user_profiles_dir() / f"{name}.md")
     org = _org_item("profile", name)
     local = [d / f"{name}.md" for d in _search_dirs(repo_root)]
     for f in local:
@@ -787,6 +809,13 @@ _PROVIDER_BASES = {"codex": "gpt", "antigravity": "gemini", "opencode": "opencod
                    "native": "qwen3-coder"}
 
 
+def beyond_the_model(profile: Profile) -> dict:
+    """What ``profile`` says about how its agent behaves: everything but the
+    model it runs on and its labels."""
+    ignored = _MODEL_FIELDS | {"name", "description", "extends", "env"}
+    return {key: value for key, value in vars(profile).items() if key not in ignored}
+
+
 def _agent_layer(name: str, repo_root: str | None, *, stop_at: str | None = None
                  ) -> tuple[str, dict[str, str], str]:
     """The role root and layers above it (or a provider base), merged as usual."""
@@ -836,6 +865,28 @@ def compose(agent: str, model: str, repo_root: str | None = None) -> Profile:
     return launch_profile(compose_sources(agent, model, repo_root), repo_root)
 
 
+def compose_base(root: str, provider: str) -> str:
+    """The profile a composed agent's role ``root`` starts from on ``provider``."""
+    if root not in ("developer", "reviewer") or provider == "claude":
+        return root
+    suffix = _PROVIDER_BASES.get(provider)
+    if suffix is None:
+        raise ProfileError(f"no {root} base for provider {provider!r}")
+    return f"{'dev' if root == 'developer' else 'review'}.{suffix}"
+
+
+def ships_with_brindle(name: str, repo_root: str | None) -> bool:
+    """Whether ``name``, and everything it extends, is read from brindle's own files."""
+    current, seen = current_name(name, repo_root), set()
+    while current and current not in seen:
+        seen.add(current)
+        found = _read(current, repo_root)
+        if found is None or not found[1].startswith("built-in "):
+            return False
+        current = _frontmatter(found[0])[0].get("extends")
+    return True
+
+
 def compose_sources(agent: str, model: str, repo_root: str | None = None) -> tuple[Profile, bool]:
     """Compose the role and model sources and report whether they set auth."""
     if kind_of(agent, repo_root) != "agent":
@@ -843,13 +894,7 @@ def compose_sources(agent: str, model: str, repo_root: str | None = None) -> tup
     root, layer, prompt = _agent_layer(agent, repo_root)
     model = current_name(model, repo_root)
     model_meta, _ = _resolve(model, repo_root)
-    provider = model_meta.get("provider", "claude")
-    base = root
-    if root in ("developer", "reviewer") and provider != "claude":
-        suffix = _PROVIDER_BASES.get(provider)
-        if suffix is None:
-            raise ProfileError(f"no {root} base for provider {provider!r}")
-        base = f"{'dev' if root == 'developer' else 'review'}.{suffix}"
+    base = compose_base(root, model_meta.get("provider", "claude"))
     base_meta, base_body = _resolve(base, repo_root)
     if base_role(model, repo_root) == root:
         _, model_layer, model_prompt = _agent_layer(model, repo_root, stop_at=base)
@@ -1066,7 +1111,38 @@ def load_rule_packs(profile: Profile, repo_root: str | None = None, *,
     if repo_root and LEARNED_PACK not in profile.rules and learned_pack_path(repo_root).is_file():
         packs.append(load_rule_pack(LEARNED_PACK, repo_root))
     packs.extend(_required_packs(required))
+    team = _team_rules_pack(repo_root)
+    if team is not None:
+        packs.append(team)
     return packs
+
+
+TEAM_RULES_PACK = "team-rules"
+
+
+def _team_rules_pack(repo_root: str | None) -> RulePack | None:
+    """The org's team rules that apply in this repository (Team chat, card r2), as one pack of
+    guidance: prompt text only, never a mechanical check, so a team rule cannot fail a branch. Only for
+    a repository a live channel of the library's org links: an unlinked one keeps its own rules alone."""
+    if not _org_entitled() or not repo_root:
+        return None
+    try:
+        from brindle import chat_cache
+        from brindle.pro import org_profiles
+
+        lib = org_profiles.library()
+        if lib is None:
+            return None
+        address = chat_cache.repo_address(repo_root)
+        rules = org_profiles.team_rules_for(address, lib)
+        if not rules or not chat_cache.repo_linked_here(lib.org_id, address):
+            return None
+    except Exception:  # noqa: BLE001 - the org tier is optional; never break local lookups
+        return None
+    lines = "\n".join(f"- {' '.join(r.text.split())}" for r in rules)
+    return RulePack(name=TEAM_RULES_PACK, description="Your team's rules (guidance from the org library)",
+                    prompt=f"Your team agreed these rules; follow them as guidance:\n{lines}",
+                    source="org team rules")
 
 
 def required_rule_packs(repo_root: str | None) -> tuple[str, ...]:
@@ -1132,8 +1208,9 @@ def profile_text(name: str, description: str, prompt: str, *, extends: str | Non
         rules=f"rules: {', '.join(rules)}\n" if rules else "", prompt=prompt)
 
 
-def edit_profile_text(text: str, fields: dict[str, str], prompt: str | None) -> str:
-    """Replace selected frontmatter fields, retaining the other lines as written."""
+def edit_profile_text(text: str, fields: dict[str, str | None], prompt: str | None) -> str:
+    """Replace selected frontmatter fields, retaining the other lines as written.
+    A field given as None is dropped."""
     _, body = _frontmatter(text)  # report an unclosed header before editing
     header = _FRONTMATTER.match(text) if text.startswith("---") else None
     lines = []
@@ -1146,7 +1223,7 @@ def edit_profile_text(text: str, fields: dict[str, str], prompt: str | None) -> 
             replacing = line.partition(":")[0].strip() in fields
         if not replacing:
             lines.append(line)
-    lines.extend(f"{key}: {value}\n" for key, value in fields.items())
+    lines.extend(f"{key}: {value}\n" for key, value in fields.items() if value is not None)
     tail = (body if header else f"\n{body}") if prompt is None else f"\n{prompt}\n"
     return "---\n" + "".join(lines) + "---" + tail
 

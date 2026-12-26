@@ -1,0 +1,13 @@
+[
+  "POST /v1/plans/v_checkout/share {\"scope\":{\"kind\":\"group\",\"id\":\"t_1\"},\"access\":\"comment\",\"include_access\":true}",
+  "GET /v1/plans/v_checkout",
+  "GET /v1/plans/v_checkout/invites",
+  "GET /v1/plans/v_checkout",
+  "GET /v1/analysis-docs?drafts=true",
+  "GET /v1/account",
+  "GET /v1/library/people",
+  "GET /v1/meta",
+  "GET /v1/analysis-docs/filed",
+  "GET /v1/library/work-items?ids=filed",
+  "GET /v1/meta"
+]

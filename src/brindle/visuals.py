@@ -334,7 +334,6 @@ def to_dto(db: DB, v: dict) -> dict:
         answer_agent_id=v["root_id"], accepts_files=provider.accepts_files,
         question=v["question"], options=v["options"],
         choices=v.get("choices"),
-        inline_html=page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8") if v.get("choices") else None,
         answered_in_chat=v["answered_in_chat_rev"] == v["rev"],
         answer={k: answer[k] for k in ("option", "note", "at", "attachments", "picks") if k in answer} if answer else None,
         kept=v["kept_at"] is not None, unread=v["read_rev"] < v["rev"], created_at=v["created_at"],
@@ -537,6 +536,8 @@ def _answer_attachments(db: DB, root_id: str, attachments: Any) -> tuple[list[st
         raise ServiceError("invalid", "attachments must be a list of file paths", 400)
     if not attachments:
         return [], []
+    from brindle import attachments as files
+
     receiver = db.get_agent(root_id)
     workspace = db.get_workspace(receiver.workspace_id) if receiver else None
     provider = providers.PROVIDERS.get(receiver.provider, providers.Provider()) if receiver else providers.Provider()
@@ -554,8 +555,14 @@ def _answer_attachments(db: DB, root_id: str, attachments: Any) -> tuple[list[st
             if not path.is_absolute() or ".." in path.parts:
                 raise ValueError
             path = path.resolve(strict=True)
-            if not path.is_relative_to(folder) or not path.is_file():
+            if not path.is_file():
                 raise ValueError
+            if not path.is_relative_to(folder):
+                # Attached for a session that had this before (a plan that moved): it gets its own copy.
+                if not any(path.is_relative_to(Path(w.path).resolve() / ".brindle" / "attachments")
+                           for w in db.find_workspaces(workspace.repo_root)):
+                    raise ValueError
+                path = Path(files.attach(workspace.path, provider, {"path": str(path)})["paths"][0])
         except (OSError, ValueError, RuntimeError):
             raise ServiceError("invalid", "attach a file inside the receiving agent's attachments folder", 400) from None
         names.append(path.name)

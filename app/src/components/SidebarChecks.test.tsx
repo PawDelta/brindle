@@ -32,8 +32,8 @@ it("distinguishes branch checks from coding and review in worker and session row
     const sessionStatus = () => within(session).getByTestId("session-status");
     expect.soft(workerStatus().dataset.state).toBe("checks");
     expect.soft(sessionStatus().dataset.state).toBe("checking");
-    expect.soft(workerStatus().classList.contains("st-checks")).toBe(true);
-    expect.soft(sessionStatus().classList.contains("st-checks")).toBe(true);
+    expect.soft(within(session).getByRole("img", { name: "checks" })).toBeTruthy();
+    expect.soft(within(session).getByRole("img", { name: "Checking" })).toBeTruthy();
 
     // Both queue formats retain the checks stage while waiting for a slot.
     for (const review_state of ["waiting for checks", "checks waiting for room: 2 running"]) {

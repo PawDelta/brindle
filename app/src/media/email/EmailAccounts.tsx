@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PlusIcon } from "../../components/icons";
 import { danger } from "../../components/ui";
@@ -25,11 +25,11 @@ export function ProviderMark({ name, size = 28 }: { name: string; size?: number 
   );
 }
 
-export function useEmail(client: DaemonClient | null | undefined): { data: EmailData | null; reload(): Promise<void> } {
+export function useEmail(client: DaemonClient | null | undefined): { data: EmailData | null; reload(): Promise<boolean> } {
   const [data, setData] = useState<EmailData | null>(null);
   const reload = useCallback(async () => {
-    if (!client) return;
-    try { setData(await client.mediaEmail()); } catch { /* the section simply stays as it was */ }
+    if (!client) return false;
+    try { setData(await client.mediaEmail()); return true; } catch { return false; /* the section simply stays as it was */ }
   }, [client]);
   useEffect(() => {
     let current = true;
@@ -112,7 +112,7 @@ function Connect({ client, data, onDone }: { client: DaemonClient; data: EmailDa
   return (
     <section aria-label="Connect an email tool" className={`${CARD} px-6 py-5`}>
       <h2 className="text-lg font-semibold leading-6">Connect an email tool</h2>
-      <p className="mt-1 text-[13px] text-ink-2">Media writes the email. Your own tool sends it to your list, so your list stays with you.</p>
+      <p className="mt-1 text-[13px] text-ink-2">Encore writes the email. Your own tool sends it to your list, so your list stays with you.</p>
       <label className="relative mt-s3 block">
         <span className="sr-only">Search email tools</span>
         <SearchGlyph size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
@@ -170,9 +170,16 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; account: EmailAccount; onChanged(a: EmailAccount): void; onGone(): void }) {
+type Sender = { name: string; email: string; replyTo: string };
+
+function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; account: EmailAccount; onChanged(a: EmailAccount): Promise<boolean>; onGone(): void }) {
   const [audiences, setAudiences] = useState<EmailAudiences | null>(null);
-  const [sender, setSender] = useState({ name: account.senderName, email: account.senderEmail, replyTo: account.replyTo });
+  // Only what the person has typed and not saved: the rest is read from the account, so a save or a reload
+  // never overwrites a field they are in.
+  const [typed, setTyped] = useState<Partial<Sender>>({});
+  const stored: Sender = { name: account.senderName, email: account.senderEmail, replyTo: account.replyTo };
+  const sender: Sender = { ...stored, ...typed };
+  const saving = useRef<Sender | null>(null); // the last one sent, until it is read back
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -181,16 +188,29 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
     client.mediaEmailAudiences(account.id).then((a) => { if (current) setAudiences(a); }, (e) => { if (current) setError(failure(e)); });
     return () => { current = false; };
   }, [client, account.id]);
-  useEffect(() => setSender({ name: account.senderName, email: account.senderEmail, replyTo: account.replyTo }), [account.id, account.senderName, account.senderEmail, account.replyTo]);
 
   const change = async (changes: EmailAccountChanges) => {
     setBusy(true);
     setError("");
-    try { onChanged(await client.updateMediaEmailAccount(account.id, changes)); } catch (e) { setError(failure(e)); } finally { setBusy(false); }
+    try { return await onChanged(await client.updateMediaEmailAccount(account.id, changes)); } catch (e) { setError(failure(e)); return false; } finally { setBusy(false); }
   };
   const saveSender = () => {
-    if (sender.name === account.senderName && sender.email === account.senderEmail && sender.replyTo === account.replyTo) return;
-    void change({ senderName: sender.name, senderEmail: sender.email, replyTo: sender.replyTo });
+    const known = saving.current ?? stored;
+    if (sender.name === known.name && sender.email === known.email && sender.replyTo === known.replyTo) {
+      if (!saving.current) setTyped({}); // typed and undone: follow the account again
+      return;
+    }
+    saving.current = sender;
+    void change({ senderName: sender.name, senderEmail: sender.email, replyTo: sender.replyTo }).then((shown) => {
+      const last = saving.current;
+      if (!last) return; // a newer one was read back already
+      if (last === sender) saving.current = null;
+      // Saved and read back: let go of what hasn't been typed over since, here or in a newer one on its way.
+      if (shown) setTyped((now) => Object.fromEntries(Object.entries(now).filter(([key, value]) => {
+        const field = key as keyof Sender;
+        return value !== sender[field] || value !== last[field];
+      })));
+    });
   };
   const disconnect = async () => {
     setBusy(true);
@@ -224,9 +244,9 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
         </Row>
         <Row label="Emails come from">
           <div onKeyDown={(e) => { if (e.key === "Enter") saveSender(); }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) saveSender(); }} className="grid max-w-[420px] gap-2">
-            <input aria-label="Sender name" placeholder="Name, such as Acme" value={sender.name} onChange={(e) => setSender({ ...sender, name: e.target.value })} className={FIELD} />
-            <input aria-label="Sender address" type="email" placeholder="Address, such as news@acme.com" value={sender.email} onChange={(e) => setSender({ ...sender, email: e.target.value })} className={FIELD} />
-            <input aria-label="Reply-to address" type="email" placeholder="Replies go to (optional)" value={sender.replyTo} onChange={(e) => setSender({ ...sender, replyTo: e.target.value })} className={FIELD} />
+            <input aria-label="Sender name" placeholder="Name, such as Acme" value={sender.name} onChange={(e) => setTyped((now) => ({ ...now, name: e.target.value }))} className={FIELD} />
+            <input aria-label="Sender address" type="email" placeholder="Address, such as news@acme.com" value={sender.email} onChange={(e) => setTyped((now) => ({ ...now, email: e.target.value }))} className={FIELD} />
+            <input aria-label="Reply-to address" type="email" placeholder="Replies go to (optional)" value={sender.replyTo} onChange={(e) => setTyped((now) => ({ ...now, replyTo: e.target.value }))} className={FIELD} />
           </div>
           {audiences?.audiences.some((a) => a.fromEmail) && !account.senderEmail && (
             <p className="mt-2 text-xs text-ink-3">{account.name} already has an address on file for your list. Add one here to use another.</p>
@@ -239,12 +259,12 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
           </label>
           <label className="mt-3 flex items-center gap-3 text-sm">
             <input type="checkbox" role="switch" aria-label="Pause emails" checked={paused} disabled={busy} onChange={(e) => void change({ paused: e.target.checked })} className="size-4 accent-[var(--pass)]" />
-            <span>{paused ? "Paused: Media writes no emails" : "Not paused"}</span>
+            <span>{paused ? "Paused: Encore writes no emails" : "Not paused"}</span>
           </label>
         </Row>
         <Row label="Connection">
           <button type="button" onClick={() => void disconnect()} disabled={busy} className={danger}>Disconnect</button>
-          <p className="mt-2 text-xs text-ink-3">This removes the key from this computer. Emails already written stay in Media.</p>
+          <p className="mt-2 text-xs text-ink-3">This removes the key from this computer. Emails already written stay in Encore.</p>
         </Row>
       </dl>
     </section>
@@ -252,8 +272,8 @@ function Detail({ client, account, onChanged, onGone }: { client: DaemonClient; 
 }
 
 /* The right-hand pane for whatever the list has selected. */
-export function EmailPane({ client, data, selected, reload, onSelect }: { client: DaemonClient; data: EmailData; selected: string; reload(): Promise<void>; onSelect(id: EmailSelection): void }) {
+export function EmailPane({ client, data, selected, reload, onSelect }: { client: DaemonClient; data: EmailData; selected: string; reload(): Promise<boolean>; onSelect(id: EmailSelection): void }) {
   const account = data.accounts.find((a) => a.id === selected);
   if (selected === ADD || !account) return <Connect client={client} data={data} onDone={(a) => { void reload(); onSelect(a.id); }} />;
-  return <Detail client={client} account={account} onChanged={() => void reload()} onGone={() => { void reload(); onSelect(null); }} />;
+  return <Detail key={account.id} client={client} account={account} onChanged={() => reload()} onGone={() => { void reload(); onSelect(null); }} />;
 }

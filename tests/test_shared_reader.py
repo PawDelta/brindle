@@ -33,7 +33,7 @@ def lib(db, tmp_path, backend, monkeypatch):
     """A design by another account that this one (user_1) was asked to review."""
     store = credentials.FileStore(tmp_path / "pro")
     login_as(backend, store, features=TEAM_LOGIN)
-    monkeypatch.setattr(ad, "_session", lambda *a: (auth.Client(None, backend), store))
+    monkeypatch.setattr(ad, "_session", lambda *a, **kw: (auth.Client(None, backend), store))
     library = Library(backend)
     library.rev, library.content, library.author = 1, copy.deepcopy(CONTENT), "u_author"
     library.permissions = {"user_1": {"can_edit": False, "can_suggest": True, "can_comment": True}}
@@ -175,6 +175,19 @@ def test_change_request_reaches_the_authors_inbox_without_a_local_plan(db, lib, 
     assert author_read()["gate"]["change_request_threads"] == []
 
 
+def test_an_as_built_version_asks_an_approver_nothing_and_still_takes_a_comment(lib, app):
+    lib.reviewers = [{"sub": "user_1", "required": True}, {"sub": "u_other", "required": True}]
+    lib.calls.routes[f"GET {DESIGN}"] = lambda f, h: (200, {
+        **lib.view(), "can_sign_off": True, "as_built": True, "pending_reviewers": [], "pending_policies": [],
+        "policy_reviewers": [{"org_id": "o1", "policy": "p1", "name": "Security", "approvals": 1, "on_list": [],
+                              "met_by": [], "status": "not_required", "waiver": None}]})
+
+    read = app.get(ROUTE).json()
+
+    assert (read["gate"]["state"], read["gate"]["required"], read["gate"]["waiting_on"]) == ("closed", 0, [])
+    assert read["can_sign_off"] is False and read["can_comment"] is True
+
+
 @pytest.mark.variant("the Library's resolver name must pass through with secrets masked")
 def test_shared_viewer_reads_the_library_resolver_name_with_secrets_masked(lib, app):
     secret = "ghp_" + "aB3d" * 9
@@ -214,12 +227,21 @@ def test_a_teammates_frozen_version_carries_the_librarys_sign_offs_and_their_own
     """A teammate keeps no plan here, so the live channel reads a frozen
     version's sign-offs from the Library itself; once they sign off, their
     window's refresh tells every window the version with their sign-off."""
-    from brindle.pro import live_docs
+    from brindle import bus
+    from brindle.pro import live_docs, shared_reader
     from test_live_docs import Clock, FakeRelay
 
     relay = FakeRelay(Clock(), author="u_author")
     relay.frozen = lib.rev = 2                          # version 2 is out for sign-off
     lib.sign_offs = [{"sub": "u_old", "rev": 1, "at": 1.0, "optional": True}]
+    sign_off_route = f"POST {DESIGN}/sign-offs"
+    sign_off = lib.calls.routes[sign_off_route]
+
+    def lose_sign_off_response(form, headers):
+        sign_off(form, headers)
+        raise auth.TransportError("response lost", network="offline")
+
+    lib.calls.routes[sign_off_route] = lose_sign_off_response
     here = live_docs.Manager(relay.transport("user_1"), available=lambda: True, drive=False)
     built = build_app(TOKEN)
     built.state.live_docs = here
@@ -235,7 +257,13 @@ def test_a_teammates_frozen_version_carries_the_librarys_sign_offs_and_their_own
             window.send_text(TOKEN)
             first = state(window)
             assert (first["lock"], first["version"]["id"], first["version"]["signOffs"]) == ("sign_off", 2, [])
-            assert client.post(f"{ROUTE}/sign-offs", json={"rev": 2}).json()["signed_off"] is True
+            queued = client.post(f"{ROUTE}/sign-offs", json={"rev": 2}).json()
+            assert [item["state"] for item in queued["outbox"]] == ["waiting"]
+            assert not bus.tail(db, kinds=("visual.plan_changed",))
+            client_, store = ad._session(None, None)
+            shared_reader.drain_pending(db, "user_1", client_, store)
+            assert db.conn.execute("SELECT state FROM plan_outbox").fetchone()["state"] == "sent"
+            assert [e["payload"]["doc_id"] for e in bus.tail(db, kinds=("visual.plan_changed",))] == [DOC]
             lib.sign_offs.append({"sub": "u_guest", "rev": 2, "at": 10.0, "optional": True})
             window.send_json({"refresh": True})
             version = state(window)["version"]

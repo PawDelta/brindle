@@ -13,7 +13,8 @@
    4 / 8 / 12 / 16 (inside a turn) / 32 (between turns). */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon } from "../../../components/icons";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from "../../../components/icons";
+import { StateMark } from "../../../components/StateMark";
 import Logo from "../../../components/Logo";
 import { button, main, quiet } from "../../../components/ui";
 import { hunksOf, type FileDiff } from "../../Branch/parseDiff";
@@ -21,11 +22,11 @@ import { HunkLines } from "../SessionDiffEditor";
 import { noteOf, planNotes, type TurnNote, type Worker } from "./notes";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
-import { CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
-import { acknowledgementOf, foldOf, forPerson, isOpen, layout, pendingPermission, stopped, tidy, type Conversation as State, type Credit, type Failure, type Item, type Message, type Role, type Said, type Step, type Turn } from "./turns";
+import { ReportCard, soft } from "./ReportCard";
+import { afterNote, CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
+import { acknowledgementOf, foldOf, forPerson, isOpen, layout, pendingPermission, stopped, tidy, toldCards, type Conversation as State, type Credit, type Failure, type Item, type Message, type Role, type Said, type Step, type Told, type Turn } from "./turns";
 
 /* Level 1: a fill a step off the page, no edge, no shadow. */
-const soft = "bg-[color-mix(in_srgb,var(--surface-2)_55%,transparent)]";
 const hair = "border-[color-mix(in_srgb,var(--line)_70%,transparent)]";
 const credentialsResolved = "Sign-in issue resolved";
 
@@ -64,13 +65,17 @@ export interface ConversationProps {
   /* A lead's conversation or a worker's: what brindle does behind the scenes is left out of the
      person's view (turns.forPerson). Without it, everything is drawn. */
   role?: Role;
+  /* Team chat (s3, UC-65): teammates' notes given from outside the log, drawn as Told-by cards that stay in
+     view when their turn folds (a told prompt in the log is one already). */
+  told?: Told[];
 }
 
-export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onContinue, continuing, role }: ConversationProps) {
+export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onContinue, continuing, role, told }: ConversationProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [atFoot, setAtFoot] = useState(true);
   const view = useMemo(() => forPerson(conversation.turns, role), [conversation.turns, role]);
   const { folded, summary, shown } = useMemo(() => layout({ ...conversation, turns: view.turns }), [conversation, view]);
+  const cards = useMemo(() => toldCards({ folded, shown }, told), [folded, shown, told]);
   const asked = pendingPermission(conversation);
   const failure = stopped(conversation);
   const lastCompleted = conversation.turns.reduce(
@@ -94,13 +99,13 @@ export function Conversation({ conversation, agent, where, now = null, permissio
   };
 
   const notes = useMemo(() => planNotes(conversation.turns), [conversation.turns]);
-  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits, task: view.task ?? null };
+  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits, task: view.task ?? null, told: cards.byTurn };
   const last = shown[shown.length - 1];
   return (
     <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation">
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-[736px] flex-col gap-8 px-6 pb-6 pt-8">
-          {(folded.length > 0 || summary) && <History turns={folded} summary={summary} agent={agent} ctx={ctx} />}
+          {(folded.length > 0 || summary || cards.early.length > 0) && <History turns={folded} summary={summary} agent={agent} told={cards.early} ctx={ctx} />}
           {shown.map((turn) => (
             <TurnView key={turn.seq} turn={turn} latest={turn === last} live={turn === last ? conversation.live : ""} resending={turn === last && isOpen(turn) ? resending : null} onResendNow={onResendNow} ctx={ctx} />
           ))}
@@ -135,17 +140,22 @@ interface Ctx {
   credits: Map<Said, Credit>;
   /* A worker's chat: the message that gave it its task. */
   task: Message | null;
+  /* Told-by cards given from outside the log, by the shown turn they arrived in (turns.toldCards). */
+  told: Map<number, Told[]>;
 }
 
 /* ---------- earlier turns and the summary rule ---------- */
 
 const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
-function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at: number; text: string } | null; agent: string; ctx: Ctx }) {
+function History({ turns, summary, agent, told, ctx }: { turns: Turn[]; summary: { at: number; text: string } | null; agent: string; told: Told[]; ctx: Ctx }) {
   const [open, setOpen] = useState(false);
   const steps = turns.reduce((n, t) => n + foldOf(t).steps.length, 0);
   return (
     <div className="flex flex-col gap-3">
+      {/* Teammates' notes from the folded turns stay in view above the chip (UC-65), so opened, those
+          turns don't draw them again. */}
+      {told.map((t, i) => <ToldCard key={`${t.at}:${i}`} told={t} pinned />)}
       {turns.length > 0 && (
         <div className="flex justify-center">
           <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`flex h-7 items-center gap-2 rounded-ctl ${soft} px-3 text-[12.5px] text-ink-2`} data-testid="earlier-turns">
@@ -159,7 +169,7 @@ function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at:
       )}
       {open && (
         <div className="flex flex-col gap-8 pb-3">
-          {turns.map((t) => <TurnView key={t.seq} turn={t} latest={false} live="" resending={null} ctx={ctx} />)}
+          {turns.map((t) => <TurnView key={t.seq} turn={t} latest={false} live="" resending={null} ctx={ctx} toldPinned />)}
         </div>
       )}
       {summary && (
@@ -175,9 +185,16 @@ function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at:
 
 /* ---------- one turn ---------- */
 
-function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: Turn; latest: boolean; live: string; resending: Resending | null; onResendNow?: () => void; ctx: Ctx }) {
+function TurnView({ turn, latest, live, resending, onResendNow, ctx, toldPinned = false }: { turn: Turn; latest: boolean; live: string; resending: Resending | null; onResendNow?: () => void; ctx: Ctx; /* its Told-by card is drawn above the chip */ toldPinned?: boolean }) {
   const [unfolded, setUnfolded] = useState(false);
   const note = noteOf(ctx.notes, turn);
+  // A teammate's note that started the turn, or arrived while it ran: its card stays above the fold, and
+  // the folded line says the work came after it (UC-65).
+  const toldActivity = turn.prompt?.activity?.kind === "told" ? turn.prompt.activity : null;
+  const given = ctx.told.get(turn.seq) ?? [];
+  const toldBy = toldActivity?.by ?? given[0]?.by ?? null;
+  const givenCards = given.map((t, i) => <ToldCard key={`${t.at}:${i}`} told={t} />);
+  if (toldActivity && toldPinned && turn.items.length === 0) return null;
   // A finished turn's work folds when the next turn starts; the latest stays open. A turn
   // whose fold carries its note or its workers' state folds as soon as it ends.
   const fold = (!latest || !!note.label || !!note.workers) && !isOpen(turn);
@@ -197,7 +214,8 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   if (!note.label && turn.prompt?.activity && turn.reason === "done" && !turn.summarised && (turn.items.length === 0 || acknowledgement)) {
     return (
       <div data-activity="" className="[&+[data-activity]]:-mt-5">
-        <MessageOf message={turn.prompt} acknowledgement={acknowledgement?.text} ctx={ctx} />
+        {!(toldActivity && toldPinned) && <MessageOf message={turn.prompt} acknowledgement={acknowledgement?.text} ctx={ctx} />}
+        {givenCards}
       </div>
     );
   }
@@ -208,8 +226,9 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   const folds = fold && (drawn(work).length > 0 || unfolded || !!note.label);
   return (
     <section className="flex flex-col gap-4" data-testid="turn" data-state={isOpen(turn) ? "open" : "done"}>
-      {note.line ? <WorkerLine worker={note.line} now={ctx.now} /> : turn.prompt && !note.bare && <MessageOf message={turn.prompt} ctx={ctx} />}
-      {folds && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} note={note} now={ctx.now} light={ctx.role === "worker"} />}
+      {note.line ? <WorkerLine worker={note.line} now={ctx.now} /> : turn.prompt && !note.bare && !(toldActivity && toldPinned) && <MessageOf message={turn.prompt} ctx={ctx} />}
+      {givenCards}
+      {folds && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} note={note} now={ctx.now} light={ctx.role === "worker"} toldBy={toldBy} />}
       {folds && unfolded && note.label && turn.prompt && <MessageOf message={turn.prompt} ctx={ctx} />}
       {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : said && <Words reply={said} ctx={ctx} />}
       {folds && unfolded && note.workers?.map((w) => w.report && <MessageView key={w.branch ?? w.who} message={w.report} />)}
@@ -235,8 +254,7 @@ function Words({ reply, ctx }: { reply: Said; ctx: Ctx }) {
 function CreditLine({ credit }: { credit: Credit }) {
   return (
     <div className="flex items-center gap-1.5 text-[12px] leading-[19px] text-ink-3" data-testid="credit">
-      <span className="size-1.5 shrink-0 rounded-full bg-pass" aria-hidden />
-      <span className="text-ink-2">{credit.who}</span>
+      <span className="text-pass">{credit.who}</span>
       <span className="min-w-0 truncate">
         {credit.branch && `on ${credit.branch}`}
         {credit.branch && credit.seconds !== null && " · "}
@@ -248,6 +266,7 @@ function CreditLine({ credit }: { credit: Credit }) {
 
 /* A message in the flow: in a worker's chat, every message brindle sends it is one soft pill (WorkerNote). */
 function MessageOf({ message, acknowledgement, ctx }: { message: Message; acknowledgement?: string; ctx: Ctx }) {
+  if (message.activity?.kind === "told") return <ToldCard told={{ by: message.activity.by, text: message.activity.text, at: message.at }} />;
   if (ctx.role === "worker" && message.from !== null) return <WorkerNote message={message} task={message === ctx.task} />;
   return <MessageView message={message} acknowledgement={acknowledgement} />;
 }
@@ -329,14 +348,26 @@ function ItemView({ item, resolved, ctx }: { item: Item; resolved: boolean; ctx:
   }
 }
 
+/* A teammate's note (Team chat, UC-65): "Told by @maya", what they wrote, and when. Information from a named
+   teammate, never the person's instruction; it stays in view when its turn folds. */
+function ToldCard({ told, pinned = false }: { told: Told; pinned?: boolean }) {
+  return (
+    <ReportCard testId="told" tone="info" pinned={pinned} title={<>Told by <span className="font-mono text-[12.5px]">@{told.by}</span></>}
+      from={<span className="shrink-0 text-ink-3">· {clock(told.at)} · information, not an instruction</span>}>
+      <Prose text={told.text} />
+    </ReportCard>
+  );
+}
+
 function MessageView({ message, acknowledgement }: { message: Message; acknowledgement?: string }) {
   const activity = message.activity;
   const time = <span className="shrink-0 text-ink-3">· {clock(message.at)}</span>;
+  if (activity?.kind === "told") return <ToldCard told={{ by: activity.by, text: activity.text, at: message.at }} />;
   if (activity?.kind === "notice") {
     return (
       <details className="group px-1 py-1 text-[12px] leading-[19px] text-ink-2" data-testid="notice">
         <summary className="flex cursor-pointer list-none items-baseline gap-1.5 rounded-ctl [&::-webkit-details-marker]:hidden">
-          <span className="size-1.5 shrink-0 -translate-y-px rounded-full bg-ink-3" aria-hidden />
+          <span className="w-1.5 shrink-0" aria-hidden />
           <span className="line-clamp-2 min-w-0 break-words">{activity.text}</span>
           {time}
           <span className="ml-auto shrink-0 pl-2 text-ink-3 group-hover:text-ink">
@@ -356,12 +387,8 @@ function MessageView({ message, acknowledgement }: { message: Message; acknowled
     const preview = tidy(summary.split("\n")[0]).slice(0, 160).trimEnd();
     const summaryClass = "whitespace-pre-wrap break-words text-ink-2";
     return (
-      <div className={`rounded-card ${soft} px-3 py-2 text-[13px] leading-[20px]`} data-testid="worker-report">
-        <div className="mb-1 flex flex-wrap items-baseline gap-x-1.5">
-          <span className="font-medium text-ink">{message.from} finished</span>
-          {branch && <span className="min-w-0 break-words text-ink-2">on {branch}</span>}
-          {time}
-        </div>
+      <ReportCard testId="worker-report" tone="done" title={`${message.from} finished`}
+        from={<>{branch && <span className="min-w-0 break-words text-ink-2">on {branch}</span>}{time}</>}>
         {long ? (
           <details className="group">
             <summary className="cursor-pointer list-none rounded-ctl text-ink-3 [&::-webkit-details-marker]:hidden">
@@ -374,7 +401,7 @@ function MessageView({ message, acknowledgement }: { message: Message; acknowled
             <p className={summaryClass}>{summary}</p>
           </details>
         ) : <p className={summaryClass}>{summary}</p>}
-      </div>
+      </ReportCard>
     );
   }
   return (
@@ -415,14 +442,16 @@ function DidView({ did }: { did: Did }) {
       );
     case "failed":
       return <span className="text-fail">{did.n} failed</span>;
+    case "told":
+      return <span data-testid="after-note">after @{did.by}'s note</span>;
   }
 }
 
 /* A finished turn's work on one line: how many steps, what they did, how long. On a soft card; in a
    worker's chat (light), a quiet line with no card over the worker's own words, as that work is
    theirs, so a round there reads as two voices: brindle's pill, then the worker. */
-function Folded({ turn, steps, work, resolved, open, onToggle, note, now, light = false }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void; note: TurnNote; now: number | null; light?: boolean }) {
-  const did = didOf(steps);
+function Folded({ turn, steps, work, resolved, open, onToggle, note, now, light = false, toldBy = null }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void; note: TurnNote; now: number | null; light?: boolean; toldBy?: string | null }) {
+  const did = afterNote(toldBy, didOf(steps));
   const n = steps.length;
   const said = work.filter((i) => i.kind !== "steps").length;
   const count = n > 0 ? `${n} ${n === 1 ? "step" : "steps"}` : `${said} ${said === 1 ? "message" : "messages"}`;
@@ -471,8 +500,8 @@ function WorkerState({ worker, now }: { worker: Worker; now: number | null }) {
   const done = worker.finished !== null;
   const time = workerTime(worker, now);
   return (
-    <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink-2" data-testid="worker-state" data-state={done ? "finished" : "working"}>
-      {done ? <CheckIcon size={13} className="text-pass" /> : <span className="size-1.5 rounded-full bg-branch" />}
+    <span className={`flex shrink-0 items-center gap-1.5 text-[12.5px] ${done ? "text-pass" : "text-work"}`} data-testid="worker-state" data-state={done ? "finished" : "working"}>
+      <StateMark mark={done ? "done" : "working"} label={done ? "Finished" : "Working"} />
       {done ? "finished" : "working"}
       {time && <span className="ml-1.5 min-w-[38px] text-right font-mono text-[12px] text-ink-3">{time}</span>}
     </span>
@@ -487,9 +516,9 @@ function WorkerLine({ worker, now }: { worker: Worker; now: number | null }) {
   return (
     <details className="group px-1 text-[13px] leading-[20px] text-ink-2" data-testid="worker-line" data-state={done ? "finished" : "working"}>
       <summary className={`flex list-none items-center gap-2 rounded-ctl [&::-webkit-details-marker]:hidden ${summary ? "cursor-pointer" : "cursor-default"}`} onClick={(e) => !summary && e.preventDefault()}>
-        {done ? <CheckIcon size={13} className="shrink-0 text-pass" /> : <span className="mx-[3.5px] size-1.5 shrink-0 rounded-full bg-branch" aria-hidden />}
+        <StateMark mark={done ? "done" : "working"} label={done ? "Finished" : "Working"} />
         <span className="min-w-0 truncate">
-          <span className="text-ink">{worker.who} {done ? "finished" : "working"}</span>
+          <span className="text-ink">{worker.who}</span>{" "}<span className={done ? "text-pass" : "text-work"}>{done ? "finished" : "working"}</span>
           {worker.branch && ` on ${worker.branch}`}
         </span>
         {time && <span className="shrink-0 font-mono text-[12px] text-ink-3">{time}</span>}
@@ -595,22 +624,22 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
       );
     case "fail":
       return (
-        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-fail" data-outcome="fail">
-          <CloseIcon size={12} />
+        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink" data-outcome="fail">
+          <StateMark mark="stopped" label="Failed" />
           {outcome.text}
         </span>
       );
     case "running":
       return (
-        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink-2" data-outcome="running">
-          <span className="size-1.5 rounded-full bg-branch" />
+        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-work" data-outcome="running">
+          <StateMark mark="working" label="Running" />
           running
         </span>
       );
     case "asked":
       return (
-        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-sap">
-          <span className="size-1.5 rounded-full bg-sap" />
+        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink">
+          <StateMark mark="waiting" label="Waiting" />
           waiting
         </span>
       );
@@ -666,7 +695,7 @@ function DiffWell({ lines, start }: { lines: string[]; start: number | null }) {
 
 /* The reply still arriving: a soft caret after its text. */
 function Caret() {
-  return <span className="ml-0.5 inline-block h-[14px] w-[7px] translate-y-[2px] rounded-[2px] bg-branch/70" aria-hidden />;
+  return <span className="ml-0.5 inline-block h-[14px] w-[7px] translate-y-[2px] rounded-[2px] bg-ink/70" aria-hidden />;
 }
 
 /* ---------- the permission ---------- */
@@ -696,9 +725,12 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
   };
   const answerRef = useRef(answer);
   answerRef.current = answer;
+  const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      // Hidden behind an open doc or the changes (SessionScreen's chat area): the key is for what's on screen.
+      if (card.current?.closest(".hidden, [hidden]")) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(t.tagName))) return;
       if (e.key === "Enter") {
@@ -715,9 +747,9 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
   const diff = diffOf(step);
   const off = !port || busy;
   return (
-    <div className="rounded-card bg-sap-soft p-3" data-testid="permission" data-state="waiting">
+    <div ref={card} className="rounded-card bg-here-block p-3" data-testid="permission" data-state="waiting">
       <div className="flex items-center gap-2 px-1 text-[13px]">
-        <span className="size-1.5 shrink-0 rounded-full bg-sap" />
+        <StateMark mark="waiting" label="Waiting for permission" />
         <span className="font-medium text-ink">{asking(step, agent)}</span>
         <span className="flex-1" />
         {where && <span className="truncate text-[12px] text-ink-2">in {where}</span>}
@@ -756,6 +788,8 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
   );
 }
 
+/* The same request as a teammate reads it in the session's log (UC-25): what is asked and that it waits on
+   the session's owner, with no buttons and no keys. The hold on the owner's machine is the only authority. */
 function Key({ children }: { children: ReactNode }) {
   return <span className="rounded-[4px] bg-field px-1.5 py-px font-mono text-[11px] text-ink-2">{children}</span>;
 }
@@ -773,7 +807,7 @@ function Retrying({ resending, onResendNow }: { resending: Resending; onResendNo
     : `Resending, ${attempt}`;
   return (
     <div className={`flex items-center gap-2.5 rounded-card ${soft} py-1.5 pl-3.5 pr-1.5 text-[13px]`} data-testid="resending" data-state={release ?? "resending"}>
-      <span className="size-1.5 shrink-0 rounded-full bg-sap" />
+      <StateMark mark={release === "failed" ? "stopped" : "waiting"} label={release === "failed" ? "Failed" : "Waiting"} />
       <span className="min-w-0 flex-1 truncate">
         <span className="text-ink">{resending.route} {limited ? "is rate limiting requests" : "answered with an error"}</span>
         {resending.status != null && <span className="ml-2 font-mono text-[12px] text-ink-3">{resending.status}</span>}
@@ -802,7 +836,7 @@ function Stopped({ failure, onContinue, continuing }: { failure: Failure; onCont
   return (
     <div className="rounded-card bg-fail-soft p-3" data-testid="stopped" data-state={credentials ? "credentials" : "stopped"}>
       <div className="flex items-center gap-2 px-1 text-[13px]">
-        <CloseIcon size={12} className="text-fail" />
+        <StateMark mark="stopped" label="Stopped" />
         <span className="font-medium text-ink">{title}</span>
       </div>
       {credentials ? (

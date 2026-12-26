@@ -452,6 +452,11 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
     from brindle import approval_sources, plans
 
     plans.require_kept_owner(db, params["id"])
+    if _get(body, "approved", bool, required=True) is False:
+        from brindle import plan_reattach
+
+        _get(body, "follow_up", bool)       # before it can start a session
+        body = plan_reattach.for_send_back(db, params["id"], body)
     if _get(body, "follow_up", bool):
         from brindle import plan_followup
 
@@ -626,6 +631,48 @@ def plan_discard_draft(db: DB, params: dict, body: dict) -> Any:
     got = plans.discard_draft(db, params["id"], approval=approval_sources.PERSON_IN_APP)
     return _version_reply(db, params["id"], got, discarded=got["discarded"], resumed=got["resumed"],
                           library_draft_kept=got["library_draft_kept"])
+
+
+# Comparing the latest version with the code (brindle.plan_as_built): ``turn`` is the one on screen.
+
+
+def plan_compare(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plan_as_built
+
+    got = plan_as_built.compare(db, params["id"], params["n"], body.get("turn"),
+                                approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["changed"])
+
+
+def plan_compare_choices(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plan_as_built
+
+    got = plan_as_built.choose(db, params["id"], params["n"], body.get("turn"), body.get("choices"),
+                               approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["changed"])
+
+
+def plan_update_as_built(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plan_as_built
+
+    got = plan_as_built.ask_for_update(db, params["id"], params["n"], body.get("turn"), _get(body, "note"),
+                                       approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["changed"])
+
+
+def plan_approve_as_built(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plan_as_built
+
+    got = plan_as_built.approve(db, params["id"], params["n"], body.get("turn"),
+                                approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["changed"])
+
+
+@_plan_read
+def plan_as_built_changes(db: DB, request: Request) -> Any:
+    from brindle import plan_as_built
+
+    return plan_as_built.changes(db, request.path_params["id"], request.path_params["n"])
 
 
 @_plan_read
@@ -812,11 +859,30 @@ def _library(db: DB, plan_id: str, work: Callable[[Any], Any]) -> Any:
 
 
 def plan_share(db: DB, params: dict, body: dict) -> Any:
-    return _library(db, params["id"], lambda sd: sd.share(db, params["id"], body.get("scope"),
-                                                          reviewers=body.get("reviewers"),
-                                                          permissions=_get(body, "permissions", dict),
-                                                          access=_get(body, "access"),
-                                                          only_if_exists=_get(body, "only_if_exists", bool, default=False)))
+    from brindle import bus, plans
+
+    plan_id = params["id"]
+    plans.require_kept_owner(db, plan_id)
+    include_access = _get(body, "include_access", bool, default=False)
+    share = _library_call(lambda sd: sd.share(db, plan_id, body.get("scope"), reviewers=body.get("reviewers"),
+                                              permissions=_get(body, "permissions", dict), access=_get(body, "access"),
+                                              only_if_exists=_get(body, "only_if_exists", bool, default=False)))
+    plan = plans.get(db, plan_id)
+    if not share or not share.get("doc_id"):
+        return plans.to_dto(db, plan)
+    doc = share["doc_id"]
+    try:
+        if include_access:
+            with bus.defer_library_refresh(db, plan_id):
+                try:
+                    synced = plan_sync(db, params, {"include_access": True})
+                except ServiceError:
+                    synced = _plan_now(db, plan_id)
+            return {**synced, "access": synced.get("access")}
+    finally:
+        bus.publish(db, "library.plan_filed", repo_root=plan["visual"]["repo_root"], root_id=plan["root_id"],
+                    visual=plan_id, doc_id=doc)
+    return plans.to_dto(db, plan)
 
 
 def plan_reviewers(db: DB, params: dict, body: dict) -> Any:
@@ -1329,8 +1395,21 @@ def shared_design_sign_off(db: DB, params: dict, body: dict) -> Any:
 
 
 def shared_design_access(db: DB, params: dict, body: dict) -> Any:
-    return _shared_design(_get(body, "repo"), lambda r: r.request_access(
-        params["doc_id"], body.get("role"), params.get("sub")))
+    from brindle.daemon.library_listings import expected_identity
+
+    repo = _get(body, "repo")
+    org, sub = params.get("expected_org"), params.get("expected_sub")
+
+    def request(reader):
+        pin = {}
+        if org is not None or sub is not None:
+            if not org or not sub:
+                raise ServiceError("invalid", "expected_org and expected_sub go together", 400)
+            identity = expected_identity(repo, (org, sub))
+            pin = dict(client=identity.client, store=identity.store, expect=identity.owns)
+        return reader.request_access(params["doc_id"], body.get("role"), params.get("sub"), **pin)
+
+    return _shared_design(repo, request)
 
 
 def shared_design_access_decline(db: DB, params: dict, body: dict) -> Any:
@@ -1659,6 +1738,11 @@ ROUTES = [
     Route("/v1/plans/{id}/versions/{n:int}/withdraw", _plan_write(plan_withdraw_ask), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}/build", _PersonPlanAction(_build_version), methods=["POST"],
           name="build_plan_version"),
+    Route("/v1/plans/{id}/versions/{n:int}/compare", _plan_write(plan_compare), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/compare/choices", _plan_write(plan_compare_choices), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/as-built", plan_as_built_changes),
+    Route("/v1/plans/{id}/versions/{n:int}/as-built", _plan_write(plan_update_as_built), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/as-built/approve", _plan_write(plan_approve_as_built), methods=["POST"]),
     Route("/v1/plans/{id}/draft", _plan_write(plan_start_draft), methods=["POST"]),
     Route("/v1/plans/{id}/draft", _plan_write(plan_discard_draft), methods=["DELETE"]),
     Route("/v1/plans/{id}/approval/withdraw", _plan_write(withdraw_plan_approval), methods=["POST"]),
@@ -1677,7 +1761,7 @@ ROUTES = [
     Route("/v1/plans/{id}/threads/{tid:int}/resolve", _plan_write(plan_resolve), methods=["POST"]),
     Route("/v1/plans/{id}/threads/{tid:int}/accept", _plan_write(plan_accept), methods=["POST"]),
     Route("/v1/plans/{id}/threads/{tid:int}/reject", _plan_write(plan_reject), methods=["POST"]),
-    Route("/v1/plans/{id}/share", _plan_write(plan_share), methods=["POST"]),
+    Route("/v1/plans/{id}/share", _endpoint(plan_share), methods=["POST"]),
     Route("/v1/plans/{id}/reviewers", _plan_write(plan_reviewers), methods=["POST"]),
     Route("/v1/plans/{id}/sync", _plan_write(plan_sync), methods=["POST"]),
     Route("/v1/plans/{id}/share-link", plan_share_link),

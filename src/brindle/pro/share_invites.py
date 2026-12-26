@@ -170,7 +170,7 @@ def record(db: DB, plan_id: str, sub: Any, access: Any, sign_off: Any, *, store=
     sub, access = sa._sub(sub), sa._access(access)
     if not isinstance(sign_off, bool):
         raise ServiceError("invalid", "sign_off is true or false", 400)
-    sd._review_open(plan_docs._plan(db, plan_id))
+    sd._review_open(db, plan_docs._plan(db, plan_id))
     owner, org_id = _identity(store)
     with db.tx() as c:
         return _insert(c, plan_id, sub, "invite", access, int(sign_off), owner, org_id)
@@ -211,7 +211,7 @@ def change(db: DB, plan_id: str, sub: str, field: str, value: Any, *, store=None
         if old is None:
             return None             # it landed meanwhile: the route writes it now
         _theirs(old, who)
-        sd._review_open(plan_docs._plan(db, plan_id))
+        sd._review_open(db, plan_docs._plan(db, plan_id))
         if old["op"] == "remove":
             raise ServiceError("conflict", "they're being removed from this plan", 409)
         new = {**old, field: int(value) if field == "sign_off" else value}

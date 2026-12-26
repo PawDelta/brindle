@@ -181,7 +181,7 @@ def test_missing_server_and_read_scope(tmp_path, server, monkeypatch):
 @pytest.mark.parametrize("failure", ["silent", "exit-early"])
 def test_server_failure_preserves_write_and_reaps_process(tmp_path, server, failure):
     (tmp_path / failure).touch()
-    with lsp.LSP(str(tmp_path), timeout=1) as pool:
+    with lsp.LSP(str(tmp_path)) as pool:
         box = Toolbox().add(*core_tools(str(tmp_path), lsp=pool))
         result = box.call("Write", {"path": "a.py", "content": "broken"})
         assert not result.is_error and (tmp_path / "a.py").read_text() == "broken"
@@ -200,10 +200,11 @@ def test_server_failure_preserves_write_and_reaps_process(tmp_path, server, fail
     "normal idle exit must shut down the LSP server reused across two turns")), "error", "signal"])
 def test_runner_owns_servers_across_turns(tmp_path, server, monkeypatch, stop):
     (tmp_path / "a.py").write_text("good")
-    worker = SimpleNamespace(workspace_id="w", mode="chat", profile="developer", provider="native", headless=True)
+    worker = SimpleNamespace(workspace_id="w", mode="chat", profile="developer", provider="native", headless=True,
+                             parent_id=None, id="w1")
     workspace = SimpleNamespace(path=str(tmp_path), repo_root=str(tmp_path))
     profile = SimpleNamespace(write_scope=None, read_scope=None, permission_mode="plan",
-                              allowed_tools=[], prompt="", context_tokens=None)
+                              allowed_tools=[], prompt="", context_tokens=None, model="test")
     pending = [SimpleNamespace(id=1, body="read", sender_id=None), SimpleNamespace(id=2, body="finish", sender_id=None)]
     db = SimpleNamespace(get_agent=lambda _: worker, get_workspace=lambda _: workspace,
                          update_agent=lambda *a, **k: None, set_status=lambda *a: None,

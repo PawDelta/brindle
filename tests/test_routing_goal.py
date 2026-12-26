@@ -69,7 +69,7 @@ def _asked_with(db, repo, asked, **kw):
 
 def test_the_most_specific_level_wins_and_the_org_clamps_it(db, repo, boss, monkeypatch):
     # The weights asked are what's under test, not whether each candidate's model window can open.
-    monkeypatch.setattr("brindle.agents.model_problem", lambda name, ws: None)
+    monkeypatch.setattr("brindle.agents.model_problem", lambda name, ws, **kwargs: None)
     # Nothing set anywhere: no goal, and the learner is asked exactly as before goals.
     assert _asked_with(db, repo, boss) is None
     config.user_config_path().write_text(json.dumps({"routing_goal": "fast"}))
@@ -140,6 +140,8 @@ TRADEOFF = {
 def offline(db, repo, monkeypatch):
     """Session ``boss`` without hosted learning, medium routing sonnet then codex, on TRADEOFF priors."""
     _session(db, repo, monkeypatch, learning="off", routing={"medium": ["dev.claude-sonnet", "dev.gpt"]})
+    # Both accounts can run their models. Keep routing's own eligibility and ranking checks.
+    monkeypatch.setattr("brindle.agents.model_problem", lambda *args, **kwargs: None)
     plugins.reset()
     monkeypatch.setattr(routing_goal, "priors", lambda: TRADEOFF)
     yield

@@ -17,13 +17,16 @@ import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, QueuedChatMessageDTO } from "../../api/schema";
 import { seenKey } from "../Inbox/items";
 import { LoadingButton } from "../../components/LoadingButton";
+import { TokenSavingSwitch } from "../../components/SessionHeader/TokenSavingSwitch";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
-import { CLI_INK, agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
+import { agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
+import { StateMark } from "../../components/StateMark";
 import { roleOf } from "../../components/Sidebar";
 import { OpenSessionContext, PanesReadyContext, panesReadyFor } from "../../store/panes";
 import { SessionsContext } from "../../store/sessions";
 import type { AppStore } from "../../store/store";
+import { chatServed } from "../../store/chatAccount";
 import { useAppState } from "../../store/useStore";
 import { AgentMenu, SessionMenu, closeSessionLabel, type CloseSessionItem } from "./AgentMenu";
 import { ChatBox, type ChatBoxTyping } from "./Chat/ChatBox";
@@ -31,7 +34,7 @@ import { ChatDrop } from "./Chat/ChatDrop";
 import { nativeChat } from "./Native/chat";
 import { Header as NativeHeader } from "./Native/Header";
 import { useChatSupport } from "./Chat/support";
-import { failure, type Notice } from "./notice";
+import { failure, sessionAppearance, type Notice } from "./notice";
 import { ProviderSurface } from "./ProviderSurface";
 import { usePrReadiness, useSessionDiff } from "./review";
 import { ReviewSheet } from "./ReviewSheet";
@@ -43,6 +46,8 @@ import { VisualReader } from "./Visuals/VisualReader";
 import { VisualsButton } from "./Visuals/VisualsButton";
 import { OfferChip } from "./Visuals/OfferChip";
 import { PracticeActions, PracticeSteps, usePractice } from "./PracticeRun";
+import { useChatFeature } from "../Chat/people";
+import { NoChannelTag, useRepoChannels } from "../Chat/useRepoChannels";
 import { useVisuals } from "./Visuals/useVisuals";
 import { useSpareVisual } from "./Visuals/NativeFrame";
 
@@ -92,6 +97,28 @@ export function findNode(node: AgentNode | null, id: string): AgentNode | null {
   }
   return null;
 }
+
+/* Your own session, in a repository a channel links: what teammates can and cannot do with it. In one no
+   channel links: that nobody else can read it. */
+function PrivateNote({ link }: { link: "linked" | "none" | null }) {
+  const brindle = useChatFeature("brindle");
+  if (link === "none") {
+    return <p className="mx-auto w-full max-w-[736px] text-xs text-ink-3" data-testid="session-no-channel">Its repository is not linked to any channel, so it shows in none and nobody else can read it. There is no channel setting on a session: it reaches a channel only through its repository.</p>;
+  }
+  if (!brindle || link !== "linked") return null;
+  return (
+    <dl className="mx-auto grid w-full max-w-[736px] grid-cols-[auto_minmax(0,1fr)] gap-x-s2 gap-y-0.5 text-xs text-ink-3" data-testid="session-private">
+      <dt className="font-semibold text-ink-2">Private</dt>
+      <dd>Only you see this conversation, on your Mac. Teammates never address it: they ask @brindle, which answers from the Library board and brings their questions and work requests to you.</dd>
+      <dt className="font-semibold text-ink-2">Direct</dt>
+      <dd>Only you can give it instructions, change its goal or answer its permission requests.</dd>
+    </dl>
+  );
+}
+
+/* What your own supervisor's box says while empty; a session no channel holds keeps to itself. */
+const supervisorPlaceholder = (link: "linked" | "none" | null) =>
+  link === "none" ? "Message this session" : "Message your supervisor · what you write here is an instruction";
 
 export function SessionScreen({ client, root, repo, launched, refresh, store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
   const workspaces = useAppState((s) => s.workspaces);
@@ -225,6 +252,11 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   const recovery = useContinue(client, root, reload);
   // A practice run (the demo's practice repo): its steps over the terminal, and its own actions in the bar.
   const practice = usePractice(client, repo, root, tree?.children.length ?? 0);
+  const repoChannels = useRepoChannels(client, [repo]);
+  const channelLink = practice ? null : repoChannels.linkOf(repo);
+  // Without Team chat the box says what it always did.
+  const chatOn = useAppState((s) => chatServed(s.chat));
+  const supervisorSays = chatOn ? supervisorPlaceholder(channelLink) : undefined;
   // Opening a session the engine hasn't brought back yet asks it to do this one next; no answer matters.
   const comingBack = pendingHere;
   useEffect(() => {
@@ -350,7 +382,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
       {/* An open visual takes the whole window; the session's own chrome waits, mounted, for Back. */}
       <div className="contents" hidden={showVisual}>
       <SessionBar
-        visuals={<><OfferChip client={client} root={root} /><VisualsButton visuals={visuals.visuals} onOpen={openVisual} /></>}
+        visuals={<><OfferChip client={client} root={root} /><VisualsButton visuals={visuals.visuals} expected={visuals.expected} failed={visuals.failed} onRetry={visuals.reload} onOpen={openVisual} /></>}
         client={client}
         root={root}
         repo={repo}
@@ -379,6 +411,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         )}
         hidePause={starting || practice?.done}
         name={shownName}
+        noChannel={channelLink === "none"}
         raw={drawnAgent ? { shown: raw, toggle: () => setRawFor(raw ? null : drawnAgent.id) } : undefined}
       />
       {practice && !showChanges && <PracticeSteps step={practice.step} done={practice.done} />}
@@ -407,6 +440,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         ) : (
           // Files dragged over a Claude Code session land in its message box; any other session's drags stay the terminal's.
           <ChatDrop enabled={!!chatId} onFiles={dropFiles} onDragging={setDropping} className="flex min-w-0 flex-1 flex-col gap-3">
+            <PrivateNote link={channelLink} />
             {/* In the terminal's card (TerminalFrame) for a pane; the drawn view sits on the page itself. */}
             <ProviderSurface
               // A sidebar Resume also needs a fresh pane when this session was already selected.
@@ -440,6 +474,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
                 onFilesConsumed={() => setDropped(undefined)}
                 onChanged={refresh}
                 recipient={shownName}
+                placeholder={roleOf(nativeAgent, root) === "supervisor" ? supervisorSays : undefined}
                 agent={shownName}
                 asking={nativeAgent.status === "waiting"}
                 onStop={() => client.stopAgent(nativeAgent.id)}
@@ -460,6 +495,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
                 onFilesConsumed={() => setDropped(undefined)}
                 onChanged={refresh}
                 recipient={roleOf(chatAgent, root) === "supervisor" ? "brindle" : agentName(workspaces, chatAgent.id)}
+                placeholder={roleOf(chatAgent, root) === "supervisor" ? supervisorSays : undefined}
                 dropping={dropping}
                 typing={typing}
               />
@@ -494,8 +530,10 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 }
 
 /* The selected agent's status and controls. */
-function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw }: {
+function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw, noChannel = false }: {
   client: DaemonClient;
+  /* Its repository is linked to no channel. */
+  noChannel?: boolean;
   /* What the drawn view's header calls the agent shown ("developer"). */
   name?: string;
   /* A drawn agent's "Show raw" (its ⋯ menu): with it the bar is the drawn view's header. */
@@ -546,6 +584,8 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
   const status = resuming ? { glyph: "◌", label: restarting ? "Restarting…" : "Resuming", style: "dim" as const, needs: false }
     : !node && sessionStatus === "starting" ? { glyph: "◌", label: "Starting…", style: "dim" as const, needs: false }
     : node ? cliStatus(node.agent, node.workspace, alive) : { glyph: "‖", label: sessionStatus ?? "paused", style: "dim" as const, needs: false };
+  const state = resuming ? "resuming" : node?.agent.status ?? sessionStatus ?? "paused";
+  const appearance = sessionAppearance(status, state, node?.workspace.review_state, node?.agent.mode);
   const role = node ? roleOf(node.agent, root) : "Session";
   const isBrindle = role === "supervisor";
   const model = node?.agent.model_display ?? "";
@@ -560,6 +600,16 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
         </button>
       )}
       {practice}
+      <TokenSavingSwitch
+        client={client}
+        root={root}
+        onChanged={(enabled) => setNotice({
+          text: (enabled ? "Saving quota for new assignments in this session." : "Using normal model selection in this session until you turn saving on or the quota resets.")
+            + (node && !isBrindle ? " This worker keeps its current model." : ""),
+          failed: false,
+        })}
+        onFailed={(e) => setNotice(failure(e))}
+      />
       {paused ? (
         <LoadingButton className={main} data-session-start={root} busy={recovery.busy} disabled={recovery.busy} onClick={() => recovery.resume()}>
           Continue
@@ -582,16 +632,18 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
   if (node && raw && !resuming) {
     return (
       <>
-        <NativeHeader agent={node.agent} name={name || role} model={model || providerName(node.agent.provider)} status={status} since={status.style !== "dim" ? ago : null}>
+        <NativeHeader agent={node.agent} name={name || role} model={model || providerName(node.agent.provider)} status={status} reviewState={node.workspace.review_state} since={status.style !== "dim" ? ago : null}>
+          {noChannel && <NoChannelTag />}
           {actions}
         </NativeHeader>
-        {notice && <p className={`border-b border-line px-s3 py-1 text-xs ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
+        {notice && <p className={`border-b border-line px-s3 py-1 text-xs ${notice.failed ? "text-fail" : "text-ink-2"}`}>{notice.text}</p>}
       </>
     );
   }
   return (
     <header className="flex flex-wrap items-center gap-x-s2 gap-y-1 border-b border-line px-s2 py-1" data-testid="session-bar">
       <div className="flex min-w-0 items-center gap-s1">
+        {noChannel && <NoChannelTag />}
         <span className="flex min-w-0 items-center gap-1 text-sm font-semibold" data-testid="surface-title">
           <span className="truncate" data-role={node ? role : undefined} data-model-display={node?.agent.model_display ?? undefined}>
             {node ? `${isBrindle ? "brindle" : role} · ${model || providerName(node.agent.provider)}` : "Session"}
@@ -601,17 +653,15 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
         <span className={`${mono} hidden text-xs text-ink-3 sm:inline`} data-testid={node ? "agent-id" : "session-id"} title={node?.workspace.branch}>
           {node?.agent.id ?? root}
         </span>
-        <span className={`flex items-center gap-1 text-xs ${resuming ? "rounded-full bg-branch-soft px-2 py-0.5 text-branch" : status.style === "alert" ? "text-sap" : "text-ink-2"}`} data-testid="session-status" data-state={restarting ? "restarting" : resuming ? "resuming" : node?.agent.status ?? sessionStatus ?? "paused"} data-tone={resuming ? "work" : undefined}>
-          <span className={`font-mono ${CLI_INK[status.style]}`} aria-hidden>
-            {status.glyph}
-          </span>
+        <span className={`flex items-center gap-1 text-xs ${appearance.wordClass}`} data-testid="session-status" data-state={restarting ? "restarting" : state}>
+          <StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? status.label : undefined} />
           {status.label}
           {ago && status.style !== "dim" && <span className="text-ink-3">· {ago}</span>}
         </span>
       </div>
       <span className="flex-1" />
       {actions}
-      {notice && <p className={`w-full text-xs ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
+      {notice && <p className={`w-full text-xs ${notice.failed ? "text-fail" : "text-ink-2"}`}>{notice.text}</p>}
     </header>
   );
 }

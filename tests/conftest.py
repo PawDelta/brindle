@@ -862,6 +862,17 @@ def no_launch_catalog_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_codex_config_layers(monkeypatch):
+    """Every Codex launch asks Codex for its config layers: a test that puts no
+    fake app-server in place has none, and runs no real Codex to say so."""
+    from brindle import codex_hook, providers
+
+    real_server, real_layers = codex_hook._AppServer, providers._codex_layers
+    monkeypatch.setattr(providers, "_codex_layers",
+                        lambda cwd: [] if codex_hook._AppServer is real_server else real_layers(cwd))
+
+
+@pytest.fixture(autouse=True)
 def provider_http(monkeypatch):
     """No network for `brindle keys set`: the provider answers 200 unless a test
     changes ``status``/``body``; ``calls`` lists the URLs asked."""
@@ -1232,6 +1243,19 @@ def agy_settings(tmp_path, monkeypatch):
 @pytest.fixture
 def db(brindle_home):
     return DB()
+
+
+@pytest.fixture
+def pane_env_without_probes(monkeypatch):
+    """An agent's pane environment built without asking git or tmux, for a test
+    that builds it for many candidates (a process each). The answers are the
+    ones they give here: brindle_home sets GIT_AUTHOR_* and GIT_COMMITTER_*, so
+    no identity is missing, and with no server a pane inherits this process's
+    environment."""
+    from brindle import git, tmux
+
+    monkeypatch.setattr(git, "identity_env", lambda path, env=None: {})
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: dict(os.environ))
 
 
 @pytest.fixture

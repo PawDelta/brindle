@@ -44,10 +44,21 @@ def claim_of(review: Any) -> int | None:
     return at if type(at) is int else None
 
 
-def building(db: DB, plan_id: str) -> dict | None:
-    """The version this copy of the plan builds, or None when it builds none."""
+def _in_force(db: DB, plan_id: str) -> dict | None:
+    """The newest version building here (or paused), one updated to as-built included."""
     versions = [v for v in db.plan_versions(plan_id) if v["state"] in BUILDING]
     return versions[-1] if versions else None
+
+
+def building(db: DB, plan_id: str) -> dict | None:
+    """The version this copy of the plan builds, which its claim is for, or None when it builds none.
+    One updated to as-built (plan_as_built) is never built: it is the one built before it."""
+    version = _in_force(db, plan_id)
+    if version is None or version["as_built_commit"] is None:
+        return version
+    built = [v for v in db.plan_versions(plan_id) if v["version"] < version["version"]
+             and v["built_at"] is not None and v["as_built_commit"] is None]
+    return built[-1] if built else None
 
 
 def claim_here(db: DB, plan_id: str, review: Any, giving_up: bool = False) -> int | None:
@@ -88,8 +99,9 @@ def _share(db: DB, plan_id: str) -> tuple[str, dict] | None:
 
 def _built_plan(db: DB, p: dict) -> dict:
     """The split of the version being built: a draft opened on a building plan may change the
-    plans row's split, while the Library takes only the built revision's worker ids."""
-    version = building(db, p["id"])
+    plans row's split, while the Library takes only the built revision's worker ids. One updated to
+    as-built has the built one's split, and its own rev here: cards finished since count too."""
+    version = _in_force(db, p["id"])
     if version:
         row = db.conn.execute("SELECT split FROM plan_revisions WHERE plan_id=? AND rev=?",
                               (p["id"], version["rev"])).fetchone()
