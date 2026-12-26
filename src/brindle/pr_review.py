@@ -227,13 +227,12 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
                 or git.head(tree) != target.head_sha or git.dirty_files(tree)):
             raise RuntimeError(f"Review checkout changed at {tree}")
         ignored = _ignored_files(tree)
-        unexpected = ignored - ignored_review
-        if unexpected:
+        if any(not _review_ignored(path, ignored_review) for path in ignored):
             raise RuntimeError(f"Review checkout changed at {tree}")
 
     def clean_review_ignored() -> None:
         ignored = _ignored_files(tree)
-        if ignored - ignored_review:
+        if any(not _review_ignored(path, ignored_review) for path in ignored):
             raise RuntimeError(f"Review checkout changed at {tree}")
         for relative in sorted(ignored, key=lambda path: (path.count("/"), path), reverse=True):
             path = tree / relative
@@ -313,6 +312,13 @@ def _ignored_files(tree: Path) -> set[str]:
     """Return ignored, untracked paths so cleanup can remove only review additions."""
     output = git.out(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], str(tree))
     return {path for path in output.split("\0") if path}
+
+
+def _review_ignored(path: str, review_paths: set[str]) -> bool:
+    """Match Git's ignored directory entries with the files seen at review end."""
+    current = path.rstrip("/")
+    return any(current == saved.rstrip("/") or current.startswith(saved.rstrip("/") + "/")
+               or saved.rstrip("/").startswith(current + "/") for saved in review_paths)
 
 
 def _left_out(tree: Path) -> tuple[str, ...]:
