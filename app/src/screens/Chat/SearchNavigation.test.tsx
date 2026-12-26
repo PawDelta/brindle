@@ -417,11 +417,15 @@ describe("search_navigation", () => {
   it("search_fuller shows the device's hits at once, then the team server's fuller answer; a newer answer is kept when an older one arrives late", async () => {
     type Ask = { q: string; answer(hits: ChatHitDTO[]): void };
     const asks: Ask[] = [];
+    const loaded = new Map<string, ChatHitDTO[]>();
     const { client, emit } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
     client.chatSearch = (q, filters = {}) => {
-      if (!filters.server) return Promise.resolve({ hits: [{ conv: "c_a", seq: 1, snippet: `device ${q}` }], source: "device" as const });
+      if (!filters.server) return Promise.resolve({ hits: loaded.get(q) ?? [{ conv: "c_a", seq: 1, snippet: `device ${q}` }], source: "device" as const });
       return new Promise((resolve) => {
-        asks.push({ q, answer: (hits) => resolve({ hits, source: "server" as const }) });
+        asks.push({ q, answer: (hits) => {
+          loaded.set(q, hits);
+          resolve({ hits, source: "server" });
+        } });
       });
     };
     render(<Routed client={client} start="c_a" />);
@@ -505,6 +509,52 @@ describe("search_navigation", () => {
     await sweep();                                     // a second sweep drops the answer already shown
     expect(shows("fresh xy deleted")).toBe(false);
     expect(shows("device xy")).toBe(true);
+  });
+
+  it("search_fuller removes a deleted hit whether the conversation event follows or precedes the server answer", async () => {
+    const deleted: ChatHitDTO = { conv: "c_a", seq: 2, snippet: "deleted match" };
+    const kept: ChatHitDTO = { conv: "c_a", seq: 1, snippet: "kept match" };
+    const data = { c_a: conversation("c_a", 2, 0) };
+    const { client, emit } = fakeClient(kept, data);
+    const answers: (() => void)[] = [];
+    let cached = [deleted];
+    client.chatSearch = (_q, filters) => {
+      if (!filters?.server) return Promise.resolve({ hits: cached, source: "device" });
+      return new Promise((resolve) => {
+        const hits = [...cached, kept];
+        answers.push(() => {
+          if (!cached.includes(kept)) cached = [...cached, kept];
+          resolve({ hits, source: "server" });
+        });
+      });
+    };
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 2");
+    const field = screen.getByRole("searchbox");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const snippets = () => screen.queryAllByTestId("search-snippet").map((row) => row.textContent);
+    const remove = () => act(async () => {
+      cached = cached.filter((hit) => hit !== deleted);
+      emit({ what: "message", conv: "c_a", seq: deleted.seq });
+    });
+
+    await act(async () => { fireEvent.change(field, { target: { value: "match" } }); });
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    await act(async () => { answers[0](); });
+    expect(snippets()).toEqual([deleted.snippet, kept.snippet]);
+    await remove();
+    expect.soft(snippets()).toEqual([kept.snippet]);
+
+    cached = [deleted];
+    await act(async () => { fireEvent.change(field, { target: { value: "mat" } }); });
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(snippets()).toEqual([deleted.snippet]);
+    await remove();
+    expect.soft(snippets()).toEqual([]);
+    await act(async () => { answers[1](); });
+    expect.soft(snippets()).toEqual([kept.snippet]);
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(answers).toHaveLength(2);
   });
 
   it("search_filter_menu keeps an outline filter menu inside its conversation section, when that is narrower than its clipping pane", async () => {
