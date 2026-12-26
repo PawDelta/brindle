@@ -10,20 +10,20 @@ schema from there, and the macOS bundle carries that engine
 A sidebar on the site's warm surfaces beside the provider's own
 session, which fills the main area: the app opens straight into the
 last-used session's Claude Code (or Codex, OpenCode ...) screen, front and
-centre. The sidebar is brindle's whole layer: "Inbox · N" at its head (the
-Inbox page: every decision across sessions, each with "Go to it",
-permission and sign-in items completable in the row), the selected
-session's context (its goal and milestones, what it asks of the person,
-with permission prompts answerable in place as the provider's own choices,
-and its PR status) above a draggable split, and under it the CLI's tmux
-sidebar: every open session, grouped by repo, with its agents nested in
+centre. The sidebar is brindle's whole layer: a rail of places with their
+counts, and beside it the panel of the one picked. Inbox opens the Inbox
+page (every decision across sessions, each with "Go to it", permission and
+sign-in items completable in the row); Chat lists Team chat's channels and
+direct messages; Sessions has the selected session's context (its goal and
+milestones, and its PR status) above a draggable split, and under it the
+CLI's tmux sidebar: every open session, grouped by repo, with its agents nested in
 the CLI's rows (its glyphs, colours and labels, the needs-you markers),
 paused ones folded under "Paused · N" with their goal and a Resume button that
 continues them and opens their chat. A chat paused while on screen stays
 there and says "This session was paused", with Reopen. No home board and no right-hand panel.
-In the sidebar's foot, the Library button (⌘L): the Library (designs, a repo's
-decisions and document sources) takes the sidebar for its own navigation, with
-"← Sessions" back. Behind the foot's profile pill the setup pages: Profiles (who brindle can run as, and which
+The rail's last place is the Library (⌘L): designs, a repo's decisions and
+document sources, with the panel as its own navigation and "← Sessions"
+back. Behind the foot's profile pill the setup pages: Profiles (who brindle can run as, and which
 providers are signed in), Routing (which models do each weight of work and
 who reviews), Settings (keys, the repo's settings, permission rules, doctor,
 the engine's update) and Account (the brindle Pro plan, sign-in through the
@@ -73,13 +73,13 @@ Mac's own architecture, and copies the two bundles to
   from the last launch (`routes.ts` `readLastSession`), else the first live
   one, else the empty state (`screens/New`). `src/main.tsx` wires the
   store, the daemon client and the sync to it.
-- `src/components/Sidebar.tsx`: the merged sidebar, drawn to
-  `design/options-v2/M3b-multi.html` (its layout, spacing, type sizes,
-  dots and section headings; `styles.css`'s `.side-*` rules) with
-  `design/options-v3/C2b-inbox-only.html`'s one entry for what needs a
-  person, brindle's whole layer in one column. From the top: "Inbox · N"
-  (the Inbox page; "empty" when nothing waits), the only thing about
-  attention in the sidebar; the selected session's context
+- `src/components/Sidebar.tsx`: the sidebar: a rail of places (Inbox, Chat,
+  Sessions, Library; icons in `placeIcons.tsx`, each named by its tooltip
+  and carrying its count), one panel at a time beside it, and the foot under
+  both (`styles.css`'s `.place*` and `.side-*` rules). The Inbox's count is
+  the only thing about what needs the person. Chat's panel lists channels
+  and direct messages. Sessions' panel, drawn to
+  `design/options-v2/M3b-multi.html`: the selected session's context
   (`SessionContext.tsx`: the goal's title with the session's id, repo and
   mode; the goal as "Milestone N of T · state" with a ring, a bar per
   milestone and the milestones listed, then the last check, the autopilot

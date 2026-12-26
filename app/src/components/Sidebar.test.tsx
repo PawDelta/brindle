@@ -2,7 +2,7 @@ import { connectDaemon, inTestContext } from "../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../api/client";
-import type { Forecast, GoalDTO, InboxItemDTO, SessionDTO } from "../api/schema";
+import type { Forecast, GoalDTO, InboxItemDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import type { AppUpdates } from "../api/tauri";
 import { settingsTab, type Route } from "../routes";
 import { SessionsProvider } from "../store/sessions";
@@ -30,7 +30,7 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: fetch?.(daemon) ?? daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
   const navigate = vi.fn();
-  render(
+  const at = (route: Route) =>
     inTestContext(<><AppUpdateProvider updates={{} as AppUpdates}>
             <SessionsProvider client={client}>
               <UsageProvider client={client}>
@@ -39,9 +39,9 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
                 </DirectPeopleProvider>
               </UsageProvider>
             </SessionsProvider>
-          </AppUpdateProvider></>, { client, store }, { daemon: true, providers: true }),
-  );
-  return { daemon, sync, navigate, store };
+          </AppUpdateProvider></>, { client, store }, { daemon: true, providers: true });
+  const { rerender } = render(at(route));
+  return { daemon, sync, navigate, store, go: (route: Route) => rerender(at(route)) };
 }
 
 /* A provider's forecast as GET /routing carries it; a run-out time gives it one window that runs out. */
@@ -53,6 +53,7 @@ const forecastOf = (provider: string, state: Forecast["state"], exhausts_at: num
 const agentRow = (id: string) => document.querySelector<HTMLButtonElement>(`button[data-tree-agent="${id}"]`);
 const sessionRow = (id: string) => document.querySelector<HTMLButtonElement>(`button[data-tree-session="${id}"]`);
 const list = () => screen.getByRole("navigation", { name: "Sessions" });
+const place = (name: string) => document.querySelector<HTMLElement>(`[data-place="${name}"]`)!;
 
 describe("Sidebar", () => {
   it("names blank direct rows and drops a roster that answers after an account switch", async () => {
@@ -73,6 +74,7 @@ describe("Sidebar", () => {
       return daemon.fetch(input, init);
     });
     await act(async () => store.dispatch({ type: "chat_state", state }));
+    fireEvent.click(place("chat"));
     const list = screen.getByRole("list", { name: "Direct messages" });
     const pair = await within(list).findByRole("button", { name: "Maya Chen" });
     expect(within(pair).getByText("MC")).toBeTruthy();
@@ -87,41 +89,17 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: "Direct message" })).toBeTruthy();
   });
 
-  it("library_actor hides checkout suggestions until the sidebar matches the daemon account", async () => {
-    const state = { on: true, org: "team", me: { sub: "new" }, conversations: [] };
-    const address = "github.com/team/proj";
-    const { store } = mount({ chat: {
-      state, addresses: { [REPO]: address }, messages: {}, threads: {}, pending: [], members: {}, people: [],
-    } });
-    await act(async () => store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "old" } } }));
-    expect(screen.getByTestId("chat-groups")).toBeTruthy();
-    expect(screen.queryByTestId("suggested-channel")).toBeNull();
-
+  it("locks the row of the session kept private, and no other", async () => {
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" }, conversations: [] };
+    const { store, daemon } = mount({ workspaces: [root], sessions: [live, { ...live, id: "sup2" }], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [],
+      sessions: { sup1: { root_id: "sup1", private: true }, sup2: { root_id: "sup2", private: false } } } });
     await act(async () => store.dispatch({ type: "chat_state", state }));
-    expect(screen.getByTestId("suggested-channel").dataset.address).toBe(address);
-  });
-
-  it.each([["read", 1], ["refused", 0], ["this one unread", 0]])("tags a session no channel holds, the company channel aside (addresses: %s)", async (answer, tagged) => {
-    const address = "github.com/team/proj";
-    const company = { conv: "c_all", type: "channel", name: "everyone", company: true, links: [{ address }] };
-    const state = { on: true, org: "team", me: { sub: "me" }, conversations: [company] };
-    let asked = 0;
-    const { store } = mount({ chat: { state, addresses: { [REPO]: address }, messages: {}, threads: {}, pending: [], members: {}, people: [] } },
-      undefined, (daemon) => async (input, init) => {
-        if (String(input).includes("/chat/repos")) {
-          asked++;
-          if (answer === "refused") return new Response("{}", { status: 500 });
-          if (answer === "this one unread") return new Response(JSON.stringify({ repos: [] }), { headers: { "Content-Type": "application/json" } });
-        }
-        return daemon.fetch(input, init);
-      });
-    const tags = () => screen.queryAllByTestId("no-channel");
-    await act(async () => store.dispatch({ type: "chat_state", state }));
-    await waitFor(() => expect(asked).toBeGreaterThan(0));
-    await waitFor(() => expect(sessionRow("sup1")).not.toBeNull());
-    await waitFor(() => expect(tags()).toHaveLength(tagged));
-    await act(async () => store.dispatch({ type: "chat_state", state: { ...state, conversations: [company, { conv: "c_s", type: "channel", name: "search", links: [{ address }] }] } }));
-    expect(tags()).toHaveLength(0);
+    expect(await within(sessionRow("sup1")!).findByTestId("session-lock")).toBeTruthy();
+    expect(within(sessionRow("sup2")!).queryByTestId("session-lock")).toBeNull();
+    // Switched off elsewhere: the daemon's word takes the lock away.
+    daemon.data.chat!.sessions!.sup1.private = false;
+    act(() => void daemon.publish("chat.changed", { payload: { org: "team", what: "session", session: "sup1" } }));
+    await waitFor(() => expect(screen.queryByTestId("session-lock")).toBeNull());
   });
 
   it.each([["held here before", true, 1], ["never used here", false, 0]] as const)("says where channels would be that Team chat is off: %s", async (_case, was_on, shown) => {
@@ -131,8 +109,21 @@ describe("Sidebar", () => {
     const off = screen.queryAllByTestId("chat-off");
     expect(off).toHaveLength(shown);
     if (!shown) return;
+    fireEvent.click(place("chat"));
     fireEvent.click(within(off[0]).getByRole("button"));
     expect(navigate).toHaveBeenCalledWith({ screen: "settings", tab: "organization" });
+  });
+
+  it("a list open over a narrow window's page goes when its session's review opens under it", async () => {
+    vi.stubGlobal("innerWidth", 760);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const onSession: Route = { screen: "session", root: "sup1", repo: REPO };
+    const { go } = mount({ workspaces: [root] }, onSession);
+    await act(async () => {});
+    fireEvent.click(place("sessions"));
+    expect(screen.getByTestId("side-panel").dataset.peek).toBe("open");
+    go({ ...onSession, agent: "sup1", sheet: { kind: "review" } });
+    expect(screen.getByTestId("side-panel").dataset.peek).toBe("closed");
   });
 
   it("lists the company channel first among channels, whatever its name", async () => {
@@ -236,9 +227,9 @@ describe("Sidebar", () => {
   it("sidebar foot shows a Paused marker beside the name while notifications are paused", () => {
     const { store } = mount({});
     const foot = screen.getByTestId("sidebar-foot");
-    expect(within(foot).queryByText("Paused", { exact: true })).toBeNull();
+    expect(foot.querySelector("[data-paused]")).toBeNull();
     act(() => store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: Date.now() / 1000 + 3600 } }));
-    expect(within(foot).getByText("Paused", { exact: true }).closest("[data-paused]")).toBeTruthy();
+    expect(foot.querySelector("[data-paused]")).toBeTruthy();
   });
   it("the Paused marker clears itself when the pause ends, with nothing else re-rendering the idle app", () => {
     vi.useFakeTimers();
@@ -246,9 +237,9 @@ describe("Sidebar", () => {
     const { store } = mount({});
     act(() => store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: Date.now() / 1000 + 60 } }));
     const foot = screen.getByTestId("sidebar-foot");
-    expect(within(foot).getByText("Paused", { exact: true })).toBeTruthy();
+    expect(foot.querySelector("[data-paused]")).toBeTruthy();
     act(() => { vi.advanceTimersByTime(61_000); });
-    expect(within(foot).queryByText("Paused", { exact: true })).toBeNull();
+    expect(foot.querySelector("[data-paused]")).toBeNull();
   });
   it("puts the open supervisor's provider first, each with its forecast status", async () => {
     mount({
@@ -346,38 +337,71 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("profile-usage").textContent).toContain("Claude");
   });
   it.each([
-    ["processing", null, undefined, "Working", true],
-    ["idle", "working", undefined, "Working", true],
-    ["idle", "checks", undefined, "Checking", true],
-    ["idle", "review", undefined, "Reviewing", true],
-    ["idle", "merging", undefined, "Merging", true],
-    ["idle", null, undefined, "Idle", false],
-    ["paused", "review", undefined, "Paused", false],
-    ["failed", "review", undefined, "Failed", true],
-    ["paused", "review", "done", "Done", true],
-    ["idle", "merging", "done", "Done", true],
-  ])("session status word: %s / %s / %s reads as %s", async (status, stage, goal_phase, word, marked) => {
+    ["processing", null, undefined, "Working"],
+    ["idle", "working", undefined, "Working"],
+    ["idle", "checks", undefined, "Checking"],
+    ["idle", "review", undefined, "Reviewing"],
+    ["idle", "merging", undefined, "Merging"],
+    ["idle", null, undefined, undefined],
+    ["paused", "review", undefined, undefined],
+    ["failed", "review", undefined, "Failed"],
+    ["paused", "review", "done", "Done"],
+    ["idle", "merging", "done", "Done"],
+  ])("session status word: %s / %s / %s reads as %s", async (status, stage, goal_phase, word) => {
     mount({ workspaces: [{ ...root, agents: [{ ...root.agents![0], model: "claude-sonnet-4", model_display: "Claude Sonnet", status: status === "processing" ? "processing" : root.agents![0].status }] }, worker], sessions: [{ ...live, status }], goal: { ...goal, stage, goal_phase } }, { screen: "session", root: "sup1", repo: REPO });
-    await waitFor(() => expect(within(sessionRow("sup1")!).getByTestId("session-status").textContent).toBe(word));
+    const label = () => within(sessionRow("sup1")!).queryByTestId("session-status");
+    await waitFor(() => expect(label()?.textContent).toBe(word));
     const row = sessionRow("sup1")!;
-    const label = within(row).getByTestId("session-status");
-    expect(label.dataset.state).toBe(word.toLowerCase());
+    expect(label()?.dataset.state).toBe(word?.toLowerCase());
     const rested = status === "paused" || status === "failed";
-    const markScope = rested ? row : screen.getByRole("button", { name: "Hide sup1's agents" });
-    expect(within(markScope).queryByRole("img", { name: word }) !== null).toBe(marked);
     expect(row.querySelector(".supervisor-tag")).toBeNull();
-    if (!rested) {
-      expect(within(row).getByTestId("session-model").textContent).toBe("Claude Sonnet");
-      fireEvent.click(screen.getByRole("button", { name: "Hide sup1's agents" }));
-      expect(agentRow("w1")).toBeNull();
-      expect(within(row).getByTestId("session-status").textContent).toBe(word);
-    }
+    if (!rested) expect(within(row).getByTestId("session-title").title).toContain("Claude Sonnet");
+  });
+
+  it("a session at rest on its supervisor's lapsed sign-in needs the person", async () => {
+    const failed = { ...root, agents: [{ ...root.agents![0], status: "failed", failed_why: "auth" }] };
+    mount({ workspaces: [failed], sessions: [{ ...live, status: "failed" }] }, { screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+    await waitFor(() => expect(sessionRow("sup1")?.querySelector<HTMLElement>("[data-mark]")?.dataset.mark).toBe("needs"));
+  });
+
+  // A session's mark: a person's turn, then what stopped, then what works, from any agent in it.
+  const dead = { status: "idle", alive: false };
+  const waits = { status: "waiting" };
+  const works = { status: "processing" };
+  const reported = { status: "idle", reported: true };
+  it.each<[string, { status: string; asking?: boolean }, { status: string; failed_why?: string; reported?: boolean; alive?: boolean; ws?: Partial<WorkspaceDTO> }[], string]>([
+    ["a lapsed sign-in is the person's to fix", works, [{ status: "failed", failed_why: "auth" }], "needs"],
+    ["any other failure is stopped", works, [{ status: "failed", failed_why: "model" }], "stopped"],
+    ["a prompt outranks a stopped and a working worker", works, [works, dead, waits], "needs"],
+    ["the supervisor's own question counts", { status: "idle", asking: true }, [works], "needs"],
+    ["a report nobody else reviews is the person's", works, [reported], "needs"],
+    ["so is a review the engine hands over", works, [{ ...reported, ws: { autopilot: true, review_state: "needs you: no reviewer could start" } }], "needs"],
+    ["a stopped worker outranks a working one", works, [works, dead], "stopped"],
+    ["a prompt whose process is gone is stopped", works, [{ ...waits, alive: false }], "stopped"],
+    ["checks move on by themselves", { status: "idle" }, [{ ...reported, ws: { review_state: "checks running" } }], "working"],
+    ["a finished worker is ignored once its process ends", { status: "idle" }, [{ ...reported, alive: false, ws: { review: "approved" } }], "none"],
+    ["paused, its agents are stopped with it", { status: "paused" }, [dead], "none"],
+    ["nothing to say", { status: "idle" }, [{ status: "idle" }], "none"],
+  ])("one mark for a session: %s", async (_, supervisor, workers, mark) => {
+    const { store } = mount({ workspaces: [root], sessions: [live] });
+    await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
+    act(() => {
+      store.dispatch({ type: "snapshot", workspaces: [
+        { ...root, asking: supervisor.asking ? "sup1" : null, agents: [{ ...root.agents![0], status: supervisor.status }] },
+        ...workers.map(({ alive: _alive, ws, ...agent }, i) => ({ ...worker, id: `proj/w${i}`, review_state: null, ...ws, agents: [{ ...worker.agents![0], id: `w${i}`, ...agent }] })),
+      ] });
+      store.dispatch({ type: "stream", message: { type: "liveness", agents: Object.fromEntries(workers.map((w, i) => [`w${i}`, w.alive ?? true])) } });
+    });
+    const shown = within(sessionRow("sup1")!).getByTestId("session-mark");
+    expect(shown.querySelector<HTMLElement>("[data-mark]")!.dataset.mark).toBe(mark);
+    // Never by its look alone: it says it too.
+    expect(!!within(shown).queryByRole("img")).toBe(mark !== "none");
   });
 
   it("no drift mark: a drifting session has none with or without a PR", async () => {
     const { sync } = mount({ workspaces: [root, worker], sessions: [live], goal: { ...goal, drifting: true } as typeof goal });
     const row = await screen.findByTestId("tree-session-sup1");
-    await waitFor(() => expect(row.querySelector("[data-testid='session-status']")).toBeTruthy());
+    await waitFor(() => expect(row.querySelector("[data-testid='session-title']")).toBeTruthy());
     expect(row.querySelector('[data-state="drifting"]')).toBeNull();
     expect(screen.queryByTestId("session-pr")).toBeNull();
 
@@ -399,13 +423,12 @@ describe("Sidebar", () => {
     const openUrl = vi.fn(async () => undefined);
     const url = "https://github.com/o/r/pull/391";
     const { navigate } = mount({ workspaces: [root, { ...worker, agents: [{ ...worker.agents![0], status: "done" }] }], sessions: [live], goal: { ...goal, goal_phase: "pr_open", pr_url: url, pr_state } }, undefined, undefined, openUrl);
-    await waitFor(() => expect(within(sessionRow("sup1")!).getByTestId("session-status").textContent).toBe("Idle"));
+    await waitFor(() => expect(within(sessionRow("sup1")!).queryByTestId("session-status")).toBeNull());
     if (text === null) {
       await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
       expect(screen.queryByTestId("session-pr")).toBeNull();
       return;
     }
-    fireEvent.click(screen.getByRole("button", { name: "Hide sup1's agents" }));    // folded rows show it too
     const line = await screen.findByTestId("session-pr");
     expect(line.textContent).toBe(text);
     expect(line.dataset.state).toBe(pr_state?.state);
@@ -433,8 +456,6 @@ describe("Sidebar", () => {
     });
     await act(async () => {});
     act(() => store.dispatch({ type: "stream", message: { type: "liveness", agents: { w1: workerAlive } } }));
-    const fold = screen.queryByRole("button", { name: "Hide sup1's agents" });
-    if (fold) fireEvent.click(fold);
     const line = await screen.findByTestId("session-pr");
     expect(line.dataset.state).toBe(expected);
     if (expected === "fixing") {
@@ -447,7 +468,7 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("session-context").textContent).toContain("Refactor the cache"));
   });
 
-  it("branches workers from the root dot, folds from it, and opens the supervisor from the row", async () => {
+  it("always lists an active session's workers under it, and opens the supervisor from anywhere on its row, the mark included", async () => {
     const supervisor = { ...worker.agents![0], profile: "supervisor-sonnet", role: "supervisor", milestone: "Release page", model_display: "Claude Sonnet" };
     const { navigate } = mount({ workspaces: [root, { ...worker, agents: [supervisor, child] }] });
     await waitFor(() => expect(agentRow("c1")).toBeTruthy());
@@ -459,20 +480,15 @@ describe("Sidebar", () => {
     expect(within(agentRow("w1")!).getByTestId("agent-role").dataset).toMatchObject({ role: "supervisor", modelName: "Claude Sonnet" });
     expect(agentRow("w1")!.querySelector('[data-avatar="brindle"]')).toBeTruthy();
     expect(agentRow("w1")!.querySelector(".supervisor-tag")).toBeNull();
-    const dot = screen.getByRole("button", { name: "Hide sup1's agents" });
-    expect(dot.classList.contains("session-root-dot")).toBe(true);
-    expect(dot.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(dot);
-    expect(dot.getAttribute("aria-expanded")).toBe("false");
-    expect(agentRow("w1")).toBeNull();
-    expect(navigate).not.toHaveBeenCalled();
-    fireEvent.click(dot);
-    expect(dot.getAttribute("aria-expanded")).toBe("true");
-    expect(agentRow("c1")).toBeTruthy();
     // SessionGoal's block wrapper fills the row; its button must fill that wrapper.
     expect(sessionRow("sup1")!.classList.contains("w-full")).toBe(true);
-    fireEvent.click(sessionRow("sup1")!);
-    expect(navigate).toHaveBeenLastCalledWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+    for (const target of [within(sessionRow("sup1")!).getByTestId("session-mark"), sessionRow("sup1")!]) {
+      navigate.mockClear();
+      fireEvent.click(target);
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+      expect(agentRow("w1")).toBeTruthy();
+      expect(agentRow("c1")).toBeTruthy();
+    }
   });
 
   it("uses the short goal summary on one line and copies the full goal", async () => {
@@ -782,21 +798,29 @@ describe("Sidebar", () => {
 
     // The split: the handle drags the context's height, and the keyboard moves it; both are kept for next time.
     const handle = screen.getByTestId("split-handle");
-    expect(context().style.height).toBe("330px");
+    const split = () => screen.getByTestId("session-context").style.getPropertyValue("--split");
+    expect(split()).toBe("330px");
     fireEvent.mouseDown(handle, { clientY: 100 });
     fireEvent.mouseMove(window, { clientY: 160 });
     fireEvent.mouseUp(window);
-    expect(context().style.height).toBe("390px");
+    expect(split()).toBe("390px");
     expect(localStorage.getItem(SPLIT_KEY)).toBe("390");
     fireEvent.keyDown(handle, { key: "ArrowUp" });
-    expect(context().style.height).toBe("366px");
+    expect(split()).toBe("366px");
     expect(localStorage.getItem(SPLIT_KEY)).toBe("366");
     sync.stop();
 
     // Mounted again, the split is where it was left.
     cleanup();
     const again = mount({ workspaces: [root, worker] }, { screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
-    expect(screen.getByTestId("session-context").style.height).toBe("366px");
+    await waitFor(() => expect(split()).toBe("366px"));
+    // A context with less to show ends short of its split: the handle takes hold where it is drawn, and
+    // pulling it down never makes the split smaller.
+    context().getBoundingClientRect = () => new DOMRect(0, 0, 332, 200);
+    fireEvent.keyDown(screen.getByTestId("split-handle"), { key: "ArrowDown" });
+    expect(split()).toBe("366px");
+    fireEvent.keyDown(screen.getByTestId("split-handle"), { key: "ArrowUp" });
+    expect(split()).toBe("176px");
     again.sync.stop();
   });
 
@@ -830,8 +854,7 @@ describe("Sidebar", () => {
   it("closes a session from its row's close, shown on hover or focus: one click, nothing asked, the row just goes", async () => {
     const { daemon, navigate } = mount({ workspaces: [root, worker], goal: structuredClone(goal) }, { screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
     await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
-    // Still at work (its goal in progress, a worker busy): no "Done · Close", only the quiet ✕, a button the keyboard reaches.
-    expect(screen.queryByTestId("session-done-sup1")).toBeNull();
+    // The quiet ✕, a button the keyboard reaches.
     const close = screen.getByRole("button", { name: "Close session sup1" });
     expect(close.className).toContain("group-hover:opacity-100");
     expect(close.className).toContain("focus-visible:opacity-100");
@@ -843,23 +866,25 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("marks a session that is through with Done · Close on its row, without hovering: its goal Done, or no goal and nothing at work", async () => {
+  it("says a session is through on its row, its goal Done, or no goal and nothing at work; clicking that opens it, and only the close closes it", async () => {
     const idle: SessionDTO = { ...live, id: "sup2", goal: null };
     const resting = { ...root, id: "proj/rest", agents: [{ ...root.agents![0], id: "sup2" }] };
-    const { daemon, sync } = mount({ workspaces: [root, worker, resting], sessions: [live, idle], goal: { ...structuredClone(goal), goal_phase: "done" } });
-    await waitFor(() => expect(screen.getByTestId("session-done-sup1").textContent).toBe("Done · Close"));
-    expect(screen.getByTestId("session-done-sup2").textContent).toBe("Done · Close");
-    fireEvent.click(screen.getByTestId("session-done-sup1"));
-    expect(screen.queryByTestId("tree-session-sup1")).toBeNull();
-    await waitFor(() => expect(daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup1/close" })));
+    const { daemon, navigate, sync } = mount({ workspaces: [root, worker, resting], sessions: [live, idle], goal: { ...structuredClone(goal), goal_phase: "done" } });
+    const state = (id: string) => within(screen.getByTestId(`tree-session-${id}`)).getByTestId("session-status");
+    await waitFor(() => expect([state("sup1").dataset.state, state("sup2").dataset.state]).toEqual(["done", "done"]));
+    fireEvent.click(state("sup2"));
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ screen: "session", root: "sup2" }));
+    expect(screen.getByTestId("tree-session-sup2")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("session-close-sup2"));
+    expect(screen.queryByTestId("tree-session-sup2")).toBeNull();
+    await waitFor(() => expect(daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup2/close" })));
     sync.stop();
     cleanup();
 
-    // A paused session whose goal is Done says so too, on its row under the open Paused group.
+    // A paused session closes from its row under the open Paused group.
     localStorage.setItem(PAUSED_KEY, JSON.stringify([REPO]));
     const again = mount({ workspaces: [root, worker], goal: { ...structuredClone(goal), root_id: "sup0", goal_phase: "done" } });
-    await waitFor(() => expect(screen.getByTestId("session-done-sup0").textContent).toBe("Done · Close"));
-    fireEvent.click(screen.getByTestId("session-done-sup0"));
+    fireEvent.click(await screen.findByTestId("session-close-sup0"));
     expect(sessionRow("sup0")).toBeNull();
     await waitFor(() => expect(again.daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup0/close" })));
     again.sync.stop();

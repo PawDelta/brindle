@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { AnalysisDoc, DocHistoryEntry } from "../../api/client";
 import type { DesignRecord } from "../Library/libraryStages";
-import { groupChannelPlans, showsChannelPlan, type ChannelPlanGroups, type ChannelPlansInput } from "./channelPlans";
+import { channelPlanLinks, groupChannelPlans, showsChannelPlan, type ChannelPlanGroups, type ChannelPlansInput } from "./channelPlans";
 
 it("uses the first applicable group for the channel's visible plans", () => {
   const now = 1_800_000_000;
@@ -39,7 +39,9 @@ it("uses the first applicable group for the channel's visible plans", () => {
     ["company-linked", { scope: company }, {}, "drafting"],
     ["company-unrelated", { scope: company, plan_repo: "/other" }, approved, null],
     ["other-org", { scope: { ...company, id: "other" }, plan_repo: "/search" }, approved, null],
-    ["private-linked", { scope: privateScope, plan_repo: "/search" }, shipped, null],
+    ["private-linked", { scope: privateScope }, {}, "drafting"],
+    ["private-without-access", { scope: privateScope }, {}, null],
+    ["private-repo", { scope: privateScope, plan_repo: "/search" }, shipped, null],
     ["other-team", { scope: { ...team, id: "other" }, plan_repo: "/search" }, {}, null],
     ["shared-into-team", { scope: privateScope }, { shared_with: [team] }, "review"],
     ["listed-team", { scope: privateScope, scopes: [team] }, {}, "drafting"],
@@ -54,13 +56,15 @@ it("uses the first applicable group for the channel's visible plans", () => {
   const input: ChannelPlansInput = {
     channel: { links: [{ address: "github.com/acme/search", repo_root: "/search" }] },
     teamIds: new Set(["search"]),
-    linkedDocIds: new Set(["company-linked", "private-linked", "other-team", "linked-without-access"]),
-    inaccessibleDocIds: new Set(["linked-without-access"]),
+    ...channelPlanLinks([{ seq: 1, library: [
+      { doc: "company-linked", access: true }, { doc: "private-linked", access: true },
+      { doc: "private-without-access", access: false }, { doc: "linked-without-access", access: false },
+    ] }]),
     org: "acme",
     docs, records, me: "me", now,
     queue: new Map([["approval", "review"]]),
     history: new Map(["return", "my-return", "new-version"].map((id) => [id, [returned]])),
-    questionDocIds: new Set(["question", "private-linked"]),
+    questionDocIds: new Set(["question", "private-repo"]),
   };
   const groups = groupChannelPlans(input);
   for (const [group, docs] of Object.entries(groups)) {
@@ -71,5 +75,5 @@ it("uses the first applicable group for the channel's visible plans", () => {
   expect(groups.stuck.map((doc) => doc.id)).toEqual(["return", "review-overdue", "quiet-mine"]);
   const withoutTeamIds = { ...input, teamIds: new Set<string>() };
   expect(docs.filter((doc) => showsChannelPlan(doc, records.get(doc.id), withoutTeamIds)).map((doc) => doc.id))
-    .toEqual(["company-repo", "company-linked"]);
+    .toEqual(["company-repo", "company-linked", "private-linked"]);
 });

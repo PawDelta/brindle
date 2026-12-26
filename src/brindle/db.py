@@ -5484,7 +5484,7 @@ class DB:
         """The request the agent's hook holds for the app's (or its supervisor's) answer, if any."""
         return self.conn.execute("SELECT * FROM permission_requests WHERE agent_id=? "
                                  "AND channel IN ('hook', 'supervisor') "
-                                 "ORDER BY created_at DESC LIMIT 1", (agent_id,)).fetchone()
+                                 "ORDER BY created_at DESC, tool_use_id LIMIT 1", (agent_id,)).fetchone()
 
     def update_permission_request(self, agent_id: str, tool_use_id: str, **fields) -> None:
         """Set ``channel``, ``hold_until`` or ``answer`` (a record of what the

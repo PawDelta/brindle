@@ -70,7 +70,9 @@ export function useWork(client: WorkClient | undefined, docId: string | undefine
 }
 
 export function WorkItemChip({ item }: { item: Pick<TrackerLink, "display" | "state" | "done" | "stale"> }) {
-  const appearance = stateAppearance(item.done ? "done" : item.state?.toLowerCase().replaceAll(" ", "_") ?? "idle");
+  const state = item.done ? "done" : item.state?.toLowerCase().replaceAll(" ", "_") ?? "idle";
+  // The tracker's own "Waiting" isn't on this person.
+  const appearance = stateAppearance(state === "waiting" ? "attention" : state);
   return (
     <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm border border-line px-1.5 font-mono text-[11px] leading-[17px] ${appearance.wordClass}`} data-work-item={item.display} data-stale={item.stale || undefined} title={item.stale ? "Last read earlier: the tracker could not be reached" : undefined}>
       <StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? item.state || "Done" : undefined} />
