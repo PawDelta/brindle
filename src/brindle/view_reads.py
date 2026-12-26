@@ -6,11 +6,13 @@ and reads not listed here still use DB normally. This is not a connection owner.
 """
 
 import json
+import sqlite3
 import time
 from collections import defaultdict
 from functools import cached_property
+from pathlib import Path
 
-from brindle import paths
+from brindle import paths, usage
 from brindle.chat import _QUEUE as chat_queue
 from brindle.db import DB, Agent, AgentWait, Autopilot, Review, SessionRepo, Workspace, _load
 
@@ -117,6 +119,15 @@ class ViewReads(DB):
             self.__dict__.pop("_marks", None)
 
     @cached_property
+    def _hook_requests(self) -> dict[str, sqlite3.Row]:
+        # Oldest first, so an agent's newest is the one kept.
+        return {r["agent_id"]: r for r in self.conn.execute(
+            "SELECT * FROM permission_requests WHERE channel IN ('hook', 'supervisor') ORDER BY created_at")}
+
+    def hook_permission_request(self, agent_id: str) -> sqlite3.Row | None:
+        return self._hook_requests.get(agent_id)
+
+    @cached_property
     def _reviews(self):
         rows = defaultdict(list)
         for r in self.conn.execute(
@@ -142,15 +153,28 @@ class ViewReads(DB):
 
     _usage_paths: frozenset[str] = frozenset()
     _usage: dict = {}
+    found_transcripts: dict[str, list[Path]] = {}
 
     def prepare_usage(self, shown: list[Agent]) -> None:
-        """Read, in one query by key, the usage rows of the transcripts of the
-        agents this rendering shows. ``usage_cache`` keeps a row for every
-        transcript ever summed (10k+ on a long-lived install): loading it whole
-        made the rendering step through every row, and the sqlite module lets
-        go of the GIL at each step. In the daemon, beside its busy sweep and
-        poll threads, getting it back each time made a 15 ms load take seconds."""
-        paths = sorted({a.transcript_path for a in shown if a.transcript_path})
+        """Find the transcripts (a Codex rollout, subagents' too) of the
+        agents this rendering shows, listing Codex's folders once for all of
+        them, and read their usage rows in one query by key. ``usage_cache``
+        keeps a row for every transcript ever summed (10k+ on a long-lived
+        install): loading it whole made the rendering step through every row,
+        and the sqlite module lets go of the GIL at each step. In the daemon,
+        beside its busy sweep and poll threads, getting it back each time made
+        a 15 ms load take seconds."""
+        rollouts: usage.Rollouts | None = None
+        found: dict[str, list[Path]] = {}
+        for a in shown:
+            try:
+                if rollouts is None and a.provider == "codex":
+                    rollouts = usage.Rollouts(usage._codex_sessions())
+                found[a.id] = usage.agent_transcripts(self, a, rollouts=rollouts)
+            except Exception:  # noqa: BLE001 - agent_usage looks again, and says what is wrong
+                continue
+        self.found_transcripts = found
+        paths = sorted({str(p) for files in found.values() for p in files})
         self._usage_paths = frozenset(paths)
         self._usage = {r["path"]: r for r in self.conn.execute(
             "SELECT * FROM usage_cache WHERE path IN (SELECT value FROM json_each(?))",
@@ -159,7 +183,7 @@ class ViewReads(DB):
     def get_usage_cache(self, path: str):
         if path in self._usage_paths:
             return self._usage.get(path)
-        # Another file (a subagent's transcript, a Codex rollout): its own row, by key.
+        # Another file: its own row, by key.
         return super().get_usage_cache(path)
 
     @cached_property

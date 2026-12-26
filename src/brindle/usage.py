@@ -163,14 +163,23 @@ def _subagent_transcripts(main: Path) -> list[Path]:
     return sorted(d.glob("*.jsonl")) if d.is_dir() else []
 
 
+def _with_subagents(transcript_path: str | None) -> list[Path]:
+    main = Path(transcript_path) if transcript_path else None
+    return [main, *_subagent_transcripts(main)] if main and main.is_file() else []
+
+
 def transcript_usage(db: DB, transcript_path: str) -> Usage | None:
     """Usage summed across ``transcript_path`` and any subagent transcripts
     stored alongside it. None if the transcript doesn't exist."""
-    main = Path(transcript_path)
-    if not main.is_file():
+    return _files_usage(db, _with_subagents(transcript_path))
+
+
+def _files_usage(db: DB, files: list[Path]) -> Usage | None:
+    if not files:
         return None
+    main, *subagents = files
     total = _file_usage(db, main) or Usage()
-    for p in _subagent_transcripts(main):
+    for p in subagents:
         u = _file_usage(db, p)
         if u is not None:
             total = total + Usage(u.input_tokens, u.output_tokens, u.cache_read_tokens,
@@ -194,9 +203,7 @@ def agent_usage(db: DB, agent) -> Usage | None:
         except Exception:
             log.warning("brindle: couldn't read Antigravity usage for %s", agent.id, exc_info=True)
             return None
-    if not agent.transcript_path:
-        return None
-    return transcript_usage(db, agent.transcript_path)
+    return _files_usage(db, agent_transcripts(db, agent))
 
 
 # -- Codex rollouts ---------------------------------------------------------------------------------
@@ -260,12 +267,46 @@ def _rollout_start(path: Path) -> tuple[float | None, str | None] | None:
     return known
 
 
+class Rollouts:
+    """The rollouts under a ``sessions/`` folder as one read finds them: each
+    folder is listed at most once, however many agents are looked up. For
+    that read only; the next one makes its own and sees what is new."""
+
+    def __init__(self, sessions: Path) -> None:
+        self.sessions = sessions
+        self._all: list[tuple[str, Path]] | None = None
+        self._days: dict[str, dict[str, list[tuple[float, Path]]]] = {}
+
+    def of_session(self, ref: str) -> Path | None:
+        """The rollout named for the session ``ref``."""
+        if self._all is None:
+            self._all = [(f.name, f) for f in self.sessions.glob("*/*/*/rollout-*-*.jsonl")]
+        end = f"-{ref}.jsonl"
+        return min((f for name, f in self._all if name.endswith(end)), default=None)
+
+    def started_in(self, day: str, cwd: str) -> list[tuple[float, Path]]:
+        """(when it started, its path) of each rollout in the date folder
+        ``day`` whose session ran in the real path ``cwd``, by name."""
+        found = self._days.get(day)
+        if found is None:
+            found = self._days[day] = {}
+            d = self.sessions / day
+            for f in sorted(d.glob("rollout-*.jsonl")) if d.is_dir() else ():
+                start = _rollout_start(f)
+                if start is not None and start[0] is not None and start[1] is not None:
+                    found.setdefault(start[1], []).append((start[0], f))
+        return found.get(cwd, [])
+
+
 def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
                        home: Path | None = None, now: float | None = None, *,
-                       start_slack: float = CODEX_START_SLACK) -> Path | None:
+                       start_slack: float = CODEX_START_SLACK,
+                       rollouts: Rollouts | None = None) -> Path | None:
     """The rollout of the Codex session ``session_ref``, else the first one
-    started in ``cwd`` at or after ``since``. Only ``sessions/`` is read."""
-    sessions = _codex_sessions(home)
+    started in ``cwd`` at or after ``since``. Only ``sessions/`` is read.
+    ``rollouts``: that folder, shared by the lookups of one read."""
+    rollouts = rollouts or Rollouts(_codex_sessions(home))
+    sessions = rollouts.sessions
     if not sessions.is_dir():
         return None
     if session_ref and all(c.isalnum() or c == "-" for c in session_ref):
@@ -275,12 +316,12 @@ def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
         known = _found_memo.get(key)
         if known is not None and known.is_file():
             return known
-        found = sorted(sessions.glob(f"*/*/*/rollout-*-{session_ref}.jsonl"))
-        if found:
+        found = rollouts.of_session(session_ref)
+        if found is not None:
             if len(_found_memo) >= _META_MEMO_MAX:
                 _found_memo.clear()
-            _found_memo[key] = found[0]
-            return found[0]
+            _found_memo[key] = found
+            return found
     if not cwd:
         return None
     want = os.path.realpath(cwd)
@@ -288,15 +329,8 @@ def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
     best: tuple[float, Path] | None = None
     day = max(since - 86400, now - CODEX_LOOKBACK_DAYS * 86400)   # a day early: dirs are local dates
     while day <= now + 86400:
-        d = sessions / time.strftime("%Y/%m/%d", time.localtime(day))
-        for f in sorted(d.glob("rollout-*.jsonl")) if d.is_dir() else ():
-            start = _rollout_start(f)
-            if start is None:
-                continue
-            started, started_in = start
-            if started is None or started < since - start_slack or started_in != want:
-                continue
-            if best is None or started < best[0]:
+        for started, f in rollouts.started_in(time.strftime("%Y/%m/%d", time.localtime(day)), want):
+            if started >= since - start_slack and (best is None or started < best[0]):
                 best = (started, f)
         day += 86400
     return best[1] if best else None
@@ -369,9 +403,8 @@ def rollout_usage(db: DB, path: Path) -> Usage | None:
 def codex_agent_usage(db: DB, agent, home: Path | None = None) -> Usage | None:
     """A Codex agent's usage from its rollout, or None when it can't be
     found (Codex didn't record it here: "unknown")."""
-    ws = db.get_workspace(agent.workspace_id)
-    path = find_codex_rollout(agent.session_ref, ws.path if ws else None, agent.created_at, home)
-    return rollout_usage(db, path) if path else None
+    files = agent_transcripts(db, agent, home=home)
+    return rollout_usage(db, files[0]) if files else None
 
 
 # -- dollars ----------------------------------------------------------------------------------------
@@ -446,18 +479,23 @@ def _antigravity_transcript(agent) -> Path | None:
     return path if path is not None and path.is_file() else None
 
 
-def agent_transcripts(db: DB, agent) -> list[Path]:
+def agent_transcripts(db: DB, agent, *, home: Path | None = None, rollouts: Rollouts | None = None) -> list[Path]:
     """The transcript files ``agent_usage`` reads ``agent``'s usage from
-    (with Claude Code's subagent transcripts), those that exist."""
+    (with Claude Code's subagent transcripts), those that exist. A rendering
+    that found them already (``ViewReads.prepare_usage``) isn't made to look
+    again. ``home``, ``rollouts``: as for ``find_codex_rollout``."""
+    known = getattr(db, "found_transcripts", None)
+    if known and home is None and agent.id in known:
+        return known[agent.id]
     if agent.provider == "codex":
         ws = db.get_workspace(agent.workspace_id)
-        path = find_codex_rollout(agent.session_ref, ws.path if ws else None, agent.created_at)
+        shared = {} if rollouts is None else {"rollouts": rollouts}
+        path = find_codex_rollout(agent.session_ref, ws.path if ws else None, agent.created_at, home, **shared)
         return [Path(path)] if path else []
     if agent.provider == "antigravity":
         path = _antigravity_transcript(agent)
         return [path] if path else []
-    main = Path(agent.transcript_path) if agent.transcript_path else None
-    return [main, *_subagent_transcripts(main)] if main and main.is_file() else []
+    return _with_subagents(agent.transcript_path)
 
 
 def antigravity_agent_usage(db: DB, agent) -> Usage | None:
