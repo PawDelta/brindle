@@ -44,13 +44,21 @@ export function liveWorkers(members: AgentDTO[], alive: Record<string, boolean>)
   return members.filter((a) => !isPastWorker(a) && a.mode !== "interactive" && !STOPPED.has(a.status) && alive[a.id] !== false).length;
 }
 
+/* A list's agents by id, built once: callers ask rootOf about every agent of one list. */
+const indexes = new WeakMap<AgentDTO[], Map<string, AgentDTO>>();
+function indexOf(agents: AgentDTO[]): Map<string, AgentDTO> {
+  let byId = indexes.get(agents);
+  if (!byId) indexes.set(agents, byId = new Map(agents.map((a) => [a.id, a])));
+  return byId;
+}
+
 /* The session an agent belongs to: the top of its parent chain in the
    snapshot (itself when it has no parent), or null when it isn't in it.
    `hidden` (store/sessions.tsx) carries the parents of agents the snapshot
    leaves out (closed ones), so the chain crosses them, as the sidebar's
-   tree does. */
+   tree does. `agents` is not changed after the first call. */
 export function rootOf(agents: AgentDTO[], id: string, hidden: Record<string, string | null> = {}): string | null {
-  const byId = new Map<string, AgentDTO>(agents.map((a) => [a.id, a]));
+  const byId = indexOf(agents);
   const seen = new Set<string>();
   const start = byId.get(id);
   if (!start) return null;

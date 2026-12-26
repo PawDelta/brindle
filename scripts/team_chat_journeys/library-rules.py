@@ -33,6 +33,13 @@ import team_chat_e2e as tc
 from team_chat_journeys import Driver, checkout
 
 
+PARTS = [
+    {"id": "schema", "title": "Add the index schema"},
+    {"id": "reader", "title": "Read from the new index", "after": ["schema"]},
+    {"id": "docs", "title": "Document the migration"},
+]
+
+
 class StandIns(Driver):
     LIBRARY_RULES_SEED = r'''
 import json, subprocess, sys, time
@@ -62,18 +69,44 @@ if args.get("plan"):
     boss = db.get_agent(root)
     visual_offers.person_spoke(db, boss, "Make a planning doc for this.")
     out["plan"] = plans.propose(db, boss, "# " + args["plan"] + "\n\nWhy we do it.",
+                                split=args.get("split"),
                                 sections=[{"title": "Overview", "markdown": "What it changes."}])["id"]
 print(json.dumps(out))
 '''
     LIBRARY_RULES_END = "import sys\nfrom brindle.db import DB\nDB().set_status(sys.argv[1], 'done')\n"
+    COMPLETE_PART = r'''
+import sys
+from pathlib import Path
+from brindle import git, plan_completion, plans
+from brindle.db import DB
+
+doc, part = sys.argv[1:]
+db = DB()
+row = db.conn.execute("SELECT plan_id FROM plan_shares WHERE doc_id=?", (doc,)).fetchone()
+plan = plans.get(db, row["plan_id"])
+root = db.get_agent(plan["root_id"])
+ws = db.get_workspace(root.workspace_id)
+card = next(card for card in plan["split"] if card["id"] == part)
+previous = plans.direct_completion_records(db, plan).get(part)
+if previous is None:
+    path = Path(ws.path) / (part + ".txt")
+    path.write_text(card["title"] + "\n", encoding="utf-8")
+    git.run(["add", path.name], ws.path)
+    git.run(["-c", "user.name=Journey", "-c", "user.email=journey@example.invalid", "-c", "commit.gpgSign=false",
+             "commit", "-qm", card["title"]], ws.path)
+    version = db.latest_plan_version(plan["id"])["version"]
+    plan_completion.complete_plan_card(db, root, plan["id"], part, version, card["title"])
+print(plan["id"])
+'''
 
     def actions(self) -> dict:
-        return {f"/library-rules/{name}": action for name, action in (
+        actions = {f"/library-rules/{name}": action for name, action in (
             ("channel", self.lr_channel), ("link", self.lr_link), ("local-session", self.lr_local_session),
             ("session-end", self.lr_session_end),
             ("plan", self.lr_plan), ("unshare", self.lr_unshare), ("findings", self.lr_findings),
             ("agent", self.lr_agent), ("propose", self.lr_propose), ("rules", self.lr_rules),
             ("rules-at-once", self.lr_rules_at_once))}
+        return {**actions, "/plan-parts/plan": self.parts_plan, "/plan-parts/complete": self.parts_complete}
 
     @staticmethod
     def _lr_daemon(d: tc.Daemon, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
@@ -105,22 +138,23 @@ print(json.dumps(out))
         done.add((body["conv"], address))
         return {"address": address, "repo": str(root)}
 
-    def lr_local_session(self, body: dict) -> dict:
-        linked = self.lr_link(body)
+    def lr_local_session(self, body: dict, *, linked: dict | None = None, split: list[dict] | None = None) -> dict:
+        linked = linked or self.lr_link(body)
         got = json.loads(self.in_owner(self.LIBRARY_RULES_SEED, json.dumps({
             "root": f"journey_{uuid.uuid4().hex[:10]}", "repo": linked["repo"],
             "branch": body.get("branch") or f"feat/cache-{uuid.uuid4().hex[:6]}", "goal": body.get("goal"),
-            "private": bool(body.get("private")), "plan": body.get("plan")})))
+            "private": bool(body.get("private")), "plan": body.get("plan"), "split": split})))
         return {**got, "address": linked["address"]}
 
     def lr_session_end(self, body: dict) -> dict:
         self.in_owner(self.LIBRARY_RULES_END, body["root"])
         return {"root": body["root"]}
 
-    def lr_plan(self, body: dict) -> dict:
+    def lr_plan(self, body: dict, *, linked: dict | None = None, split: list[dict] | None = None) -> dict:
         stage = body.get("stage") or "approved"
         title = f"{body.get('title') or 'Retire the v1 reader'} {uuid.uuid4().hex[:4]}"
-        made = self.lr_local_session({**body, "plan": title, "branch": body.get("branch") or f"plan/{uuid.uuid4().hex[:6]}"})
+        made = self.lr_local_session({**body, "plan": title, "branch": body.get("branch") or f"plan/{uuid.uuid4().hex[:6]}"},
+                                     linked=linked, split=split)
         plan, owner, member = made["plan"], self.owner, self.member
         share = {"scope": {"kind": "org", "id": self.org}, **({"access": body["access"]} if body.get("access") else {})}
         status, got = self._lr_daemon(owner, "POST", f"/plans/{plan}/share", share)
@@ -132,7 +166,9 @@ print(json.dumps(out))
                                                    lambda: self._lr_doc(owner, plan), step=tc.SERVER_STEP)["doc_id"]
         steps = {"review": [("PUT", f"/plans/{plan}/reviewers/member", {"required": True}),
                             ("POST", f"/plans/{plan}/versions/ask", {"rev": 1})],
-                 "approved": [("POST", f"/plans/{plan}/sign-off", {"rev": 1})],
+                 "approved": [*([("POST", f"/plans/{plan}/versions/ask", {"rev": 1})] if split else []),
+                              ("POST", f"/plans/{plan}/sign-off", {"rev": 1}),
+                              *([("POST", f"/plans/{plan}/versions/1/approve", {})] if split else [])],
                  "building": [("POST", f"/plans/{plan}/sign-off", {"rev": 1})]}.get(stage, [])
         for method, path, ask in steps:
             status, got = self._lr_daemon(owner, method, path, ask)
@@ -150,11 +186,12 @@ print(json.dumps(out))
             status, got = self._lr_daemon(owner, "POST", f"/plans/{plan}/sync", {})
             if status != 200:
                 raise tc.Failed(f"syncing the plan: HTTP {status} {got}")
-            # A plan with an owner can't be taken: its author releases it, leaving it to whoever takes it.
-            status, got = self._lr_daemon(owner, "POST", f"/library/designs/{doc}/ownership/release",
-                                          {"note": "free for whoever has room", "expected_owner": "owner"})
-            if status != 200:
-                raise tc.Failed(f"releasing the plan: HTTP {status} {got}")
+            if split is None:
+                # UC-50 takes the whole plan after its author releases it.
+                status, got = self._lr_daemon(owner, "POST", f"/library/designs/{doc}/ownership/release",
+                                              {"note": "free for whoever has room", "expected_owner": "owner"})
+                if status != 200:
+                    raise tc.Failed(f"releasing the plan: HTTP {status} {got}")
 
         def read() -> dict | None:
             status, got = self._lr_daemon(member, "GET", f"/analysis-docs/{doc}")
@@ -169,13 +206,40 @@ print(json.dumps(out))
             if stage == "building" and not (design.get("ownership") or {}).get("build"):
                 return None
             mine = design.get("ownership") or {}
-            if body.get("access") == "edit" and stage == "approved" and (
+            if body.get("access") == "edit" and stage == "approved" and split is None and (
                     mine.get("awaiting_owner_sync") or mine.get("owner") or not (mine.get("can") or {}).get("take")):
                 return None
             return got
 
         tc.look(f"the member's daemon to read the plan at {stage}", read, step=tc.SERVER_STEP)
         return {"doc": doc, "plan": plan, "title": title, "root": made["root"], "address": made["address"]}
+
+    def parts_plan(self, body: dict) -> dict:
+        # Separate checkouts let each daemon build and report against the shared local bare origin.
+        address = "github.com/acme/plan-parts"
+        owner_repo = checkout(self.run.work, "plan-parts-owner", address)
+        member_repo = checkout(self.run.work, "plan-parts-member", address)
+        for who, repo in ((self.owner, owner_repo), (self.member, member_repo)):
+            who.api("POST", "/repos/open", {"path": str(repo)})
+        # An unlinked channel keeps this org-shared plan out of Plans until the message attaches it.
+        return self.lr_plan({**body, "stage": "approved", "access": "edit"},
+                            linked={"address": address, "repo": str(owner_repo)}, split=PARTS)
+
+    def parts_complete(self, body: dict) -> dict:
+        daemon = {"owner": self.owner, "member": self.member}[body["who"]]
+        plan = self.in_daemon(daemon, self.COMPLETE_PART, body["doc"], body["part"])
+
+        def merged() -> dict | None:
+            # The running engine reports it, signed in as this person.
+            self._lr_daemon(daemon, "POST", f"/plans/{plan}/sync", {})
+            status, got = self._lr_daemon(daemon, "GET", f"/analysis-docs/{body['doc']}")
+            if status != 200:
+                return None
+            items = ((((got or {}).get("design") or {}).get("ownership") or {}).get("parts") or {}).get("items") or []
+            return next((i for i in items if i["id"] == body["part"] and i["state"] == "merged"), None)
+
+        tc.look(f"the Library to show {body['part']} merged", merged, step=tc.SERVER_STEP)
+        return {}
 
     def lr_rules(self, body: dict) -> dict:
         who = self.owner if body["who"] == "owner" else self.member
