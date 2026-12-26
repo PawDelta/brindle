@@ -886,8 +886,10 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
     if not base:
         return _cached_status(path, base, now)
     path = Path(path)
+    now = time.time() if now is None else now
     failed = _failed.get(str(path))
     if failed is not None and (seen := _failure_key(path, base)) is not None and failed[:2] == seen[1:]:
+        _record(path, seen, now)
         raise git.GitError(failed[2])
     try:
         st = _cached_status(path, base, now)
@@ -897,23 +899,15 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
         if after is not None and after[2][0] and not after[2][1]:
             # HEAD reads from the files and the base names nothing there.
             _failed[after[0]] = (after[1], after[2], str(e))
+        _record(path, after, now)
         raise
     _failed.pop(str(path), None)
+    hit = _status_cache.get(str(path))
+    _record(path, None if hit is None else (str(path), hit.fp, hit.refs), now)
     return st
 
 
 def known(path: str | Path, base: str | None, now: float | None = None) -> tuple[git.Status | None, bool]:
-    """``_known``, and the stamp it showed is recorded for ``observed`` (the
-    sidebar's baseline), at the same ``now``. A read that showed no count (it
-    doesn't stand) records none: the view still owes a read that shows one."""
-    now = time.time() if now is None else now
-    result = _known(path, base, now)
-    if base:
-        _seen[str(Path(path))] = stamp(path, base, now) if result[1] else None
-    return result
-
-
-def _known(path: str | Path, base: str | None, now: float) -> tuple[git.Status | None, bool]:
     """(the last status this process counted for ``path``, whether it still
     stands), without counting: no git and no walk of the tree, so that a read
     that must answer at once (the app's first after the daemon starts) never
@@ -927,9 +921,10 @@ def _known(path: str | Path, base: str | None, now: float) -> tuple[git.Status |
     path = Path(path)
     key = str(path)
     hit, failed = _status_cache.get(key), _failed.get(key)
-    if hit is None and failed is None:
-        return None, False
     now = time.time() if now is None else now
+    if hit is None and failed is None:
+        _record(path, None, now)
+        return None, False
     try:
         wt_gitdir = _worktree_gitdir(path)
         common = _common_gitdir(wt_gitdir)
@@ -945,7 +940,9 @@ def _known(path: str | Path, base: str | None, now: float) -> tuple[git.Status |
     except OSError:
         fp = refs = None
     if failed is not None and fp is not None and failed[:2] == (fp, refs):
+        _record(path, (key, fp, refs), now)
         return None, True       # it failed since its last count, and would again (cached_status checks it first too)
+    _record(path, None if fp is None else (key, fp, refs), now)
     if hit is not None:
         return hit.status, fp is not None and hit.fp == fp and hit.refs == refs and now - hit.checked_at < TTL
     return None, False
@@ -983,14 +980,27 @@ def stamp(path: str | Path, base: str, now: float | None = None) -> tuple | None
     return key, hit is None or now - hit.checked_at >= TTL
 
 
-_seen: dict[str, tuple] = {}   # path -> the stamp ``known`` last showed the view (None: none)
+_seen: dict[str, tuple | None] = {}   # path -> (stamp, look due) its last status read validated with
+
+
+def _record(path: str | Path, key: tuple | None, now: float) -> None:
+    """Record the stamp a status read validated its entry with (``key``: as
+    ``_failure_key`` gives it, the values the read compared; None when it has
+    none) and whether the safety look was due at ``now`` (as ``stamp`` gives it)."""
+    p = str(Path(path))
+    if key is None:
+        _seen[p] = None
+        return
+    hit = _status_cache.get(p)
+    _seen[p] = (key, hit is None or now - hit.checked_at >= TTL)
 
 
 def observed(path: str | Path) -> tuple | None:
-    """The stamp that the last ``known`` read of ``path`` showed the view, as
-    ``stamp`` gives it at the read's own time. A baseline for the next look: a
-    git file that moved since, or a safety look that came due after that read,
-    reads as a change. None when the view has not read it."""
+    """The stamp, as ``stamp`` gives it, that the last status read of ``path``
+    (``known`` or ``cached_status``) validated its entry with, at that read's own
+    time. A baseline for the next look: a git file that moved since, or a safety
+    look that came due after that read, reads as a change. None when no read
+    validated one."""
     return _seen.get(str(Path(path)))
 
 

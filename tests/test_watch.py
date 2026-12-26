@@ -370,8 +370,6 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
             return ord("q") if ticks[0] > 185 else -1
 
     def snapshot(*a, **k):
-        # As view.snapshot does: what is known at its time is read, then counted.
-        status_cache.known(repo, "main", now=now[0])
         dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
         reads.append((now[0], dirty))
         return shown
@@ -395,18 +393,16 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
         monkeypatch.setattr(target, value)
     watch._loop(Scr(), None)
     times = [at for at, _ in reads]
-    # Reads: the start; an idle check owed to the start (its first read showed no count yet);
-    # the event; the staged file, then the read owed to it (the count it shows lands after);
-    # the safety look, then the read owed to it. Quiet ticks between them read nothing.
-    assert len(reads) == 7
-    assert times[0] == start and times[2] == marks["event"]
-    assert 0 <= times[3] - marks["git"] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
-    assert status_cache.TTL <= times[5] - times[3] <= status_cache.TTL + watch.IDLE_SECONDS + watch.REFRESH_SECONDS
-    assert reads[5][1] == reads[4][1] + 1        # the unstaged edit is in the count it reads
+    assert len(reads) == 4                       # the first read, the event, the staged file, the safety look
+    assert times[0] == start and times[1] == marks["event"]          # no read at the first idle check
+    assert 0 <= times[2] - marks["git"] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+    assert status_cache.TTL <= times[3] - times[2] <= status_cache.TTL + watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+    assert reads[3][1] == reads[2][1] + 1        # the unstaged edit is in the count it reads
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
-def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage", [True, False])
+def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_path, monkeypatch, stage):
     """A file staged after the view counted its worktree, but before the sidebar
     takes its baseline, is a change the view did not show: the first idle check
     reads it, rather than taking the count's stamp for the current one."""
@@ -429,7 +425,7 @@ def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_
 
     def snapshot(*a, **k):
         dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
-        if not reads:                            # staged after the count, before the baseline
+        if stage and not reads:                  # staged after the count recorded its baseline: that invalidates it
             (repo / "b.txt").write_text("b\n")
             git.run(["add", "b.txt"], repo)
         reads.append((now[0], dirty))
@@ -462,9 +458,10 @@ def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_
     }.items():
         monkeypatch.setattr(target, value)
     watch._loop(Scr(), None)
-    assert len(reads) == 2                       # the staged file reads at the first idle check
-    assert reads[1][0] - reads[0][0] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
-    assert reads[1][1] == reads[0][1] + 1        # the first count had nothing staged; the next read has it
+    assert len(reads) == (2 if stage else 1)     # a stage reads at the first idle check; nothing else does
+    if stage:
+        assert reads[1][0] - reads[0][0] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+        assert reads[1][1] == reads[0][1] + 1    # the first count had nothing staged; the next read has it
 
 
 def _repo_on_main(tmp_path, monkeypatch):
@@ -489,10 +486,9 @@ def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_pa
     from brindle import git, status_cache
     repo = _repo_on_main(tmp_path, monkeypatch)
     try:
-        status_cache.cached_status(repo, "gone")
+        status_cache.cached_status(repo, "gone", now=1_700_000_000.0)
     except git.GitError:
         pass
-    status_cache.known(repo, "gone", now=1_700_000_000.0)
     assert status_cache.observed(repo) == status_cache.stamp(repo, "gone", now=1_700_000_000.0)
 
 
@@ -504,7 +500,7 @@ def test_a_safety_look_due_after_the_view_read_is_a_change(brindle_home, tmp_pat
     repo = _repo_on_main(tmp_path, monkeypatch)
     t0 = 1_700_000_000.0
     status_cache.cached_status(repo, "main", now=t0)
-    status_cache.known(repo, "main", now=t0 + 1)
+    status_cache.cached_status(repo, "main", now=t0 + 1)     # a fresh entry, read by the view
     assert status_cache.observed(repo) == status_cache.stamp(repo, "main", now=t0 + 1)
     assert status_cache.stamp(repo, "main", now=t0 + status_cache.TTL + 1) != status_cache.observed(repo)
 
