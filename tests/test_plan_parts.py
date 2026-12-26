@@ -466,6 +466,18 @@ def test_a_put_back_or_offer_whose_answer_is_lost_starts_nothing(db, session, li
         assert resumed == [] and "Not started" in assign(pid, "docs")
 
 
+def test_an_offered_part_waiting_in_the_queue_does_not_start(db, session, library, checkout, tmp_path_factory):  # noqa: F811
+    library.held_by("u_jon", "schema")
+    pid = po.take_parts(db, DOC, 3, ["api"])["plan_id"]
+    assign(pid, "api")
+    give(db, "offer", library, ["api"])     # still this account's until the teammate accepts
+    code = push_part(checkout / "origin.git", tmp_path_factory.mktemp("jon") / "clone", "schema")
+    library.reported["schema"], library.code["schema"] = "merged", {**code, "merged": True}
+    sync(db, pid, library)
+    tasks.sweep(db)
+    assert session[1] == []
+
+
 def externally_approved_plan(db, boss, library):
     library.owner, library.doc, library.rev = "me", "doc", 1
     library.review = {"ready": True, "reviewers": [{"sub": "u_jon", "required": True}], "policy_reviewers": [],

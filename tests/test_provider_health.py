@@ -411,7 +411,7 @@ def test_lift_evidence_a_limit_recorded_at_the_same_time_survives_a_lift(health,
 
 def _opencode_turn(db, repo, monkeypatch, during: str) -> None:
     """One OpenCode turn replayed through the real plugin into brindle's hooks: a prompt, the
-    ``during`` events (JavaScript), then idle."""
+    ``during`` events (JavaScript). OpenCode goes idle only once aborted, or as ``during`` says."""
     from brindle import antigravity, opencode
 
     node = shutil.which("node")
@@ -428,10 +428,10 @@ let source = ''; for await (const chunk of process.stdin) source += chunk;
 const {Brindle} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const hooks = await Brindle({client: {session: {abort: async ({path}) => {
   await hooks.event({event: {type: 'session.error', properties: {sessionID: path.id,
-    error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}}); }}}});
+    error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}});
+  await hooks.event({event: {type: 'session.idle', properties: {sessionID: path.id}}}); }}}});
 await hooks['chat.message']({sessionID: 's'}, {parts: [{type: 'text', text: 'go on'}]});
 __DURING__
-await hooks.event({event: {type: 'session.idle', properties: {sessionID: 's'}}});
 console.log(JSON.stringify(sent));
 """.replace("__DURING__", during)
     source = opencode.PLUGIN.replace('import { spawn } from "node:child_process"',
@@ -452,7 +452,8 @@ def test_lift_evidence_a_cancelled_opencode_prompt_lifts_no_limit(db, repo, heal
     quota.record_limit("opencode", now=NOW - HOUR)
 
     _opencode_turn(db, repo, monkeypatch, """await hooks.event({event: {type: 'session.error', properties: {
-      sessionID: 's', error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}});""")
+      sessionID: 's', error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}});
+      await hooks.event({event: {type: 'session.idle', properties: {sessionID: 's'}}});""")
 
     assert health.limit("opencode", None).state == "limited"
 

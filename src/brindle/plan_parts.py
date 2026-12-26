@@ -537,6 +537,16 @@ def _tell(db: DB, plan_id: str, text: str) -> None:
     po._told(db, p, queued)
 
 
+def _cancel_queued(db: DB, plan_id: str, part_ids: list[str], why: str) -> None:
+    """Cancel these parts' tasks that haven't started: nothing of them is lost."""
+    from brindle import tasks
+
+    for i in part_ids:
+        task = _task_of(db, plan_id, i)
+        if task is not None and task.state in tasks.QUEUED:
+            tasks._cancel(db, task.id, f"part {i} of plan {plan_id} {why}")
+
+
 def _on_branches(db: DB, plan_id: str, part_ids: list[str]) -> str:
     kept = po._kept(db, plan_id)
     return ", ".join(f"{i} ({(kept.get(i) or {}).get('branch') or 'no branch'})" for i in part_ids)
@@ -566,10 +576,10 @@ def settle(db: DB, plan_id: str, *, client=None, store=None) -> None:
         if not isinstance(block, dict) or "owner" not in block:
             raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
         po.apply_ownership(db, plan_id, block)
-        for i, task in live().items():
-            if task.state in tasks.QUEUED:
-                tasks._cancel(db, task.id, f"part {i} of plan {plan_id} is no longer yours to build")
-            else:
+        going = live()
+        _cancel_queued(db, plan_id, list(going), "is no longer yours to build")
+        for i, task in going.items():
+            if task.state not in tasks.QUEUED:
                 _stop_worker(db, plan_id, i, task, [])
                 stopped.append(i)
     with db.tx() as c:
@@ -594,6 +604,8 @@ def settle(db: DB, plan_id: str, *, client=None, store=None) -> None:
 
 
 # -- the person's put back and offer ------------------------------------------------------------
+
+OFFERED = "was offered to a teammate. Assign it again only if the person asks"
 
 
 def checked(parts: Any) -> list[str]:
@@ -839,9 +851,12 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
             offer_result = send(doc_id, parts, ("Take this part: " if len(parts) == 1 else "Take these parts: ") + ", ".join(titles))
         except Exception as e:
             refused = isinstance(e, ServiceError) and e.http_status < 500     # else the offer may be there to accept
+            if asked and not refused and plan_id is not None:
+                _cancel_queued(db, plan_id, parts, OFFERED)
             _go_on(db, doc_id, "offered", stopped, e, unknown=asked and not refused, client=client, store=store)
             raise
         if plan_id is not None:
+            _cancel_queued(db, plan_id, parts, OFFERED)     # still held here until the teammate accepts
             _finish(db, plan_id, stopped)
         if stopped:
             _tell(db, plan_id, f"The person offered parts of plan {plan_id} to a teammate: {', '.join(parts)}. Their "
