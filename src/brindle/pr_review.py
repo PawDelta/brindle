@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import uuid
 from dataclasses import dataclass
 from importlib import resources
@@ -234,22 +233,8 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
         ignored = _ignored_files(tree)
         if any(not _review_ignored(path, ignored_review) for path in ignored):
             raise RuntimeError(f"Review checkout changed at {tree}")
-        for relative in sorted(ignored, key=lambda path: (path.count("/"), path), reverse=True):
-            path = tree / relative
-            try:
-                if path.is_symlink() or not path.is_dir():
-                    path.unlink()
-                else:
-                    shutil.rmtree(path)
-            except FileNotFoundError:
-                continue
-            parent = path.parent
-            while parent != tree:
-                try:
-                    parent.rmdir()
-                except OSError:
-                    break
-                parent = parent.parent
+        if ignored:
+            git.run(["clean", "-f", "-d", "-X", "--", *sorted(ignored)], tree)
 
     if ws is not None:
         def owned() -> None:
