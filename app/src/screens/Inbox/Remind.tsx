@@ -43,10 +43,13 @@ interface Sent { at: number; conv: string; client_id: string; state: "sending" |
 async function outcome(client: DaemonClient, account: ChatAccount, record: Sent): Promise<Sent> {
   const page = await client.chatMessages(record.conv, {}, account);
   const queued = page.pending?.find((p) => p.client_id === record.client_id);
-  if (queued) return { ...record, state: queued.state === "refused" ? "refused" : "sending" };
+  const discarded = record.state === "discarded";
+  if (queued) return { ...record, state: queued.state !== "refused" ? "sending" : discarded ? "discarded" : "refused" };
+  const found = page.messages?.find((m) => m.client_id === record.client_id);
+  // Gone from the outbox is also what a discard looks like, so a discarded one needs the message itself.
+  if (discarded && !found) return record;
   // Accepted limit (supervisor): delivered a day after posting and gone from this page, it is dated by the post.
-  const at = page.messages?.find((m) => m.client_id === record.client_id)?.at;
-  return { ...record, state: "sent", at: at ? at * 1000 : record.at, text: undefined };
+  return { ...record, state: "sent", at: found?.at ? found.at * 1000 : record.at, text: undefined };
 }
 
 export const firstName = (name?: string | null) => name?.trim().split(/\s+/)[0] || "teammate";
@@ -113,7 +116,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
       if (!person.sub) continue;
       const key = sentKey(account, item, person);
       const record = readSaved<Sent>(key);
-      if (!record || record.state === "sent" || record.state === "discarded") continue;
+      if (!record || record.state === "sent") continue;
       outcome(client, account, record).then((next) => {
         const now = readSaved<Sent>(key);
         if (!live || !chatAccountFresh(store.getState().chat, account)

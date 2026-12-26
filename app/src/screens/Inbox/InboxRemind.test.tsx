@@ -144,6 +144,26 @@ it.each(["answers", "is cut off by the app quitting"] as const)("gives the day b
   expect((shelf.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Ping");
 });
 
+it("waits on the original again when a discard fails and Team chat sends it again", async () => {
+  const { daemon, client, store, open } = setup();
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+  const [row] = daemon.data.chat!.pending;
+  Object.assign(row, { state: "refused", code: "forbidden" });
+  vi.spyOn(client, "chatDiscard").mockRejectedValueOnce(new DaemonError("unreachable", "No answer from the engine.", 0));
+  const thread = render(inTestContext(<PendingRow client={client} pending={{ ...row }} me="owner" />, { store, client }));
+  await act(async () => { fireEvent.click(thread.getByRole("button", { name: "Discard" })); });
+  await act(async () => { fireEvent.click(thread.getByRole("button", { name: "Send again" })); });
+  thread.unmount();
+  expect(row.state).toBe("waiting");
+
+  open();
+  const shelf = await openShelf();
+  await vi.waitFor(() => expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true"));
+  expect(rowText(shelf)).not.toContain("reminded");
+});
+
 it("does not offer someone Team chat can't message", async () => {
   const { daemon, client, open } = setup();
   daemon.data.chat!.people = [];
