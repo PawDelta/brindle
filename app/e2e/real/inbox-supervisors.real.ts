@@ -191,38 +191,29 @@ async function directMessage(words: string): Promise<string> {
 
 const directRow = (p: Page, dm: string) => p.locator(`[data-testid="chat-row"][data-kind="chat_direct"][data-key*="${dm}"]`);
 
-step(1, "UC-28 [inbox] the owner's direct message is one line in the member's Inbox until Show; Show opens it in place, a second click folds it, Open goes to the conversation", async () => {
+step(1, "UC-28 [inbox, sidebar] the owner's direct message stays out of the member's Inbox and opens from Direct messages", async () => {
   const words = `the index is rebuilt ${tag()}`;
   const dm = await directMessage(words);
   const member = await toInbox("member");
-  const row = directRow(member, dm);
-  await expect(row).toContainText(words);
-  await expect(row.locator('[data-field="body"]')).toHaveCount(0);
-  const fold = member.getByTestId("inbox-team").getByRole("button", { name: /from the team/i });
-  if (await fold.getAttribute("aria-expanded") === "false") await fold.click();
-  await row.getByTestId("row-summary").click();
-  await expect(row.locator('[data-field="body"]')).toBeVisible();
-  await expect(row.getByTestId("row-summary")).toHaveAttribute("aria-expanded", "true");
-  await row.getByTestId("row-summary").click();
-  await expect(row.locator('[data-field="body"]')).toHaveCount(0);
-  await row.getByTestId("row-summary").click();
-  await row.getByTestId("row-go").click();
-  await expect(member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`)).toHaveAttribute("aria-current", "page");
+  await expect(directRow(member, dm)).toHaveCount(0);
+  await expect(member.getByTestId("inbox-queue")).not.toContainText(words);
+  await member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`).click();
   await expect(messageRow(member, words)).toHaveCount(1);
 });
 
-step(1, "UC-27 [inbox] the owner's direct messages are one row in the member's Inbox: a second message keeps one row, now with the newest message and a count of two", async () => {
+step(1, "UC-27 [sidebar] the owner's direct conversation stays out of the Inbox and shows both messages in Chat", async () => {
   const first = `the index is rebuilt ${tag()}`;
   const dm = await directMessage(first);
   const member = await toInbox("member");
-  const row = directRow(member, dm);
-  await expect(row).toContainText(first);
+  await expect(directRow(member, dm)).toHaveCount(0);
+  await expect(member.getByTestId("inbox-queue")).not.toContainText(first);
   const second = `about the version byte ${tag()}`;
   await type(page("owner").getByTestId("composer"), second);
   await expect(messageRow(page("owner"), second)).toHaveCount(1);
-  await expect(row).toHaveCount(1);
-  await expect(row).toContainText(second);
-  await expect(row.locator('[data-field="count"]')).toContainText("2");
+  const conversation = member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`);
+  await conversation.click();
+  await expect(messageRow(member, first)).toHaveCount(1);
+  await expect(messageRow(member, second)).toHaveCount(1);
 });
 
 step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number, a person's work request precedes an outside agent's, and the first-use hint stays dismissed", async () => {
@@ -232,7 +223,7 @@ step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's In
   const n = Number(await member.getByTestId("waiting-count").textContent());
   expect(n).toBeGreaterThanOrEqual(2);
   await expect(sectionRows(member, "inbox-waiting")).toHaveCount(n);
-  const news = member.getByTestId("inbox-team").locator('[data-testid="chat-row"][data-state="unread"]');
+  const news = member.getByTestId("inbox-team").locator('[data-testid="chat-row"][data-kind="chat_work_request"][data-state="unread"]');
   const fresh = await news.count();
   expect(fresh).toBeGreaterThanOrEqual(2);
   await expect(member.getByTestId("team-count").getByRole("img")).toHaveAccessibleName(`${fresh} new`);
@@ -252,33 +243,43 @@ step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's In
   await expect(member.getByTestId("chat-hint")).toHaveCount(0);
 });
 
-step(1, "UC-26 [inbox] messages and requests from different senders share the Inbox, and the session filter is available", async () => {
-  const { words } = await seedInbox();
+step(1, "UC-26 [inbox, sidebar] requests remain in the Inbox while mentions stay out and open from Chat", async () => {
+  const { conv, words } = await seedInbox();
   const member = page("member");
   await absent(member, "inbox-filter");
   await expect(member.getByRole("combobox", { name: "Filter Inbox by session" })).toBeVisible();
-  await expect(chatRow(member, "chat_mention", words.mention)).toHaveAttribute("data-from", "person");
+  await expect(chatRow(member, "chat_mention", words.mention)).toHaveCount(0);
   await expect(chatRow(member, "chat_work_request", words.agent)).toHaveAttribute("data-from", "agent");
+  await sidebarRow("member", conv).click();
+  await expect(messageRow(member, words.mention)).toHaveCount(1);
   await expect(member.locator('[data-testid="chat-row"][data-from="own_supervisor"]')).toHaveCount(0);
 });
 
-step(1, "UC-83 [inbox] an old sender filter leaves every sender's rows available after a reload", async () => {
+step(1, "UC-83 [inbox, sidebar] an old sender filter leaves requests available and mentions reachable in Chat after reload", async () => {
   const { words } = await seedInbox();
-  // The owner has a chat row of their own: the member's mention.
+  // The owner receives the member's mention in Chat, outside Inbox.
   const { conv } = await drive<{ conv: string }>("room", { name: `is-${tag()}` });
   const said = `a note for the owner ${tag()}`;
   await drive("post", { who: "member", conv, text: `@owner ${said}`, to: ["owner"] });
   const owner = await toInbox("owner");
-  await expect(chatRow(owner, "chat_mention", said)).toHaveCount(1);
+  await expect(chatRow(owner, "chat_mention", said)).toHaveCount(0);
+  await expect(owner.getByTestId("inbox-queue")).not.toContainText(said);
+  await sidebarRow("owner", conv).click();
+  await expect(messageRow(owner, said)).toHaveCount(1);
 
   const member = page("member");
   await member.evaluate(() => localStorage.setItem("brindle.inbox.filter:member", "agents"));
   await reopen("member");
   await absent(member, "inbox-filter");
-  for (const word of Object.values(words)) await expect(member.getByTestId("inbox-queue")).toContainText(word);
+  await expect(chatRow(member, "chat_work_request", words.take)).toHaveCount(1);
+  await expect(chatRow(member, "chat_work_request", words.agent)).toHaveCount(1);
+  await expect(chatRow(member, "chat_mention", words.mention)).toHaveCount(0);
+  await expect(chatRow(member, "chat_mention", words.also)).toHaveCount(0);
 
   await reopen("owner");
-  await expect(chatRow(owner, "chat_mention", said)).toHaveCount(1);
+  await expect(chatRow(owner, "chat_mention", said)).toHaveCount(0);
+  await sidebarRow("owner", conv).click();
+  await expect(messageRow(owner, said)).toHaveCount(1);
 });
 
 /* ---- Part 2: mentions and the picker ---- */
@@ -313,7 +314,7 @@ step(2, "UC-21 [picker] typing narrows the picker to the names that match, and a
   await box.fill("");
 });
 
-step(2, "UC-22 [channel] mentioning the member in a private channel they are not in notifies no one; the line under the owner's message offers to add them, saying they will see its history; adding them notifies them of it", async () => {
+step(2, "UC-22 [channel, sidebar] mentioning a non-member stays out of Inbox; adding them makes the channel and mention available in Chat", async () => {
   const conv = await room({ members: [] });
   const owner = await toConv("owner", conv);
   const words = `can you look at the cache ${tag()}`;
@@ -327,14 +328,16 @@ step(2, "UC-22 [channel] mentioning the member in a private channel they are not
   await expect(sidebarRow("member", conv)).toHaveCount(0);
   await expect(chatRow(member, "chat_mention", words)).toHaveCount(0);
 
-  // Add them: the member has the channel, and the mention in their Inbox.
+  // Add them: the member has the channel and can reach the mention in Chat.
   await line.getByTestId("notice-add").click();
   await expect(line).toHaveAttribute("data-state", "added");
   await expect(sidebarRow("member", conv)).toHaveCount(1);
-  await expect(chatRow(member, "chat_mention", words)).toHaveCount(1);
+  await expect(chatRow(member, "chat_mention", words)).toHaveCount(0);
+  await sidebarRow("member", conv).click();
+  await expect(messageRow(member, words)).toHaveCount(1);
 });
 
-step(2, "UC-23 [inbox] a mention in the owner's Inbox is theirs to answer: no session is offered to pass it on to, and the channel says nothing was passed", async () => {
+step(2, "UC-23 [inbox, channel] a mention stays out of the owner's Inbox; no session is offered to pass it on to, and the channel says nothing was passed", async () => {
   const conv = await room();
   const member = await toConv("member", conv);
   const words = `can the rewrite keep the old doc ids ${tag()}`;
@@ -342,14 +345,11 @@ step(2, "UC-23 [inbox] a mention in the owner's Inbox is theirs to answer: no se
   await expect(messageRow(member, words)).toHaveCount(1);
 
   const owner = await toInbox("owner");
-  const card = chatRow(owner, "chat_mention", words);
-  await expect(card).toHaveCount(1);
-  const fold = owner.getByTestId("inbox-team").getByRole("button", { name: /from the team/i });
-  if (await fold.getAttribute("aria-expanded") === "false") await fold.click();
-  await card.getByTestId("row-summary").click();
-  await expect(card.locator('[data-field="body"]')).toBeVisible();
+  await expect(chatRow(owner, "chat_mention", words)).toHaveCount(0);
+  await expect(owner.getByTestId("inbox-queue")).not.toContainText(words);
+  await sidebarRow("owner", conv).click();
+  await expect(messageRow(owner, words)).toHaveCount(1);
   await absent(owner, "pass-on");
-  await expect(card.getByRole("combobox")).toHaveCount(0);
   await expect(messageRow(member, words).locator("[data-passed]")).toHaveCount(0);
 });
 
@@ -370,7 +370,7 @@ step(3, "UC-18, UC-19, UC-32, UC-39 [ask, tell, transcript, channel] a channel h
   await absent(member, "read-only-surface");
 });
 
-step(3, "UC-40 [thread, inbox] a question to the member in a message's thread waits in their Inbox; Open goes to the thread, and the member's answer shows in the owner's thread", async () => {
+step(3, "UC-40 [thread, inbox] a threaded mention stays out of Inbox and opens from Chat; the member's answer shows in the owner's thread", async () => {
   const conv = await room();
   const first = `every segment swap publishes a generation number ${tag()}`;
   const { seq } = await drive<{ seq: number }>("post", { who: "owner", conv, text: first });
@@ -382,12 +382,10 @@ step(3, "UC-40 [thread, inbox] a question to the member in a message's thread wa
   await expect(row.getByTestId("reply-box")).toHaveAttribute("data-count", "1");
 
   await toInbox("member");
-  const card = chatRow(member, "chat_mention", question);
-  await expect(card).toHaveCount(1);
-  const fold = member.getByTestId("inbox-team").getByRole("button", { name: /from the team/i });
-  if (await fold.getAttribute("aria-expanded") === "false") await fold.click();
-  await card.getByTestId("row-summary").click();
-  await card.getByTestId("row-go").click();
+  await expect(chatRow(member, "chat_mention", question)).toHaveCount(0);
+  await expect(member.getByTestId("inbox-queue")).not.toContainText(question);
+  await sidebarRow("member", conv).click();
+  await row.getByTestId("reply-box").click();
   const thread = member.getByTestId("thread-panel");
   await expect(thread.getByRole("log", { name: "Replies" })).toContainText(question);
   const answer = `yes, on each lookup ${tag()}`;

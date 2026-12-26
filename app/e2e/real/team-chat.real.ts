@@ -178,7 +178,7 @@ step(1, "UC-35 [dm] the owner starts a direct conversation with the member; it i
   await expect(row).toHaveAttribute("data-mark", "none");
 });
 
-step(1, "UC-20, UC-28 [picker, inbox] the owner @mentions the member from the picker; the member's Inbox has the row, Show opens it and Open goes to the message", async () => {
+step(1, "UC-20, UC-28 [picker, sidebar] the owner @mentions the member from the picker; it stays out of the member's Inbox and Chat opens the message", async () => {
   const owner = page("owner");
   await sidebarRow("owner", made.conv!).click();
   const box = owner.getByTestId("composer").locator("textarea");
@@ -191,18 +191,11 @@ step(1, "UC-20, UC-28 [picker, inbox] the owner @mentions the member from the pi
   await box.press("Enter");
   await expect(messageRow(owner, words)).toContainText("@member");
 
-  // The member, on the Inbox: one row for the mention, one line until Show.
+  // The mention has no Inbox row; the member reaches it through the channel in Chat.
   const member = page("member");
   await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
-  const row = member.locator('[data-testid="chat-row"][data-kind="chat_mention"]').filter({ hasText: words });
-  await expect(row).toHaveAttribute("data-state", "unread");
-  await expect(row.locator('[data-field="body"]')).toHaveCount(0);
-  await member.getByTestId("inbox-team").getByRole("button", { name: /from the team/i }).click();
-  await row.getByTestId("row-summary").click();
-  await expect(row.locator('[data-field="body"]')).toBeVisible();
-
-  // Open: the channel, at the message.
-  await row.getByTestId("row-go").click();
+  await expect(member.locator('[data-testid="chat-row"][data-kind="chat_mention"]').filter({ hasText: words })).toHaveCount(0);
+  await sidebarRow("member", made.conv!).click();
   await expect(member.locator(`[data-testid="chat-groups"] button[data-conv="${made.conv}"]`)).toHaveAttribute("aria-current", "page");
   await expect(messageRow(member, words)).toBeInViewport();
 });
