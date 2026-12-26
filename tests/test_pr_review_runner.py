@@ -348,8 +348,8 @@ def test_review_leaves_replacement_alone_during_wait(db, repo, review, monkeypat
 
     monkeypatch.setattr(agents, "wait_for_result", replaced)
     try:
-        verdict = review("approve")
-        assert verdict.approved
+        with pytest.raises(RuntimeError):
+            review("approve")
         ws = review.seen["ws"]
         assert db.get_workspace(ws.id).path == (str(repo) if replace_workspace else ws.path)
         assert len(db.list_agents(ws.id)) == 1

@@ -229,10 +229,26 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
         unexpected = ignored - ignored_review
         if unexpected:
             raise RuntimeError(f"Review checkout changed at {tree}")
-        if ignored and not stopping:
-            git.run(["clean", "-f", "-d", "-X", "--", *sorted(ignored)], tree)
-            if _ignored_files(tree):
-                raise RuntimeError(f"Review checkout changed at {tree}")
+
+    def clean_review_ignored() -> None:
+        ignored = _ignored_files(tree)
+        if ignored - ignored_review:
+            raise RuntimeError(f"Review checkout changed at {tree}")
+        for relative in sorted(ignored, key=lambda path: (path.count("/"), path), reverse=True):
+            path = tree / relative
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            parent = path.parent
+            while parent != tree:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
+        if _ignored_files(tree):
+            raise RuntimeError(f"Review checkout changed at {tree}")
 
     if ws is not None:
         def owned() -> None:
@@ -251,6 +267,7 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
             if reviewer and _alive(reviewer):
                 raise RuntimeError(f"Reviewer still active at {ws.path}")
             unused(registered=True)
+            clean_review_ignored()
             owned()
             # remove calls this guard repeatedly, including before deleting
             # the only rows that can otherwise prove the reviewer stopped.
