@@ -31,7 +31,8 @@ class Tasks(Library):
 
     def __init__(self):
         super().__init__()
-        self.lose, self.refuse_delete, self.refuse_share = False, False, False
+        self.lose, self.lose_before_write, self.refuse_delete, self.refuse_share = False, False, False, False
+        self.publish_attempts = 0
         self.docs[TASK] = {"scope": {"kind": "user", "id": "david"}, "scopes": [dict(TEAM)], "source": {},
                            "heads": [text("Cold start is slow.")], "owner": "me"}
 
@@ -45,10 +46,13 @@ class Tasks(Library):
             if parts[3:] == ["share"] and self.refuse_share:
                 return 403, {"error": "forbidden"}
             if parts[3:] == ["design", "task", "publish"]:
+                self.publish_attempts += 1
                 if "refuses" in doc:
                     return doc["refuses"]
                 if body["expect"] != {"task_version": len(doc["heads"])}:
                     return 409, {"error": "task_changed"}
+                if self.lose and self.lose_before_write:
+                    raise auth.TransportError("no answer")
                 self.calls.append((method, path))
                 doc["heads"].append(body["design"])
                 doc["title"] = body["title"]
@@ -193,25 +197,59 @@ def test_stopping_a_task_linked_share_preserves_the_task_scopes(db, plan, tasks)
     assert tasks.docs[TASK]["scopes"] == [TEAM]
 
 
-def test_cancel_during_first_task_publish_keeps_claim_until_publish_returns(db, plan, tasks, monkeypatch):
+def test_cancel_during_first_task_publish_does_not_share_the_task(db, plan, tasks, monkeypatch):
     plan_ownership.attach_task(db, plan, TASK)
     publish = tasks.__call__
     cancelled = []
+    added = {"kind": "group", "id": "t_2"}
 
     def cancel_during_publish(method, path, body=None, **kw):
         if path.endswith("/task/publish"):
             from brindle import plans
-            cancelled.append(plans.cancel(db, plan, 1))
+            cancelled.append(plans.cancel(db, plan, 1, person=True))
         return publish(method, path, body, **kw)
 
     from brindle.pro import analysis_docs
     monkeypatch.setattr(analysis_docs, "_call", cancel_during_publish)
-    shared_docs.share(db, plan, TEAM, now=NOW)
+    result = shared_docs.share(db, plan, added, now=NOW)
 
+    assert result is None
     assert cancelled and cancelled[0]["state"] == "cancelled"
     assert shared_docs.link(db, plan) is None
     assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
     assert tasks.text(TASK) == "Answer from the snapshot."
+    assert tasks.docs[TASK]["scopes"] == [TEAM]
+    assert not any("/share/" in path for _, path in tasks.writes())
+
+
+@pytest.mark.parametrize("landed", [
+    pytest.param(True, id="publish landed", marks=pytest.mark.variant("recovery sees and retires the landed plan revision")),
+    pytest.param(False, id="publish did not land", marks=pytest.mark.variant("recovery clears the stale claim without republishing")),
+])
+def test_cancelled_lost_publish_answer_is_cleared_by_recovery(db, plan, tasks, monkeypatch, landed):
+    from brindle import plans
+    from brindle.pro import analysis_docs
+
+    plan_ownership.attach_task(db, plan, TASK)
+    tasks.lose = True
+    tasks.lose_before_write = not landed
+    publish = tasks.__call__
+
+    def cancel_during_publish(method, path, body=None, **kw):
+        if path.endswith("/task/publish"):
+            plans.cancel(db, plan, 1, person=True)
+        return publish(method, path, body, **kw)
+
+    monkeypatch.setattr(analysis_docs, "_call", cancel_during_publish)
+    with pytest.raises(auth.TransportError):
+        shared_docs.share(db, plan, TEAM, now=NOW)
+    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND doc_id IS NULL", (plan,)).fetchone()
+
+    tasks.lose = False
+    shared_docs.sync_open(db, now=NOW + shared_docs.CLAIM_FOR + 1)
+
+    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
+    assert tasks.publish_attempts == 1
 
 
 def test_relinking_an_old_pair_fills_its_missing_task_version(db, plan, tasks):

@@ -1026,7 +1026,9 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: 
     except Exception as e:
         # A sign-in refused says nothing about the task, so it doesn't end a claim that may have written.
         refused = isinstance(e, ServiceError) and e.http_status in (403, 404, 409)
-        if resumed is not None and (refused or not claim["remote_rev"]):
+        state = db.conn.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()
+        cancelled = state is not None and state["state"] == plans.CANCELLED
+        if resumed is not None and (refused or (not claim["remote_rev"] and not cancelled)):
             give_up()
         if refused and e.http_status in (403, 404):
             raise plan_ownership._task_refused("not_yours", "You can't open this task any more.") from e
@@ -1376,7 +1378,7 @@ def _file_in_repo(doc_id: str, folder: dict | None, client, store) -> None:
                                  api=lambda method, path, body=None: ad.api(method, path, body, client=client, store=store))
 
 
-def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None) -> str:
+def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None) -> str | None:
     """The plan's Library document, saved there first if it has none: the
     upload a first share makes, or, for a plan linked to a task, the write
     into the task's (_into_task). ``team`` and ``folder`` choose the format
@@ -1408,7 +1410,11 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     try:
         # Read under the claim: from here on the plan can be neither linked nor unlinked.
         if task := _paired_task(db, p["id"], ent.sub):
-            return _into_task(db, p, row, cur, content, resumed, task, client, store)
+            doc_id = _into_task(db, p, row, cur, content, resumed, task, client, store)
+            state = db.conn.execute("SELECT state FROM plans WHERE id=?", (p["id"],)).fetchone()
+            if state is not None and state["state"] == plans.CANCELLED:
+                return None
+            return doc_id
         return _create(db, p, row, cur, content, resumed, client, store, destination)
     finally:
         with _creating_lock:
@@ -1488,6 +1494,8 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     elif only_if_exists:
         return link(db, p["id"])
     doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now)
+    if doc_id is None:
+        return None
 
     def send() -> None:
         try:
@@ -3213,6 +3221,28 @@ def _send_unshares(db: DB, owner: str, client, store) -> None:
             c.execute("DELETE FROM plan_unshares WHERE doc_id=?", (row["doc_id"],))
 
 
+def _recover_cancelled_task_shares(db: DB, owner: str, client, store, now: float) -> None:
+    """Retire stale first-publish claims for cancelled plans once their outcome is known."""
+    rows = db.conn.execute(
+        "SELECT s.plan_id,s.owner,s.claimed_at,s.remote_rev,s.local_rev,l.task_doc FROM plan_shares s "
+        "JOIN plans p ON p.id=s.plan_id JOIN plan_task_links l ON l.plan_id=s.plan_id AND l.account=s.owner "
+        "WHERE p.state=? AND s.doc_id IS NULL AND s.owner=? AND s.claimed_at IS NOT NULL "
+        "AND s.claimed_at<? AND l.state='paired'", (plans.CANCELLED, owner, now - CLAIM_FOR)).fetchall()
+    for row in rows:
+        try:
+            if row["remote_rev"]:
+                _landed_in_task(db, row["plan_id"], row["task_doc"], row["remote_rev"], row["local_rev"],
+                                client, store)
+        except ServiceError as e:
+            if e.code != "task_changed":
+                continue
+        except Exception:
+            continue
+        with db.tx() as c:
+            c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
+                      (row["plan_id"], row["owner"], row["claimed_at"]))
+
+
 def _note_lapses(db: DB, client, store) -> None:
     """Without Team, get the server's word if any of this account's plans in
     review needs it: one it hasn't confirmed ended, or confirmed a while ago.
@@ -3249,6 +3279,7 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
         unavailable = e
     else:
         shared_reader.drain_pending(db, ent.sub, client, store, org_id=ent.org_id)
+        _recover_cancelled_task_shares(db, ent.sub, client, store, time.time() if now is None else now)
         # Every plan is saved to the Library, private until shared: a Library without Team keeps them too.
         save_owed(db, client=client, store=store, now=now)
         _drop_private_copies(db, ent.sub, client, store)
