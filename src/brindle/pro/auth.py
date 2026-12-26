@@ -249,8 +249,8 @@ class _ConnectionPool:
                 idle = self._idle.get(key) or []
                 while idle:
                     conn, since, since_wall = idle.pop()
-                    # The monotonic clock stops while a Mac sleeps; the wall
-                    # clock doesn't, but it can be set back.
+                    # The monotonic clock stops while a Mac is suspended; the
+                    # wall clock doesn't, but it can be set back.
                     if (time.monotonic() - since < POOL_IDLE
                             and 0 <= time.time() - since_wall < POOL_IDLE and _still_open(conn)):
                         return conn
