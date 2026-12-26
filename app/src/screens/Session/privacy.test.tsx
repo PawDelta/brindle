@@ -73,7 +73,7 @@ describe("session menu owner_privacy", () => {
         <AgentMenu client={client} agent={workspace.agents![0]} workspace={workspace} root="sup1" repo={REPO} refresh={async () => {}} inChannel />
       </>;
     }
-    const { chat, client, daemon, store } = offered(refused ? { code: "chat_connecting", status: 503, message: "Team chat is still connecting", applied: true } : undefined,
+    const { chat, client, store } = offered(refused ? { code: "chat_connecting", status: 503, message: "Team chat is still connecting", applied: true } : undefined,
       {}, false, true, (client) => <Live client={client} />);
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
     let answer!: () => void;
@@ -87,7 +87,7 @@ describe("session menu owner_privacy", () => {
     act(() => away === "another agent" ? select("w1") : store.dispatch({ type: "chat_state", state: other }));
     await act(async () => answer());
     await waitFor(() => expect(chat.sessions.sup1.private).toBe(true));
-    if (!refused) told(daemon);              // the daemon announces only a switch it answered
+    // The daemon announces neither: the row hears of it from the switch.
     if (away === "another agent") await waitFor(() => expect(screen.getByTestId("row-private").textContent).toBe("true"));
 
     act(() => away === "another agent" ? select("sup1") : store.dispatch({ type: "chat_state", state: chat.state }));

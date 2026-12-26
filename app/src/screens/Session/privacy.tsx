@@ -74,7 +74,8 @@ export function useSessionPrivacy(client: DaemonClient | null, root: string | nu
   const set = (want: boolean) => {
     if (busy || !fresh()) return;
     const account = JSON.parse(who) as ChatAccount;
-    // The daemon publishes no event with a refusal: the session's row reads its lock again here.
+    // The daemon publishes no event with a refusal, nor for a session no organization holds: the session's row
+    // reads its lock again here.
     const tell = () => client.emitBus({ kind: "chat.changed", payload: { org: account.org, what: "session", session: root } });
     const keep = (held: Held | null) => {
       reads.current++;
@@ -90,6 +91,7 @@ export function useSessionPrivacy(client: DaemonClient | null, root: string | nu
     reads.current++;
     client.chatSessionPrivate(root, want, account).then((got) => {
       if (fresh()) keep(heldShare(got));
+      else tell();
       settle(null);
     }, async (e: unknown) => {
       // A partial delete can leave the switch applied. Never read another account's switch after a mismatch.
