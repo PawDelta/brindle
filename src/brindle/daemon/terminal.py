@@ -81,10 +81,11 @@ def _running_action(terminal_id: str) -> str | None:
 
 
 def action_shown(kind: str) -> bool:
-    """Whether the app (or a terminal) shows ``kind``'s action terminal now: its
-    card is open. One left running with nobody looking is not."""
+    """Whether the app shows ``kind``'s action terminal now: its card is open. One
+    left running with nobody looking is not, whatever was typed in it. (On psmux a
+    view of any action terminal counts: see app_view_on.)"""
     try:
-        return any(name == kind and tmux.pane_input(pane) is not None
+        return any(name == kind and tmux.DIALECT.app_view_on(pane)
                    for pane, name, _, _ in tmux.tagged_panes(ACTION_SESSION, ACTION_TAG))
     except (OSError, tmux.TmuxError):
         return False

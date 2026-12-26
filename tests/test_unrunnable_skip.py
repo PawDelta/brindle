@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import subprocess
 import time
 
 import pytest
@@ -15,6 +16,7 @@ from brindle.db import Agent
 CODEX = "dev.gpt"
 AGY = "dev.gemini"
 FALLBACK = "dev.claude-sonnet"
+PANE_INPUT = tmux.pane_input       # tests/conftest.py stubs it: a pane typed in earlier must still count as unseen
 
 
 @pytest.fixture
@@ -177,7 +179,11 @@ def test_antigravity_login_quiet_processes_share_one_models_run(account, monkeyp
     assert runs[2:] == ["other"]
 
 
-def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatch):
+@pytest.mark.parametrize("dialect, client", [
+    pytest.param(tmux.Dialect(), "%1\tbrindle-view-1-1", id="tmux"),
+    pytest.param(tmux.Psmux(), "1\tbrindle-app", id="psmux"),
+])
+def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatch, dialect, client):
     from brindle import provider_homes
 
     now = [time.time()]
@@ -219,16 +225,26 @@ def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatc
     assert providers.signed_out("antigravity", other) and providers.signed_out("antigravity", keyless)
     assert len(runs) == 5
     # Left unfinished with its card gone, though agy still runs, checks go on sharing one answer.
-    panes = [("%1", "login antigravity", True, "t-1")]
     shown = []
-    monkeypatch.setattr(tmux, "tagged_panes", lambda *args: panes)
-    monkeypatch.setattr(tmux, "pane_input", lambda pane: 0.0 if pane in shown else None)
+
+    def server(*args, **kw):
+        if args[0] == "list-panes":
+            out = "%1\tlogin antigravity\t0\tt-1"
+        elif args[0] == "list-clients":
+            out = "\n".join(shown)
+        else:       # psmux keeps when the pane was last typed in after its view has gone
+            out = "%1\t1800000000" if tmux.Psmux.TYPED in args[-1] else "%1\tbrindle-app"
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(tmux, "DIALECT", dialect)
+    monkeypatch.setattr(tmux, "_tmux", server)
+    monkeypatch.setattr(tmux, "pane_input", PANE_INPUT)
     for _ in range(5):
         assert providers.signed_out("antigravity") == why
         now[0] += providers.LOGIN_CHECK_TTL
     assert len(runs) == 6
     # With the card on screen, the app's next check sees a finished sign-in.
-    shown.append("%1")
+    shown.append(client)
     signed_in.append(True)
     assert providers.signed_out("antigravity") is None
     assert len(runs) == 7
