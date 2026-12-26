@@ -69,6 +69,7 @@ it("keeps the destination composer ready while its chat capability is checked ag
   meta.mockReturnValue(changed);
   select("lead-0");
   expect(box().value).toBe("draft A");
+  expect(box().selectionStart).toBe("draft A".length);
   await act(async () => { resolveMeta({ ...daemon.data.meta, chat: false }); });
   expect(screen.queryAllByTestId("chat-box")).toHaveLength(0);
 });
