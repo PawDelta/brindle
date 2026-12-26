@@ -2,16 +2,29 @@
    UC-15): live results from the copy of the messages kept on this device, in this conversation or in
    everything the person can read, narrowed by channel, sender, date and thread (the daemon applies them
    to the cache), each opening its message (or its thread). An answer for a query or filters the
-   person has since changed is dropped. A message not yet on this device is not found. */
+   person has since changed is dropped. A message not yet on this device is not found.
 
-import { useEffect, useMemo, useState, type ReactElement } from "react";
+   One field; the sliders button beside it (named Filters) opens one row of four menus under it, and shows
+   how many filters are in use. With the row closed, the filters in use stay under the field, each with its
+   own way off. The field is drawn as the message box under the conversation is (its ground, hairline and
+   corners); focus is a stronger hairline, nothing is tinted but the found words. */
+
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
+import { ChipMenu, SEPARATOR, type ChipMenuItem } from "../../components/ChipMenu";
+import { CloseIcon, SearchIcon, SlidersIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
-import { field } from "../../components/ui";
+import { quiet } from "../../components/ui";
+import { useAppTheme } from "../../components/useAppTheme";
 import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } from "../../store/chat";
 import { useAppState } from "../../store/useStore";
+import { datedTime } from "./messageTime";
 import { AiBadge, byName, useDirectoryAccount, usePerson } from "./people";
 import { useConvTitle } from "./sidebarPeople";
+
+/* The fill of the search field and of the search box in the From menu, in dark: the message box's ground,
+   lifted a small step toward the app's raised surface (45%). In light the field keeps --field (white). */
+const FIELD_FILL = "color-mix(in srgb, var(--surface-2) 45%, var(--field))";
 
 /* Words as the device's index splits and compares them: letters and digits, without case or accents. */
 const WORD = /([\p{L}\p{M}\p{N}]+)/u;
@@ -19,12 +32,12 @@ const plain = (word: string) => word.normalize("NFD").replace(/\p{M}/gu, "").toL
 
 /* The snippet with the searched words marked, as text: nothing of either is read as HTML or as a pattern. */
 const marked = (text: string, words: Set<string>) => text.split(WORD).map((part, i) =>
-  i % 2 && words.has(plain(part)) ? <mark key={i} className="rounded-sm bg-sap-soft text-inherit">{part}</mark> : part);
+  i % 2 && words.has(plain(part)) ? <mark key={i} className="rounded-sm bg-here px-0.5 text-ink">{part}</mark> : part);
 
 /* One answer's most (the daemon's own default). */
 const MOST = 20;
 
-/* A hit's sender: their avatar and, after it, the line that names them. */
+/* A hit: who, where and when on one line, the matched words under it. */
 function Hit({ hit, words, where }: { hit: ChatHitDTO; words: Set<string>; where?: string }): ReactElement {
   const name = byName(hit, usePerson(hit.by?.sub));
   const ai = hit.by?.kind === "brindle";
@@ -32,16 +45,16 @@ function Hit({ hit, words, where }: { hit: ChatHitDTO; words: Set<string>; where
   const date = hit.at ? new Date(hit.at * 1000) : undefined;
   return (
     <>
-      <PersonAvatar name={name} sub={hit.by?.sub} size="sm" kind={ai ? "brindle" : "person"} quiet you={you} />
+      <span className="mt-0.5 flex-none"><PersonAvatar name={name} sub={hit.by?.sub} size="sm" kind={ai ? "brindle" : "person"} quiet you={you} /></span>
       <span className="min-w-0 flex-1">
-        <span className="flex flex-wrap items-baseline gap-x-2 text-xs text-ink-3">
-          <b className="text-sm font-semibold text-ink">{name}</b>
+        <span className="flex items-baseline gap-x-2 text-xs text-ink-3">
+          <b className="truncate text-sm font-semibold text-ink">{name}</b>
           {ai && <AiBadge />}
-          {where && <span>{where}</span>}
-          {hit.root ? <span data-in="thread">in a thread</span> : null}
-          {date && <time title={date.toLocaleString()} className="font-mono text-[11px]">{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>}
+          {where && <span className="truncate">{where}</span>}
+          {hit.root ? <span className="whitespace-nowrap" data-in="thread">in a thread</span> : null}
+          {date && <time title={date.toLocaleString()} className="ml-auto whitespace-nowrap pl-2 font-mono text-[11px]">{datedTime(date)}</time>}
         </span>
-        <span className="block truncate text-sm leading-[21px] text-ink" data-testid="search-snippet">{marked(hit.snippet ?? "", words)}</span>
+        <span className="block truncate text-sm leading-[21px] text-ink-2" data-testid="search-snippet">{marked(hit.snippet ?? "", words)}</span>
       </span>
     </>
   );
@@ -56,14 +69,26 @@ export interface SearchBarProps {
 /* The date filter: how far back a message may be, in seconds ("" for any time). */
 const SINCE: [string, string][] = [["", "Any time"], ["86400", "Past day"], ["604800", "Past week"],
   ["2592000", "Past month"], ["31536000", "Past year"]];
+const THREADS: ["" | "only" | "none", string][] = [["", "Messages and replies"], ["only", "Replies only"], ["none", "Messages only"]];
+
+/* A filter in use, with the row closed: what it is, and its own way off. */
+function InUse({ text, onClear }: { text: string; onClear(): void }): ReactElement {
+  return (
+    <span className="inline-flex h-7 items-center gap-1 rounded-[var(--r)] border border-line-strong pl-2.5 pr-1 text-[13px] font-medium text-ink" data-testid="search-filter-on">
+      <span className="max-w-[16rem] truncate">{text}</span>
+      <button type="button" className="inline-flex size-5 items-center justify-center rounded-[3px] text-ink-3 hover:bg-ink/8 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
+        aria-label={`Remove filter: ${text}`} onClick={onClear}><CloseIcon size={12} /></button>
+    </span>
+  );
+}
 
 export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElement {
   const [q, setQ] = useState("");
-  const [scope, setScope] = useState<"here" | "all">(conv ? "here" : "all");
-  const [channel, setChannel] = useState("");             // the channel filter, when searching everything
+  const [place, setPlace] = useState(conv ?? "");          // a conversation, or "" for everything the person can read
   const [sender, setSender] = useState("");
   const [since, setSince] = useState("");
   const [thread, setThread] = useState<"" | "only" | "none">("");
+  const [open, setOpen] = useState(false);                 // the row of filters
   const [people, setPeople] = useState<ChatPrincipalDTO[]>([]);
   const names = useAppState((s) => s.chat.convs);
   const titleOf = useConvTitle();
@@ -71,10 +96,14 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const gen = useAppState((s) => s.chat.gen);
   const currentAccount = useDirectoryAccount(conv);
   const reread = useAppState((s) => s.chat.reread);
-  const where = scope === "here" ? conv : channel || undefined;
+  const theme = useAppTheme();
+  const where = place || undefined;
   // A session's log is no channel to pick, unless it is the one the bar was opened in.
   const convs = Object.values(names).filter((c) => c.type !== "session" || c.conv === conv)
     .sort((a, b) => label(a).localeCompare(label(b)));
+  const field = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const row = useId();
 
   // The sender filter's people: from the server, so offline it offers only Anyone.
   useEffect(() => {
@@ -97,8 +126,8 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const current = answer?.request === request ? answer : undefined;
   const failed = current?.hits === null;
   const hits = current?.hits?.filter((hit) => {
-    const row = hit.conv && names[hit.conv];
-    return row && (hit.root ?? hit.seq ?? 0) >= (row.floor ?? 0);
+    const at = hit.conv && names[hit.conv];
+    return at && (hit.root ?? hit.seq ?? 0) >= (at.floor ?? 0);
   });
 
   useEffect(() => {
@@ -120,64 +149,105 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const words = new Set(query.split(WORD).filter((_, i) => i % 2).map(plain));
   const cut = (current?.hits?.length ?? 0) >= MOST;
 
-  // The channel filter and the scope choice say the same thing two ways: this conversation is "here".
-  const pickChannel = (value: string) => {
-    if (conv && value === conv) { setScope("here"); return; }
-    setScope("all");
-    setChannel(value);
+  /* The four filters, each as its menu shows it and as it reads when in use. */
+  const here = conv ? names[conv] : undefined;
+  const placeText = place === "" ? "Everywhere" : `In ${names[place] ? label(names[place]) : "this conversation"}`;
+  const who = people.find((p) => p.sub === sender);
+  const senderText = `From ${who ? who.name || who.handle || who.sub : "anyone"}`;
+  const sinceText = SINCE.find(([value]) => value === since)?.[1] ?? "Any time";
+  const threadText = THREADS.find(([value]) => value === thread)?.[1] ?? "Messages and replies";
+  const pick = (key: string, text: string, checked: boolean, onSelect: () => void): ChipMenuItem => ({ key: key || "any", label: text, checked, onSelect });
+  const filters = [
+    { name: "Where", text: placeText, on: place !== (conv ?? ""), clear: () => setPlace(conv ?? ""), width: 240,
+      items: [
+        ...(here ? [pick(here.conv!, label(here), place === conv, () => setPlace(conv!))] : []),
+        pick("", "Everywhere", place === "", () => setPlace("")),
+        SEPARATOR,
+        ...convs.filter((c) => c.conv !== conv).map((c) => pick(c.conv!, label(c), place === c.conv, () => setPlace(c.conv!))),
+      ] },
+    { name: "From", text: senderText, on: !!sender, clear: () => setSender(""), width: 240,
+      items: [pick("", "Anyone", !sender, () => setSender("")),
+        ...people.map((p) => pick(p.sub!, p.name || p.handle || p.sub!, sender === p.sub, () => setSender(p.sub!)))],
+      footer: people.length ? undefined : "People show once you're back online." },
+    { name: "When", text: sinceText, on: !!since, clear: () => setSince(""), width: 180,
+      items: SINCE.map(([value, text]) => pick(value, text, since === value, () => setSince(value))) },
+    { name: "Threads", text: threadText, on: !!thread, clear: () => setThread(""), width: 220,
+      items: THREADS.map(([value, text]) => pick(value, text, thread === value, () => setThread(value))) },
+  ];
+  const inUse = filters.filter((f) => f.on);
+  const clearAll = () => inUse.forEach((f) => f.clear());
+
+  /* ↓ from the field goes into the results, ↑ and ↓ move through them, ↑ on the first goes back to the field. */
+  const keys = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const rows = [...(list.current?.querySelectorAll<HTMLButtonElement>("button[data-hit]") ?? [])];
+    const at = rows.indexOf(document.activeElement as HTMLButtonElement);
+    if (document.activeElement !== field.current && at < 0) return;      // a menu's own arrows
+    e.preventDefault();
+    const next = at + (e.key === "ArrowDown" ? 1 : -1);
+    (next < 0 ? field.current : rows[Math.min(next, rows.length - 1)])?.focus();
   };
 
   return (
-    <div role="search" className="shrink-0 border-b border-line px-7 py-2.5 max-[860px]:px-5" data-testid="search-bar">
-      <div className="flex max-w-[760px] flex-wrap items-center gap-2">
-        <input className={`${field} min-w-48 flex-1`} type="search" autoFocus value={q} placeholder="Search messages" aria-label="Search messages"
-          onChange={(e) => setQ(e.target.value)} />
-        {conv && (
-          <select className={field} aria-label="Where to search" value={scope}
-            onChange={(e) => { setScope(e.target.value as "here" | "all"); setChannel(""); }}>
-            <option value="here">This conversation</option>
-            <option value="all">Everything you can read</option>
-          </select>
+    <div role="search" className="relative z-[1] shrink-0 border-b border-line px-4 pb-3 pt-3 min-[420px]:px-8" style={{ "--search-field": theme === "dark" ? FIELD_FILL : "var(--field)" } as CSSProperties} data-testid="search-bar" onKeyDown={keys}>
+      <div className="max-w-[760px]">
+        <div className="flex items-center gap-1.5">
+          <label className="flex min-h-[36px] min-w-0 flex-1 items-center gap-2.5 rounded-[4px] border border-line bg-[var(--search-field)] px-3 text-ink-3 transition-colors focus-within:border-line-strong">
+            <SearchIcon size={14} />
+            <input ref={field} className="min-w-0 flex-1 bg-transparent py-1.5 text-sm text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
+              type="search" autoFocus value={q} placeholder="Search messages" aria-label="Search messages"
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Escape" || (!open && !q)) return;
+                e.stopPropagation();
+                if (open) setOpen(false); else setQ("");
+              }} />
+          </label>
+          {/* One name in every state; the number beside the icon says how many filters are in use. */}
+          <button type="button" title="Filters" aria-label="Filters" aria-description={inUse.length ? `${inUse.length} in use` : undefined}
+            className={`${quiet} min-h-[36px] min-w-[36px] justify-center gap-1.5 border border-transparent !px-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong aria-expanded:border-line-strong aria-expanded:text-ink`} aria-expanded={open} aria-controls={row}
+            onClick={() => setOpen(!open)}>
+            <SlidersIcon size={16} />
+            {inUse.length > 0 && <span className="text-xs font-medium tabular-nums text-ink" data-testid="search-filters-count">{inUse.length}</span>}
+          </button>
+        </div>
+
+        {open ? (
+          <div id={row} role="group" aria-label="Filters" className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="search-filters">
+            {filters.map((f) => (
+              <ChipMenu key={f.name} outline label={f.name} value={f.text} width={f.width} items={f.items} footer={f.footer}
+                searchable={f.items.length > 8}
+                chip={<span className={f.on ? "font-medium text-ink" : undefined}>{f.text}</span>} />
+            ))}
+            {inUse.length > 0 && <button type="button" className={`${quiet} -mr-2 ml-auto text-xs`} onClick={clearAll}>Clear</button>}
+          </div>
+        ) : inUse.length > 0 && (
+          <div id={row} role="group" aria-label="Filters in use" className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="search-filters">
+            {inUse.map((f) => <InUse key={f.name} text={f.text} onClear={f.clear} />)}
+            <button type="button" className={`${quiet} -mr-2 ml-auto text-xs`} onClick={clearAll}>Clear</button>
+          </div>
+        )}
+
+        {failed && <p role="alert" data-state="failed" className="mt-2.5 text-xs text-sap">Couldn't search just now.</p>}
+        {!!hits?.length && <p className="mt-2.5 text-xs text-ink-3" data-testid="search-count" data-count={hits.length}>
+          {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
+        {hits && (
+          <ul ref={list} className="-mx-2 mt-1 grid max-h-[min(44vh,400px)] grid-cols-[minmax(0,1fr)] gap-px overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
+            {hits.length === 0 && <li className="px-2 pt-1.5 text-sm text-ink-3">Nothing found on this device.</li>}
+            {hits.map((h) => {
+              const at = h.conv ? names[h.conv] : undefined;
+              return (
+                <li key={`${h.conv}:${h.root ?? 0}:${h.seq}`}>
+                  <button type="button" data-hit className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-line-strong"
+                    onClick={(e) => onOpen(h, e.currentTarget)}>
+                    <Hit hit={h} words={words} where={place !== conv && at ? label(at) : undefined} />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </div>
-      <div className="mt-2 flex max-w-[760px] flex-wrap items-center gap-2" data-testid="search-filters">
-        <select className={field} aria-label="Channel" value={scope === "here" && conv ? conv : channel}
-          onChange={(e) => pickChannel(e.target.value)}>
-          <option value="">Any conversation</option>
-          {convs.map((c) => <option key={c.conv} value={c.conv}>{label(c)}</option>)}
-        </select>
-        <select className={field} aria-label="From" value={sender} onChange={(e) => setSender(e.target.value)}>
-          <option value="">Anyone</option>
-          {people.map((p) => <option key={p.sub} value={p.sub}>{p.name || p.handle || p.sub}</option>)}
-        </select>
-        <select className={field} aria-label="Date" value={since} onChange={(e) => setSince(e.target.value)}>
-          {SINCE.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-        </select>
-        <select className={field} aria-label="Thread" value={thread} onChange={(e) => setThread(e.target.value as "" | "only" | "none")}>
-          <option value="">Messages and replies</option>
-          <option value="only">Replies in threads only</option>
-          <option value="none">Not in threads</option>
-        </select>
-      </div>
-      <p className="mt-1 text-xs text-ink-3">Searches the copy of your messages kept on this device.</p>
-      {failed && <p role="alert" data-state="failed" className="mt-1 text-xs text-sap">Couldn't search just now.</p>}
-      {!!hits?.length && <p className="mt-1 text-xs text-ink-3" data-testid="search-count" data-count={hits.length}>
-        {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
-      {hits && (
-        <ul className="mt-2 grid max-h-[260px] max-w-[760px] gap-0.5 overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
-          {hits.length === 0 && <li className="text-xs text-ink-3">Nothing found on this device.</li>}
-          {hits.map((h) => {
-            const row = h.conv ? names[h.conv] : undefined;
-            return (
-              <li key={`${h.conv}:${h.root ?? 0}:${h.seq}`}>
-                <button type="button" className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-surface-2" onClick={(e) => onOpen(h, e.currentTarget)}>
-                  <Hit hit={h} words={words} where={scope === "all" && row ? label(row) : undefined} />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
     </div>
   );
 }

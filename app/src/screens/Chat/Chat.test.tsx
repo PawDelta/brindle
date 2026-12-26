@@ -1763,18 +1763,21 @@ describe("Chat screens", () => {
 
     const direct = await sidebarRow("c_dm");
     await within(direct).findByText("Maya Chen");
-    const channel = within(bar).getByLabelText("Channel") as HTMLSelectElement;
-    expect(channel.querySelector('option[value="c_dm"]')!.textContent).toBe("Maya Chen");
+    // The filters sit in one row behind the Filters button; each menu's pick is one click.
+    fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
+    const pickFrom = async (chip: RegExp, option: RegExp | string) => {
+      fireEvent.click(within(bar).getByRole("button", { name: chip }));
+      fireEvent.click(await within(bar).findByRole("menuitemradio", { name: option }));
+    };
 
-    fireEvent.change(within(bar).getByLabelText("Thread"), { target: { value: "none" } });
+    await pickFrom(/^Threads:/, "Messages only");
     await found(["warm cache", "warm oven"]);
-    fireEvent.change(within(bar).getByLabelText("Date"), { target: { value: "86400" } });
+    await pickFrom(/^When:/, "Past day");
     await found(["warm cache"]);
-    await waitFor(() => expect(within(bar).getByLabelText("From").querySelector('option[value="u_jon"]')).toBeTruthy());
-    fireEvent.change(within(bar).getByLabelText("From"), { target: { value: "u_jon" } });
+    await pickFrom(/^From:/, /jon/i);
     await found([]);
-    fireEvent.change(within(bar).getByLabelText("From"), { target: { value: "u_maya" } });
-    fireEvent.change(channel, { target: { value: "c_dm" } });
+    await pickFrom(/^From:/, /maya/i);
+    await pickFrom(/^Where:/, "Maya Chen");
     await found(["warm hello"]);
     fireEvent.click(direct);
     expect(within(await screen.findByTestId("channel-header")).getByText("Maya Chen")).toBeTruthy();
