@@ -319,3 +319,45 @@ def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
     assert n["db"] == 1 and n["paint"] == 2  # one open; first frame + minute rollover
     assert max(n["snapshot"], n["spend"], n["render"], n["viewer"]) <= 8  # each was 31 before
     assert seen[2] == seen[1] and seen[3] == seen[2] + 1  # idle: nothing; the commit: a refresh
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
+def test_nothing_changed_means_no_full_read_until_an_event(brindle_home, monkeypatch):
+    """A quiet sidebar reads the view once, not on every 10 s tick: a full read
+    waits for the tmux look, a key or a new event. Counted over a minute of
+    ticks with a minute rollover in it; the event still brings one read."""
+    import time as t
+    from types import SimpleNamespace
+
+    from brindle import watch_costs
+    now, reads, db = [1_700_000_000 - 1_700_000_000 % 60 + 29.0], [], DB()
+    ticks = [0]
+
+    class Scr:
+        timeout = clear = lambda *a: None
+        getmaxyx = lambda self: (30, 60)  # noqa: E731
+
+        def getch(self):
+            ticks[0] += 1
+            now[0] += watch.REFRESH_SECONDS
+            if ticks[0] == 5:  # another process records an event
+                with sqlite3.connect(db.path) as other:
+                    other.execute("INSERT INTO events (ts, kind) VALUES (?, 'test')", (now[0],))
+            return ord("q") if ticks[0] > 30 else -1
+
+    for target, value in {
+        "curses.curs_set": lambda *a: None, "curses.mousemask": lambda *a: None,
+        "brindle.watch._styles": lambda bg=None: {}, "brindle.watch._start_status": lambda: None,
+        "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
+        "brindle.watch_costs.local": lambda *a: watch_costs.Local(),
+        "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
+        "brindle.tmux.list_panes": dict, "brindle.tmux.shared_panes": dict,
+        "brindle.view.snapshot": lambda *a, **k: (reads.append(now[0]), [])[1],
+        "brindle.view.autopilot_entry": lambda *a, **k: None,
+        "brindle.sidebar_logo.viewer": lambda: "tty", "brindle.watch._paint": lambda *a: None,
+        "brindle.watch.time": SimpleNamespace(time=lambda: now[0], localtime=t.localtime,
+                                              strftime=lambda f, s=None: t.strftime(f, s or t.localtime(now[0]))),
+    }.items():
+        monkeypatch.setattr(target, value)
+    watch._loop(Scr(), None)
+    assert len(reads) == 2                       # the first read, then the event at tick 5; none on the ticks between
