@@ -1,13 +1,27 @@
+import base64
+import json
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, autopilot, config, connections, preflight, provider_switch, providers, session_switch, sessions
-from brindle.db import Task
-from test_provider_switch import _limited, _offer_row, spawned  # noqa: F401
+from brindle import (agents, autopilot, chat, config, connections, preflight, provider_switch, providers, session_switch,
+                    sessions, tmux)
+from brindle.daemon import routes_actions
+from brindle.db import DB, Task
+from brindle.service.errors import ServiceError
+from test_provider_switch import _limited, _offer_row, _order, spawned  # noqa: F401
 from test_session_switch import NOW, _send, _session, launch, move_paused_workers, setup, switch_environment, world  # noqa: F401
+
+
+def open_pane(db, agent, ws, **kwargs):
+    """``launch`` that records its pane, as a real one does."""
+    launch(db, agent, ws)
+    db.update_agent(agent.id, tmux_window=f"@{agent.id}")
 
 
 @pytest.mark.parametrize("staged", [False, pytest.param(True, marks=pytest.mark.variant(
@@ -236,6 +250,80 @@ def test_switch_moves_pending_supervisor_mail(db, repo, world, monkeypatch):
     assert mail[delivered]["body"] in successor.task
 
 
+@pytest.mark.variant("Nobody is at work during a manual switch, and the old session never comes back for its mail")
+def test_message_to_a_manually_switched_session_reaches_its_successor(db, repo, world, monkeypatch):
+    _session(db, repo)
+    monkeypatch.setattr(agents, "_launch", open_pane)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "reconcile", lambda *args: None)
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    said = []
+
+    def send(text):
+        said.append(text)
+        assert agents.send_message(db, "root", text, person=True) == "queued"
+        assert routes_actions.chat_send(db, {"id": "root"}, {"text": text})["status"] == "queued"
+
+    transfer, complete = sessions._hand_over_rows, session_switch._complete
+
+    def before_transfer(*args):
+        assert db.get_agent("root").status == "paused"
+        send("Use the new port")
+        return transfer(*args)
+
+    def before_resume(*args):
+        send("And keep the old one open")
+        return complete(*args)
+
+    monkeypatch.setattr(sessions, "_hand_over_rows", before_transfer)
+    monkeypatch.setattr(session_switch, "_complete", before_resume)
+    first = session_switch.switch(db, "root", "codex", NOW)["root_id"]
+    send("Then ship it")
+    second = session_switch.switch(db, first, "claude", NOW)["root_id"]    # sent by its first name, two moves on
+    send("And tell me")
+    waiting = [row["body"] for row in db.conn.execute(
+        "SELECT body FROM inbox WHERE agent_id=? AND delivered_at IS NULL ORDER BY id", (second,))]
+    assert [text for text in said if any(text in body for body in waiting)] == said
+    assert [item.text for item in chat.queue_snapshot(db, second)] == said
+
+
+@pytest.mark.variant("brindle writes some notices to an inbox itself, past the queue every other sender uses")
+def test_notices_for_a_moved_supervisor_reach_its_successor(db, quota_move, monkeypatch):
+    from brindle import jobs, plans, visual_offers
+
+    root = db.get_agent("root")
+    db.add_agent(replace(root, id="worker", mode="assign", parent_id="root", tmux_window="@worker"))
+    report = db.outbox_receive("worker", "digest", "Finished the parser")["id"]
+    db.outbox_accept(report, "worker", "Finished the parser")
+    db.add_job(jobs.Job(id="job", owner_agent_id="root", workspace_id=root.workspace_id, repo_root="", request_key="r",
+                        command_key="c", command_display="the long build", cwd=".", created_at=NOW, lifecycle="running"))
+    db.register_job_wait("root", "job", NOW)
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    config.set_user("visuals", "on")
+    offer = visual_offers.offer(db, root, "Which layout?", "layout")["id"]
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "reconcile", lambda *args: None)
+    told = []
+    monkeypatch.setattr(agents, "flush", lambda db, agent_id: told.append(agent_id))
+    successor = quota_move().id
+    told.clear()
+
+    # Each began for the old supervisor, as its caller read it before the move.
+    message = agents._report_message(db, root, "Finished the parser", "worker")
+    assert db.outbox_deliver(report, message=message)
+    agents._notify_supervisor(db, root)
+    assert told == [successor]
+    db.conn.execute("UPDATE jobs SET lifecycle='succeeded' WHERE id='job'")
+    assert db.finish_job_wait("job", "The wait is over", NOW)
+    with db.tx() as c:
+        plans._queue_message(c, "root", "The plan is approved", plan_id=None)
+    visual_offers.resolve(db, "root", offer, True)
+    mail = " | ".join(row["body"] for row in db.conn.execute(
+        "SELECT body FROM inbox WHERE agent_id=? AND delivered_at IS NULL", (successor,)))
+    expected = ["Finished the parser", "the long build", "The plan is approved", "Which layout?"]
+    assert [text for text in expected if text in mail] == expected
+
+
 @pytest.mark.variant("After the source takes on a new goal and resumes, a second switch must move the new work")
 def test_reclaimed_source_switches_new_goal(db, repo, world, monkeypatch):
     _session(db, repo)
@@ -322,14 +410,591 @@ def test_branch_handover_rechecks_destination_goal(db, setup, monkeypatch):
     assert (db.get_agent("w1").parent_id, db.get_agent("dest-worker").parent_id) == (source.id, "dest")
 
 
+@pytest.mark.parametrize("failure, left", [
+    pytest.param("unused_stop", "root", marks=pytest.mark.variant(
+        "When the unused supervisor can't be stopped at once, the sweep must")),
+    pytest.param("resumed", "both", marks=pytest.mark.variant(
+        "A supervisor the person has resumed is theirs: the sweep must not stop it")),
+    pytest.param("after_commit", "new", marks=pytest.mark.variant(
+        "Once the work has moved, a later step's failure must not leave the old supervisor at it")),
+    pytest.param("old_stop", "new", marks=pytest.mark.variant(
+        "When the old supervisor can't be stopped at once, the sweep must")),
+    pytest.param("own_turn", "both", marks=pytest.mark.variant(
+        "A supervisor handing over its own session ends its turn itself: no sweep may stop it")),
+])
+def test_branch_handover_that_fails_partway_leaves_one_supervisor(db, repo, world, monkeypatch, failure, left):
+    from brindle import workspaces
+
+    _session(db, repo)
+    db.add_agent(replace(db.get_agent("root"), id="worker", mode="assign", parent_id="root", tmux_window="@worker"))
+    dest = workspaces.checkout_for(db, str(repo), branch="integration")
+    monkeypatch.setattr(agents, "_launch", open_pane)
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    real = {name: getattr(agents, name) for name in ("kill", "pause")}
+    refused = []
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("interrupted")
+
+    def refuse_once(name):
+        def stop(*args, **kwargs):
+            if not refused:
+                refused.append(name)
+                raise agents.AgentError("tmux didn't answer")
+            return real[name](*args, **kwargs)
+        monkeypatch.setattr(agents, name, stop)
+
+    if failure in ("unused_stop", "resumed"):
+        monkeypatch.setattr(sessions, "_hand_over_rows", fail)
+    elif failure == "after_commit":
+        monkeypatch.setattr(sessions, "_finish_goal_transfer", fail)
+    if failure in ("unused_stop", "resumed", "old_stop"):
+        refuse_once("pause" if failure == "old_stop" else "kill")
+
+    def supervisors():
+        return {a.id for a in db.list_agents() if a.parent_id is None and a.status not in ("paused", "done")}
+
+    if failure in ("after_commit", "old_stop", "own_turn"):
+        new = sessions.handover(db, "root", dest, pause_old=failure != "own_turn").id
+        assert db.get_agent("worker").parent_id == new
+    else:
+        with pytest.raises((RuntimeError, agents.AgentError)):
+            sessions.handover(db, "root", dest)
+        assert db.get_agent("worker").parent_id == "root"
+    if failure == "old_stop":
+        db.set_status("root", "idle")       # its own Stop hook: it is still running
+    elif failure == "resumed":
+        [unused] = supervisors() - {"root"}
+        agents.resume(db, unused)
+    if failure in ("unused_stop", "resumed", "old_stop"):
+        assert refused
+    if failure != "after_commit":
+        provider_switch.sweep(db, NOW + 1)
+    assert len(supervisors()) == (2 if left == "both" else 1)
+    assert left == "both" or ("root" in supervisors()) == (left == "root")
+
+
 @pytest.mark.variant("The automatic quota sweep must not move a session pinned to the limited provider")
 def test_automatic_quota_switch_respects_pin(db, repo, world, spawned):
     _session(db, repo)
     db.conn.execute("INSERT INTO session_provider_pins VALUES ('root', 'claude')")
     config.set_user("quota_switch", "auto")
+    _order(repo, "claude", "codex")
     world["quotas"]["claude"] = _limited("claude", NOW + 3600)
     provider_switch.sweep(db, NOW)
     assert [a.id for a in db.list_agents()] == ["root"]
+
+
+@pytest.fixture
+def quota_move(db, repo, world, monkeypatch):
+    """Accept a switch at Claude's confirmed limit, through the real spawn, transfer and pause."""
+    _session(db, repo)
+    config.set_user("quota_switch", "ask")
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    world["quotas"]["claude"] = _limited("claude", NOW + 3600)
+    _offer_row(db, "o1", "root", "switch", "claude", "codex", "open", limited_until=NOW + 3600)
+
+    def move():
+        return provider_switch.switch(db, "o1", NOW)
+
+    move.stopped = []     # whose processes were really stopped, whatever the rows say
+    monkeypatch.setattr("brindle.procs.stop", lambda ids, *args, **kwargs: move.stopped.extend(ids))
+    return move
+
+
+def _running(db):
+    return [a.provider for a in db.list_agents() if a.parent_id is None and a.status not in ("paused", "done")]
+
+
+@pytest.mark.parametrize("failure, left", [
+    pytest.param("transfer", "claude", marks=pytest.mark.variant(
+        "The new supervisor is already at work when the transfer is refused")),
+    pytest.param("launch", "claude", marks=pytest.mark.variant(
+        "A launch can fail after its pane opened, leaving a CLI that nothing owns")),
+    pytest.param("stop", "claude", marks=pytest.mark.variant(
+        "When the unused supervisor can't be stopped at once, a later sweep must")),
+    pytest.param("after_commit", "codex", marks=pytest.mark.variant(
+        "Once the work has moved, a later step's failure must not leave the old supervisor at it")),
+    pytest.param("pause", "codex", marks=pytest.mark.variant(
+        "When the old supervisor can't be stopped at once, a later sweep must")),
+])
+def test_quota_switch_that_fails_partway_leaves_one_supervisor(db, quota_move, monkeypatch, failure, left):
+    real = {name: getattr(agents, name) for name in ("kill", "pause")}
+    refused = []
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("interrupted")
+
+    def refuse_once(name):
+        def stop(*args, **kwargs):
+            if not refused:
+                refused.append(name)
+                raise agents.AgentError("tmux didn't answer")
+            return real[name](*args, **kwargs)
+        monkeypatch.setattr(agents, name, stop)
+
+    def open_then_fail(db, agent, ws, **kwargs):
+        launch(db, agent, ws)
+        agent.tmux_window = "%new"
+        db.update_agent(agent.id, tmux_window="%new")
+        raise RuntimeError("the pane opened, then its setup failed")
+
+    if failure == "launch":
+        monkeypatch.setattr(agents, "_launch", open_then_fail)
+    elif failure in ("transfer", "stop"):
+        monkeypatch.setattr(sessions, "_hand_over_rows", fail)
+    elif failure == "after_commit":
+        monkeypatch.setattr(sessions, "_finish_goal_transfer", fail)
+    if failure in ("stop", "pause"):
+        refuse_once("kill" if failure == "stop" else "pause")
+
+    if left == "claude":
+        with pytest.raises((RuntimeError, agents.AgentError)):
+            quota_move()
+    else:
+        assert quota_move().provider == "codex"
+    if failure in ("stop", "pause"):
+        assert refused and quota_move.stopped == []
+        if failure == "pause":
+            db.set_status("root", "idle")    # the old supervisor's own Stop hook: it is still running
+        provider_switch.sweep(db, NOW + 1)
+    assert _running(db) == [left]
+    assert len(quota_move.stopped) == 1 and (quota_move.stopped == ["root"]) == (left == "codex")
+    assert provider_switch.get(db, "o1").state == ("done" if left == "codex" else "failed")
+
+
+@pytest.mark.variant("A session must not join a supervisor that another session's failing switch is about to stop")
+def test_sessions_switching_together_do_not_share_an_unfinished_supervisor(db, quota_move, monkeypatch):
+    db.add_agent(replace(db.get_agent("root"), id="second", tmux_window="@2"))
+    db.add_autopilot("second")
+    _offer_row(db, "o2", "second", "switch", "claude", "codex", "open", limited_until=NOW + 3600)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "owns_pane", lambda *args: True)
+    transfer, joined = sessions._hand_over_rows, []
+
+    def second_switches_then_first_fails(db, old_id, *args):
+        if old_id != "root":
+            return transfer(db, old_id, *args)
+        joined.append(provider_switch.switch(db, "o2", NOW).id)
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(sessions, "_hand_over_rows", second_switches_then_first_fails)
+    with pytest.raises(RuntimeError):
+        quota_move()
+    assert sorted(a.id for a in db.list_agents() if a.status not in ("paused", "done")) == sorted(["root", *joined])
+    assert provider_switch.get(db, "o2").state == "done"
+
+
+@pytest.mark.variant("brindle can die between the launch and the transfer, or between the transfer and the pause")
+@pytest.mark.parametrize("moved", [False, True])
+def test_sweep_finishes_a_quota_switch_its_process_left(db, quota_move, monkeypatch, moved):
+    class Died(BaseException):
+        pass
+
+    def die(*args, **kwargs):
+        raise Died
+
+    with monkeypatch.context() as m:
+        # Nothing after the process's death runs, its own clean-up included.
+        m.setattr(sessions, "_finish_goal_transfer" if moved else "_hand_over_rows", die)
+        m.setattr(provider_switch, "settle", die, raising=False)
+        with pytest.raises(Died):
+            quota_move()
+        if not moved:
+            with db.tx() as c:
+                c.execute("UPDATE provider_switches SET state='switching' WHERE id='o1'")
+    provider_switch.sweep(db, NOW + 1)
+    assert _running(db) == ["codex" if moved else "claude"]
+    assert len(quota_move.stopped) == 1 and (quota_move.stopped == ["root"]) == moved
+
+
+@pytest.mark.variant("The person can continue the old session while its stop is still owed: that is theirs to keep")
+def test_sweep_leaves_a_source_the_person_resumed(db, quota_move, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(agents, "pause", lambda *a, **kw: (_ for _ in ()).throw(agents.AgentError("tmux didn't answer")))
+        quota_move()
+    db.update_agent("root", tmux_window="@resumed")     # as a resume records it
+    db.set_status("root", "processing")
+    provider_switch.sweep(db, NOW + 1)
+    assert db.get_agent("root").status == "processing" and quota_move.stopped == []
+    assert db.live_recipient("root") == "root"
+
+
+@pytest.mark.variant("The person can continue the unused supervisor too, while its stop is still owed")
+@pytest.mark.parametrize("resumed", [True, pytest.param(False, marks=pytest.mark.variant(
+    "A daemon's restart must not bring back a supervisor that is only waiting to be stopped"))])
+def test_unused_supervisor_is_stopped_unless_the_person_resumed_it(db, quota_move, monkeypatch, resumed):
+    from brindle.daemon import lifecycle
+
+    def refuse(*args, **kwargs):
+        raise agents.AgentError("tmux didn't answer")
+
+    monkeypatch.setattr(agents, "_launch", open_pane)
+    with monkeypatch.context() as m:
+        m.setattr(sessions, "_hand_over_rows", refuse)
+        m.setattr(agents, "kill", refuse)
+        with pytest.raises(agents.AgentError):
+            quota_move()
+    unused = provider_switch.get(db, "o1").new_root_id
+    if resumed:
+        db.update_agent(unused, tmux_window="@resumed")     # as a resume records it
+    else:
+        settled = []
+        monkeypatch.setattr(agents, "resume", lambda *args, **kwargs: pytest.fail("brought back an unused supervisor"))
+        lifecycle._resume_session(db, {"id": unused}, None, SimpleNamespace(settled=settled.append, launching=None), {})
+        assert settled
+    provider_switch.sweep(db, NOW + 1)
+    assert (db.get_agent(unused) is not None) == resumed and quota_move.stopped == ([] if resumed else [unused])
+    provider_switch.sweep(db, NOW + 2)      # and it stays theirs
+    assert (db.get_agent(unused) is not None) == resumed
+
+
+@pytest.mark.parametrize("fails", [pytest.param(False, marks=pytest.mark.variant(
+    "Mail queued for the old supervisor mid-switch must reach the new one")), pytest.param(True, marks=pytest.mark.variant(
+    "A failed switch leaves the old supervisor live, so its mail must stay with it and be deliverable"))])
+def test_message_during_a_quota_switch_reaches_the_live_supervisor(db, quota_move, monkeypatch, fails):
+    typed = []
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "reconcile", lambda *args: None)
+    monkeypatch.setattr(agents, "flush", lambda db, agent_id: not db.queue_held(agent_id) and typed.append(agent_id))
+
+    def send(text):
+        agents.send_message(db, "root", text, person=True)
+
+    transfer = sessions._hand_over_rows
+
+    def while_launching(db, agent, ws, **kwargs):
+        launch(db, agent, ws)
+        send("Use the new port")
+        # The old supervisor's own read must not take it either: it is about to stop.
+        assert db.read_held("root") == []
+
+    def commit(*args):
+        if fails:
+            raise RuntimeError("interrupted")
+        moved = transfer(*args)
+        send("And keep the old one open")       # between the commit and the old one's stop
+        return moved
+
+    monkeypatch.setattr(agents, "_launch", while_launching)
+    monkeypatch.setattr(sessions, "_hand_over_rows", commit)
+    if fails:
+        with pytest.raises(RuntimeError):
+            quota_move()
+        live = "root"
+    else:
+        live = quota_move().id
+        assert db.get_agent("root").status == "paused"
+        send("Then ship it")
+    waiting = [row["body"] for row in db.conn.execute(
+        "SELECT body FROM inbox WHERE agent_id=? AND delivered_at IS NULL ORDER BY id", (live,))]
+    said = ["Use the new port"] + ([] if fails else ["And keep the old one open", "Then ship it"])
+    assert [text for text in said if any(text in body for body in waiting)] == said
+    assert ("root" in typed) == fails and not db.queue_held(live)
+
+
+@pytest.mark.variant("A message being sent as the switch commits reads as delivered, so the switch leaves it behind")
+def test_message_whose_send_fails_after_a_quota_switch_goes_to_the_new_supervisor(db, quota_move, monkeypatch):
+    root = db.get_agent("root")
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "reconcile", lambda *args: None)
+    told = []
+    monkeypatch.setattr(agents, "flush", lambda db, agent_id: told.append(agent_id))
+    # Taken by a waiter, by one that then dies, by a pane delivery, and as an older handoff sent again.
+    for text in ("From a waiter", "From a dead waiter", "Typed in"):
+        db.enqueue("root", text, None)
+    waiter = db.pop_pending("root")
+    dead = db.pop_pending("root", waiter_pid=1)
+    typed = db.pop_pending("root")
+    handoff = db.get_message("root", db.enqueue_held("root", "The older handoff", None))
+    resent = db.get_message("root", db.enqueue("root", "The older handoff, again", None))
+    db.conn.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (resent.created_at, handoff.id))
+
+    def moved_meanwhile(db, agent, text, who):
+        told.append(quota_move().id)
+        return False
+
+    monkeypatch.setattr("brindle.inbox.usable", lambda agent: True)
+    monkeypatch.setattr(agents, "_send_to_inbox", moved_meanwhile)
+    report = agents._message_text(db, root, "The parser is finished. " * 40, None, condensed=True)
+    sent = db.enqueue("root", report, None)
+    agents._hand_over(db, root, sent, report, None)
+    successor = provider_switch.get(db, "o1").new_root_id
+    db.release_pending(waiter.id, "root")
+    [claim] = db.waiter_claims("root")
+    assert db.reclaim_waiter_claim(claim["agent_id"], claim["kind"], claim["value"])
+    db.requeue_claimed(typed.id, "root", (NOW, None))
+    db.withdraw_resent(resent, handoff)
+
+    waiting = {row["id"] for row in db.conn.execute(
+        "SELECT id FROM inbox WHERE agent_id=? AND delivered_at IS NULL", (successor,))}
+    assert {sent, waiter.id, dead.id, typed.id, handoff.id} <= waiting
+    assert told[-1] == successor      # and is offered it at once
+    full_text = int(report.rpartition("message_id=")[2].rstrip(")"))
+    assert db.get_message(successor, full_text) is not None
+
+
+@pytest.mark.variant("A teammate's message waits for its chat locks before it is queued, and the session can move meanwhile")
+@pytest.mark.parametrize("refused", [False, pytest.param(True, marks=pytest.mark.variant(
+    "A teammate's message the chat refuses leaves no copy with either supervisor"))])
+def test_teammates_message_sent_as_a_quota_switch_commits_is_receipted_once(db, quota_move, monkeypatch, refused):
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "reconcile", lambda *args: None)
+    offered = []
+    monkeypatch.setattr(agents, "flush", lambda db, agent_id: offered.append(agent_id))
+    receipts = []
+
+    def receipt(state):
+        receipts.append((state, db.conn.in_transaction))
+
+    @contextmanager
+    def dispatch():
+        quota_move()        # done while this send waited for the locks
+        if refused:
+            raise agents.AgentError("the teammate left the channel")
+        with db.tx():
+            yield
+
+    def send():
+        return agents.send_message(db, "root", "The staging port moved to 8443. " * 40, sender_id="remote:person:maya",
+                                   receipt=receipt, dispatch=dispatch)
+
+    if refused:
+        with pytest.raises(agents.AgentError):
+            send()
+    else:
+        send()
+    successor = provider_switch.get(db, "o1").new_root_id
+    rows = db.conn.execute("SELECT id, agent_id, body, delivered_at FROM inbox WHERE sender_id='remote:person:maya'").fetchall()
+    if refused:
+        assert (rows, receipts) == ([], [])
+        return
+    assert receipts == [("sent", True)]
+    assert {row["agent_id"] for row in rows} == {successor}
+    assert offered[-1] == successor and "root" not in offered
+    [notice] = [row for row in rows if row["delivered_at"] is None]
+    [full] = [row for row in rows if row["delivered_at"] is not None]
+    assert f"message_id={full['id']}" in notice["body"]
+
+
+@pytest.mark.parametrize("outcome", [
+    pytest.param("moves", marks=pytest.mark.variant(
+        "The app's message box has a queue of its own, which must follow the session")),
+    pytest.param("fails", marks=pytest.mark.variant(
+        "A chat queued for an idle supervisor has no turn's end to release it when the switch fails")),
+    pytest.param("joins", marks=pytest.mark.variant(
+        "A live supervisor that takes the session over may be idle, where a new message is typed at once")),
+])
+def test_chat_during_a_quota_switch_reaches_the_live_supervisor(db, quota_move, monkeypatch, outcome):
+    typed = []
+    monkeypatch.setattr(tmux, "paste", lambda target, text, **kwargs: typed.append((target, text)))
+    monkeypatch.setattr(tmux, "send_keys", lambda target, *keys, **kwargs: typed.append((target, keys)))
+    monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
+    picture = {"name": "Screenshot.png", "data_base64": base64.b64encode(b"\x89PNG\r\n\x1a\npixels").decode()}
+
+    def say(text, *attachments):
+        reply = routes_actions.chat_send(db, {"id": "root"}, {"text": text, "attachments": list(attachments)})
+        assert reply["status"] == "queued"
+        return reply["message_id"]
+
+    db.set_status("root", "processing")
+    say("Look at this", picture)
+    db.set_status("root", "idle")
+    if outcome == "joins":
+        db.add_agent(replace(db.get_agent("root"), id="live", provider="codex", tmux_window="@live"))
+        monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: db.get_agent("live"))
+        monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
+    transfer, release = sessions._hand_over_rows, provider_switch.release_held
+
+    def while_launching(db, agent, ws, **kwargs):
+        open_pane(db, agent, ws)
+        with pytest.raises(ServiceError):       # Esc would stop the turn of a supervisor about to go
+            chat.send_now(db, "root", chat.queue_snapshot(db, "root")[0].id)
+
+    def commit(*args):
+        say("Use the new port")
+        assert typed == []
+        if outcome == "fails":
+            raise RuntimeError("interrupted")
+        moved = transfer(*args)
+        say("Then ship it")
+        return moved
+
+    def after_failing(*args):       # the old supervisor is at work again, and idle
+        if outcome == "fails":
+            say("Then ship it")
+        return release(*args)
+
+    monkeypatch.setattr(agents, "_launch", while_launching)
+    monkeypatch.setattr(sessions, "_hand_over_rows", commit)
+    monkeypatch.setattr(provider_switch, "release_held", after_failing)
+    if outcome == "fails":
+        with pytest.raises(RuntimeError):
+            quota_move()
+        live = "root"
+    else:
+        live = quota_move().id
+        assert chat.queue_snapshot(db, "root") == []
+    items = json.loads(db.mark(live, "chat-queue"))
+    if outcome == "moves":      # at work on its first turn
+        assert typed == [] and items.pop(0)["attachments"] == [picture]
+    else:
+        [(pane, text)] = typed      # the oldest, once
+        assert pane == db.get_agent(live).tmux_window and text.startswith("Look at this") and "Screenshot" in text
+    assert [item["text"] for item in items] == ["Use the new port", "Then ship it"]
+
+
+@pytest.mark.parametrize("ends", [pytest.param("failed", marks=pytest.mark.variant(
+    "A switch that ended before it launched anything has no supervisor to stop, only a queue to release")),
+    pytest.param("dismissed", marks=pytest.mark.variant("The person can answer the failed card before the sweep runs")),
+    pytest.param("withdrawn", marks=pytest.mark.variant("An offer whose limit has gone holds the queue while it is read"))])
+def test_sweep_releases_chat_a_dead_process_left_held(db, quota_move, world, monkeypatch, ends):
+    class Died(BaseException):
+        pass
+
+    def die(*args):
+        raise Died
+
+    def read_source(*args, **kwargs):
+        reply = routes_actions.chat_send(db, {"id": "root"}, {"text": "Use the new port", "attachments": []})
+        assert reply["status"] == "queued"
+        return source(*args, **kwargs)
+
+    source, typed = provider_switch.switch_source, []
+    monkeypatch.setattr(tmux, "paste", lambda target, text, **kwargs: typed.append((target, text)))
+    monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
+    db.set_status("root", "idle")
+    if ends == "withdrawn":
+        world["quotas"].clear()
+    else:
+        world["installed"] = {"claude"}
+    with monkeypatch.context() as m:
+        m.setattr(provider_switch, "switch_source", read_source)
+        m.setattr(provider_switch, "release_held", die)
+        with pytest.raises(Died):
+            quota_move()
+    if ends == "dismissed":
+        provider_switch.dismiss(db, "o1", NOW)
+    assert provider_switch.get(db, "o1").state == ends and typed == []
+    provider_switch.sweep(db, NOW + 1)
+    provider_switch.sweep(db, NOW + 2)
+    assert [(pane, text.strip()) for pane, text in typed] == [(db.get_agent("root").tmux_window, "Use the new port")]
+
+
+@pytest.mark.variant("A message part way into the old supervisor's pane must not also move to the new one")
+@pytest.mark.parametrize("switch", ["quota", pytest.param("manual", marks=pytest.mark.variant(
+    "The manual switch claims the session for itself"))])
+def test_a_switch_waits_for_the_chat_message_being_typed(db, quota_move, monkeypatch, switch):
+    monkeypatch.setattr(agents, "is_alive", lambda *args: True)
+    monkeypatch.setattr(agents, "owns_pane", lambda *args: True)
+    monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
+    db.update_agent("root", tmux_window="@1")
+    db.set_status("root", "processing")
+    for text in ("Look at this", "Then ship it"):
+        routes_actions.chat_send(db, {"id": "root"}, {"text": text})
+    db.set_status("root", "idle")
+    typed, still_queued, switches = [], [], []
+    typist, waits_or_went_on, lock = threading.current_thread(), threading.Event(), agents.delivery_lock
+
+    def claimed(*args, **kwargs):
+        still_queued.append([item.text for item in chat.queue_snapshot(db, "root")])
+        waits_or_went_on.set()
+        raise agents.AgentError("interrupted")
+
+    def move():     # as another process would, on its own connection
+        if switch == "quota":
+            provider_switch.switch(DB(db.path), "o1", NOW)
+        else:
+            session_switch.switch(DB(db.path), "root", "codex", NOW)
+
+    def delivery_lock(agent_id):
+        if threading.current_thread() is not typist:
+            waits_or_went_on.set()
+        return lock(agent_id)
+
+    def paste(target, text, **kwargs):
+        typed.append(text)
+        if len(typed) == 1:
+            switches.append(other.submit(move))
+            switches[0].add_done_callback(lambda _: waits_or_went_on.set())
+            waits_or_went_on.wait()
+
+    monkeypatch.setattr(agents, "_launch", claimed)
+    monkeypatch.setattr(session_switch, "_pause_tree", claimed)
+    monkeypatch.setattr(agents, "delivery_lock", delivery_lock)
+    monkeypatch.setattr(tmux, "paste", paste)
+    with ThreadPoolExecutor(1) as other:
+        chat.on_turn_end(db, "root", "turn-1")
+        with pytest.raises(agents.AgentError, match="interrupted"):
+            switches[0].result()
+    assert still_queued == [["Then ship it"]] and typed == ["Look at this"]
+
+
+@pytest.mark.variant("A manual switch claims the session before it pauses it, and may die in between")
+def test_chat_waits_for_a_manual_claim_only_while_its_switch_runs(db, repo, world, monkeypatch):
+    _session(db, repo)
+    db.update_agent("root", tmux_window="@1")
+    db.set_status("root", "idle")
+    typed = []
+    monkeypatch.setattr(agents, "is_alive", lambda *args: True)
+    monkeypatch.setattr(agents, "owns_pane", lambda *args: True)
+    monkeypatch.setattr(tmux, "paste", lambda target, text, **kwargs: typed.append(text))
+    monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
+
+    def say(text):
+        return routes_actions.chat_send(db, {"id": "root"}, {"text": text})["status"]
+
+    def interrupted(*args):
+        with ThreadPoolExecutor(1) as person:
+            assert person.submit(say, "Use the new port").result() == "queued"
+        assert typed == []
+        raise agents.AgentError("Could not confirm pause")
+
+    monkeypatch.setattr(session_switch, "_pause_tree", interrupted)
+    with pytest.raises(agents.AgentError):
+        session_switch.switch(db, "root", "codex", NOW)
+    assert typed == ["Use the new port"] and chat.queue_snapshot(db, "root") == []
+    db.conn.execute("INSERT OR REPLACE INTO session_switches (root_id, to_provider, state, created_at) "
+                    "VALUES ('root', 'codex', 'switching', ?)", (NOW,))     # its process died here
+    db.set_status("root", "idle")
+    assert say("Then ship it") == "delivered"
+
+
+@pytest.mark.variant("What the person agreed to be shown is spent once, by the supervisor that reads the request")
+@pytest.mark.parametrize("asked", ["offer", pytest.param("typed", marks=pytest.mark.variant(
+    "The session can move between finding whom a message is for and noting what it asks for"))])
+def test_consent_given_during_a_quota_switch_moves_with_its_request(db, quota_move, monkeypatch, asked):
+    from brindle import session_sync, visual_offers
+
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    config.set_user("visuals", "on")
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.status not in ("paused", "done"))
+    monkeypatch.setattr(agents, "reconcile", lambda *args: None)
+    if asked == "offer":
+        offer = visual_offers.offer(db, db.get_agent("root"), "Which layout?", "layout")["id"]
+
+        def while_launching(db, agent, ws, **kwargs):
+            launch(db, agent, ws)
+            visual_offers.resolve(db, "root", offer, True)
+
+        monkeypatch.setattr(agents, "_launch", while_launching)
+        quota_move()
+    else:
+        monkeypatch.setattr(session_sync, "on_session_use", lambda db, agent_id: agent_id == "root" and quota_move())
+        agents.send_message(db, "root", "Show me a diagram of the layout", person=True)
+    live = provider_switch.get(db, "o1").new_root_id
+    assert any("layout" in row["body"] for row in db.conn.execute(
+        "SELECT body FROM inbox WHERE agent_id=? AND delivered_at IS NULL", (live,)))
+    with db.tx() as c:
+        visual_offers.consume(c, live)
+        for spent in (live, "root"):
+            with pytest.raises(ServiceError):
+                visual_offers.consume(c, spent)
 
 
 @pytest.mark.parametrize("order", [
@@ -550,6 +1215,8 @@ def test_rejected_transfer_preserves_goal_and_worker(db, repo, world, monkeypatc
     contents = goal_file.read_bytes()
     monkeypatch.setattr(agents, "_launch", launch)
     if departure == "quota":
+        config.set_user("quota_switch", "auto")
+        _order(repo, "claude", "codex")
         dest = workspaces.checkout_for(db, str(repo), branch="integration")
         db.add_agent(replace(root, id="dest", workspace_id=dest.id))
         db.conn.execute("INSERT INTO session_provider_pins VALUES ('root', 'claude')")
@@ -595,7 +1262,9 @@ def test_reported_conflict_resolver_moves(db, setup, monkeypatch):
 
 
 @pytest.mark.variant("Workers on different providers need different preview counts")
-def test_preview_counts_workers_for_each_target(db, repo, world):
+def test_preview_counts_workers_for_each_target(db, repo, world, monkeypatch):
+    from brindle import quota
+
     _session(db, repo)
     worker = replace(db.get_agent("root"), id="worker", parent_id="root", mode="assign", status="processing")
     db.add_agent(worker)
@@ -604,6 +1273,13 @@ def test_preview_counts_workers_for_each_target(db, repo, world):
     assert status == 200
     counts = {t["provider"]: t["workers"] for t in preview["targets"]}
     assert (counts["codex"], counts["antigravity"]) == (1, 2)
+    monkeypatch.setenv("CODEX_MODEL", "gpt-5")
+    world["quotas"]["codex"] = quota.Quota("codex", [quota.Window(100, None, name="GPT")])
+    choices = session_switch.targets(db, "root", NOW)
+    assert not next(t for t in choices if t["provider"] == "codex")["available"]
+    with pytest.raises(agents.AgentError):
+        session_switch.switch(db, "root", "codex", NOW)
+    assert db.get_agent("root").status == "running"
 
 
 @pytest.mark.variant("A previous session pin can hide the locked reviewer's primary model on the next switch")
@@ -622,35 +1298,13 @@ def test_second_switch_routes_active_reviewer_on_destination(db, repo, world, mo
     assert (moved.parent_id, moved.provider, moved.profile) == (result["root_id"], "codex", "review.gpt")
 
 
-@pytest.fixture
-def quota_move(db, repo, world, monkeypatch):
-    """Accept a switch at Claude's confirmed limit, through the real spawn, transfer and pause."""
-    _session(db, repo)
-    config.set_user("quota_switch", "ask")
-    monkeypatch.setattr(agents, "_launch", launch)
-    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
-    world["quotas"]["claude"] = _limited("claude", NOW + 3600)
-    _offer_row(db, "o1", "root", "switch", "claude", "codex", "open", limited_until=NOW + 3600)
-
-    def move():
-        return provider_switch.switch(db, "o1", NOW)
-
-    move.stopped = []     # whose processes were really stopped, whatever the rows say
-    monkeypatch.setattr("brindle.procs.stop", lambda ids, *args, **kwargs: move.stopped.extend(ids))
-    return move
-
-
-def _running(db):
-    return [a.provider for a in db.list_agents() if a.parent_id is None and a.status not in ("paused", "done")]
-
-
 @pytest.mark.parametrize("how", [
     pytest.param("switched", marks=pytest.mark.variant("The person made the session private")),
     pytest.param("older", marks=pytest.mark.variant("It started before chat came on; its successor starts after")),
     pytest.param("shared", marks=pytest.mark.variant("A session that may be shown stays shown")),
     pytest.param("during", marks=pytest.mark.variant("Made private while its successor starts")),
     pytest.param("after", marks=pytest.mark.variant("The old session is made private once its work has moved")),
-    pytest.param("refused", marks=pytest.mark.variant("Made private as the work moves: the move is refused")),
+    pytest.param("refused", marks=pytest.mark.variant("Made private as the work moves: the move is refused, and its supervisor can't be stopped at once")),
 ])
 def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move, monkeypatch, how):
     from brindle import chat_cache
@@ -680,7 +1334,11 @@ def test_a_private_session_stays_out_of_team_chat_after_a_switch(db, quota_move,
             session_log.set_private(db, "root", True)
             return move_rows(*args, **kwargs)
 
+        def kill(*args, **kwargs):
+            raise agents.AgentError("tmux didn't answer")
+
         monkeypatch.setattr(sessions, "_hand_over_rows", moving)
+        monkeypatch.setattr(agents, "kill", kill)       # left for a later sweep, it still runs
         with pytest.raises(agents.AgentError):
             quota_move()
         new = next(a for a in db.list_agents() if a.id != "root")
@@ -739,7 +1397,8 @@ def test_a_session_from_an_accepted_request_stays_with_its_supervisor(db, repo, 
     assert [a.id for a in db.list_agents()] == ["root"] and _running(db) == ["claude"]
     assert db.conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == checkouts       # refused before a checkout was made for it
     db.conn.execute("DELETE FROM provider_switches")
-    assert provider_switch.maybe_offer(db, "root", NOW) is None      # and none is offered
+    assert provider_switch.maybe_offer(db, "root", NOW) is None      # and none is offered: it waits
+    assert db.conn.execute("SELECT 1 FROM events WHERE kind='provider_switch.waiting' AND root_id='root'").fetchone()
 
 
 def test_a_session_from_an_accepted_request_takes_no_other_sessions_work(db, quota_move, monkeypatch):

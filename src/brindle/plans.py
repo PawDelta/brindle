@@ -176,7 +176,7 @@ def _title(markdown: str) -> str | None:
 def _queue_message(c, root_id: str, text: str, *, plan_id: str | None) -> int:
     """Queue a plan update for the supervisor in the same transaction ``c``."""
     mid = int(c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
-                        (root_id, redact.mask(text), time.time())).lastrowid)
+                        (DB.live_recipient_tx(c, root_id), redact.mask(text), time.time())).lastrowid)
     c.execute("INSERT INTO plan_messages (message_id, plan_id) VALUES (?,?)", (mid, plan_id))
     return mid
 

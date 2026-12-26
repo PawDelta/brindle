@@ -216,6 +216,12 @@ class WorkspaceDTO(_DTO):
     asking: str | None = None
 
 
+class QuotaWaitDTO(_DTO):
+    """A session at its provider's limit that no other provider can take."""
+    reset: float                 # when the limit lifts (epoch seconds); 0: not known
+    stays: bool = False          # it works on an accepted request, so it stays on its provider
+
+
 class SessionDTO(_DTO):
     id: str
     workspace_id: str
@@ -227,12 +233,13 @@ class SessionDTO(_DTO):
     goal: str | None = None
     request: str | None = None   # full startup prompt, before the goal is derived
     name: str | None = None      # the person's name for the session; shown instead of the goal
+    quota_wait: QuotaWaitDTO | None = None   # a live session's, in the session list only
 
     @classmethod
-    def from_agent(cls, a: Agent, goal: str | None = None) -> SessionDTO:
+    def from_agent(cls, a: Agent, goal: str | None = None, quota_wait: dict | None = None) -> SessionDTO:
         return cls(id=a.id, workspace_id=a.workspace_id, profile=a.profile, status=a.status,
                    mode=a.mode, created_at=a.created_at, status_since=a.status_since, goal=goal,
-                   name=a.name, request=a.task)
+                   name=a.name, request=a.task, quota_wait=quota_wait)
 
 
 class PermissionChoiceDTO(_DTO):
