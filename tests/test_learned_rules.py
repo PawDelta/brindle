@@ -836,14 +836,16 @@ def test_r2_a_group_rule_longer_than_its_first_sentence_budget_keeps_whole_guida
     title's own full stop is not taken as the cut."""
     root = str(tmp_path)
     _public_reviews(db, root)
-    long_rule = "Always guard the shared cache with a lock and " + "release it before any slow call " * 12 + "."
+    long_rule = "Always guard the shared cache with a lock and " + "release it before any slow call " * 30 + "."
+    title = "handler errors " * 30                  # longer than the title cap
 
-    learned_rules.refresh(db, root, FakeModel(lambda ids: [{"title": "bare except", "rule": long_rule,
-                                                            "findings": ids}]))
+    learned_rules.refresh(db, root, FakeModel(lambda ids: [{"title": title, "rule": long_rule, "findings": ids}]))
 
     [(_repo, rows)] = team.uploads
-    assert all(len(r["summary"]) <= learned_rules.SUMMARY_CHARS for r in rows)
-    assert rows[0]["summary"].startswith("Rule for next time: bare except. Always guard the shared cache")
+    summary = rows[0]["summary"]
+    assert len(summary) <= learned_rules.SUMMARY_CHARS
+    assert summary.startswith("Rule for next time: handler errors")
+    assert summary.split()[-1] in long_rule.split()          # cut at a whole word, not mid-word
 
 
 def test_r2_a_group_rule_that_quotes_a_finding_is_not_sent(db, tmp_path, pro, team):

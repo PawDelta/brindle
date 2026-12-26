@@ -598,7 +598,7 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-_REPORT_MARKS = re.compile(r"[\w.-]+/[\w./-]+|\.(?:py|tsx?|jsx?|md|go|rs|json|ya?ml)\b|:\d+\b")
+_REPORT_MARKS = re.compile(r"(?:[\w.-]+/){2,}[\w.-]+|[\w-]+\.(?:py|tsx?|jsx?|md|go|rs|json|ya?ml)\b|:\d+\b")
 
 
 def _reads_as_guidance(text: str) -> bool:
