@@ -101,7 +101,10 @@ export function Card({ doc, record, queue, folder, onOpen, footer, owner, mine =
           <span className="flex-1" />
           <span className="shrink-0 whitespace-nowrap">{changedAgo(doc.updated_at ?? doc.created_at)}</span>
         </span>
-        <span className="text-[13.5px] font-semibold leading-[1.3] text-ink">{doc.title || doc.id}</span>
+        <span className="relative text-[13.5px] font-semibold leading-[1.3] text-ink">
+          {need && <StateMark mark="needs" className="absolute -left-2.5 top-[5px] size-2!" />}
+          {doc.title || doc.id}
+        </span>
         {isPlanDoc(doc, record) && <VersionTag line={versionLine(doc, record)} />}
         {doc.summary && <span className="line-clamp-2 text-xs leading-[1.4] text-ink-3">{doc.summary}</span>}
         {owner}
