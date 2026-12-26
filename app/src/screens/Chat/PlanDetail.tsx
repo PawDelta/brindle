@@ -52,7 +52,7 @@ export function PlanDetail({ client, plan, record, source, mine, me, question, w
   const id = plan.id;
   const repo = plan.plan_repo;
   const scope = useMemo(() => ({ client, id, repo }), [client, id, repo]);
-  const [read, setRead] = useState<{ scope: typeof scope; design: SharedDesign }>();
+  const [read, setRead] = useState<{ scope: typeof scope; design: SharedDesign | null }>();
   const design = read?.scope === scope ? read.design : undefined;
   const peerIds = JSON.stringify(related.filter((doc) => doc.id !== plan.id && (!repo || !doc.plan_repo || doc.plan_repo === repo)).map((doc) => doc.id).sort());
   const [matches, setMatches] = useState<{ design: SharedDesign; ids: string; files: ReadonlyMap<string, readonly string[]> }>();
@@ -60,7 +60,9 @@ export function PlanDetail({ client, plan, record, source, mine, me, question, w
     let live = true;
     void client.sharedDesign(id, repo).then((design) => {
       if (live) setRead({ scope, design });
-    }, (error) => { if (live && !temporaryPlanReadFailure(error)) setRead(undefined); });
+    }, (error) => {
+      if (live) setRead((prior) => temporaryPlanReadFailure(error) && prior?.scope === scope ? prior : { scope, design: null });
+    });
     return () => { live = false; };
   }, [client, id, repo, scope, source]);
   useEffect(() => {

@@ -17,7 +17,7 @@ export function useLibraryRecords(client: Parameters<typeof loadRecords>[0] | nu
   const store = useContext(StoreContext);
   const signIn = useLibrarySignIn();
   return useMemo(() => {
-    let previous: { scope: string; event: number; workspaces: AppState["workspaces"]; rows: Map<string, Row> } | undefined;
+    let previous: { scope: string | undefined; event: number; workspaces: AppState["workspaces"]; rows: Map<string, Row> } | undefined;
     let request = 0;
     return async (docs: AnalysisDoc[], generation: string) => {
       const ticket = ++request;
@@ -47,7 +47,9 @@ export function useLibraryRecords(client: Parameters<typeof loadRecords>[0] | nu
       for (const [id, record] of changed.length ? await loadRecords(client, changed, repo, generation, unavailable) : []) {
         rows.set(id, { key: keys.get(id)!, record, readAt });
       }
-      if (ticket === request) previous = current ? { scope, event: state.libraryPlanEvent, workspaces: state.workspaces, rows } : undefined;
+      // A listing overtaken by an unsettled notice still supplies the displayed rows for recovery.
+      // Only a matching generation can authorize skipping detail reads on the next change.
+      if (ticket === request) previous = { scope: current ? scope : undefined, event: state.libraryPlanEvent, workspaces: state.workspaces, rows };
       return new Map([...rows].map(([id, row]) => [id, row.record]));
     };
   }, [client, active, repo, store, signIn]);

@@ -98,7 +98,7 @@ const actions = (id: string) => [...row(id).querySelectorAll("[data-action]")].m
 const press = (id: string, action: string) => fireEvent.click(row(id).querySelector(`[data-action="${action}"]`)!);
 const both = ["board", "panel"] as const;
 
-async function planNotices({ store }: Library, ...ids: number[]) {
+function sendNotices({ store }: Library, ...ids: number[]) {
   act(() => {
     for (const id of ids) store.dispatch({ type: "stream", message: {
       type: "event", kind: "chat.changed", id, ts: id, repo_root: null, root_id: null,
@@ -106,8 +106,9 @@ async function planNotices({ store }: Library, ...ids: number[]) {
       payload: { org: "acme", what: "plan", conv: channel.conv, doc: DOC },
     } });
   });
-  await act(async () => vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS));
 }
+
+const settleNotices = () => act(async () => vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS));
 
 it("keeps an open plan through a rate-limited read and updates it on the next change", async () => {
   const got = library();
@@ -116,14 +117,29 @@ it("keeps an open plan through a rate-limited read and updates it on the next ch
   const page = row("page");
   vi.useFakeTimers();
   try {
+    // A listing can finish after a new notice but before the next batch settles.
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    vi.mocked(got.client.docs).mockImplementationOnce(async () => {
+      await pending;
+      return { docs: [plan] };
+    });
+    await act(async () => libraryChanged());
+    got.change("index", { holder: ME, state: "queued", can: {} });
+    sendNotices(got, 1);
+    await act(async () => finish());
+    expect(row("index").dataset.holder).toBe("me");
     vi.mocked(got.client.doc).mockRejectedValueOnce(new DaemonError("rate_limited", "busy", 429));
-    await planNotices(got, 1);
+    await settleNotices();
     expect(row("page")).toBe(page);
+    expect(row("index").dataset.holder).toBe("me");
     got.change("index", { holder: SAM, since: 25, state: "queued", can: {} });
-    await planNotices(got, 2);
+    sendNotices(got, 2);
+    await settleNotices();
     expect(row("index").dataset.holder).toBe("sam");
     vi.mocked(got.client.doc).mockRejectedValueOnce(new DaemonError("forbidden", "denied", 403));
-    await planNotices(got, 3);
+    sendNotices(got, 3);
+    await settleNotices();
     expect(screen.queryByTestId("plan-parts")).toBeNull();
   } finally {
     vi.useRealTimers();
@@ -139,7 +155,8 @@ it("refreshes an open part once for a burst of teammate changes and again after 
   vi.useFakeTimers();
   try {
     got.change("index", { holder: SAM, since: 25, state: "queued", can: {} });
-    await planNotices(got, 1, 2);
+    sendNotices(got, 1, 2);
+    await settleNotices();
     expect(row("index").dataset.holder).toBe("sam");
     expect(row("page")).toBe(page);
     expect(got.client.doc).toHaveBeenCalledTimes(reads + 1);
@@ -148,7 +165,7 @@ it("refreshes an open part once for a burst of teammate changes and again after 
       got.store.dispatch({ type: "connection", state: "open" });
       got.store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } });
     });
-    await act(async () => vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS));
+    await settleNotices();
     expect(actions("index")).toContain("take-part");
     expect(got.client.doc).toHaveBeenCalledTimes(reads + 2);
   } finally {
