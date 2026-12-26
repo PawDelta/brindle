@@ -1198,6 +1198,7 @@ def test_quota_offer_switch_keeps_a_legacy_handoffs_context(db, repo, world, spa
     assert "Preserve the original request" in archive and excerpt in archive
 
 
+@pytest.mark.variant("a handoff prompt delivered with a person or agent lead must hash like the bare prompt")
 def test_handoff_digest_is_the_same_whatever_delivery_lead_the_prompt_carries():
     body = "Start the review"
     leads = ("brindle delivered this message:\n",

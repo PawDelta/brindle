@@ -91,6 +91,7 @@ def test_seed_keeps_latest_messages_whole_and_the_persons_newest(db, session, tm
     assert "delivery-9" in latest and "delivery-0 " not in latest and "older-0 " not in latest
 
 
+@pytest.mark.variant("the person's explicitly named delivery line must be eligible like the legacy line, not rejected as a sender")
 def test_seed_keeps_the_persons_named_line_whole_and_pinned(db, session, tmp_path):
     latest, request, answer = latest_seed(db, session, tmp_path,
                                           "brindle delivered this message from the person running brindle:\n")
