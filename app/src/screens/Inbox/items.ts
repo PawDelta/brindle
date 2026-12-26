@@ -25,8 +25,9 @@ export function loginProvider(item: InboxItemDTO, provider?: string | null): Log
 /* Shared design docs (service/inbox._review_items): each card opens the doc. */
 export const REVIEW_KINDS = ["review_requested", "changes_requested", "signed_off", "shared_with_you", "access_requested"];
 
-/* A plan changed hands (inbox_team.OWNERSHIP): who did it (from_person), the owner now (to_person), the plan. */
-export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released"];
+/* A plan changed hands, or its owner updated it to match the code (inbox_team.OWNERSHIP): who did it (from_person),
+   the owner now (to_person), the plan. */
+export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built"];
 
 /* Team rows told apart by their Library key, not an agent's id. */
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
@@ -36,6 +37,8 @@ export const KIND_LABEL: Record<string, string> = {
   review_requested: "Needs your approval",
   plan_paused: "Building paused",
   plan_approved: "Plan approved",
+  plan_compare: "Plan and code",
+  plan_compared: "Plan checked",
   shared_with_you: "Shared with you",
   access_requested: "Access requested",
   changes_requested: "Changes requested",
@@ -45,6 +48,7 @@ export const KIND_LABEL: Record<string, string> = {
   plan_released: "Plan released",
   plan_assigned: "Assigned to you",
   plan_moved: "Plan moved",
+  plan_as_built: "Plan updated",
   plan_admin_released: "Released by an admin",
   waiting: "Waiting for you",
   permission: "Permission",
@@ -66,6 +70,16 @@ export const KIND_LABEL: Record<string, string> = {
   provider_switch: "Provider switch",
   provider_switch_back: "Provider switch",
   handover: "Provider ran out",
+  // Team chat (card c2)
+  chat_mention: "Mention",
+  chat_direct: "Direct message",
+  chat_thread_reply: "Thread reply",
+  chat_question: "Question",
+  chat_answer: "Answer",
+  chat_told: "Request",
+  chat_work_request: "Work request",
+  chat_rule_suggestion: "Rule suggestion",
+  chat_unsent: "Not sent",
 };
 
 /* What the app can repair itself for a `setup` item, by its `fix` (engine
@@ -95,10 +109,13 @@ export const KIND_SHORT: Record<string, string> = {
   signed_off: "ready to build",
   plan_paused: "building paused",
   plan_approved: "plan approved",
+  plan_compare: "plan and code",
+  plan_compared: "plan checked",
   plan_taken: "plan taken",
   plan_released: "plan released",
   plan_assigned: "assigned to you",
   plan_moved: "plan moved",
+  plan_as_built: "plan updated",
   plan_admin_released: "plan released",
   waiting: "waiting",
   permission: "permission",
@@ -125,12 +142,15 @@ export const KIND_SHORT: Record<string, string> = {
 /* An item whose card opens a visual in its reader. A waiting plan opens the same way, and so does
    a plan whose build is paused by a new draft (plans.paused_inbox_items): its reader (PlanReader)
    has the steps (Ask for approval, Approve, Build, Discard draft), so no card builds on its own.
-   A teammate's approval of the person's version (plans.approval_inbox_items) opens the reader too. */
-export const PLAN_CARD_KINDS = ["plan", "plan_paused", "plan_approved"];
+   A teammate's approval of the person's version (plans.approval_inbox_items) opens the reader too, and
+   so does a comparison with the code (plans.comparison_inbox_items): the reader has its choices. */
+export const PLAN_CARD_KINDS = ["plan", "plan_paused", "plan_approved", "plan_compare", "plan_compared"];
 export const opensVisual = (item: InboxItemDTO): boolean => item.kind === "visual" || (PLAN_CARD_KINDS.includes(item.kind) && !!item.visual_id);
 
 /* What is being asked, in a line the person can decide on. */
 export function describeItem(item: InboxItemDTO): string {
+  // A Team chat row (card c2): the message's words, else what happened.
+  if (item.chat) return item.excerpt?.trim() || item.reason;
   switch (item.kind) {
     case "waiting":
       return "Waiting on your input in its terminal";
@@ -147,6 +167,8 @@ export function describeItem(item: InboxItemDTO): string {
     /* plans.paused_inbox_items: its reason says which draft holds which version. */
     case "plan_paused":
     case "plan_approved":
+    case "plan_compare":
+    case "plan_compared":
       return item.reason || kindLabel(item);
     case "review_requested":
     case "signed_off":
@@ -264,7 +286,7 @@ export const itemKey = (item: InboxItemDTO) => {
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
-  } else if (TEAM_ROW_KINDS.includes(item.kind) && item.item_key) {
+  } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
@@ -288,7 +310,7 @@ export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.str
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
-  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", ...OWNERSHIP_KINDS] },
+  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", ...OWNERSHIP_KINDS] },
   { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },
@@ -325,6 +347,19 @@ export const askKey = (a: { agent_id: string; request_id: string }) => `ask:${a.
 /* What "new" is told by: a permission request by its own identity (the one a group holds
    has the same), anything else by itemKey. */
 export const seenKey = (item: InboxItemDTO) => (item.kind === "permission" && item.agent_id && item.permission?.request_id ? askKey({ agent_id: item.agent_id, request_id: item.permission.request_id }) : itemKey(item));
+
+/* Requests set aside with Later (UC-24), by seenKey (askKey for a held one). Kept only while the app runs
+   and the request is in the inbox: a key can come back for another prompt (a window prompt's is its agent's,
+   a pane's and some holds' its words'), which must offer its answers. */
+const aside = new Set<string>();
+export const isSetAside = (keys: string[]): boolean => keys.length > 0 && keys.every((k) => aside.has(k));
+export function setAsideRequests(keys: string[], on: boolean): void {
+  for (const k of keys) if (on) aside.add(k); else aside.delete(k);
+}
+export function pruneAside(live: Iterable<string>): void {
+  const keep = new Set(live);
+  for (const key of aside) if (!keep.has(key)) aside.delete(key);
+}
 
 /* Forget shown keys no longer live, so a returning one counts as new. `asks`
    picks which kind: askKey's, or the inbox items'. */

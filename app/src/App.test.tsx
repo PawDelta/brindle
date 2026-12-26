@@ -11,7 +11,7 @@ import { LAST_SESSION_KEY } from "./routes";
 import { ONBOARDED_KEY } from "./api/providers";
 import { createAppStore, initialState } from "./store/store";
 import { PLAN_EVENTS_SETTLE_MS } from "./store/libraryReader";
-import { DaemonClient } from "./api/client";
+import { DaemonClient, DaemonError } from "./api/client";
 import { BASE_URL, FakeDaemon, TOKEN, flush, freshProviders } from "./test/fakeDaemon";
 import { REPO, question, root, windowOf, worker } from "./test/fixtures";
 
@@ -57,6 +57,32 @@ const paneWaits = () => screen.queryByTestId("state-card")?.dataset.kind === "re
 
 describe("App", () => {
   beforeEach(() => localStorage.setItem(ONBOARDED_KEY, "1"));
+  it.each([
+    ["not shared", 403, "forbidden"],
+    ["deleted", 404, "not_found"],
+  ] as const)("returns to an unanswered work request when its plan is %s", async (_reason, status, code) => {
+    const request = { request: "wr_1", title: "Read the implementation plan", state: "submitted", kind: "work" as const,
+      from: { kind: "person" as const, sub: "u_maya" }, to: { sub: "u_me" }, about: { plan: "doc_plan" } };
+    const state = { on: true, link: "live" as const, org: "org_a", me: { sub: "u_me" }, conversations: [] };
+    const daemon = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] },
+      libraryDocs: status === 404 ? [{ doc_id: "doc_plan", title: "Implementation plan" }] : [] });
+    const { client, store, sync } = connectDaemon(daemon);
+    const refused = new DaemonError(code, "Library read refused", status);
+    if (status === 404) vi.spyOn(client, "sharedDesign").mockRejectedValue(refused);
+    else vi.spyOn(client, "doc").mockRejectedValue(refused);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "chat-request", request: request.request }} />);
+
+    const card = await screen.findByTestId("work-request");
+    fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
+    await waitFor(() => expect(document.querySelector('[data-state="plan-unavailable"][role="status"]')).toBeTruthy());
+    fireEvent.click(screen.getByTestId("visual-back"));
+
+    const returned = within(await screen.findByTestId("work-request-page"));
+    expect(await returned.findByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(returned.getByRole("button", { name: "Decline" })).toBeTruthy();
+    expect(daemon.requests.some(({ method, path }) => method === "POST" && path.endsWith("/act"))).toBe(false);
+  });
+
   /* The reader reads and asks in the plan's project from either entry point. */
   const OTHER = "/home/me/other";
   it.each([
@@ -157,9 +183,10 @@ describe("App", () => {
     await waitFor(() => expect(states()).toEqual(["resuming", "resuming"]));
     const row = screen.getByTestId("tree-session-sup1");
     expect(screen.queryByTestId("paused-toggle-proj")).toBeNull();
-    expect(row.querySelector('.session-root-dot[data-tone="work"]')).toBeTruthy();
+    expect(row.querySelector('button[aria-expanded][data-state="resuming"]')).toBeTruthy();
     expect(row.querySelector('[data-testid="session-close-sup1"], [data-testid="session-done-sup1"]')).toBeNull();
-    expect(screen.getByTestId("session-bar").querySelector('[data-state="resuming"][data-tone="work"]')).toBeTruthy();
+    const headerStatus = within(screen.getByTestId("session-bar")).getByTestId("session-status");
+    expect(within(headerStatus).getByRole("img")).toBeTruthy();
     expect(screen.getByTestId("state-card").getAttribute("data-kind")).toBe("returning");
     expect(startControls()).toHaveLength(0);
     expect(screen.queryByTestId("agent-menu")).toBeNull();
@@ -1245,7 +1272,7 @@ describe("App", () => {
     const previousPage = await screen.findByRole("region", { name: "Inbox" });
     const main = screen.getByRole("main");
     main.scrollTop = 180;
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     await screen.findByTestId("usage");
     expect(main.scrollTop).toBe(0);
     expect(within(main).queryByRole("tablist")).toBeNull();
@@ -1259,14 +1286,14 @@ describe("App", () => {
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(accountTab);
     fireEvent.click(screen.getByRole("tab", { name: "Permissions" }));
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     await waitFor(() => expect(screen.getByRole("tab", { name: "Usage" }).getAttribute("aria-selected")).toBe("true"));
     for (const leave of [() => fireEvent.keyDown(window, { key: "Escape" }), () => fireEvent.click(link("← Sessions"))]) {
       main.scrollTop = 0;
       leave();
       expect(screen.getByRole("region", { name: "Inbox" })).toBe(previousPage);
       expect(main.scrollTop).toBe(180);
-      fireEvent.click(link("Open Account › Usage"));
+      fireEvent.click(link(/^Open Account Usage/));
     }
     fireEvent.keyDown(window, { key: "1", metaKey: true });
     await screen.findByRole("region", { name: "Session" });
@@ -1274,7 +1301,7 @@ describe("App", () => {
     const sessionsList = within(nav()).getByRole("navigation", { name: "Sessions" });
     sessionsList.scrollTop = 64;
     terminal.scrollTop = 96;
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     expect(within(nav()).getByRole("button", { name: "New session" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Agents" })).toBeTruthy();
@@ -1324,7 +1351,7 @@ describe("App", () => {
       fireEvent.click(await screen.findByTestId("visuals-button"));
       fireEvent.click(await within(await screen.findByTestId("visuals-panel")).findByRole("button", { name: /Release flow/ }));
     };
-    for (const open of [() => fireEvent.click(link("Open Account › Usage")), () => fireEvent.click(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: /^Library/ })), openVisual]) {
+    for (const open of [() => fireEvent.click(link(/^Open Account Usage/)), () => fireEvent.click(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: /^Library/ })), openVisual]) {
       open();
       await waitFor(() => expect(outOfSight(screen.getByTestId("terminal-panel"))).toBe(true));
       expect(screen.getByTestId("terminal-panel")).toBe(panel);
@@ -1417,7 +1444,7 @@ describe("App", () => {
     expect(button.getAttribute("aria-pressed")).toBe("false");
 
     // Settings has no Library heading or Knowledge entry; Agents sits under "brindle", after General.
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     expect(within(nav()).queryByRole("button", { name: "Knowledge" })).toBeNull();
     expect(within(nav()).queryByText("Library")).toBeNull();
     expect(screen.getByRole("tab", { name: "General" }).nextElementSibling).toBe(link("Agents"));
@@ -1443,6 +1470,8 @@ describe("App", () => {
       { doc_id: "a4", title: "Asked of me", updated_at: 40, design: { rev: 1, ready: false, reviewers: [{ sub: "me", required: true }], sign_offs: [] } },
     ];
     const asked = { kind: "review_requested", reason: "Review requested", doc: "a4" };
+    // The stage's designs are read from the list: the person picked List (the Library opens on its board otherwise).
+    localStorage.setItem("brindle.library.view", "list");
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [plan, asked], libraryDocs });
     const store = createAppStore();
     const client = daemon.client();
@@ -1484,23 +1513,32 @@ describe("App", () => {
       return n;
     };
     fireEvent.click(await within(screen.getByTestId("sidebar-foot-row")).findByRole("button", { name: /^Library/ }));
-    await waitFor(() => expect(screen.getByTestId("docs").querySelectorAll("li[data-doc]")).toHaveLength(2));
+    await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
     await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 }));
     expect(reads()).toMatchObject({ "/analysis-docs": 1, "/library/folders": 1, "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 });
-    // A plan changed, in one burst of events: the list is read again once for the burst, never once per event,
-    // and never keeps the answer from before. Each event commits on its own (one act each), back to back with no
-    // awaits between, so a slow runner can't spread the burst past the settle window. The rail and the list each
-    // settle on their own timer: they share one read when both ask while it is in flight, but on a loaded runner
-    // the first can finish before the second asks, so the bound is one read per view (3), not 2.
-    const READ = ["/analysis-docs", "/analysis-docs/a1", "/analysis-docs/a2"];
+    // A plan changed, in one burst of events: both read the list again, once between them and once for the
+    // burst, and never keep the answer from before.
+    // The clock is held over the burst, so a busy machine can't space its events past the settle time.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     for (const id of [9, 10, 11, 12]) {
-      act(() => store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+      await act(async () => {
+        store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } });
+        await vi.advanceTimersByTimeAsync(10);
+      });
     }
-    await flush();
-    await waitFor(() => READ.forEach((path) => expect(reads()[path]).toBeGreaterThanOrEqual(2)), { timeout: 4000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
+    vi.useRealTimers();
+    await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 }));
     await act(() => new Promise((settled) => window.setTimeout(settled, PLAN_EVENTS_SETTLE_MS)));
     await flush();
-    READ.forEach((path) => expect(reads()[path]).toBeLessThanOrEqual(3));
+    expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await act(async () => {
+      store.dispatch({ type: "stream", message: { type: "event", id: 13, ts: 13, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: { doc_id: "a2" } } });
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
+    vi.useRealTimers();
+    await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs": 3, "/analysis-docs/a1": 2, "/analysis-docs/a2": 3 }));
     sync.stop();
   });
 
@@ -1523,7 +1561,7 @@ describe("App", () => {
     await waitFor(() => expect(daemon.shells.map((s) => s.cwd)).toEqual([OTHER]));
     // Settings (opened from the profile) has a Project tab on the current session's repo (here the second), with a picker for the others.
     localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ root: "sup2", repo: OTHER }));
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     fireEvent.click(await screen.findByRole("tab", { name: "Project" }));
     await screen.findByRole("region", { name: "Project settings" });
     expect(screen.getByRole("combobox", { name: "Repo" })).toHaveProperty("value", OTHER);
@@ -1855,7 +1893,7 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
     expect(screen.queryByTestId("engine-banner")).toBeNull();
 
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     fireEvent.click(await screen.findByRole("tab", { name: "About" }));
     const engineSection = screen.getByTestId("engine");
     fireEvent.click(within(engineSection).getByRole("button", { name: /Details/ }));
@@ -1886,7 +1924,7 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByTestId("reconnecting")).toBeNull());
     expect(screen.queryByTestId("engine-banner")).toBeNull();
     await waitFor(() => expect(screen.queryByTestId("inbox-badge")).toBeNull());
-    fireEvent.click(link("Open Account › Usage"));
+    fireEvent.click(link(/^Open Account Usage/));
     fireEvent.click(await screen.findByRole("tab", { name: "About" }));
     fireEvent.click(within(screen.getByTestId("engine")).getByRole("button", { name: /Details/ }));
     expect(within(screen.getByTestId("engine")).getByTestId("connection").textContent).toBe("daemon · connected");
@@ -2080,10 +2118,10 @@ describe("closing a session", () => {
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "session", root: "sup1", repo: REPO, agent: "sup1" }} />);
     await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("sup1"));
-    // Finished: the count line is green, with no phase label; Close session sits under the milestone list.
+    // Finished: progress is complete and Close session sits under the milestone list.
     const close = await within(nav()).findByRole("button", { name: "Close session" });
     const context = within(nav()).getByTestId("session-context");
-    expect(within(context).getByTestId("goal-line").className).toContain("text-pass");
+    expect(within(context).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
     expect(within(context).queryByTestId("goal-phase")).toBeNull();
     expect(within(context).getByRole("list", { name: "Milestones" }).compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(sessionRow("sup1")).toBeTruthy();

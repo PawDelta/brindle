@@ -19,6 +19,7 @@ import { startSync } from "../src/store/sync";
 import { usageScenario } from "../src/test/usage";
 import { FakeDaemon, freshProviders } from "../src/test/fakeDaemon";
 import { ORGS, REPO, data } from "./fixtures";
+import { JOURNEY_SESSION, journeyData, startJourney } from "./journeys";
 import { failSession, failedRoutes } from "./failedScenes";
 import { installLibrary, libraryInbox } from "./library";
 import { inboxMain, inboxMany, inboxNews, installThreads, seedDoneToday } from "./inbox";
@@ -26,6 +27,8 @@ import { installLibraryUx, libraryUxScene, playLibraryUx, prepareLibraryUx } fro
 import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
+import { teamBrindleScene } from "./teamBrindle";
+import { teamChatScene } from "./teamChat";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
 import { PAUSES } from "../src/media/setup/fixtures";
@@ -75,6 +78,9 @@ if (params.get("renderer") === "dom") {
 }
 
 const SCENES: Record<string, Route> = {
+  "journey-agents": { screen: "agents" },
+  "journey-inbox": { screen: "inbox" },
+  "journey-session": JOURNEY_SESSION,
   new: { screen: "new" },
   "new-first": { screen: "new" },
   // The first run with Clone expanded; the composer with its project or CLI menu open.
@@ -92,6 +98,10 @@ const SCENES: Record<string, Route> = {
   "new-runs-on-sub": { screen: "new" },
   "new-runs-on-none": { screen: "new" },
   inbox: { screen: "inbox" },
+  chat: { screen: "inbox" },
+  "chat-off": { screen: "inbox" },
+  "team-brindle": { screen: "inbox" },
+  "team-brindle-sam": { screen: "inbox" },
   "inbox-news": { screen: "inbox" },
   "inbox-clear": { screen: "inbox" },
   "inbox-loading": { screen: "inbox" },
@@ -247,7 +257,10 @@ const screenshot = () =>
     canvas.toBlob((blob) => done(new File([blob!], "Screenshot.png", { type: "image/png" })), "image/png");
   });
 
-const daemon = new FakeDaemon(structuredClone(data));
+// The end-to-end journeys (e2e/agents-journeys.e2e.ts): their own daemon, replaying what &scenario= and &transcript= name.
+const journey = scene.startsWith("journey-");
+const daemon = new FakeDaemon(journey ? journeyData() : structuredClone(data));
+if (journey) await startJourney(daemon, { scenario: params.get("scenario"), transcript: params.get("transcript") });
 if (scene === "settings-usage") {
   daemon.data.usage = usageScenario("normal");
   const agy = daemon.data.usage.providers.find((q) => q.provider === "antigravity")!;
@@ -555,9 +568,15 @@ if (inboxScene) {
   if (scene === "inbox" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
   else localStorage.removeItem("brindle.inbox.triage");
 }
+// Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
+if (scene === "chat") Object.assign(daemon.data, teamChatScene());
+// UC-92: the same organization with Team chat switched off; the daemon's cache was deleted with it.
+if (scene === "chat-off") daemon.data.chat = { ...teamChatScene().chat, state: { on: false, why_off: "chat_off", link: "offline", org: "o_acme" } };
 // Settings › Library (shots/libraryUx.ts): the person's Library switches, which the fake daemon doesn't serve.
 if (libraryUxScene(scene)) prepareLibraryUx(daemon, scene);
 const client = daemon.client();
+// The @brindle journey (shots/teamBrindle.ts; app/e2e/team-chat-brindle.e2e.ts), as David or as Sam.
+if (scene === "team-brindle" || scene === "team-brindle-sam") teamBrindleScene(daemon, client, scene === "team-brindle" ? "david" : "sam");
 if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (inboxScene) installThreads(client);

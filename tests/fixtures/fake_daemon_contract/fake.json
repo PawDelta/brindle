@@ -1,0 +1,1812 @@
+{
+ "chatAct": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "request": {
+     "kind": "work",
+     "state": "rejected",
+     "conv": "c_general",
+     "seq": 6,
+     "title": "Add a changelog entry",
+     "text": "Please add an entry for 0.7.",
+     "about": {},
+     "created_at": 1765238400,
+     "waited": 0,
+     "open_question": false,
+     "version": 2,
+     "via": null,
+     "preset": null,
+     "pending_decision": null,
+     "refused_action": null,
+     "refused_code": null,
+     "session": null,
+     "request": "wr_1",
+     "from": {
+      "kind": "agent",
+      "sub": null,
+      "agent": "ag_bot",
+      "session": null,
+      "handle": null,
+      "name": null
+     },
+     "to": {
+      "kind": "person",
+      "sub": "u_me",
+      "agent": null,
+      "session": null,
+      "handle": null,
+      "name": null
+     },
+     "exchange": [
+      {
+       "at": 1765238500,
+       "type": "rejected",
+       "text": "Not this sprint",
+       "by": {
+        "kind": "person",
+        "sub": "u_me",
+        "agent": null,
+        "session": null,
+        "handle": null,
+        "name": null
+       }
+      }
+     ],
+     "allow": {
+      "write_files": false
+     },
+     "mine": "assignee",
+     "actions": []
+    },
+    "session": null,
+    "provider": null,
+    "pending": false
+   }
+  }
+ ],
+ "chatAddMembers": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "members": [
+     {
+      "kind": "person",
+      "sub": "u_me",
+      "handle": "me",
+      "name": "Me",
+      "member": true,
+      "size": null,
+      "ai": false,
+      "presence": "away"
+     },
+     {
+      "kind": "person",
+      "sub": "u_maya",
+      "handle": "maya",
+      "name": "Maya",
+      "member": true,
+      "size": null,
+      "ai": false,
+      "presence": "away"
+     },
+     {
+      "kind": "person",
+      "sub": "u_jon",
+      "handle": "jon",
+      "name": "Jon",
+      "member": true,
+      "size": null,
+      "ai": false,
+      "presence": "away"
+     }
+    ]
+   }
+  }
+ ],
+ "chatAgents": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "agents": [
+     {
+      "name": "contract-bot",
+      "callback_url": null,
+      "created_by": "u_me",
+      "created_at": 1765238500,
+      "last_used_at": null,
+      "version": 1,
+      "agent": "ag_13",
+      "grants": {
+       "channels": [
+        "c_general"
+       ],
+       "chat": true,
+       "work_requests": true,
+       "library": "propose",
+       "rules": "propose",
+       "learnings": "none"
+      },
+      "token": null
+     }
+    ]
+   }
+  }
+ ],
+ "chatAskTeammate": [
+  {
+   "status": 202,
+   "content_type": "application/json",
+   "body": {
+    "client_id": "k3_contract",
+    "conv": "c_general",
+    "state": "waiting"
+   }
+  }
+ ],
+ "chatChannelPlans": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "plans": []
+   }
+  }
+ ],
+ "chatCreate": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "channel",
+    "visibility": "open",
+    "name": "contract",
+    "topic": "",
+    "state": "active",
+    "head": 0,
+    "floor": 0,
+    "read_seq": 0,
+    "mentions": 0,
+    "muted": false,
+    "joined_at": null,
+    "ended_at": null,
+    "slack": false,
+    "slack_channel": null,
+    "version": 1,
+    "unread": false,
+    "behind": false,
+    "company": false,
+    "conv": "c_contract",
+    "links": []
+   }
+  },
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "dm",
+    "visibility": null,
+    "name": "",
+    "topic": "",
+    "state": "active",
+    "head": 0,
+    "floor": 0,
+    "read_seq": 0,
+    "mentions": 0,
+    "muted": false,
+    "joined_at": null,
+    "ended_at": null,
+    "slack": false,
+    "slack_channel": null,
+    "version": 1,
+    "unread": false,
+    "behind": false,
+    "company": false,
+    "conv": "c_dm5",
+    "links": []
+   }
+  }
+ ],
+ "chatCreateAgent": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "name": "contract-bot",
+    "callback_url": null,
+    "created_by": "u_me",
+    "created_at": 1765238500,
+    "last_used_at": null,
+    "version": 1,
+    "agent": "ag_13",
+    "grants": {
+     "channels": [
+      "c_general"
+     ],
+     "chat": true,
+     "work_requests": true,
+     "library": "propose",
+     "rules": "propose",
+     "learnings": "none"
+    },
+    "token": "bat_ag_13_15"
+   }
+  }
+ ],
+ "chatDecide": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "decided": "accepted",
+    "rule": {
+     "name": "team/sg_1-c_general",
+     "version": 4
+    },
+    "committed": null,
+    "library": null,
+    "publication": null
+   }
+  }
+ ],
+ "chatDelete": [
+  {
+   "status": 202,
+   "content_type": "application/json",
+   "body": {
+    "root": null,
+    "text": "",
+    "state": "waiting",
+    "code": null,
+    "at": null,
+    "client_id": "mutation-c_general-3-2",
+    "conv": "c_general"
+   }
+  }
+ ],
+ "chatDeleteRule": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "rules": [
+     {
+      "name": "contract-rule",
+      "text": "Validate every outbound request.",
+      "scope": {
+       "kind": "org",
+       "repos": []
+      }
+     }
+    ],
+    "version": 3,
+    "updated_by": "u_me",
+    "updated_at": 1765238500,
+    "stale": false
+   }
+  }
+ ],
+ "chatDiscard": [
+  {
+   "status": 404,
+   "content_type": "application/json",
+   "body": {
+    "error": {
+     "code": "not_found",
+     "message": "no such message waiting to be sent"
+    }
+   }
+  }
+ ],
+ "chatEdit": [
+  {
+   "status": 202,
+   "content_type": "application/json",
+   "body": {
+    "root": null,
+    "text": "edited",
+    "state": "waiting",
+    "code": null,
+    "at": null,
+    "client_id": "mutation-c_general-3-1",
+    "conv": "c_general"
+   }
+  }
+ ],
+ "chatFileBytes": [
+  {
+   "status": 200,
+   "content_type": "application/octet-stream",
+   "body": null
+  }
+ ],
+ "chatLibraryLinks": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "links": [
+     {
+      "doc": "doc_1",
+      "title": "Cache decision",
+      "kind": "decision",
+      "stage": null,
+      "access": true
+     }
+    ]
+   }
+  }
+ ],
+ "chatLinks": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "channel",
+    "visibility": "open",
+    "name": "general",
+    "topic": "",
+    "state": "active",
+    "head": 7,
+    "floor": 0,
+    "read_seq": 0,
+    "mentions": 0,
+    "muted": false,
+    "joined_at": 1765238400,
+    "ended_at": null,
+    "slack": false,
+    "slack_channel": null,
+    "version": 2,
+    "unread": true,
+    "behind": false,
+    "company": false,
+    "conv": "c_general",
+    "links": [
+     {
+      "address": "github.com/acme/search",
+      "repo_root": null
+     }
+    ]
+   }
+  }
+ ],
+ "chatMe": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "sub": "u_me",
+    "handle": "me",
+    "name": null,
+    "notify": "all",
+    "pause_until": null,
+    "told_notify": "always"
+   }
+  }
+ ],
+ "chatMembers": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "members": [
+     {
+      "kind": "person",
+      "sub": "u_me",
+      "handle": "me",
+      "name": "Me",
+      "member": true,
+      "size": null,
+      "ai": false,
+      "presence": "away"
+     },
+     {
+      "kind": "person",
+      "sub": "u_maya",
+      "handle": "maya",
+      "name": "Maya",
+      "member": true,
+      "size": null,
+      "ai": false,
+      "presence": "away"
+     }
+    ],
+    "teams": []
+   }
+  }
+ ],
+ "chatMessages": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "messages": [
+     {
+      "id": "m1",
+      "root": null,
+      "at": 1765238401,
+      "by": {
+       "kind": "person",
+       "sub": "u_maya",
+       "device": "d_maya",
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": [],
+      "text": "the first message",
+      "kind": "message",
+      "mentions": [
+       {
+        "session": null,
+        "tag": null,
+        "handle": "me",
+        "sub": "u_me"
+       }
+      ],
+      "session": null,
+      "files": [],
+      "library": [],
+      "sources": [],
+      "replies": 2,
+      "last_reply_at": 1765238402,
+      "edited_at": null,
+      "deleted": false,
+      "via": null,
+      "request": null,
+      "client_id": null,
+      "mine": false,
+      "notices": [],
+      "passed": [],
+      "rule": null,
+      "seq": 1
+     },
+     {
+      "id": "m3",
+      "root": null,
+      "at": 1765238403,
+      "by": {
+       "kind": "person",
+       "sub": "u_maya",
+       "device": "d_maya",
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": [],
+      "text": "the third",
+      "kind": "message",
+      "mentions": [],
+      "session": null,
+      "files": [
+       {
+        "name": "notes.txt",
+        "type": "text/plain",
+        "size": 15,
+        "state": null,
+        "masked": false,
+        "file": "f_notes"
+       }
+      ],
+      "library": [
+       {
+        "title": "Cache decision",
+        "kind": "decision",
+        "stage": null,
+        "access": null,
+        "doc": "doc_1"
+       }
+      ],
+      "sources": [],
+      "replies": 0,
+      "last_reply_at": null,
+      "edited_at": null,
+      "deleted": false,
+      "via": null,
+      "request": null,
+      "client_id": null,
+      "mine": false,
+      "notices": [],
+      "passed": [],
+      "rule": null,
+      "seq": 3
+     },
+     {
+      "id": "m4",
+      "root": null,
+      "at": 1765238404,
+      "by": {
+       "kind": "agent",
+       "sub": "ag_bot",
+       "device": null,
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": [],
+      "text": "Fuzz the parser.",
+      "kind": "proposal",
+      "mentions": [],
+      "session": null,
+      "files": [],
+      "library": [],
+      "sources": [],
+      "replies": 0,
+      "last_reply_at": null,
+      "edited_at": null,
+      "deleted": false,
+      "via": null,
+      "request": null,
+      "client_id": null,
+      "mine": false,
+      "notices": [],
+      "passed": [],
+      "rule": {
+       "proposal": "sg_lib",
+       "area": "library",
+       "proposed_by": "contract-bot",
+       "what": "backlog_item",
+       "title": "Nightly fuzzing",
+       "text": "Fuzz the parser.",
+       "untrusted": true
+      },
+      "seq": 4
+     },
+     {
+      "id": "m5",
+      "root": null,
+      "at": 1765238405,
+      "by": {
+       "kind": "agent",
+       "sub": "ag_bot",
+       "device": null,
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": [],
+      "text": "Pin every parser dependency.",
+      "kind": "proposal",
+      "mentions": [],
+      "session": null,
+      "files": [],
+      "library": [],
+      "sources": [],
+      "replies": 0,
+      "last_reply_at": null,
+      "edited_at": null,
+      "deleted": false,
+      "via": null,
+      "request": null,
+      "client_id": null,
+      "mine": false,
+      "notices": [],
+      "passed": [],
+      "rule": {
+       "proposal": "sg_1",
+       "area": "rules",
+       "proposed_by": "contract-bot",
+       "scope": "org",
+       "title": "Pin every parser dependency.",
+       "text": "Pin every parser dependency.",
+       "why": "the build broke",
+       "untrusted": true
+      },
+      "seq": 5
+     }
+    ],
+    "more": false,
+    "pending": [
+     {
+      "root": null,
+      "text": "@maya the first message",
+      "state": "waiting",
+      "code": null,
+      "at": null,
+      "client_id": "k1",
+      "conv": "c_general"
+     }
+    ],
+    "have": 7,
+    "head": 7,
+    "floor": 0,
+    "stale": false
+   }
+  },
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "messages": [
+     {
+      "id": "m4",
+      "root": null,
+      "at": 1765238404,
+      "by": {
+       "kind": "agent",
+       "sub": "ag_bot",
+       "device": null,
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": [],
+      "text": "Fuzz the parser.",
+      "kind": "proposal",
+      "mentions": [],
+      "session": null,
+      "files": [],
+      "library": [],
+      "sources": [],
+      "replies": 0,
+      "last_reply_at": null,
+      "edited_at": null,
+      "deleted": false,
+      "via": null,
+      "request": null,
+      "client_id": null,
+      "mine": false,
+      "notices": [],
+      "passed": [],
+      "rule": {
+       "proposal": "sg_lib",
+       "area": "library",
+       "proposed_by": "contract-bot",
+       "what": "backlog_item",
+       "title": "Nightly fuzzing",
+       "text": "Fuzz the parser.",
+       "untrusted": true
+      },
+      "seq": 4
+     },
+     {
+      "id": "m5",
+      "root": null,
+      "at": 1765238405,
+      "by": {
+       "kind": "agent",
+       "sub": "ag_bot",
+       "device": null,
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": [],
+      "text": "Pin every parser dependency.",
+      "kind": "proposal",
+      "mentions": [],
+      "session": null,
+      "files": [],
+      "library": [],
+      "sources": [],
+      "replies": 0,
+      "last_reply_at": null,
+      "edited_at": null,
+      "deleted": false,
+      "via": null,
+      "request": null,
+      "client_id": null,
+      "mine": false,
+      "notices": [],
+      "passed": [],
+      "rule": {
+       "proposal": "sg_1",
+       "area": "rules",
+       "proposed_by": "contract-bot",
+       "scope": "org",
+       "title": "Pin every parser dependency.",
+       "text": "Pin every parser dependency.",
+       "why": "the build broke",
+       "untrusted": true
+      },
+      "seq": 5
+     }
+    ],
+    "more": true,
+    "pending": [
+     {
+      "root": null,
+      "text": "@maya the first message",
+      "state": "waiting",
+      "code": null,
+      "at": null,
+      "client_id": "k1",
+      "conv": "c_general"
+     }
+    ],
+    "have": 7,
+    "head": 7,
+    "floor": 0,
+    "stale": false
+   }
+  }
+ ],
+ "chatOrder": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "columns": {
+     "drafting": [],
+     "in_review": [],
+     "approved": []
+    },
+    "version": 0,
+    "changed_by": null,
+    "changed_at": null
+   }
+  }
+ ],
+ "chatPatch": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "channel",
+    "visibility": "open",
+    "name": "contract",
+    "topic": "the contract run",
+    "state": "active",
+    "head": 0,
+    "floor": 0,
+    "read_seq": 0,
+    "mentions": 0,
+    "muted": false,
+    "joined_at": null,
+    "ended_at": null,
+    "slack": false,
+    "slack_channel": null,
+    "version": 2,
+    "unread": false,
+    "behind": false,
+    "company": false,
+    "conv": "c_contract",
+    "links": []
+   }
+  }
+ ],
+ "chatPatchAgent": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "name": "contract-bot",
+    "callback_url": null,
+    "created_by": "u_me",
+    "created_at": 1765238500,
+    "last_used_at": null,
+    "version": 2,
+    "agent": "ag_13",
+    "grants": {
+     "channels": [
+      "c_general"
+     ],
+     "chat": true,
+     "work_requests": true,
+     "library": "propose",
+     "rules": "propose",
+     "learnings": "none"
+    },
+    "token": null
+   }
+  }
+ ],
+ "chatPeople": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "people": [
+     {
+      "kind": "person",
+      "sub": "u_me",
+      "handle": "me",
+      "name": "Me",
+      "member": true,
+      "size": null,
+      "ai": false
+     },
+     {
+      "kind": "person",
+      "sub": "u_maya",
+      "handle": "maya",
+      "name": "Maya",
+      "member": true,
+      "size": null,
+      "ai": false
+     },
+     {
+      "kind": "person",
+      "sub": "u_jon",
+      "handle": "jon",
+      "name": "Jon",
+      "member": true,
+      "size": null,
+      "ai": false
+     },
+     {
+      "kind": "team",
+      "sub": "t_contract",
+      "handle": null,
+      "name": "Contract team",
+      "member": null,
+      "size": 1,
+      "ai": false
+     }
+    ]
+   }
+  }
+ ],
+ "chatPost": [
+  {
+   "status": 202,
+   "content_type": "application/json",
+   "body": {
+    "root": null,
+    "text": "@maya the first message",
+    "state": "waiting",
+    "code": null,
+    "at": null,
+    "client_id": "k1",
+    "conv": "c_general"
+   }
+  },
+  {
+   "status": 202,
+   "content_type": "application/json",
+   "body": {
+    "root": 1,
+    "text": "a reply",
+    "state": "waiting",
+    "code": null,
+    "at": null,
+    "client_id": "k2",
+    "conv": "c_general"
+   }
+  }
+ ],
+ "chatPrefs": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "channel",
+    "visibility": "open",
+    "name": "member",
+    "topic": null,
+    "state": "active",
+    "head": 3,
+    "floor": 0,
+    "read_seq": 1,
+    "mentions": 0,
+    "muted": true,
+    "joined_at": 1765238400,
+    "ended_at": null,
+    "slack": false,
+    "slack_channel": null,
+    "version": 1,
+    "unread": true,
+    "behind": false,
+    "company": false,
+    "conv": "c_member",
+    "links": [
+     {
+      "address": "github.com/acme/search",
+      "repo_root": null
+     }
+    ]
+   }
+  },
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "channel",
+    "visibility": "open",
+    "name": "member",
+    "topic": null,
+    "state": "active",
+    "head": 3,
+    "floor": 0,
+    "read_seq": 1,
+    "mentions": 0,
+    "muted": false,
+    "joined_at": 1765238400,
+    "ended_at": null,
+    "slack": false,
+    "slack_channel": null,
+    "version": 1,
+    "unread": true,
+    "behind": false,
+    "company": false,
+    "conv": "c_member",
+    "links": [
+     {
+      "address": "github.com/acme/search",
+      "repo_root": null
+     }
+    ]
+   }
+  }
+ ],
+ "chatPresence": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {}
+  }
+ ],
+ "chatProposals": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "proposals": [
+     {
+      "proposal": "sg_lib",
+      "conv": "c_general",
+      "seq": 4,
+      "at": 1765238404,
+      "area": "library",
+      "what": "backlog_item",
+      "title": "Nightly fuzzing",
+      "text": "Fuzz the parser.",
+      "proposed_by": "contract-bot",
+      "publication": null,
+      "code": null
+     }
+    ],
+    "next_cursor": null
+   }
+  }
+ ],
+ "chatPutOrder": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "columns": {
+     "drafting": [
+      "a"
+     ],
+     "in_review": [],
+     "approved": [
+      "b"
+     ]
+    },
+    "version": 1,
+    "changed_by": "u_me",
+    "changed_at": 1765238500
+   }
+  }
+ ],
+ "chatPutRule": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "rules": [
+     {
+      "name": "contract-rule",
+      "text": "Validate every outbound request.",
+      "scope": {
+       "kind": "org",
+       "repos": []
+      }
+     }
+    ],
+    "version": 1,
+    "updated_by": "u_me",
+    "updated_at": 1765238500,
+    "stale": false
+   }
+  },
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "rules": [
+     {
+      "name": "contract-rule",
+      "text": "Validate every outbound request.",
+      "scope": {
+       "kind": "org",
+       "repos": []
+      }
+     },
+     {
+      "name": "contract-rule-repos",
+      "text": "Pin every dependency.",
+      "scope": {
+       "kind": "repos",
+       "repos": [
+        "github.com/acme/search"
+       ]
+      }
+     }
+    ],
+    "version": 2,
+    "updated_by": "u_me",
+    "updated_at": 1765238500,
+    "stale": false
+   }
+  }
+ ],
+ "chatRead": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "channel",
+    "visibility": "open",
+    "name": "member",
+    "topic": null,
+    "state": "active",
+    "head": 3,
+    "floor": 0,
+    "read_seq": 1,
+    "mentions": 0,
+    "muted": false,
+    "joined_at": 1765238400,
+    "ended_at": null,
+    "slack": false,
+    "slack_channel": null,
+    "version": 1,
+    "unread": true,
+    "behind": false,
+    "company": false,
+    "conv": "c_member",
+    "links": [
+     {
+      "address": "github.com/acme/search",
+      "repo_root": null
+     }
+    ]
+   }
+  }
+ ],
+ "chatRemoveMember": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "members": [
+     {
+      "kind": "person",
+      "sub": "u_me",
+      "handle": "me",
+      "name": "Me",
+      "member": true,
+      "size": null,
+      "ai": false,
+      "presence": "away"
+     },
+     {
+      "kind": "person",
+      "sub": "u_jon",
+      "handle": "jon",
+      "name": "Jon",
+      "member": true,
+      "size": null,
+      "ai": false,
+      "presence": "away"
+     }
+    ]
+   }
+  }
+ ],
+ "chatRepos": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "repos": [
+     {
+      "repo_root": "/home/u/proj",
+      "address": "github.com/acme/proj"
+     }
+    ]
+   }
+  }
+ ],
+ "chatRequest": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "kind": "work",
+    "state": "submitted",
+    "conv": "c_general",
+    "seq": 6,
+    "title": "Add a changelog entry",
+    "text": "Please add an entry for 0.7.",
+    "about": {},
+    "created_at": 1765238400,
+    "waited": 0,
+    "open_question": false,
+    "version": 1,
+    "via": null,
+    "preset": null,
+    "pending_decision": null,
+    "refused_action": null,
+    "refused_code": null,
+    "session": null,
+    "request": "wr_1",
+    "from": {
+     "kind": "agent",
+     "sub": null,
+     "agent": "ag_bot",
+     "session": null,
+     "handle": null,
+     "name": null
+    },
+    "to": {
+     "kind": "person",
+     "sub": "u_me",
+     "agent": null,
+     "session": null,
+     "handle": null,
+     "name": null
+    },
+    "allow": {
+     "write_files": false
+    },
+    "exchange": [],
+    "mine": "assignee",
+    "actions": [
+     "accept",
+     "reject"
+    ]
+   }
+  }
+ ],
+ "chatRequests": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "requests": [
+     {
+      "kind": "work",
+      "state": "submitted",
+      "conv": "c_general",
+      "seq": 6,
+      "title": "Add a changelog entry",
+      "text": "Please add an entry for 0.7.",
+      "about": {},
+      "created_at": 1765238400,
+      "waited": 0,
+      "open_question": false,
+      "version": 1,
+      "via": null,
+      "preset": null,
+      "pending_decision": null,
+      "refused_action": null,
+      "refused_code": null,
+      "session": null,
+      "request": "wr_1",
+      "from": {
+       "kind": "agent",
+       "sub": null,
+       "agent": "ag_bot",
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": {
+       "kind": "person",
+       "sub": "u_me",
+       "agent": null,
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "allow": {
+       "write_files": false
+      },
+      "exchange": [],
+      "mine": "assignee",
+      "actions": [
+       "accept",
+       "reject"
+      ]
+     },
+     {
+      "kind": "work",
+      "state": "submitted",
+      "conv": "c_general",
+      "seq": 7,
+      "title": "Take the cache plan",
+      "text": "",
+      "about": {
+       "plan": "doc_1"
+      },
+      "created_at": 1765238400,
+      "waited": 0,
+      "open_question": false,
+      "version": 1,
+      "via": null,
+      "preset": null,
+      "pending_decision": null,
+      "refused_action": null,
+      "refused_code": null,
+      "session": null,
+      "request": "wr_2",
+      "from": {
+       "kind": "person",
+       "sub": "u_maya",
+       "agent": null,
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": {
+       "kind": "person",
+       "sub": "u_me",
+       "agent": null,
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "allow": {
+       "write_files": false
+      },
+      "exchange": [],
+      "mine": "assignee",
+      "actions": [
+       "accept",
+       "reject"
+      ]
+     }
+    ],
+    "more": false,
+    "cursor": null
+   }
+  }
+ ],
+ "chatRevokeAgent": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "revoked": true,
+    "requests_removed": 0
+   }
+  }
+ ],
+ "chatRotateAgent": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "name": "contract-bot",
+    "callback_url": null,
+    "created_by": "u_me",
+    "created_at": 1765238500,
+    "last_used_at": null,
+    "version": 2,
+    "agent": "ag_13",
+    "grants": {
+     "channels": [
+      "c_general"
+     ],
+     "chat": true,
+     "work_requests": true,
+     "library": "propose",
+     "rules": "propose",
+     "learnings": "none"
+    },
+    "token": "bat_ag_13_18"
+   }
+  }
+ ],
+ "chatRules": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "rules": [
+     {
+      "name": "contract-rule",
+      "text": "Validate every outbound request.",
+      "scope": {
+       "kind": "org",
+       "repos": []
+      }
+     },
+     {
+      "name": "contract-rule-repos",
+      "text": "Pin every dependency.",
+      "scope": {
+       "kind": "repos",
+       "repos": [
+        "github.com/acme/search"
+       ]
+      }
+     }
+    ],
+    "version": 2,
+    "updated_by": "u_me",
+    "updated_at": 1765238500,
+    "stale": false
+   }
+  }
+ ],
+ "chatSearch": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "hits": [
+     {
+      "conv": "c_general",
+      "seq": 1,
+      "root": null,
+      "snippet": "the first message",
+      "at": 1765238401,
+      "by": {
+       "kind": "person",
+       "sub": "u_maya",
+       "device": "d_maya",
+       "session": null,
+       "handle": null,
+       "name": null
+      }
+     },
+     {
+      "conv": "c_member",
+      "seq": 1,
+      "root": null,
+      "snippet": "the first message",
+      "at": 1765238401,
+      "by": {
+       "kind": "person",
+       "sub": "u_maya",
+       "device": "d_maya",
+       "session": null,
+       "handle": null,
+       "name": null
+      }
+     }
+    ],
+    "source": "device"
+   }
+  }
+ ],
+ "chatSendAgain": [
+  {
+   "status": 404,
+   "content_type": "application/json",
+   "body": {
+    "error": {
+     "code": "not_found",
+     "message": "no such message waiting to be sent"
+    }
+   }
+  }
+ ],
+ "chatSessionLog": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "events": [
+     {
+      "v": 1,
+      "masked": 1,
+      "seq": 1,
+      "ts": 1765238400,
+      "type": "turn_start",
+      "content": "Cache it"
+     },
+     {
+      "v": 1,
+      "masked": 1,
+      "seq": 2,
+      "ts": 1765238400,
+      "type": "assistant",
+      "content": "Warming.",
+      "stop_reason": "end_turn"
+     }
+    ],
+    "head": 2,
+    "more": false,
+    "read_only": true
+   }
+  }
+ ],
+ "chatSessionPrivate": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "private": true,
+    "offered": false,
+    "log_delete": null,
+    "conv": null,
+    "state": "idle",
+    "request": null,
+    "preset": null,
+    "root_id": "sup1"
+   }
+  }
+ ],
+ "chatSlack": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "connected": false,
+    "team": null,
+    "connected_by": null,
+    "connected_at": null,
+    "user_linked": false
+   }
+  },
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "connected": true,
+    "team": {
+     "id": "T0CONTRACT",
+     "name": "Acme"
+    },
+    "connected_by": "u_me",
+    "connected_at": 1765238400,
+    "user_linked": false
+   }
+  },
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "connected": true,
+    "team": {
+     "id": "T0CONTRACT",
+     "name": "Acme"
+    },
+    "connected_by": "u_me",
+    "connected_at": 1765238400,
+    "user_linked": true
+   }
+  }
+ ],
+ "chatSlackConnect": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "url": "https://slack.com/oauth/v2/authorize?state=fake-install"
+   }
+  }
+ ],
+ "chatSlackDisconnect": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "disconnected": true
+   }
+  }
+ ],
+ "chatSlackLink": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "channel",
+    "visibility": "open",
+    "name": "general",
+    "topic": "",
+    "state": "active",
+    "head": 7,
+    "floor": 0,
+    "read_seq": 0,
+    "mentions": 0,
+    "muted": false,
+    "joined_at": 1765238400,
+    "ended_at": null,
+    "slack": true,
+    "slack_channel": {
+     "id": "C0CONTRACT",
+     "name": "contract"
+    },
+    "version": 3,
+    "unread": true,
+    "behind": false,
+    "company": false,
+    "conv": "c_general",
+    "links": [
+     {
+      "address": "github.com/acme/search",
+      "repo_root": "/work/search"
+     }
+    ]
+   }
+  }
+ ],
+ "chatSlackLinkUser": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "url": "https://slack.com/openid/connect/authorize?state=fake-user"
+   }
+  }
+ ],
+ "chatSlackUnlink": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "type": "channel",
+    "visibility": "open",
+    "name": "general",
+    "topic": "",
+    "state": "active",
+    "head": 7,
+    "floor": 0,
+    "read_seq": 0,
+    "mentions": 0,
+    "muted": false,
+    "joined_at": 1765238400,
+    "ended_at": null,
+    "slack": false,
+    "slack_channel": null,
+    "version": 4,
+    "unread": true,
+    "behind": false,
+    "company": false,
+    "conv": "c_general",
+    "links": [
+     {
+      "address": "github.com/acme/search",
+      "repo_root": "/work/search"
+     }
+    ]
+   }
+  }
+ ],
+ "chatSlackUnlinkUser": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "unlinked": true
+   }
+  }
+ ],
+ "chatState": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "why_off": null,
+    "link": "live",
+    "org": "o_acme",
+    "me": {
+     "sub": "u_me",
+     "handle": "me",
+     "name": null,
+     "notify": "all",
+     "pause_until": null,
+     "told_notify": "always"
+    },
+    "settings": {
+     "team_chat": true,
+     "transcripts": false,
+     "slack": false,
+     "outside_agents": false,
+     "agent_work_requests": false,
+     "private_channels": true,
+     "create_channels": "everyone",
+     "retention_days": null
+    },
+    "features": [],
+    "conversations": [
+     {
+      "type": "channel",
+      "visibility": "open",
+      "name": "general",
+      "topic": "",
+      "state": "active",
+      "head": 7,
+      "floor": 0,
+      "read_seq": 0,
+      "mentions": 0,
+      "muted": false,
+      "joined_at": 1765238400,
+      "ended_at": null,
+      "slack": true,
+      "slack_channel": {
+       "id": "C0CONTRACT",
+       "name": "contract"
+      },
+      "version": 3,
+      "unread": true,
+      "behind": false,
+      "company": false,
+      "conv": "c_general",
+      "links": [
+       {
+        "address": "github.com/acme/search",
+        "repo_root": "/work/search"
+       }
+      ]
+     },
+     {
+      "type": "channel",
+      "visibility": "open",
+      "name": "member",
+      "topic": null,
+      "state": "active",
+      "head": 3,
+      "floor": 0,
+      "read_seq": 1,
+      "mentions": 0,
+      "muted": false,
+      "joined_at": 1765238400,
+      "ended_at": null,
+      "slack": false,
+      "slack_channel": null,
+      "version": 1,
+      "unread": true,
+      "behind": false,
+      "company": false,
+      "conv": "c_member",
+      "links": [
+       {
+        "address": "github.com/acme/search",
+        "repo_root": "/work/search"
+       }
+      ]
+     },
+     {
+      "type": "dm",
+      "visibility": null,
+      "name": "",
+      "topic": "",
+      "state": "active",
+      "head": 0,
+      "floor": 0,
+      "read_seq": 0,
+      "mentions": 0,
+      "muted": false,
+      "joined_at": 1765238400,
+      "ended_at": null,
+      "slack": false,
+      "slack_channel": null,
+      "version": 1,
+      "unread": false,
+      "behind": false,
+      "company": false,
+      "conv": "c_dm1",
+      "links": []
+     },
+     {
+      "type": "channel",
+      "visibility": "open",
+      "name": "contract",
+      "topic": "the contract run",
+      "state": "active",
+      "head": 0,
+      "floor": 0,
+      "read_seq": 0,
+      "mentions": 0,
+      "muted": false,
+      "joined_at": 1765238500,
+      "ended_at": null,
+      "slack": false,
+      "slack_channel": null,
+      "version": 2,
+      "unread": false,
+      "behind": false,
+      "company": false,
+      "conv": "c_contract",
+      "links": []
+     },
+     {
+      "type": "dm",
+      "visibility": null,
+      "name": "",
+      "topic": "",
+      "state": "active",
+      "head": 0,
+      "floor": 0,
+      "read_seq": 0,
+      "mentions": 0,
+      "muted": false,
+      "joined_at": 1765238500,
+      "ended_at": null,
+      "slack": false,
+      "slack_channel": null,
+      "version": 1,
+      "unread": false,
+      "behind": false,
+      "company": false,
+      "conv": "c_dm5",
+      "links": []
+     }
+    ],
+    "on": true
+   }
+  }
+ ],
+ "chatThread": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "messages": [
+     {
+      "id": "m2",
+      "root": 1,
+      "at": 1765238402,
+      "by": {
+       "kind": "person",
+       "sub": "u_maya",
+       "device": "d_maya",
+       "session": null,
+       "handle": null,
+       "name": null
+      },
+      "to": [],
+      "text": "a reply",
+      "kind": null,
+      "mentions": [],
+      "session": null,
+      "files": [],
+      "library": [],
+      "sources": [],
+      "replies": 0,
+      "last_reply_at": null,
+      "edited_at": null,
+      "deleted": false,
+      "via": null,
+      "request": null,
+      "client_id": null,
+      "mine": false,
+      "notices": [],
+      "passed": [],
+      "rule": null,
+      "seq": 2
+     }
+    ],
+    "more": false,
+    "pending": [
+     {
+      "root": 1,
+      "text": "a reply",
+      "state": "waiting",
+      "code": null,
+      "at": null,
+      "client_id": "k2",
+      "conv": "c_general"
+     }
+    ],
+    "have": 2,
+    "head": 2,
+    "floor": 0,
+    "stale": false
+   }
+  }
+ ],
+ "chatUpload": [
+  {
+   "status": 200,
+   "content_type": "application/json",
+   "body": {
+    "file": "f10",
+    "name": "notes.txt",
+    "type": "text/plain",
+    "size": 15,
+    "state": "queued",
+    "masked": false
+   }
+  }
+ ]
+}

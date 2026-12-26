@@ -40,9 +40,9 @@ describe("VisualsButton", () => {
 
   it("keeps the dot while the plan holds work, after the plan is read", () => {
     const { rerender } = renderButton([plan({ unread: true })]);
-    expect(screen.getByTestId("visuals-dot").getAttribute("aria-label")).toBe("holding");
+    expect(screen.getByRole("img", { name: "holding" })).toBeTruthy();
     rerender(<VisualsButton visuals={[plan({ unread: false })]} onOpen={() => {}} />);
-    expect(screen.getByTestId("visuals-dot").getAttribute("aria-label")).toBe("holding");
+    expect(screen.getByRole("img", { name: "holding" })).toBeTruthy();
   });
 
   it("renders the Docs list without author avatars", () => {
@@ -56,12 +56,12 @@ describe("VisualsButton", () => {
   it("clears the dot once the plan stops holding", () => {
     const { rerender } = renderButton([plan({ holding: 3 })]);
     rerender(<VisualsButton visuals={[plan({ holding: 0 })]} onOpen={() => {}} />);
-    expect(screen.queryByTestId("visuals-dot")).toBeNull();
+    expect(screen.queryByRole("img", { name: /^(holding|unread)$/ })).toBeNull();
   });
 
   it("keeps the unread dot for an unread doc that holds nothing", () => {
     renderButton([doc({ id: "v_1", unread: true })]);
-    expect(screen.getByTestId("visuals-dot").getAttribute("aria-label")).toBe("unread");
+    expect(screen.getByRole("img", { name: "unread" })).toBeTruthy();
   });
 
   it("renders the page icon without a visible label and names the button accessibly", () => {

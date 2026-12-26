@@ -30,6 +30,9 @@ Resources:
       ClientIdList:
         - sts.amazonaws.com
 
+  # A resource named here by a literal ARN string (!Sub in a trust or policy
+  # document) needs Ref, GetAtt or DependsOn so CloudFormation orders them, also
+  # when a condition can disable it. Lint the template before pushing.
   BrindleCiRole:
     Type: AWS::IAM::Role
     Properties:

@@ -25,6 +25,7 @@ from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimat
 from brindle import supervisor_recovery
 from brindle import model_choice
 from brindle.pro import brief_learning
+from brindle.chat_verbs import DESCRIPTIONS as _VERB_HELP
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
 from brindle.profiles import list_profiles, load_profile
@@ -76,7 +77,7 @@ class _Server(MCPServer):
 
             if not doc_questions.tool_allowed(_calling_agent(), name):
                 raise ToolError("This read-only supervisor can only answer its design question.")
-            refused = coordinator.refusal(_calling_agent(), name)
+            refused = coordinator.refusal(_calling_agent(), name) or _chat_refusal(_calling_agent(), name)
             if refused:
                 raise ToolError(refused)
             result = await super().call_tool(name, arguments, context)
@@ -125,9 +126,11 @@ class _Server(MCPServer):
 
         agent = _calling_agent()
         hidden = () if visuals.enabled() else VISUAL_TOOLS
+        offered = _chat_verbs(agent)        # the chat verbs: an offered session's lead, a request's lead its own
         tools = [t for t in await super().list_tools()
                  if coordinator.refusal(agent, t.name) is None and t.name not in hidden
-                 and doc_questions.tool_allowed(agent, t.name)]
+                 and doc_questions.tool_allowed(agent, t.name)
+                 and _chat_refusal(agent, t.name, offered) is None]
         if pidctl.WINDOWS:   # the shell checks run in there, where the model writes one
             tools = [t.model_copy(update={"description": f"{t.description or ''}\n\n{spawn.CMD_CHECK_NOTE}"})
                      if t.name in CHECK_TOOLS else t for t in tools]
@@ -665,6 +668,109 @@ def withdraw_plan_ask(plan_id: str) -> str:
     except ServiceError as e:
         raise ToolError(e.message) from e
     return f"Withdrew the approval request for plan {plan_id}, Version {got['version']}."
+
+
+class PlanDifference(BaseModel):
+    id: str = Field(description="your stable id, 1-32 letters, digits, _ or -; use the same one in every report")
+    kind: Literal["missing", "different", "extra"] = Field(
+        description="missing (in the plan, not in the code), different, or extra (in the code, not in the plan)")
+    section: str | None = Field(default=None, description="the plan section's id, as read_plan lists it; leave "
+                                "out only for an extra")
+    plan_says: str = Field(default="", description="what the plan says, in a sentence or two")
+    code_does: str = Field(default="", description="what the code does instead")
+    refs: list[str] = Field(default_factory=list, description="where, from the repo root: src/a.py:12")
+    fixed: bool = Field(default=False, description="true once you fixed one the person sent back and checked it")
+
+
+@mcp.tool()
+def compare_plan_with_code(plan_id: str) -> str:
+    """Supervisors: check a plan against the code, when the person asks in any words:
+    "compare the plan with the code", "does the plan still match what we built?", "what
+    drifted from the plan?", "update the plan to reflect as-built". It starts comparing
+    the plan's latest approved version (a plan in this repository). It approves nothing
+    and changes neither plan nor code: the person decides on each difference in the
+    app, and approves any updated plan there. If a comparison is already under way it
+    says where it stands. When this session works on the plan, the reply says what to
+    do now."""
+    from brindle import plan_as_built, plan_reattach, plans, visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    caller, _ = _caller(db)
+    try:
+        visuals.require_enabled()
+        p = plans.get(db, plan_id)
+        root_id = plans.require_repo_supervisor(db, caller, p)
+        mine = plan_reattach.builder_of(db, p) == root_id
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_approved", "This plan has no approved version yet.", 409)
+        at = plans.comparison_standing(db, p)
+        started = False
+        # "comparing" is compare's double press: it only tells a session that replaced one that ended.
+        if at is None or at["turn_of"] is None or at["state"] == "comparing":
+            turn = at["turn"] if at and at["version"] == latest["version"] else 0
+            started = plan_as_built.compare(db, p["id"], latest["version"], turn, supervisor=caller)["changed"]
+            at = plans.comparison_standing(db, p)
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    if mine and at["turn_of"] == "session":
+        row = plan_as_built._row(db.conn, p["id"], at["version"])
+        return ("Go ahead now; this session works on the plan.\n"
+                + plan_as_built._message(p, row, plan_as_built._differences(db.conn, p["id"], at["version"])))
+    who = {"person": "the person", "session": "the plan's session"}.get(at["turn_of"])
+    said = (f"Started comparing version {at['version']} of plan {plan_id} with the code."
+            if started else f"Version {at['version']} of plan {plan_id} has already been compared, or is being compared.")
+    return (f"{said} Turn: {who or 'nobody'}. Differences undecided: {at['undecided']}. {at['next']} "
+            "The person decides on each difference in the app.")
+
+
+@mcp.tool()
+def report_plan_differences(plan_id: str, version: int, commit: str, differences: list[PlanDifference]) -> str:
+    """Supervisors: when asked to compare your plan's version with the code, record
+    every difference you found; an empty list means the code matches the plan. The
+    person then marks each one fix or accept: that choice is theirs. After fixing the
+    ones they sent back, report each again by its id, with fixed=true or as it still
+    differs. One you leave out stays as it was, and you say it still holds. commit: the
+    commit you read the code at, which must be your branch's HEAD with nothing
+    uncommitted; if the code has moved since, check it again first."""
+    from brindle import plan_as_built
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    caller, _ = _caller(db)
+    try:
+        return json.dumps(plan_as_built.report(db, caller, plan_id, version, commit,
+                                               [d.model_dump() for d in differences]))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+
+
+@mcp.tool()
+def propose_as_built(plan_id: str, version: int, turn: int, edits: list[PlanEdit]) -> str:
+    """Supervisors: when asked to update your plan to as-built, write it as the code has
+    it: `edits` as in propose_plan, always against that version's own text. `turn`: the
+    one in the latest request, or the latest reply of this tool or report_plan_differences.
+    Change only the text of the sections the accepted differences name: then it is the
+    plan's next version at once. Anything else changed (another section, or one added,
+    renamed or removed) and the person reads it and approves it first. The build
+    goes on meanwhile, and no task starts or stops. While it waits for the person, sending
+    it again replaces the text. Refused if the code has moved past the commit you last
+    reported on: check it again and call report_plan_differences first, with an empty
+    list if nothing else differs."""
+    from brindle import plan_as_built
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    caller, _ = _caller(db)
+    try:
+        got = plan_as_built.propose(db, caller, plan_id, version, turn, [e.model_dump() for e in edits])
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    if got["version"]:
+        return f"Plan {plan_id} is updated to match the code: version {got['version']} (r{got['rev']})."
+    return (f"The as-built text of plan {plan_id} (r{got['rev']}) is with the person, who approves it in the app. "
+            f"To replace it, send it again with turn={got['turn']}.")
 
 
 @mcp.tool()
@@ -1959,7 +2065,8 @@ def who_is_working(paths: list[str] | None = None, query: str | None = None) -> 
 
 def _decision_line(d: dict) -> str:
     why = f" Why: {d['rationale']}" if d["rationale"] else ""
-    return (f"{d['id'][:8]} [{', '.join(d['scope']) or 'whole repo'}] {d['topic']}: {d['body']}{why}")
+    unshared = f" (Not shared with your team: {d['not_shared']}.)" if d.get("not_shared") else ""
+    return (f"{d['id'][:8]} [{', '.join(d['scope']) or 'whole repo'}] {d['topic']}: {d['body']}{why}{unshared}")
 
 
 @mcp.tool()
@@ -1994,6 +2101,8 @@ def record_decision(topic: str, decision: str, rationale: str, paths: list[str] 
                 f"{_decision_line(existing)}\nPass supersedes={existing['id'][:8]} to replace it.")
     told = knowledge.notify_decision(db, target.repo_root, made, root_id)
     text = f"Recorded decision {made['id'][:8]}."
+    if made.get("not_shared"):
+        text += f" It was recorded on this machine but not shared with your team: {made['not_shared']}."
     if made["supersedes"]:
         text += f" It supersedes {made['supersedes'][:8]}."
     if told:
@@ -2186,10 +2295,12 @@ def list_agent_profiles() -> str:
     IDs are listed for when the person explicitly requests one."""
     db = DB()
     _, here = _caller(db)
+    from brindle import model_access
     from brindle.providers import unusable
 
+    cfg = load_repo_config(here.repo_root)
     usable = {}
-    agent_lines, pinned_lines, model_lines = [], [], []
+    agent_lines, pinned_lines, model_lines, skipped = [], [], [], []
     for p in list_profiles(here.repo_root):
         if autopilot.routed_agent(p.name, here.repo_root):
             agent_lines.append(f"{p.name}: {p.description}")
@@ -2199,12 +2310,16 @@ def list_agent_profiles() -> str:
         if key not in usable:
             usable[key] = unusable(p.provider, p.env) is None
         if usable[key]:
+            if cfg.skip_unrunnable and (reason := model_access.profile_unrunnable(p, here.repo_root)):
+                skipped.append(f"{p.name} ({p.provider}): {reason}")
+                continue
             lines = model_lines if model_choice.named_model(p.name, here.repo_root) else pinned_lines
             lines.append(f"{p.name} ({p.provider}): {p.description}")
     return "\n".join([
         "Agents (pass as agent_profile with a weight; it runs on the model routing picks for that size):",
         *agent_lines, "", "Other profiles:", *pinned_lines, "",
-        "Built-in models (only with the person's request in asked):", *model_lines])
+        "Built-in models (only with the person's request in asked):", *model_lines,
+        *(["", "Skipped models:", *skipped] if skipped else [])])
 
 
 @mcp.tool()
@@ -2660,6 +2775,8 @@ def handover(to: str, note: str | None = None) -> str:
     the new supervisor needs) move across, and the new supervisor's first
     message carries the note. Afterwards you have nothing left to supervise:
     tell the user and stop."""
+    from brindle import session_switch
+
     db = DB()
     caller, _ = _caller(db)
     if not caller:
@@ -2670,6 +2787,7 @@ def handover(to: str, note: str | None = None) -> str:
     if not ws:
         return "No session to hand over."
     try:
+        session_switch.check_may_move(db, root_id)
         dest = workspaces.checkout_for_target(db, ws.path, to)
         h = sessions.handover_to(db, root_id, dest, note, pause_old=False)
     except (git.GitError, workspaces.WorkspaceError, agents.AgentError, ValueError) as e:
@@ -3101,11 +3219,14 @@ def _report_server_exit(error: Exception | None = None) -> None:
     )
     logger = logging.getLogger(__name__)
     logger.error(notice, exc_info=error is not None)
+    agent_id = os.environ.get("BRINDLE_AGENT_ID")
+    if not agent_id:
+        # No recipient. Creating an empty database here can race the replacement's schema check.
+        return
     try:
         db = DB()
         try:
-            agent_id = os.environ.get("BRINDLE_AGENT_ID")
-            agent = db.get_agent(agent_id) if agent_id else None
+            agent = db.get_agent(agent_id)
             if agent is None or agent.provider == "native" or not agents.is_alive(agent):
                 return
             # send_message normally holds the body for read_messages. Push
@@ -3125,6 +3246,82 @@ def _wants_reload(reloaded: bool) -> bool:
     migrated the database. A server that a reload started and still finds
     the database newer than its code gets nothing from another one."""
     return upgrade.install.changed() or (not reloaded and migrated_by_newer())
+
+
+# -- Team chat: the verbs (card s2; docs/design/team-chat/spec.md, 5.10) -----------------------------
+#
+# Each is chat_verbs' function, registered once here and once in native/tools.py (chat_tools). Only an
+# offered session's lead sees or may call them (_chat_refusal, in list_tools and call_tool).
+
+
+def _chat_verbs(agent: Agent | None) -> tuple[str, ...]:
+    from brindle import chat_verbs
+
+    return () if agent is None else chat_verbs.verbs(DB(), agent.id)
+
+
+def _chat_refusal(agent: Agent | None, name: str, offered: tuple[str, ...] | None = None) -> str | None:
+    from brindle import chat_verbs
+
+    if name not in chat_verbs.VERBS:
+        return None
+    offered = _chat_verbs(agent) if offered is None else offered
+    if not offered:
+        return ("Team chat verbs are for an offered session's lead: this session is private, its repository "
+                "isn't linked to a channel you are in, or Team chat is off.")
+    if name not in offered:
+        return ("This session was started for a work request: in Team chat it reports on that request "
+                "(team_request_status) and reads it, nothing else.")
+    return None
+
+
+def _verb(name: str, args: dict) -> str:
+    from brindle import chat_verbs
+    from brindle.service.errors import ServiceError
+
+    given = {k: v for k, v in args.items() if v is not None}
+    given[chat_verbs.CALLER] = os.environ.get("BRINDLE_AGENT_ID") or ""
+    try:
+        return getattr(chat_verbs, name)(given)
+    except (chat_verbs.VerbError, ServiceError) as e:
+        raise ToolError(str(e)) from None
+
+
+@mcp.tool(description=_VERB_HELP["team_search"])
+def team_search(area: str, query: str, channel: str | None = None, sender: str | None = None,
+                after: str | None = None, before: str | None = None, thread: str | None = None,
+                limit: int | None = None, cursor: str | None = None) -> str:
+    return _verb("team_search", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_read"])
+def team_read(id: str, area: str | None = None, around: int | None = None, section: str | None = None) -> str:  # noqa: A002
+    return _verb("team_read", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_list"])
+def team_list(area: str, channel: str | None = None, what: str | None = None, repo: str | None = None,
+              limit: int | None = None, cursor: str | None = None, thread: str | None = None,
+              id: str | None = None) -> str:  # noqa: A002
+    return _verb("team_list", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_propose"])
+def team_propose(area: str, body: dict, idempotency_key: str | None = None) -> str:
+    return _verb("team_propose", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_send_work_request"])
+def team_send_work_request(to: str, channel: str, title: str, text: str, repo: str | None = None,
+                           branch: str | None = None, may_write_files: bool | None = None,
+                           idempotency_key: str | None = None) -> str:
+    return _verb("team_send_work_request", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_request_status"])
+def team_request_status(id: str, action: str | None = None, text: str | None = None,  # noqa: A002
+                        summary: str | None = None, reason: str | None = None) -> str:
+    return _verb("team_request_status", locals())
 
 
 def _reload_policy(backend: bool) -> Callable[[bool], bool]:

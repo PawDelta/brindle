@@ -1,31 +1,35 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useRef } from "react";
 import { oauthLoopback, pkce, randomOAuthValue } from "../api/loopback";
-import { openExternal } from "../api/open";
+import type { OpenUrl } from "../api/open";
 import type { DaemonClient } from "../api/client";
 import { DaemonError } from "../api/errors";
-import { withMediaSwitchWrite } from "./enabled";
+import { changeMediaStore, mediaSessionRevision, mediaStoreChanging, waitForMediaStoreChange } from "./enabled";
 
-const shell = { ...oauthLoopback, openUrl: openExternal };
-let signingIn = false;
-const revisions = new WeakMap<DaemonClient, number>();
-const sessionListeners = new Set<(client: DaemonClient, origin?: AbortSignal) => void>();
+export { mediaSessionRevision, recoverMediaStore, subscribeMediaSession, syncMediaStore, useMediaSessionRevision } from "./enabled";
 
-export function subscribeMediaSession(listener: (client: DaemonClient, origin?: AbortSignal) => void) {
-  sessionListeners.add(listener);
-  return () => { sessionListeners.delete(listener); };
-}
+/* The sign-in or disconnect under way. */
+let signingIn: symbol | undefined;
 
-export function mediaSessionRevision(client: DaemonClient | null | undefined) {
-  return client ? revisions.get(client) ?? 0 : 0;
-}
+export type MediaAction = {
+  canWrite(): boolean;
+  acceptReply(): Promise<boolean>;
+};
 
-export function useMediaSessionRevision(client: DaemonClient | null | undefined) {
-  return useSyncExternalStore(subscribeMediaSession, () => mediaSessionRevision(client));
-}
-
-function publishSession(client: DaemonClient, origin?: AbortSignal) {
-  revisions.set(client, mediaSessionRevision(client) + 1);
-  for (const listener of sessionListeners) listener(client, origin);
+// Take this before queueing or awaiting work so its continuations stay with the original store.
+export function useCaptureMediaAction(client: DaemonClient | null | undefined) {
+  const latest = useRef(client);
+  latest.current = client;
+  return useCallback((): MediaAction => {
+    const revision = mediaSessionRevision(client);
+    const sameSession = () => client === latest.current && revision === mediaSessionRevision(client);
+    return {
+      canWrite: () => sameSession() && !mediaStoreChanging(client),
+      async acceptReply() {
+        while (client && sameSession() && mediaStoreChanging(client)) await waitForMediaStoreChange(client);
+        return sameSession();
+      },
+    };
+  }, [client]);
 }
 
 export function isEncoreSignedOut(error: unknown): boolean {
@@ -34,42 +38,42 @@ export function isEncoreSignedOut(error: unknown): boolean {
 
 export async function signInToMediaServer(client: DaemonClient, signal: AbortSignal, options: {
   onExchange?: () => void;
-  enable?: boolean;
 } = {}) {
   if (signingIn) throw new Error("An Encore sign-in is already in progress.");
-  signingIn = true;
+  const attempt = signingIn = Symbol();
+  const free = () => { if (signingIn === attempt) signingIn = undefined; };
   try {
-    return await signInToMedia(async (code, verifier) => {
-      signal.throwIfAborted();
-      options.onExchange?.();
-      const { result: session, switchState } = await withMediaSwitchWrite(client,
-        () => client.exchangeMediaSession(code, verifier), (result) => options.enable === true && result.connected);
-      // Navigation can cancel browser continuation after submission. Readers still need the saved session.
-      publishSession(client, signal);
-      return { session, switchState };
+    return await signInToMedia((code, verifier) => {
+      // Navigation can cancel browser continuation after submission. Readers still need the saved session, so the change
+      // goes on, and the next one waits for it.
+      signal.addEventListener("abort", free, { once: true });
+      return changeMediaStore(client, (enable) => {
+        options.onExchange?.();
+        return client.exchangeMediaSession(code, verifier, enable);
+      }, signal);
     }, signal);
   } finally {
-    signingIn = false;
+    signal.removeEventListener("abort", free);
+    free();
   }
 }
 
 export async function disconnectMediaServer(client: DaemonClient) {
   if (signingIn) throw new Error("An Encore sign-in is already in progress.");
-  signingIn = true;
+  signingIn = Symbol();
   try {
-    const { result } = await withMediaSwitchWrite(client, () => client.disconnectMediaServer());
-    publishSession(client);
-    return result;
+    return (await changeMediaStore(client, () => client.disconnectMediaServer())).session;
   } finally {
-    signingIn = false;
+    signingIn = undefined;
   }
 }
 
 export async function signInToMedia<T>(
   exchange: (code: string, verifier: string) => Promise<T>,
   signal: AbortSignal,
-  deps = shell,
+  shell?: typeof oauthLoopback & { openUrl: OpenUrl },
 ): Promise<T> {
+  const deps = shell ?? { ...oauthLoopback, openUrl: (await import("../api/open")).openExternal };
   const { verifier, challenge } = await pkce();
   const state = randomOAuthValue();
   signal.throwIfAborted();

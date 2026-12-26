@@ -11,6 +11,8 @@ export interface ApiSchema {
   ActionTerminalDTO: ActionTerminalDTO;
   ActivePingStatusDTO: ActivePingStatusDTO;
   AgentDTO: AgentDTO;
+  AgentDoctorFindingDTO: AgentDoctorFindingDTO;
+  AgentsDoctorDTO: AgentsDoctorDTO;
   AllowAllGrantDTO: AllowAllGrantDTO;
   AllowAllPlanDTO: AllowAllPlanDTO;
   AskDTO: AskDTO;
@@ -20,19 +22,95 @@ export interface ApiSchema {
   AskScopeDTO: AskScopeDTO;
   AwsProfileDTO: AwsProfileDTO;
   AzureOptionsDTO: AzureOptionsDTO;
+  ChatActDTO: ChatActDTO;
+  ChatActedDTO: ChatActedDTO;
+  ChatAddMembersDTO: ChatAddMembersDTO;
+  ChatAgentDTO: ChatAgentDTO;
+  ChatAgentsDTO: ChatAgentsDTO;
   ChatAttachmentDTO: ChatAttachmentDTO;
+  ChatByDTO: ChatByDTO;
+  ChatChannelOpenPlanDTO: ChatChannelOpenPlanDTO;
+  ChatChannelPlanTitleDTO: ChatChannelPlanTitleDTO;
+  ChatChannelTeamDTO: ChatChannelTeamDTO;
+  ChatConvDTO: ChatConvDTO;
+  ChatConvLinkDTO: ChatConvLinkDTO;
+  ChatCreateAgentDTO: ChatCreateAgentDTO;
+  ChatCreateConvDTO: ChatCreateConvDTO;
+  ChatDecideDTO: ChatDecideDTO;
+  ChatDecidedDTO: ChatDecidedDTO;
+  ChatEditDTO: ChatEditDTO;
+  ChatExchangeDTO: ChatExchangeDTO;
+  ChatFileDTO: ChatFileDTO;
+  ChatFollowDTO: ChatFollowDTO;
+  ChatFollowedThreadDTO: ChatFollowedThreadDTO;
+  ChatGrantsDTO: ChatGrantsDTO;
+  ChatHitDTO: ChatHitDTO;
+  ChatInboxDTO: ChatInboxDTO;
+  ChatLibraryLinkDTO: ChatLibraryLinkDTO;
+  ChatLibraryLinksDTO: ChatLibraryLinksDTO;
+  ChatLibraryReviewDTO: ChatLibraryReviewDTO;
+  ChatLibrarySignOffDTO: ChatLibrarySignOffDTO;
+  ChatLinksDTO: ChatLinksDTO;
+  ChatLogDTO: ChatLogDTO;
+  ChatMeDTO: ChatMeDTO;
+  ChatMemberDTO: ChatMemberDTO;
+  ChatMentionDTO: ChatMentionDTO;
   ChatMessageDTO: ChatMessageDTO;
+  ChatOpenChannelDTO: ChatOpenChannelDTO;
+  ChatOrderColumnsDTO: ChatOrderColumnsDTO;
+  ChatOrderDTO: ChatOrderDTO;
+  ChatPageDTO: ChatPageDTO;
+  ChatPartyDTO: ChatPartyDTO;
+  ChatPatchAgentDTO: ChatPatchAgentDTO;
+  ChatPatchConvDTO: ChatPatchConvDTO;
+  ChatPendingDTO: ChatPendingDTO;
+  ChatPostDTO: ChatPostDTO;
+  ChatPrefsDTO: ChatPrefsDTO;
+  ChatPrincipalDTO: ChatPrincipalDTO;
+  ChatPrivateDTO: ChatPrivateDTO;
+  ChatProposalDTO: ChatProposalDTO;
+  ChatProposalsDTO: ChatProposalsDTO;
+  ChatReadDTO: ChatReadDTO;
+  ChatRepoDTO: ChatRepoDTO;
+  ChatRequestDTO: ChatRequestDTO;
+  ChatRequestsDTO: ChatRequestsDTO;
   ChatResultDTO: ChatResultDTO;
+  ChatSendDTO: ChatSendDTO;
+  ChatSenderDTO: ChatSenderDTO;
+  ChatSessionDTO: ChatSessionDTO;
+  ChatSetMeDTO: ChatSetMeDTO;
+  ChatSlackChannelDTO: ChatSlackChannelDTO;
+  ChatSlackDTO: ChatSlackDTO;
+  ChatSlackLinkDTO: ChatSlackLinkDTO;
+  ChatSlackTeamDTO: ChatSlackTeamDTO;
+  ChatSlackUrlDTO: ChatSlackUrlDTO;
+  ChatSourceDTO: ChatSourceDTO;
+  ChatStateDTO: ChatStateDTO;
+  ChatSuggestionDTO: ChatSuggestionDTO;
+  ChatTeamRuleDTO: ChatTeamRuleDTO;
+  ChatTeamRulesDTO: ChatTeamRulesDTO;
+  ChatThreadsDTO: ChatThreadsDTO;
+  ChatWhoDTO: ChatWhoDTO;
   CloudLoginDTO: CloudLoginDTO;
   CloudOptionsDTO: CloudOptionsDTO;
   ConnectionReadyDTO: ConnectionReadyDTO;
   DecisionDTO: DecisionDTO;
+  DefinitionAuditDTO: DefinitionAuditDTO;
+  DefinitionDTO: DefinitionDTO;
+  DefinitionMarkdownDTO: DefinitionMarkdownDTO;
+  DefinitionPreviewDTO: DefinitionPreviewDTO;
+  DefinitionReadDTO: DefinitionReadDTO;
+  DefinitionRemovedDTO: DefinitionRemovedDTO;
+  DefinitionResultDTO: DefinitionResultDTO;
+  DefinitionSuggestionDTO: DefinitionSuggestionDTO;
+  DefinitionSuggestionsDTO: DefinitionSuggestionsDTO;
   DesignAccessRequestDTO: DesignAccessRequestDTO;
   DesignLinkDTO: DesignLinkDTO;
   DesignLinkScopeDTO: DesignLinkScopeDTO;
   DesignShareLinkDTO: DesignShareLinkDTO;
   DesignSignOffDTO: DesignSignOffDTO;
   DesignTaskDTO: DesignTaskDTO;
+  Forecast: Forecast;
   GcloudOptionsDTO: GcloudOptionsDTO;
   GitHubConnectionDTO: GitHubConnectionDTO;
   GoalDTO: GoalDTO;
@@ -87,9 +165,11 @@ export interface ApiSchema {
   PlanAssignedDTO: PlanAssignedDTO;
   PlanBuildDTO: PlanBuildDTO;
   PlanCommentDTO: PlanCommentDTO;
+  PlanComparisonDTO: PlanComparisonDTO;
   PlanDTO: PlanDTO;
   PlanDecisionDTO: PlanDecisionDTO;
   PlanDeliveryItemDTO: PlanDeliveryItemDTO;
+  PlanDifferenceDTO: PlanDifferenceDTO;
   PlanDraftReviewerDTO: PlanDraftReviewerDTO;
   PlanGateDTO: PlanGateDTO;
   PlanGatePolicyDTO: PlanGatePolicyDTO;
@@ -129,12 +209,18 @@ export interface ApiSchema {
   QueuedChatMessageDTO: QueuedChatMessageDTO;
   RepoDTO: RepoDTO;
   RoutingAgentDTO: RoutingAgentDTO;
+  RoutingConvertedDTO: RoutingConvertedDTO;
   RoutingDTO: RoutingDTO;
   RoutingKindDTO: RoutingKindDTO;
   RoutingLockDTO: RoutingLockDTO;
+  RoutingMigrationDTO: RoutingMigrationDTO;
   RoutingModelOrderDTO: RoutingModelOrderDTO;
+  RoutingPickDTO: RoutingPickDTO;
+  RoutingPlanDTO: RoutingPlanDTO;
   RoutingPolicyDTO: RoutingPolicyDTO1;
   RoutingProfileDTO: RoutingProfileDTO;
+  RoutingRule: RoutingRule;
+  RoutingRuleUpdateDTO: RoutingRuleUpdateDTO;
   RoutingSavedOrderDTO: RoutingSavedOrderDTO;
   RoutingSettingDTO: RoutingSettingDTO;
   RoutingSizeOrdersDTO: RoutingSizeOrdersDTO;
@@ -143,17 +229,20 @@ export interface ApiSchema {
   RuleDTO: RuleDTO;
   SavedActionDTO: SavedActionDTO;
   SessionDTO: SessionDTO;
+  SessionTokenSavingDTO: SessionTokenSavingDTO;
   ShareLinkSettingsDTO: ShareLinkSettingsDTO;
   SharePeopleDTO: SharePeopleDTO;
   SharePersonDTO: SharePersonDTO;
   ShareTeamDTO: ShareTeamDTO;
   SharedDesignDTO: SharedDesignDTO;
   SignoffDTO: SignoffDTO;
+  SkippedModelDTO: SkippedModelDTO;
   StoppedAgentDTO: StoppedAgentDTO;
   VisualAnswerDTO: VisualAnswerDTO;
   VisualChoiceDTO: VisualChoiceDTO;
   VisualDTO: VisualDTO;
   VisualOptionDTO: VisualOptionDTO;
+  WindowForecast: WindowForecast;
   WorkspaceDTO: WorkspaceDTO;
 }
 /**
@@ -303,6 +392,28 @@ export interface NativeSubagentDTO {
   ended_at?: number | null;
   id: string;
   started_at: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "AgentDoctorFindingDTO".
+ */
+export interface AgentDoctorFindingDTO {
+  acknowledged: boolean;
+  agent: string | null;
+  alternatives: string[];
+  fallback: {
+    [k: string]: string | null;
+  };
+  model: string;
+  reason: string;
+  sizes: string[];
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "AgentsDoctorDTO".
+ */
+export interface AgentsDoctorDTO {
+  findings: AgentDoctorFindingDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -500,12 +611,516 @@ export interface AzureOptionsDTO {
   tenant_id: string;
 }
 /**
+ * ``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)
+ * or reject (``reason``), the assignee's; or delete, its sender's; or stop, the assignee's for the
+ * session working on an outside request here. If the request is still in the state ``expect`` the
+ * person saw.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatActDTO".
+ */
+export interface ChatActDTO {
+  action: "accept" | "reject" | "delete" | "stop";
+  expect?: "submitted" | "working";
+  reason?: string;
+  repo?: string | null;
+}
+/**
+ * What accept or reject answers: the request as the server now has it and, after an accept, the
+ * session started for it. ``pending``: the server could not be reached; the act is in the outbox and
+ * nothing has started.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatActedDTO".
+ */
+export interface ChatActedDTO {
+  pending?: boolean;
+  provider?: string | null;
+  request: ChatRequestDTO;
+  session?: string | null;
+}
+/**
+ * server.md's ``Request`` (a work request), with brindle's ``mine`` (the signed-in person is its
+ * ``assignee`` or its ``sender``), ``actions`` (what the person may do with it now) and ``session``
+ * (the session this machine started for it, when there is one).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatRequestDTO".
+ */
+export interface ChatRequestDTO {
+  about?: {
+    [k: string]: unknown;
+  };
+  actions?: ("accept" | "reject" | "delete" | "stop")[];
+  allow?: {
+    [k: string]: unknown;
+  };
+  conv?: string;
+  created_at?: number | null;
+  exchange?: ChatExchangeDTO[];
+  from?: ChatPartyDTO;
+  kind?: string;
+  mine?: ("assignee" | "sender") | null;
+  offer?: "plan" | null;
+  open_question?: boolean;
+  pending_decision?: ("accept" | "reject") | null;
+  preset?: string | null;
+  refused_action?: string | null;
+  refused_code?: string | null;
+  refused_detail?: string | null;
+  request: string;
+  seq?: number;
+  session?: string | null;
+  state?: string;
+  text?: string;
+  title?: string;
+  to?: ChatPartyDTO;
+  version?: number | null;
+  via?: string | null;
+  waited?: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatExchangeDTO".
+ */
+export interface ChatExchangeDTO {
+  at?: number | null;
+  by?: ChatPartyDTO | null;
+  text?: string;
+  type?: string;
+}
+/**
+ * A request's ``from`` or ``to``: server.md's ``By`` (an outside agent is ``kind`` ``agent`` with
+ * its ``agent`` id; the server sends no name for one), or ``{"sub"}`` for the assignee.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPartyDTO".
+ */
+export interface ChatPartyDTO {
+  agent?: string | null;
+  handle?: string | null;
+  kind?: string;
+  name?: string | null;
+  session?: string | null;
+  sub?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatAddMembersDTO".
+ */
+export interface ChatAddMembersDTO {
+  add: ChatWhoDTO[];
+  notify_seq?: number | null;
+}
+/**
+ * server.md's ``Who``, as the app may name one: a person or a team (r1) to add. The server's other
+ * kinds (``role``, ``author``) are passed through where it sends them, never asked for here.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatWhoDTO".
+ */
+export interface ChatWhoDTO {
+  id: string;
+  kind: "person" | "team";
+}
+/**
+ * server.md's ``Agent``: an outside agent the organization registered (never its token, except
+ * ``token`` once, in the answer that made it).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatAgentDTO".
+ */
+export interface ChatAgentDTO {
+  agent: string;
+  callback_url?: string | null;
+  created_at?: number | null;
+  created_by?: string | null;
+  grants?: ChatGrantsDTO;
+  last_used_at?: number | null;
+  name?: string;
+  token?: string | null;
+  version?: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatGrantsDTO".
+ */
+export interface ChatGrantsDTO {
+  channels?: string[];
+  chat?: boolean;
+  learnings?: "none" | "read" | "propose";
+  library?: "none" | "read" | "propose";
+  rules?: "none" | "read" | "propose";
+  work_requests?: boolean;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatAgentsDTO".
+ */
+export interface ChatAgentsDTO {
+  agents?: ChatAgentDTO[];
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatAttachmentDTO".
  */
 export interface ChatAttachmentDTO {
   data_base64: string;
   name: string;
+}
+/**
+ * server.md's ``By``: who wrote a message. ``kind`` is the server's (``person``, ``supervisor``,
+ * ``agent``, ``slack``, ``brindle``, or one added later, shown generically).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatByDTO".
+ */
+export interface ChatByDTO {
+  device?: string | null;
+  handle?: string | null;
+  kind?: string;
+  name?: string | null;
+  session?: string | null;
+  sub?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelOpenPlanDTO".
+ */
+export interface ChatChannelOpenPlanDTO {
+  can_open: true;
+  id: string;
+  stage: "drafting" | "in_review" | "approved" | "building" | "shipped";
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelPlanTitleDTO".
+ */
+export interface ChatChannelPlanTitleDTO {
+  can_open: false;
+  id: string;
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatChannelTeamDTO".
+ */
+export interface ChatChannelTeamDTO {
+  id: string;
+  name: string;
+}
+/**
+ * A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
+ * (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
+ * a Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with
+ * everyone in it: nobody leaves it, or is added or removed by hand.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatConvDTO".
+ */
+export interface ChatConvDTO {
+  behind?: boolean;
+  company?: boolean;
+  conv: string;
+  ended_at?: number | null;
+  floor?: number;
+  head?: number;
+  joined_at?: number | null;
+  links?: ChatConvLinkDTO[];
+  mentions?: number;
+  muted?: boolean;
+  name?: string | null;
+  read_seq?: number;
+  slack?: boolean;
+  slack_channel?: ChatSlackChannelDTO | null;
+  state?: string | null;
+  topic?: string | null;
+  type?: string | null;
+  unread?: boolean;
+  version?: number | null;
+  visibility?: string | null;
+}
+/**
+ * A linked repository: its address, and ``repo_root`` when this machine has a checkout of it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatConvLinkDTO".
+ */
+export interface ChatConvLinkDTO {
+  address: string;
+  repo_root?: string | null;
+}
+/**
+ * The Slack channel a channel is linked to (card b2): its id, and its name as Slack gave it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackChannelDTO".
+ */
+export interface ChatSlackChannelDTO {
+  id: string;
+  name?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatCreateAgentDTO".
+ */
+export interface ChatCreateAgentDTO {
+  callback_url?: string | null;
+  grants?: ChatGrantsDTO;
+  name: string;
+}
+/**
+ * ``POST /v1/chat/conversations``: a channel (``name``, ``visibility``) or a direct message.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatCreateConvDTO".
+ */
+export interface ChatCreateConvDTO {
+  members?: ChatWhoDTO[];
+  name?: string | null;
+  type: "channel" | "dm";
+  visibility?: ("open" | "private") | null;
+}
+/**
+ * ``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or
+ * undo the channel's decision.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatDecideDTO".
+ */
+export interface ChatDecideDTO {
+  action: "add" | "not_now" | "undo";
+  conv: string;
+  expect?: string | null;
+  expect_undecided?: boolean | null;
+  scope?: ("repo" | "channel" | "org") | null;
+  text?: string | null;
+}
+/**
+ * What the decision did: ``rule`` for a team rule the server wrote; ``committed`` is the learned
+ * rule's file for scope ``repo``, written in the repository for the person to commit.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatDecidedDTO".
+ */
+export interface ChatDecidedDTO {
+  committed?: string | null;
+  decided?: string | null;
+  library?: string | null;
+  publication?: ("queued" | "published") | null;
+  rule?: {
+    [k: string]: unknown;
+  } | null;
+}
+/**
+ * ``PATCH …/messages/{seq}``: the new text; ``root`` for a reply in a thread.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatEditDTO".
+ */
+export interface ChatEditDTO {
+  root?: number | null;
+  text: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatFileDTO".
+ */
+export interface ChatFileDTO {
+  file: string;
+  masked?: boolean;
+  name?: string | null;
+  size?: number | null;
+  state?: ("queued" | "sent" | "refused") | null;
+  type?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatFollowDTO".
+ */
+export interface ChatFollowDTO {
+  on: boolean;
+  root: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatFollowedThreadDTO".
+ */
+export interface ChatFollowedThreadDTO {
+  conv: string;
+  conv_name?: string;
+  excerpt?: string;
+  last_reply_at?: number | null;
+  replies?: number;
+  root: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatHitDTO".
+ */
+export interface ChatHitDTO {
+  at?: number | null;
+  by?: ChatByDTO | null;
+  conv: string;
+  root?: number | null;
+  seq: number;
+  snippet?: string;
+}
+/**
+ * A chat Inbox row's own fields (docs/design/team-chat/spec.md 5.9): the server's chat Inbox item,
+ * its ``from`` as ``sender``. ``waiting``: an open question, work request or permission.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatInboxDTO".
+ */
+export interface ChatInboxDTO {
+  conv: string;
+  conv_name?: string | null;
+  count?: number;
+  id?: string | null;
+  key: string;
+  offer?: "plan" | null;
+  org: string;
+  request?: string | null;
+  request_role?: ("assignee" | "sender") | null;
+  root?: number | null;
+  sender?: ChatSenderDTO | null;
+  sender_kind?: string | null;
+  seq?: number | null;
+  session?: string | null;
+  suggestion?: string | null;
+  thread_seq?: number | null;
+  via?: string | null;
+  waiting?: boolean;
+}
+/**
+ * A chat Inbox row's sender (the server's ``from``; Team chat card c2).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSenderDTO".
+ */
+export interface ChatSenderDTO {
+  handle?: string | null;
+  kind?: string;
+  sub?: string | null;
+  tag?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibraryLinkDTO".
+ */
+export interface ChatLibraryLinkDTO {
+  access?: boolean | null;
+  doc: string;
+  kind?: string | null;
+  stage?: string | null;
+  title?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibraryLinksDTO".
+ */
+export interface ChatLibraryLinksDTO {
+  links: ChatLibraryLinkDTO[];
+  review?: ChatLibraryReviewDTO | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibraryReviewDTO".
+ */
+export interface ChatLibraryReviewDTO {
+  can_sign_off?: boolean | null;
+  rev: number;
+  reviewers: PlanDraftReviewerDTO[];
+  sign_offs: ChatLibrarySignOffDTO[];
+}
+/**
+ * A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
+ * person asks for approval, not before.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanDraftReviewerDTO".
+ */
+export interface PlanDraftReviewerDTO {
+  required: boolean;
+  sub: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLibrarySignOffDTO".
+ */
+export interface ChatLibrarySignOffDTO {
+  rev: number;
+  sub: string;
+}
+/**
+ * ``PUT …/links``: local checkouts, each turned into its address by the daemon. ``if_version``:
+ * the conversation's version the app read; without it the daemon reads the current one.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLinksDTO".
+ */
+export interface ChatLinksDTO {
+  if_version?: number | null;
+  repos: string[];
+}
+/**
+ * The person's own session log (one an earlier version uploaded), the server's page unchanged.
+ * ``read_only`` is always true: nothing in it offers an answer to a permission request.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLogDTO".
+ */
+export interface ChatLogDTO {
+  events?: {
+    [k: string]: unknown;
+  }[];
+  head?: number;
+  more?: boolean;
+  read_only?: true;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatMeDTO".
+ */
+export interface ChatMeDTO {
+  handle?: string | null;
+  name?: string | null;
+  notify?: string | null;
+  pause_until?: number | null;
+  photo?: string | number | null;
+  sub?: string | null;
+  told_notify?: string | null;
+}
+/**
+ * A member's row. ``presence``: ``active`` or ``away``; None where the server says neither.
+ * ``added_by``: the sub of whoever added them (or ``brindle``), where the server says.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatMemberDTO".
+ */
+export interface ChatMemberDTO {
+  added_by?: string | null;
+  ai?: boolean;
+  handle?: string | null;
+  kind?: "person" | "team";
+  member?: boolean | null;
+  name?: string | null;
+  photo?: string | number | null;
+  presence?: string | null;
+  size?: number | null;
+  sub?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatMentionDTO".
+ */
+export interface ChatMentionDTO {
+  handle: string;
+  session?: string | null;
+  sub: string;
+  tag?: string | null;
 }
 /**
  * Full user text (typed text then expanded paste chips) and attachment bytes.
@@ -518,12 +1133,428 @@ export interface ChatMessageDTO {
   text: string;
 }
 /**
+ * The discoverable fields of a server ``Conv``. The server list has no count or activity timestamp.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatOpenChannelDTO".
+ */
+export interface ChatOpenChannelDTO {
+  conv: string;
+  name: string;
+  topic: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatOrderColumnsDTO".
+ */
+export interface ChatOrderColumnsDTO {
+  approved?: string[];
+  drafting?: string[];
+  in_review?: string[];
+}
+/**
+ * A channel's Library board order, saved whole by compare-and-set on ``version``.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatOrderDTO".
+ */
+export interface ChatOrderDTO {
+  changed_at?: number | null;
+  changed_by?: string | null;
+  columns?: ChatOrderColumnsDTO1;
+  version?: number;
+}
+export interface ChatOrderColumnsDTO1 {
+  approved?: string[];
+  drafting?: string[];
+  in_review?: string[];
+}
+/**
+ * A window of a conversation (or of a thread) from the cache. ``stale``: a thread the server
+ * could not be asked about just now, so newer replies may be missing.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPageDTO".
+ */
+export interface ChatPageDTO {
+  floor?: number;
+  have?: number;
+  head?: number;
+  messages?: ChatPostDTO[];
+  more?: boolean;
+  pending?: ChatPendingDTO[];
+  stale?: boolean;
+}
+/**
+ * A ``Message``, with brindle's ``mine`` (sent by this account), ``files``, ``library`` and
+ * ``notices`` (the ``Notice`` list of a message this device sent). ``client_id`` is the idempotency
+ * key the server echoes to the message's sender. A reply's ``seq`` is its thread sequence.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPostDTO".
+ */
+export interface ChatPostDTO {
+  at?: number | null;
+  by?: ChatByDTO | null;
+  client_id?: string | null;
+  deleted?: boolean;
+  edited_at?: number | null;
+  files?: ChatFileDTO[];
+  id?: string | null;
+  kind?: string | null;
+  last_reply_at?: number | null;
+  library?: ChatLibraryLinkDTO[];
+  mentions?: ChatMentionDTO[];
+  mine?: boolean;
+  notices?: {
+    [k: string]: unknown;
+  }[];
+  passed?: {
+    [k: string]: unknown;
+  }[];
+  replies?: number;
+  request?: string | null;
+  root?: number | null;
+  rule?: {
+    [k: string]: unknown;
+  } | null;
+  seq: number;
+  session?: {
+    [k: string]: unknown;
+  } | null;
+  sources?: ChatSourceDTO[];
+  text?: string;
+  to?: {
+    [k: string]: unknown;
+  }[];
+  via?: string | null;
+}
+/**
+ * One thing an @brindle answer was taken from. ``linked``: the reader may open it; a source they
+ * may not open is named only.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSourceDTO".
+ */
+export interface ChatSourceDTO {
+  detail?: string | null;
+  id: string;
+  kind: string;
+  linked?: boolean;
+  title?: string | null;
+}
+/**
+ * An outbox row not yet in the cache: ``waiting``, or ``refused`` with the server's ``code``.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPendingDTO".
+ */
+export interface ChatPendingDTO {
+  at?: number | null;
+  client_id: string;
+  code?: string | null;
+  conv: string;
+  operation?: ("post" | "edit" | "delete" | "request") | null;
+  root?: number | null;
+  seq?: number | null;
+  state?: "waiting" | "refused";
+  text?: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPatchAgentDTO".
+ */
+export interface ChatPatchAgentDTO {
+  callback_url?: string | null;
+  grants?: ChatGrantsDTO | null;
+  if_version: number;
+}
+/**
+ * ``PATCH /v1/chat/conversations/{conv}``. ``if_version``: the version the app was showing
+ * (``ChatConvDTO.version``); without it the daemon reads the current one.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPatchConvDTO".
+ */
+export interface ChatPatchConvDTO {
+  if_version?: number | null;
+  name?: string | null;
+  state?: ("active" | "archived") | null;
+  topic?: string | null;
+}
+/**
+ * ``PUT /v1/chat/conversations/{conv}/prefs``: mute the conversation, or follow a thread in it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPrefsDTO".
+ */
+export interface ChatPrefsDTO {
+  follow?: ChatFollowDTO | null;
+  muted?: boolean | null;
+}
+/**
+ * A row of the picker or of Members. ``member``: whether in the conversation named by
+ * ``conv``; ``size``: how many people a team has (a team's ``sub`` is its id); ``ai``: @brindle.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPrincipalDTO".
+ */
+export interface ChatPrincipalDTO {
+  ai?: boolean;
+  handle?: string | null;
+  kind?: "person" | "team";
+  member?: boolean | null;
+  name?: string | null;
+  photo?: string | number | null;
+  size?: number | null;
+  sub?: string | null;
+}
+/**
+ * ``PUT /v1/chat/sessions/{root}/private``.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPrivateDTO".
+ */
+export interface ChatPrivateDTO {
+  private: boolean;
+}
+/**
+ * An outside agent's Library proposal still waiting on a person (UC-84), from its card in ``conv``:
+ * the board shows it as a Drafting card marked with ``proposed_by``. ``title`` and ``text`` are the
+ * agent's words.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatProposalDTO".
+ */
+export interface ChatProposalDTO {
+  area?: string;
+  at?: number | null;
+  code?: string | null;
+  conv: string;
+  proposal: string;
+  proposed_by?: string | null;
+  publication?: ("unfinished" | "queued" | "refused" | "published") | null;
+  seq?: number;
+  text?: string;
+  title?: string;
+  what?: string | null;
+}
+/**
+ * ``GET /v1/chat/proposals?conv=``: the open Library proposals, newest first.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatProposalsDTO".
+ */
+export interface ChatProposalsDTO {
+  next_cursor?: string | null;
+  proposals?: ChatProposalDTO[];
+}
+/**
+ * ``PUT /v1/chat/conversations/{conv}/read``: the newest message read (``root``: a thread's).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatReadDTO".
+ */
+export interface ChatReadDTO {
+  root?: number | null;
+  seq: number;
+}
+/**
+ * A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the
+ * server's own rule (UC-70's suggested channel is one per address, however many checkouts share it).
+ * None: it has none.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatRepoDTO".
+ */
+export interface ChatRepoDTO {
+  address?: string | null;
+  repo_root: string;
+}
+/**
+ * ``GET /v1/chat/requests``: the work requests sent to the person (``role`` assignee) or by them.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatRequestsDTO".
+ */
+export interface ChatRequestsDTO {
+  cursor?: string | null;
+  more?: boolean;
+  requests?: ChatRequestDTO[];
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatResultDTO".
  */
 export interface ChatResultDTO {
   message_id?: string | null;
   status: "delivered" | "queued";
+}
+/**
+ * ``POST /v1/chat/conversations/{conv}/messages``. ``client_id``: the idempotency key, 32 hex
+ * made by the app, so a double click is one row. ``library``: one Library doc id.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSendDTO".
+ */
+export interface ChatSendDTO {
+  client_id: string;
+  expects_answer?: boolean;
+  files?: string[];
+  here?: boolean;
+  library?: string | null;
+  mentions?: ChatMentionDTO[];
+  root?: number | null;
+  text: string;
+}
+/**
+ * A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's stored switch, which
+ * holds whether or not the session is offered), ``offered`` (whether it is offered to the team now: not
+ * private, in a channel the person is in), ``log_delete`` (the delete of the uploaded log a private
+ * session owes: ``waiting`` is queued and goes when the server answers, ``unconfirmed`` is not known to be
+ * queued or was refused, and switching private again repeats it; null when nothing is owed), ``conv`` (the
+ * channel it shows in; empty when not offered), ``state`` (the server's: working, waiting_owner or
+ * idle). ``request`` and ``preset`` are card a3's.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSessionDTO".
+ */
+export interface ChatSessionDTO {
+  conv?: string | null;
+  log_delete?: ("waiting" | "unconfirmed") | null;
+  offered?: boolean;
+  preset?: string | null;
+  private?: boolean;
+  request?: string | null;
+  root_id: string;
+  state?: string | null;
+}
+/**
+ * ``PUT /v1/chat/me``: the person's handle and notification settings. ``pause_until`` (epoch
+ * seconds) 0 or null ends a pause.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSetMeDTO".
+ */
+export interface ChatSetMeDTO {
+  handle?: string | null;
+  notify?: ("all" | "mentions" | "nothing") | null;
+  pause_until?: number | null;
+  told_notify?: ("always" | "asked") | null;
+}
+/**
+ * ``GET /v1/chat/slack`` (card b2): the organization's Slack connection, and whether the person's own
+ * Slack user is linked.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackDTO".
+ */
+export interface ChatSlackDTO {
+  connected?: boolean;
+  connected_at?: number | null;
+  connected_by?: string | null;
+  team?: ChatSlackTeamDTO | null;
+  user_linked?: boolean;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackTeamDTO".
+ */
+export interface ChatSlackTeamDTO {
+  id: string;
+  name?: string | null;
+}
+/**
+ * ``PUT /v1/chat/conversations/{conv}/slack``: the Slack channel's id (``C0123ABCD``).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackLinkDTO".
+ */
+export interface ChatSlackLinkDTO {
+  slack_channel: string;
+}
+/**
+ * ``POST /v1/chat/slack/connect`` and ``…/slack/users/link``: the address to open in the person's
+ * browser (Slack's own sign-in).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackUrlDTO".
+ */
+export interface ChatSlackUrlDTO {
+  url: string;
+}
+/**
+ * ``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
+ * ``chat_off`` or ``entitlement_required``; none while the daemon has not yet read who is signed
+ * in. ``link`` ``unavailable``: the server has no Team chat. ``was_on`` (while off): this computer held
+ * Team chat data for ``org`` before.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatStateDTO".
+ */
+export interface ChatStateDTO {
+  conversations?: ChatConvDTO[];
+  features?: string[];
+  link?: "live" | "connecting" | "offline" | "unavailable";
+  me?: ChatMeDTO | null;
+  on: boolean;
+  org?: string | null;
+  settings?: {
+    [k: string]: unknown;
+  } | null;
+  was_on?: boolean;
+  why_off?: string | null;
+}
+/**
+ * ``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,
+ * as the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``
+ * is this machine's: the file a repository add was written to.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSuggestionDTO".
+ */
+export interface ChatSuggestionDTO {
+  committed?: string | null;
+  decision?: string | null;
+  rule?: ChatTeamRuleDTO | null;
+  waiting?: boolean;
+}
+/**
+ * A team rule in the org library: ``scope`` is ``{"kind": "org"}`` or ``{"kind": "repos",
+ * "repos": [address]}``. ``PUT /v1/chat/rules/{name}`` takes ``text`` and ``scope``.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatTeamRuleDTO".
+ */
+export interface ChatTeamRuleDTO {
+  name: string;
+  scope: {
+    [k: string]: unknown;
+  };
+  text: string;
+}
+/**
+ * The org's team rules, with who last changed the library and when (the server keeps no author
+ * per rule). ``stale``: the library couldn't be fetched, so this is the copy kept on this machine.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatTeamRulesDTO".
+ */
+export interface ChatTeamRulesDTO {
+  rules?: ChatTeamRuleDTO[];
+  stale?: boolean;
+  updated_at?: number | null;
+  updated_by?: string | null;
+  version?: number;
+}
+/**
+ * ``GET /v1/chat/threads``: the threads the person follows, newest reply first.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatThreadsDTO".
+ */
+export interface ChatThreadsDTO {
+  threads?: ChatFollowedThreadDTO[];
 }
 /**
  * A cloud login's state (brindle.cloud_login.status): ``valid`` now,
@@ -588,11 +1619,103 @@ export interface DecisionDTO {
   body: string;
   created_at: number;
   id: string;
+  not_shared?: string | null;
   rationale: string;
   repo_key: string;
   scope: string[];
   status: string;
   topic: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionAuditDTO".
+ */
+export interface DefinitionAuditDTO {
+  event: {
+    [k: string]: unknown;
+  };
+  seq: number;
+}
+/**
+ * A personal agent's definition, as its Markdown file says it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionDTO".
+ */
+export interface DefinitionDTO {
+  description: string;
+  instructions: string;
+  model?: string | null;
+  name: string;
+  role: "developer" | "reviewer";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionMarkdownDTO".
+ */
+export interface DefinitionMarkdownDTO {
+  markdown: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionPreviewDTO".
+ */
+export interface DefinitionPreviewDTO {
+  draft: DefinitionDTO;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionReadDTO".
+ */
+export interface DefinitionReadDTO {
+  definition: DefinitionDTO;
+  ignored?: string[];
+  protected?: string | null;
+  rules?: string[];
+  version: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionRemovedDTO".
+ */
+export interface DefinitionRemovedDTO {
+  previous: string;
+}
+/**
+ * What a save did. ``unchecked``: saved with no scanner to review it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionResultDTO".
+ */
+export interface DefinitionResultDTO {
+  asks_review_choice?: boolean;
+  guidance?: string | null;
+  overridable?: boolean;
+  previous?: string | null;
+  record?: number | null;
+  saved: boolean;
+  verdict: "pass" | "warn" | "block" | "unavailable" | "unchecked";
+  version?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionSuggestionDTO".
+ */
+export interface DefinitionSuggestionDTO {
+  category: string;
+  explanation: string;
+  field: "description" | "instructions";
+  key: string;
+  replacement: string;
+  sentence: string;
+  start: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionSuggestionsDTO".
+ */
+export interface DefinitionSuggestionsDTO {
+  suggestions: DefinitionSuggestionDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -654,6 +1777,33 @@ export interface DesignTaskDTO {
   id: string;
   state: string;
   title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "Forecast".
+ */
+export interface Forecast {
+  governing_window: string | null;
+  model: string | null;
+  next_expiry: number | null;
+  provider: string;
+  state: "unknown" | "on_track" | "shortfall" | "limited";
+  windows: WindowForecast[];
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "WindowForecast".
+ */
+export interface WindowForecast {
+  confident: boolean;
+  exhausts_at: number | null;
+  observed_at: number;
+  projected_percent: number | null;
+  reason: string | null;
+  remaining_per_day: number | null;
+  resets_at: number | null;
+  scope: string;
+  used: number;
 }
 /**
  * brindle's own GitHub sign-in (brindle.github_connect), as every
@@ -773,6 +1923,7 @@ export interface InboxItemDTO {
   access_role?: ("comment" | "edit") | null;
   action?: InboxActionDTO | null;
   agent_id?: string | null;
+  chat?: ChatInboxDTO | null;
   checks_state?: ("passed" | "failed" | "running") | null;
   choices?: InboxChoiceDTO[] | null;
   decision_count?: number | null;
@@ -1485,6 +2636,52 @@ export interface PlanCommentDTO {
   text: string;
 }
 /**
+ * The latest version compared with the code (brindle.plan_as_built), and whose turn it is.
+ * ``state``: comparing (the session compares or re-checks), review (the person chooses),
+ * updating (the session writes the as-built text), proposed (that text, ``as_built_rev``,
+ * changes more than the person accepted, so it waits for them) or closed (a new draft ended it;
+ * Compare opens it again). ``turn`` names this screen: every action sends it back, and an older
+ * one is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the
+ * session that wrote the text. ``session_stopped``: the turn is the session's (comparing,
+ * updating) and the plan's session isn't running.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanComparisonDTO".
+ */
+export interface PlanComparisonDTO {
+  as_built_by?: string | null;
+  as_built_rev?: number | null;
+  asked_at: number;
+  commit_sha?: string | null;
+  differences?: PlanDifferenceDTO[];
+  reported_at?: number | null;
+  session_stopped?: boolean;
+  state: "comparing" | "review" | "updating" | "proposed" | "closed";
+  turn: number;
+  version: number;
+}
+/**
+ * One difference between a plan version and the code (brindle.plan_as_built). The plan's
+ * session writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the
+ * person writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan
+ * has nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.
+ * ``choice`` on an open one: what they chose before a fix came back unfixed.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanDifferenceDTO".
+ */
+export interface PlanDifferenceDTO {
+  choice?: ("fix" | "accept") | null;
+  code_does: string;
+  id: string;
+  kind: "missing" | "different" | "extra";
+  note?: string | null;
+  plan_says: string;
+  refs?: string[];
+  section?: string | null;
+  state: "open" | "to_fix" | "accepted" | "fixed";
+}
+/**
  * A planning doc (brindle.plans): markdown brindle renders itself, split
  * into its ``##`` sections. ``state``: open (the person hasn't decided),
  * redirected (their comments went back; a new revision is coming) or
@@ -1499,6 +2696,7 @@ export interface PlanDTO {
   alongside?: PlanAlongsideDTO[];
   ask?: string | null;
   can_edit?: boolean;
+  comparison?: PlanComparisonDTO | null;
   created_at: number;
   decisions: PlanDecisionDTO[];
   draft_reviewers?: PlanDraftReviewerDTO[];
@@ -1564,17 +2762,6 @@ export interface PlanOptionDTO {
   label: string;
   pros?: string[];
   touches?: string[];
-}
-/**
- * A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
- * person asks for approval, not before.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanDraftReviewerDTO".
- */
-export interface PlanDraftReviewerDTO {
-  required: boolean;
-  sub: string;
 }
 /**
  * A shared plan's build gate (brindle.plans.gate). ``reason``: why it
@@ -1749,8 +2936,9 @@ export interface PlanPausedDTO {
  * One revision of a plan: the supervisor's proposal, the person's edit
  * or accepted suggestion, a teammate's text from the Library (``author``
  * is teammate:<sub>), a new draft opened from a version (``draft``, the
- * version's text unchanged), or a teammate's approved plan this machine built
- * from the Library board (``import``); ``changed``, the sections it changed.
+ * version's text unchanged), a teammate's approved plan this machine built
+ * from the Library board (``import``), or the plan updated to what the code
+ * does (``as_built``); ``changed``, the sections it changed.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanRevisionDTO".
@@ -1760,7 +2948,7 @@ export interface PlanRevisionDTO {
   author: string;
   changed?: string[];
   rev: number;
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   title?: string | null;
 }
 /**
@@ -1862,6 +3050,10 @@ export interface PlanVerdictDTO {
  * open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
  * ``state``: every version but the latest reads ``archived``. ``latest``: the version that
  * approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.
+ * ``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),
+ * which is never built again; ``as_built_commit``, the commit it was checked against, and
+ * ``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who
+ * approved it as built, and when.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanVersionSummaryDTO".
@@ -1869,6 +3061,9 @@ export interface PlanVerdictDTO {
 export interface PlanVersionSummaryDTO {
   approved_at?: number | null;
   approved_by?: string | null;
+  as_built?: boolean;
+  as_built_by?: string | null;
+  as_built_commit?: string | null;
   asked_at?: number | null;
   asked_by?: string | null;
   built_at?: number | null;
@@ -1989,7 +3184,7 @@ export interface PlanRevisionDetailDTO {
   markdown: string;
   rev: number;
   sections: PlanSectionDTO[];
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   split: PlanWorkerDTO[];
   title?: string | null;
 }
@@ -2028,6 +3223,9 @@ export interface PlanVersionActionDTO {
 export interface PlanVersionDTO {
   approved_at?: number | null;
   approved_by?: string | null;
+  as_built?: boolean;
+  as_built_by?: string | null;
+  as_built_commit?: string | null;
   ask?: string | null;
   asked_at?: number | null;
   asked_by?: string | null;
@@ -2156,6 +3354,26 @@ export interface RoutingModelOrderDTO {
   model?: string | null;
 }
 /**
+ * A saved tier list the upgrade replaced. ``rule``: what it became (None: brindle picks now).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingConvertedDTO".
+ */
+export interface RoutingConvertedDTO {
+  models: string[];
+  rule: RoutingRule | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingRule".
+ */
+export interface RoutingRule {
+  always?: string;
+  avoid?: string[];
+  if_busy?: string;
+  then?: string[];
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RoutingDTO".
  */
@@ -2164,15 +3382,22 @@ export interface RoutingDTO {
     [k: string]: RoutingAgentDTO;
   };
   exclude_providers: RoutingSettingDTO;
+  forecast?: Forecast[];
   kinds?: {
     [k: string]: RoutingKindDTO;
   };
+  migration?: RoutingMigrationDTO | null;
   orders?: {
     [k: string]: RoutingSizeOrdersDTO;
   };
+  plan_status?: RoutingPlanDTO | null;
   policy?: RoutingPolicyDTO;
   profiles: RoutingProfileDTO[];
   reviewer: RoutingSettingDTO;
+  saving?: string[];
+  sizes?: {
+    [k: string]: RoutingPickDTO;
+  };
   tiers: {
     [k: string]: RoutingTierDTO;
   };
@@ -2200,6 +3425,22 @@ export interface RoutingKindDTO {
   model?: string | null;
 }
 /**
+ * The "What's changed" notice for someone who had tier lists.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingMigrationDTO".
+ */
+export interface RoutingMigrationDTO {
+  converted: {
+    [k: string]: RoutingConvertedDTO;
+  };
+  pins?: {
+    [k: string]: {
+      [k: string]: string[];
+    };
+  };
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RoutingSizeOrdersDTO".
  */
@@ -2217,6 +3458,15 @@ export interface RoutingSavedOrderDTO {
   order: string[];
   scope: "user" | "repo" | "local";
   setting: "routing" | "picker" | "agent_models";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingPlanDTO".
+ */
+export interface RoutingPlanDTO {
+  learned_picks: number;
+  learning_entitled: boolean;
+  plan: "free" | "pro" | "team" | "enterprise";
 }
 /**
  * The org policy routing answers to. ``applies``: a Team or Enterprise
@@ -2273,7 +3523,28 @@ export interface RoutingProfileDTO {
   role?: string | null;
   rules?: string[];
   signed_in: boolean;
+  skip_reason?: string | null;
   tool?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingPickDTO".
+ */
+export interface RoutingPickDTO {
+  fallback: string | null;
+  pick: string | null;
+  pin_reason?: string | null;
+  rule: RoutingRule;
+  skipped: SkippedModelDTO[];
+  source: "table" | "learned" | "rule" | "saving";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "SkippedModelDTO".
+ */
+export interface SkippedModelDTO {
+  model: string;
+  reason: string;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -2297,6 +3568,7 @@ export interface RoutingTierModelDTO {
   profile: string;
   provider?: string | null;
   provider_name?: string | null;
+  skip_reason?: string | null;
 }
 /**
  * The org policy routing answers to. ``applies``: a Team or Enterprise
@@ -2321,6 +3593,14 @@ export interface RoutingPolicyDTO1 {
   };
   org_id?: string | null;
   reason?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingRuleUpdateDTO".
+ */
+export interface RoutingRuleUpdateDTO {
+  previous: RoutingRule | null;
+  was?: ("off" | "unset") | null;
 }
 /**
  * A rule pack that can be given to an agent.
@@ -2348,6 +3628,14 @@ export interface SessionDTO {
   status: string;
   status_since?: number | null;
   workspace_id: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "SessionTokenSavingDTO".
+ */
+export interface SessionTokenSavingDTO {
+  enabled: boolean;
+  low: boolean;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -2405,6 +3693,7 @@ export interface SharedDesignDTO {
   can_edit?: boolean;
   can_sign_off?: boolean;
   can_suggest?: boolean;
+  comparison?: PlanComparisonDTO | null;
   created_at: number;
   decisions: PlanDecisionDTO[];
   draft_reviewers?: PlanDraftReviewerDTO[];

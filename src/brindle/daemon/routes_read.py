@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import contextlib
 import contextvars
 import dataclasses
@@ -23,7 +22,6 @@ from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, wraps
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
 import anyio
 import anyio.lowlevel
@@ -55,13 +53,13 @@ from brindle import (
     workspaces,
 )
 from brindle.daemon import session_review
+from brindle.daemon.library_listings import _kept_listing as _kept_listing, forget_listings as forget_listings
 from brindle.daemon.routes_actions import (
-    DOC_SCOPES, _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes,
-    forget_docs_scopes, library_on_this_mac, own_scope, read_edit_target,
+    _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes, library_on_this_mac, own_scope,
+    read_edit_target,
 )
 from brindle.db import DB, READERS
-from brindle.pro import analysis_docs as library_api
-from brindle.pro import auth, license
+from brindle.pro import license
 from brindle.service import inbox
 from brindle.service import sessions as svc_sessions
 from brindle.service.dto import (
@@ -69,6 +67,9 @@ from brindle.service.dto import (
     AgentDTO,
     CloudOptionsDTO,
     DecisionDTO,
+    DefinitionAuditDTO,
+    DefinitionDTO,
+    DefinitionReadDTO,
     GoalDTO,
     PreflightItemDTO,
     ProfileDTO,
@@ -453,7 +454,10 @@ def goal(db: DB, request: Request) -> Any:
 
 @_read_json
 def inbox_(db: DB, request: Request) -> Any:
-    return [i.to_json() for i in inbox.items(db, _repo(request), snapshot_rows=_shared_snapshot(db, request))]
+    params = request.query_params
+    return [i.to_json() for i in inbox.items(
+        db, _repo(request), snapshot_rows=_shared_snapshot(db, request),
+        expected_org=params.get("expected_org"), expected_sub=params.get("expected_sub"))]
 
 
 @_json
@@ -693,6 +697,35 @@ def get_profile(db: DB, request: Request) -> Any:
 
 
 @_json
+def get_definition(db: DB, request: Request) -> Any:
+    """A personal agent's definition, the version a save must name, the
+    wording suggestions ignored before and the file's own rule packs. Any
+    other agent's comes read-only, with why it can't be changed."""
+    repo, name = _need_repo(request), request.path_params["name"]
+    if why := agents.protection(repo, name):
+        definition, version = agents.view_definition(repo, name)
+        return DefinitionReadDTO(definition=DefinitionDTO(**vars(definition)), version=version,
+                                 protected=why).to_json()
+    definition, version = agents.read_definition(repo, name)
+    return DefinitionReadDTO(definition=DefinitionDTO(**vars(definition)), version=version,
+                             ignored=sorted(agents.ignored_suggestions(repo, name)),
+                             rules=agents.definition_rules(repo, name)).to_json()
+
+
+@_json
+def get_definition_audit(db: DB, request: Request) -> Any:
+    """One definition review from the governance log (Enterprise)."""
+    repo, seq = _need_repo(request), request.path_params["seq"]
+    try:
+        record = agents.definition_audit_record(repo, seq)
+    except PermissionError as e:
+        raise ServiceError("forbidden", str(e), 403) from e
+    except KeyError as e:
+        raise ServiceError("not_found", e.args[0], 404) from e
+    return DefinitionAuditDTO(seq=record["seq"], event=record["event"]).to_json()
+
+
+@_json
 def get_config(db: DB, request: Request) -> Any:
     from brindle import providers
 
@@ -751,6 +784,7 @@ def get_user_settings(db: DB, request: Request) -> Any:
             "opencode_permission_mode": config.opencode_permission_mode(),
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
+            "definition_review": config.definition_review_setting(),
             "paused_session_retention": config.paused_session_retention(),
             **provider_updates.setting_fields()}
 
@@ -819,24 +853,27 @@ def get_routing(db: DB, request: Request) -> Any:
     ``include_repo_orders=1`` also lists saved repo and local orders in the
     order metadata, without changing the user view's effective routing. ``learned=0``
     answers at once, for the app to read the rest after the page is up: no
-    learned picks (each kind's ``learned`` is null; working them out
-    resolves the dispatch for every candidate) and no sign-in probe (each
+    dispatch preview, plan status or learned picks (each kind's ``learned`` is null)
+    and no sign-in probe (each
     ``signed_in`` as an earlier probe found it, else as can't-be-told,
-    true)."""
+    true). Antigravity model skips on this fast read use the cached catalog.
+    It is polled, so it reads no stored model key and runs no model version
+    discovery: the forecast comes from cached quota readings."""
     from brindle import providers
 
     if request.query_params.get("learned") != "0":
         return _routing(db, request, learn=True)
-    with providers.no_sign_in_probes():
+    with providers.no_sign_in_probes(), keystore.no_prompts():
         return _routing(db, request, learn=False)
 
 
 def _routing(db: DB, request: Request, learn: bool) -> Any:
     from concurrent.futures import ThreadPoolExecutor
 
-    from brindle import autopilot, model_catalog, providers
+    from brindle import autopilot, model_access, model_catalog, providers
     from brindle.service.routing import (
-        RoutingPolicy, agent_model_orders, legacy_medium_override, provider_name, saved_routing_orders,
+        RoutingPolicy, RoutingPreview, agent_model_orders, legacy_medium_override, migration_notice,
+        plan_status, provider_name, saved_routing_orders, subscription_forecast,
     )
 
     repo = _need_repo(request)
@@ -849,16 +886,14 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     policy = RoutingPolicy.load(repo, user_library=user, **({"workspace": workspace} if workspace else {}))
     every = profiles.list_profiles(lib)
     refusals = {p.name: policy.refusal(p) for p in every}
+    skips: dict[str, str | None] = {}
     scope_of = {str(path): scope for scope, path in config.scope_paths(repo).items()}
 
     def as_model(name: str) -> RoutingTierModelDTO:
         provider, model = policy.runs(name)
         return RoutingTierModelDTO(profile=name, provider=provider, provider_name=provider_name(provider),
-                                   model=model, allowed=refusals.get(name) is None)
+                                   model=model, allowed=refusals.get(name) is None, skip_reason=skips.get(name))
 
-    tiers = {t: RoutingTierDTO(values=cfg.routing[t], source=scope_of.get(cfg.routing_sources[t], "default"),
-                               models=[as_model(n) for n in cfg.routing[t]])
-             for t in config.WEIGHTS}
     installed = doctor.signin_providers()
     # A provider with no CLI of its own (native) is always there.
     here = {p.name: p.provider not in doctor.CLI_INSTALL or p.provider in installed for p in every}
@@ -888,6 +923,8 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
             _, model = policy.runs(p.name)
         else:
             model = autopilot.effective_profile_model(p, lib) or None
+        if cfg.skip_unrunnable and here[p.name]:
+            skips[p.name] = model_access.profile_unrunnable(p, repo)
         rows.append(RoutingProfileDTO(
             lint_errors=errors, lint_warnings=warnings,
             kind=kind, description=p.description, rules=p.rules,
@@ -896,7 +933,11 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
             role=role, installed=here[p.name],
             signed_in=here[p.name] and signed[(p.provider, tuple(sorted(p.env.items())))],
             excluded=p.provider in cfg.exclude_providers, cost_tier=autopilot.cost_tier(p.name, cfg, lib),
-            allowed=refusals[p.name] is None, refusal=refusals[p.name]))
+            allowed=refusals[p.name] is None, refusal=refusals[p.name], skip_reason=skips.get(p.name)))
+
+    tiers = {t: RoutingTierDTO(values=cfg.routing[t], source=scope_of.get(cfg.routing_sources[t], "default"),
+                               models=[as_model(n) for n in cfg.routing[t]])
+             for t in config.WEIGHTS}
 
     def source(key: str) -> str:
         if user:
@@ -905,8 +946,9 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
 
     # Every candidate's check reads the same stored keys: each from the store once.
     with keystore.reading():
-        context = {"workspace": workspace, "model_fields": policy._model_fields} if workspace else None
-        kinds = _routing_kinds(db, cfg, repo, learn=learn, **({"routing_context": context} if context else {}))
+        sizes, learned_picks = (RoutingPreview(db, cfg, policy, workspace).picks(saving=cfg.make_it_last)
+                                if learn else ({}, {}))
+        kinds = _routing_kinds(db, cfg, repo, learn=learn, learned_picks=learned_picks)
     for row in rows:
         if row.kind == "agent":
             agent_rows[row.name] = RoutingAgentDTO(description=row.description, rules=row.rules, role=row.role,
@@ -916,17 +958,24 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     for name in ("reviewer", "supervisor"):
         if name in agent_rows and legacy_medium_override(cfg, name, pinned=bool(cfg.review_profile)) is not None:
             kinds[name] = kinds[name].model_copy(update=agent_rows[name].models["medium"].to_json())
+    saving: set[str] = set()
+    forecast = subscription_forecast(repo, user_library=user, model_fields=policy._model_fields, saving=saving)
     return RoutingDTO(
+        migration=migration_notice(cfg),
         tiers=tiers,
         reviewer=RoutingSettingDTO(values=[cfg.reviewer], source=source("reviewer")),
         exclude_providers=RoutingSettingDTO(values=cfg.exclude_providers, source=source("exclude_providers")),
         profiles=rows, policy=policy.to_dto(every), kinds=kinds, agents=agent_rows,
         orders=saved_routing_orders(repo, user_only=user and request.query_params.get("include_repo_orders") != "1"),
+        sizes=sizes, plan_status=plan_status(db, repo) if learn else None,
+        forecast=forecast,
+        saving=sorted(saving) if cfg.make_it_last else [],
     ).to_json()
 
 
 def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True, *,
-                   routing_context: dict | None = None) -> dict[str, RoutingKindDTO]:
+                   routing_context: dict | None = None,
+                   learned_picks: dict[str, str | None] | None = None) -> dict[str, RoutingKindDTO]:
     """Per kind of work: the owner's pick, its ordered fallbacks, whether it
     is locked, and the different profile hosted learning runs for it now
     (``learn=False``: none asked for, each null). A locked kind is never
@@ -936,6 +985,8 @@ def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True
     def learned(kind: str, run) -> str | None:
         if not learn or cfg.routing_locked.get(kind):
             return None
+        if learned_picks is not None:
+            return learned_picks.get(kind)
         try:
             return run()
         except Exception:  # noqa: BLE001 - a read never fails on the learner
@@ -961,8 +1012,9 @@ def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True
     def reviewer_pick() -> str | None:
         if cfg.review_profile:      # the owner's explicit choice, not a learned one
             return None
+        baseline = agents.default_review_profile(cfg, None, repo_root=repo)
         pick = agents.default_review_profile(cfg, None, db, repo)
-        return pick if pick != cfg.reviewer else None
+        return pick if pick != baseline else None
 
     kinds["reviewer"] = RoutingKindDTO(model=cfg.review_profile or cfg.reviewer,
                                        fallbacks=cfg.reviewer_fallbacks,
@@ -983,6 +1035,11 @@ def get_storage(db: DB, request: Request) -> Any:
     from brindle.daemon.storage_reports import REPORTS
 
     return REPORTS.get(_repo(request), fresh=request.query_params.get("fresh") in ("1", "true"))
+
+
+@_heavy_json
+def get_agents_doctor(db: DB, request: Request) -> Any:
+    return doctor.agent_findings(db, _need_repo(request), user_only=request.query_params.get("scope") == "user").to_json()
 
 
 @_json
@@ -1311,16 +1368,17 @@ def get_cost(db: DB, request: Request) -> Any:
 
 
 def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]], *, plan_repos: bool = False) -> list[dict]:
-    return _read_with_kept(request, query, lambda: [{"docs": ask()}], plan_repos=plan_repos)(set())
+    return _read_with_kept(request, query, lambda: [("user", {"docs": ask()})], plan_repos=plan_repos)(set())
 
 
-def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]], *,
+def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[tuple[str, dict]]], *,
                     plan_repos: bool = False) -> Callable[[set[str]], list[dict]]:
     """The docs kept on this Mac (local_library) with the server's ``ask()``
     answers, each doc once (a kept doc's shared server copy is the kept
-    one), newest first. With the library on this Mac, a server out of reach
-    leaves just the kept docs. Merge the scope answers after checking team
-    access, so a removed team's copy cannot displace a retained one."""
+    one, archived if either is), newest first. With the library on this
+    Mac, a server out of reach leaves just the kept docs. ``ask`` answers
+    ``(scope, answer)`` pairs, merged only once the scopes left meanwhile are
+    known, so a removed team's copy cannot displace a retained one."""
     from brindle.pro import local_library
 
     repo = _repo(request)
@@ -1333,23 +1391,26 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
                 seen[r["doc_id"]]["plan_repo"] = r["repo_root"]
                 if r.get("shared"):
                     seen[r["doc_id"]]["shared_with"] = r["shared"]
-    held = {r["server_id"] for r in kept if r.get("server_id")}
+    held = {r["server_id"]: r["doc_id"] for r in kept if r.get("server_id")}
     try:
         got = ask()
-    except ServiceError:
-        if not library_on_this_mac(repo):
+    except ServiceError as e:
+        # A sign-in replaced mid-request is refused whole, never answered with another account's kept docs.
+        if e.code == "account_changed" or not library_on_this_mac(repo):
             raise
         got = []
 
-    active = _listing_read.get()
-
-    def merge(removed_teams: set[str]) -> list[dict]:
-        for answer in got:
-            if removed_teams and active is not None and active.response_teams.get(id(answer)) in removed_teams:
+    def merge(left: set[str]) -> list[dict]:
+        for scope, answer in got:
+            if scope in left:
                 continue
             for d in answer.get("docs") or []:
-                if isinstance(d, dict) and isinstance(d.get("doc_id"), str) and d["doc_id"] not in held:
+                if not (isinstance(d, dict) and isinstance(d.get("doc_id"), str)):
+                    continue
+                if d["doc_id"] not in held:
                     seen.setdefault(d["doc_id"], d)
+                elif d.get("archived_at") is not None and held[d["doc_id"]] in seen:
+                    seen[held[d["doc_id"]]]["archived_at"] = d["archived_at"]
         return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
 
     return merge
@@ -1365,12 +1426,12 @@ class _RefusedForNow(Exception):
         self.error = error
 
 
-def _for_now(request: Request, ask: Callable[[], list[dict]]) -> Callable[[], list[dict]]:
+def _for_now(request: Request, ask: Callable[[], list]) -> Callable[[], list]:
     """``ask``, a refusal for now carried past _with_kept; but with the library on this Mac, the docs kept
     here are the listing, so the refusal is left to _with_kept, which answers with them."""
     from brindle.daemon.routes_actions import refused_for_now
 
-    def asked() -> list[dict]:
+    def asked() -> list:
         try:
             return ask()
         except ServiceError as e:
@@ -1378,6 +1439,11 @@ def _for_now(request: Request, ask: Callable[[], list[dict]]) -> Callable[[], li
                 raise _RefusedForNow(e) from e
             raise
     return asked
+
+
+# Asks the server for the docs the person archived too, each marked ``archived_at``: a doc kept on this Mac
+# whose server copy is archived is known to be.
+EVERY_DOC = {"archived": "1"}
 
 
 def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
@@ -1392,220 +1458,6 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
     return _read_with_kept(request, query,
                            _for_now(request, lambda: docs_everywhere("/analysis-docs", _repo(request), query)),
                            plan_repos=plan_repos)
-
-
-# The last answer of each Library listing, per account and org (F-library-rules-6): a listing the server
-# can't answer for now (rate limited, down) answers with it, rather than with fewer docs, so a shared
-# plan never looks unshared (a Draft from this Mac) for the minute a person's reads are refused.
-LISTINGS_KEPT = 64
-LISTINGS_KEPT_SECONDS = 180
-READ_REFUSALS_KEPT = 256
-
-
-@dataclasses.dataclass(frozen=True)
-class _KeptListing:
-    signin: str
-    kept_at: float
-    value: Any
-    teams: frozenset[str]
-
-
-_listings: dict[tuple, _KeptListing] = {}
-_read_refusals: set[tuple[str, str, str, str]] = set()
-_listings_lock = threading.Lock()
-_listings_revision = 0
-
-
-def _forget_listings(account: str | None = None) -> None:
-    """Invalidate cached and in-flight listings, with _listings_lock held."""
-    global _listings_revision
-    _listings_revision += 1
-    if account is None:
-        _listings.clear()
-    else:
-        for key in [k for k in _listings if k[0] == account]:
-            del _listings[key]
-
-
-def forget_listings() -> None:
-    with _listings_lock:
-        _forget_listings()
-        _read_refusals.clear()
-
-
-def _forget_library_reads() -> None:
-    forget_listings()
-    forget_docs_scopes()
-
-
-@dataclasses.dataclass(eq=False)
-class _ListingRead:
-    account: tuple[str, str]
-    revision: int
-    access_refused: bool = False
-    teams: set[str] = dataclasses.field(default_factory=set)
-    allowed_teams: set[str] | None = None
-    response_teams: dict[int, str] = dataclasses.field(default_factory=dict)
-
-
-_listing_read: contextvars.ContextVar[_ListingRead | None] = contextvars.ContextVar("listing_read", default=None)
-_listing_reads: set[_ListingRead] = set()
-
-
-def _retain_listed_teams(account: tuple[str, str], signin: str, teams: set[str]) -> None:
-    """Drop fallbacks for omitted teams, with _listings_lock held."""
-    for key, kept in list(_listings.items()):
-        if key[:2] == account and kept.signin == signin and not kept.teams <= teams:
-            del _listings[key]
-    for active in _listing_reads:
-        if active.account == account:
-            # A pending team response may arrive after the scope refresh. Even
-            # if a later refresh restores access, that old read cannot refill the cache.
-            active.allowed_teams = teams if active.allowed_teams is None else active.allowed_teams & teams
-
-
-def _invalidate_library_listings(account: str, status: int) -> None:
-    """Invalidate after a read newly refused with ``status``, with _listings_lock held."""
-    revision = _listings_revision
-    _forget_listings(account)
-    active = _listing_read.get()
-    if active is not None and active.account[0] == account:
-        # A partial answer can still replace its own old entry. Any earlier
-        # invalidation by a different request still prevents that write, and so
-        # does a 401: what its other scopes answered came before that refusal.
-        if status != 401 and active.revision == revision:
-            active.revision = _listings_revision
-        active.access_refused = True
-
-
-def _library_read_status(account: str, signin: str | None, path: str | None, status: int,
-                         org: str | None = None, response: dict | None = None) -> None:
-    with _listings_lock:
-        # A delayed response can still go to its caller, but the sign-in that
-        # replaced it may already have populated this account's cache.
-        if signin != auth.signin_generation_or_none():
-            return
-        if signin is not None and path is not None:
-            url = urlsplit(path)
-            query = parse_qs(url.query)
-            scope = (query.get("scope_kind", [""])[0], query.get("scope_id", [""])[0])
-            if url.path == "/analysis-docs/scopes":
-                scope = ("scopes", "")
-            key = (account, signin, *scope)
-            if status == 200:
-                _read_refusals.discard(key)
-                if org is not None and response is not None:
-                    identity = (account, org)
-                    if scope[0] == "scopes" and isinstance(scopes := response.get("scopes"), list):
-                        _retain_listed_teams(identity, signin, {
-                            s["id"] for s in scopes if isinstance(s, dict) and s.get("kind") == "group"
-                            and isinstance(s.get("id"), str)
-                        })
-                    elif scope[0] == "group" and url.path == "/analysis-docs" and response.get("docs"):
-                        # Keep the source scope even when a doc has no scope in its metadata.
-                        active = _listing_read.get()
-                        if active is not None and active.account == identity:
-                            active.teams.add(scope[1])
-                            # docs_everywhere returns these same response dictionaries.
-                            active.response_teams[id(response)] = scope[1]
-                return
-            # Some scopes always refuse, for example teams without the feature.
-            # Their refusal can't invalidate a listing that was read without them,
-            # so it counts once until any read of that scope answers. A refused
-            # document names no scope, and a 401 refuses the sign-in itself:
-            # either may concern what was listed since, so it always counts.
-            if status != 401 and scope[0]:
-                if key in _read_refusals:
-                    return
-                if len(_read_refusals) >= READ_REFUSALS_KEPT:
-                    _read_refusals.pop()
-                _read_refusals.add(key)
-        elif status == 200:
-            return
-        _invalidate_library_listings(account, status)
-
-
-auth._signin_hooks.append(_forget_library_reads)
-library_api._read_status_hooks.append(_library_read_status)
-
-
-def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
-    """Keep ``read()`` under ``key``, falling back to the last answer on a temporary refusal.
-
-    A combined read returns a callable to assemble its answer after removed teams are known.
-    """
-    from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now, upstream_error
-    from brindle.pro import credentials
-
-    signin = auth.signin_generation_or_none()
-    with _listings_lock:
-        revision = _listings_revision
-    repo = _repo(request)
-    try:
-        ent = _docs_entitlement(repo)
-    except ServiceError:
-        # No Library account to keep a listing under (not entitled, signed out): the read answers as it
-        # always did, so this Mac's plans still stand in for the Library's.
-        got = read()
-        return got(set()) if callable(got) else got
-    account = (ent.sub, ent.org_id)
-    kind, _, team = key[0].partition(":")
-    key = (*account, *key)
-    active = _ListingRead(account, revision, teams={team} if DOC_SCOPES.get(kind) == "group" else set())
-
-    def same_account() -> bool:
-        if signin is None or auth.signin_generation_or_none() != signin:
-            return False
-        # The original request still holds the credentials used to read the list.
-        with credentials.reading(), license.reading():
-            try:
-                live = _docs_entitlement(repo)
-            except ServiceError:
-                return False
-        return (live.sub, live.org_id) == account
-
-    with _listings_lock:
-        _listing_reads.add(active)
-    token = _listing_read.set(active)
-    try:
-        got = read()
-    except (ServiceError, _RefusedForNow) as e:
-        error = e.error if isinstance(e, _RefusedForNow) else e
-        if (not active.access_refused and not isinstance(error.__cause__, library_api.Refused)
-                and (error.http_status in library_api.ACCESS_REFUSALS or error.code == "signed_out")):
-            _library_read_status(ent.sub, signin, None, error.http_status)
-        if active.access_refused or not refused_for_now(error) or not same_account():
-            raise error  # noqa: B904 - the refusal itself, as the server gave it
-        with _listings_lock:
-            kept = _listings.get(key)
-            if active.revision != _listings_revision or auth.signin_generation_or_none() != signin:
-                kept = None
-            if kept is not None and (kept.signin != signin or time.monotonic() - kept.kept_at >= LISTINGS_KEPT_SECONDS):
-                _listings.pop(key)
-                kept = None
-        if kept is None:
-            raise error  # noqa: B904 - the refusal itself, as the server gave it
-        log.info("library listing refused for now (%s): answered with the last one", error.code)
-        return copy.deepcopy(kept.value)
-    else:
-        keep = same_account()
-        with _listings_lock:
-            removed_teams = set() if active.allowed_teams is None else active.teams - active.allowed_teams
-            if team in removed_teams:
-                raise upstream_error(library_api.Refused.from_response(403, {"error": "forbidden"}))
-            if callable(got):
-                got = got(removed_teams)
-            if (keep and not removed_teams and active.revision == _listings_revision
-                    and auth.signin_generation_or_none() == signin):
-                _listings.pop(key, None)
-                _listings[key] = _KeptListing(signin, time.monotonic(), copy.deepcopy(got), frozenset(active.teams))
-                if len(_listings) > LISTINGS_KEPT:
-                    _listings.pop(next(iter(_listings)))
-        return got
-    finally:
-        _listing_read.reset(token)
-        with _listings_lock:
-            _listing_reads.discard(active)
 
 
 def _listed_plan_shared(doc: dict) -> bool:
@@ -1735,14 +1587,14 @@ def _designs_marked(docs: list) -> list:
             for d in docs]
 
 
-def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
-    """Apply this device's archive to local drafts and their filed or shared copies."""
+def _plans_behind(db: DB, listed: list[dict]) -> list:
+    """The local plan behind each of ``listed`` (Library docs or local drafts), in order: its row
+    (``id``; ``archived``: in this device's archive), or None without one of this account's to show."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
-    listed = [d for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
     if not listed:
-        return [] if archived else docs
+        return []
     sources = {d["doc_id"]: (s["ref"], s["session"]) for d in listed
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
@@ -1760,7 +1612,7 @@ def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
         {"docs": json.dumps([d["doc_id"] for d in listed]), "plans": json.dumps(sorted(plan_ids))},
     ).fetchall()
     if not rows:
-        return [] if archived else docs
+        return [None] * len(listed)
     account = shared_docs.account()
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows], account=account)
     by_plan, by_doc = {}, {}
@@ -1775,21 +1627,31 @@ def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
         if row["library_doc_id"] and (row["library_doc_id"] != row["shared_id"] or row["shared_owner"] == account):
             by_doc.setdefault(row["library_doc_id"], row)
 
+    behind = []
+    for doc in listed:
+        doc_id = doc["doc_id"]
+        if isinstance(draft := doc.get("draft"), dict) and isinstance(draft.get("session"), str):
+            behind.append(by_plan.get((doc_id, draft["session"])))
+        else:
+            behind.append(by_doc.get(doc_id) or by_plan.get(sources.get(doc_id)))
+    return behind
+
+
+def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
+    """The Archived view's docs, or the others. A doc is archived if the server says this person
+    archived it (``archived_at``) or its local plan is in this device's archive."""
+    listed = [d for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
+    behind = iter(_plans_behind(db, listed))
     out = []
     for doc in docs:
         if not isinstance(doc, dict) or not isinstance(doc.get("doc_id"), str):
             if not archived:
                 out.append(doc)
             continue
-        doc_id = doc["doc_id"]
-        if isinstance(draft := doc.get("draft"), dict) and isinstance(draft.get("session"), str):
-            row = by_plan.get((doc_id, draft["session"]))
-        else:
-            row = by_doc.get(doc_id) or by_plan.get(sources.get(doc_id))
-        if row and bool(row["archived"]) == archived:
-            out.append(dict(doc, local_plan_id=row["id"], **({"archived": True} if archived else {})))
-        elif row is None and not archived:
-            out.append(doc)
+        row = next(behind)
+        if (doc.get("archived_at") is not None or bool(row and row["archived"])) == archived:
+            out.append(dict(doc, **({"local_plan_id": row["id"]} if row else {}),
+                            **({"archived": True} if archived else {})))
     return out
 
 
@@ -1800,7 +1662,7 @@ def _archived_plan_listing(db: DB, docs: list[dict], session: str | None, *, sco
     scope_docs = {d["doc_id"] for d in listed} if scoped else None
     drafts = _local_plan_drafts(db, session, scope_docs, shared, archived=True)
     rows = _archive_listing(db, [*docs, *drafts], True)
-    represented = {d["local_plan_id"] for d in rows if not d.get("draft")}
+    represented = {d.get("local_plan_id") for d in rows if not d.get("draft")}
     return sorted((d for d in rows if not d.get("draft") or d["local_plan_id"] not in represented),
                   key=lambda d: -float(d.get("updated_at") or d.get("created_at") or 0))
 
@@ -1812,21 +1674,28 @@ def analysis_docs(db: DB, request: Request) -> Any:
     team:<id> or org:<id>; none: every scope the person reads, see
     docs_scopes), ``topic``, ``kind`` and ``session``.
     The Library list can also request local plan drafts with ``drafts=true``.
-    ``archived=1`` shows locally archived plans."""
+    ``archived=1`` shows what the person archived, on the server or on this device.
+    ``expected_org`` and ``expected_sub`` (both or neither) name the account
+    the caller is showing: signed in as another, the listing is refused."""
+    from brindle.daemon.library_listings import expected_account
     from brindle.daemon.routes_actions import refused_for_now
+    from brindle.pro import local_library
 
     q = request.query_params
+    expected = expected_account(q)
     archived = q.get("archived") == "1"
-    query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
+    # Both views read every doc (archived=1) and split here, so a kept listing serves either, and a
+    # plan whose shared copy is archived isn't taken for one the Library doesn't have (a local draft).
+    query = {**{k: q[k] for k in ("topic", "kind", "session") if q.get(k)}, **EVERY_DOC}
     scope = q.get("scope")
     listing = (scope or "", tuple(sorted(query.items())))
     local_drafts_allowed = not query.get("topic") and query.get("kind", "design") == "design"
     if scope and scope != "user":
         got = _kept_listing(request, listing, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request),
-                                                                   scope=scope, query=query))
+                                                                   scope=scope, query=query), expected=expected)
         if not isinstance(got.get("docs"), list):
             return got
-        docs = _designs_marked(got["docs"])
+        docs = _designs_marked(local_library.with_archives(got["docs"]))
         if archived and local_drafts_allowed:
             return dict(got, docs=_archived_plan_listing(db, docs, query.get("session"), scoped=True))
         return dict(got, docs=_archive_listing(db, docs, archived))
@@ -1834,11 +1703,12 @@ def analysis_docs(db: DB, request: Request) -> Any:
     error = None
     try:
         docs = _kept_listing(request, (*listing, include_drafts), lambda: (_own_docs if scope == "user" else _all_docs)(
-            request, query, plan_repos=include_drafts))
+            request, query, plan_repos=include_drafts), expected=expected)
     except ServiceError as e:
         # This Mac's plans stand in only where there is no Library to list them (not entitled, another
         # org's): a listing refused for now with none kept is an error, never shared plans as Drafts.
-        if not include_drafts or (not archived and refused_for_now(e)):
+        # Nor do they for a caller that named its account: the refusal may be that another is signed in.
+        if not include_drafts or expected or (not archived and refused_for_now(e)):
             raise
         error = e
         docs = []
@@ -1850,6 +1720,9 @@ def analysis_docs(db: DB, request: Request) -> Any:
         listed = {d.get("doc_id") for d in docs if isinstance(d, dict)}
         shared_copies = {d.get("doc_id") for d in docs if isinstance(d, dict) and _listed_plan_shared(d)}
         drafts = _local_plan_drafts(db, query.get("session"), listed, shared_copies)
+        # A draft stands for its private Library copy, so archiving that copy archives the row.
+        copies_archived = {d.get("doc_id") for d in docs if isinstance(d, dict) and d.get("archived_at") is not None}
+        drafts = [d for d in drafts if d.get("private_copy") not in copies_archived]
     if error and not drafts:
         raise error
     docs = _designs_marked(docs)
@@ -1870,6 +1743,8 @@ def analysis_docs(db: DB, request: Request) -> Any:
 def _topic_counts(docs: list[dict]) -> dict:
     counts: dict[str, int] = {}
     for d in docs:
+        if d.get("archived_at") is not None:
+            continue
         for t in d.get("topics") or []:
             counts[t] = counts.get(t, 0) + 1
     return {"topics": [{"topic": t, "count": n} for t, n in sorted(counts.items(), key=lambda x: (-x[1], x[0]))]}
@@ -1913,11 +1788,12 @@ def analysis_doc_map(db: DB, request: Request) -> Any:
     query = {"scope_kind": scope["kind"], "scope_id": scope["id"]}
     if scope["kind"] == "user":         # the person's own: those kept on this Mac too
         listed = {"docs": _with_kept(request, {}, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request),
-                                                                   query=query).get("docs") or [])}
+                                                                   query={**query, **EVERY_DOC}).get("docs") or [])}
     else:
         listed = docs_api("GET", "/analysis-docs", repo=_repo(request), query=query)
     docs = {d["doc_id"]: {**d, "scope": d.get("scope") or scope}
-            for d in listed.get("docs") or [] if isinstance(d, dict) and isinstance(d.get("doc_id"), str)}
+            for d in listed.get("docs") or [] if isinstance(d, dict) and isinstance(d.get("doc_id"), str)
+            and d.get("archived_at") is None}
     # Local documents belong to the repo on this device, never a shared scope.
     local = kb.map_documents(db, _need_repo(request), paths) if scope["kind"] == "user" else []
 
@@ -1970,11 +1846,11 @@ def analysis_doc_topics(db: DB, request: Request) -> Any:
     of :func:`_all_docs` without one."""
     scope = request.query_params.get("scope")
     if scope:
-        return _kept_listing(request, (scope, "topics"), lambda: _topic_counts(_own_docs(request, {})) if scope == "user"
+        return _kept_listing(request, (scope, "topics"), lambda: _topic_counts(_own_docs(request, EVERY_DOC)) if scope == "user"
                              else docs_api("GET", "/analysis-docs/topics", repo=_repo(request), scope=scope))
     def read() -> Callable[[set[str]], dict]:
-        docs = _all_docs(request, {})
-        return lambda removed_teams: _topic_counts(docs(removed_teams))
+        docs = _all_docs(request, EVERY_DOC)
+        return lambda left: _topic_counts(docs(left))
 
     return _kept_listing(request, ("", "topics"), read)
 
@@ -2022,8 +1898,10 @@ def analysis_doc_policy(db: DB, request: Request) -> Any:
 
 @_json
 def org_settings(db: DB, request: Request) -> Any:
-    from brindle.daemon.org_settings import read
+    from brindle.daemon.org_settings import read, read_disk
 
+    if request.query_params.get("disk") == "1":
+        return read_disk(_repo(request))
     return read(_repo(request))
 
 
@@ -2377,6 +2255,7 @@ ROUTES = [
     Route("/v1/snapshot", _local_read(snapshot, kind=LocalReadLane.RENDER)),
     Route("/v1/goal", _local_read(goal)),
     Route("/v1/inbox", _local_read(inbox_, kind=LocalReadLane.RENDER)),    # shares the snapshot's rendering
+    Route("/v1/agents/doctor", get_agents_doctor),
     Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
     Route("/v1/agents/{id}/events", agent_events),
@@ -2410,6 +2289,8 @@ ROUTES = [
     Route("/v1/library/folders", library_folders),
     Route("/v1/profiles", list_profiles),
     Route("/v1/profiles/{name}", get_profile),
+    Route("/v1/profiles/{name}/definition", get_definition),
+    Route("/v1/definitions/audit/{seq:int}", get_definition_audit),
     Route("/v1/rules", list_rules),
     Route("/v1/config", get_config),
     Route("/v1/doc-format", doc_format),

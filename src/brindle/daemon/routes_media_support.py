@@ -1,8 +1,8 @@
 """Adapt Media store handlers to the daemon's authenticated action routes."""
 
 import asyncio
-import json
 from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import closing
 from typing import Any
 from urllib.parse import urlencode
@@ -17,7 +17,7 @@ from brindle.daemon.routes_actions import _endpoint, _error
 from brindle.db import DB
 from brindle.media import files, settings
 from brindle.media.clock import Clock, SystemClock
-from brindle.media.server_client import MediaServerClient
+from brindle.media.server_client import LOCAL_STORE, STORE_PARAM, MediaServerClient, require_store, store_identity
 from brindle.media.store import MediaStore
 from brindle.service.errors import ServiceError
 
@@ -53,7 +53,7 @@ async def _remote_response(client: MediaServerClient, request: Request, route_pa
                 body.seek(0)
             status, content_type = await asyncio.to_thread(
                 client.request, request.method, request.url.path.removeprefix("/v1"),
-                urlencode([(k, v) for k, v in request.query_params.multi_items() if k != _SOURCE_PARAM]),
+                urlencode([(k, v) for k, v in request.query_params.multi_items() if k not in (_SOURCE_PARAM, STORE_PARAM)]),
                 body if has_body else None, request.headers.get("Content-Type", "application/json"), output,
                 model_backed=request.method == "POST" and route_path in _MODEL_ROUTES,
             )
@@ -61,16 +61,6 @@ async def _remote_response(client: MediaServerClient, request: Request, route_pa
             error = client.response_error(status, output)
             output.close()
             return _error(error)
-        if route_path == _SWITCH_PATH and request.method == "GET":
-            with output:
-                try:
-                    state = json.load(output)
-                except ValueError:
-                    state = None
-            if not isinstance(state, dict) or not isinstance(state.get("enabled"), bool):
-                raise ServiceError("media_server", "The server returned an invalid Media switch.", 502)
-            return JSONResponse({"enabled": state["enabled"], "available": True},
-                                headers={"Cache-Control": "private, no-store"})
         return StreamingResponse(
             iter(lambda: output.read(_CHUNK_SIZE), b""), status, media_type=content_type,
             headers={"Cache-Control": "private, no-store"}, background=BackgroundTask(output.close),
@@ -80,13 +70,39 @@ async def _remote_response(client: MediaServerClient, request: Request, route_pa
         raise
 
 
+# The session changes the daemon has received and not ended. A client that goes away doesn't end one.
+_session_changes: set[Future] = set()
+
+
+async def _session_change(endpoint: Callable, request: Request) -> Response:
+    change: Future = Future()
+    change.set_running_or_notify_cancel()       # a reader that gives up can't cancel it
+    _session_changes.add(change)
+    try:
+        return await endpoint(request)
+    finally:
+        _session_changes.discard(change)
+        change.set_result(None)
+
+
 def with_media_server(route: Route) -> Route:
     """Require staff before routing to the Media server or the local engine."""
-    local_only = (route.path.startswith(("/v1/media/release-link", "/v1/media/connect/"))
-                  or route.path == "/v1/media/server/session")
+    session = route.path == "/v1/media/server/session"
+    local_only = session or route.path.startswith(("/v1/media/release-link", "/v1/media/connect/"))
 
     async def endpoint(request: Request) -> Response:
-        read_switch = route.path == _SWITCH_PATH and request.method in ("GET", "HEAD")
+        if session and request.method not in ("GET", "HEAD"):
+            return await _session_change(serve, request)
+        return await serve(request)
+
+    async def serve(request: Request) -> Response:
+        reads = request.method in ("GET", "HEAD")
+        read_switch = route.path == _SWITCH_PATH and reads
+        # The store this write was meant for. An older caller names none: take the one selected as the write arrives,
+        # before staff or keychain work can yield to a session change.
+        expected = None if reads or local_only else request.query_params.get(STORE_PARAM)
+        if expected is None and not (reads or local_only or route.path == _SWITCH_PATH):
+            expected = store_identity()
         try:
             await asyncio.to_thread(settings.require_staff)
         except ServiceError as error:
@@ -95,14 +111,24 @@ def with_media_server(route: Route) -> Route:
             return _error(error)
         try:
             if local_only:
+                if session and reads:
+                    # The app reads the store when a change's reply is lost: answer once that change has ended.
+                    for change in tuple(_session_changes):
+                        await asyncio.wrap_future(change)
                 return await route.endpoint(request)
             if request.query_params.get(_SOURCE_PARAM) != "server-if-connected":
-                if not read_switch and settings.server_session_path().exists():
+                selected = store_identity()
+                require_store(expected, selected)
+                if selected != LOCAL_STORE and not read_switch:
                     return _error(ServiceError("conflict", "The Media server is connected.", 409))
                 return await route.endpoint(request)
             client = await asyncio.to_thread(MediaServerClient.connected)
+            require_store(expected, client.revision if client is not None else LOCAL_STORE)
             if client is None:
                 return await route.endpoint(request)
+            if read_switch:
+                return JSONResponse({"enabled": await asyncio.to_thread(client.switch), "available": True},
+                                    headers={"Cache-Control": "private, no-store"})
             return await _remote_response(client, request, route.path)
         except ServiceError as error:
             return _error(error)

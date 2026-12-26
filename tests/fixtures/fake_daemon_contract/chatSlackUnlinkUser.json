@@ -1,0 +1,19 @@
+{
+ "method": "DELETE",
+ "path": "/chat/slack/users/me",
+ "route": "chatSlackUnlinkUser",
+ "shape": {
+  "fields": {
+   "unlinked": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

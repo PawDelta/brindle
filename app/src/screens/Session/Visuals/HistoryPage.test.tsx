@@ -111,8 +111,12 @@ it("keeps View active and associates disabled Restore with the freeze reason", a
   render(<SharedDesignReader client={frozenClient} docId={plan.id} onBack={() => {}} />);
   await screen.findByTestId("doc-lock-strip");
   const preview = await selectOlder(await openHistory());
-  const restore = within(preview).getByRole("button", { name: "Restore" });
-  await waitFor(() => expect(restore).toHaveProperty("disabled", true));
+  // DocPresence is loaded lazily: the frozen state reaches the reader only once its module has.
+  const restore = await waitFor(() => {
+    const button = within(preview).getByRole("button", { name: "Restore" });
+    expect(button).toHaveProperty("disabled", true);
+    return button;
+  });
   expect(within(preview).getByRole("button", { name: "View" })).toHaveProperty("disabled", false);
   const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
   expect(preview.contains(reason)).toBe(true);

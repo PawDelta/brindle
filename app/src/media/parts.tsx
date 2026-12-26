@@ -1,4 +1,4 @@
-import type { HTMLAttributes, ReactNode } from "react";
+import type { HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import type { Platform, PostSlot } from "./types";
 import { PLATFORM_NAMES } from "./types";
 import facebook from "./connect/brand/facebook.png";
@@ -8,6 +8,12 @@ import tiktok from "./connect/brand/tiktok-button-black.svg?raw";
 import youtube from "./connect/brand/youtube.svg";
 
 /* Small pieces the three Media views share. */
+
+export function SourceAddressInput(props: Pick<InputHTMLAttributes<HTMLInputElement>,
+  "value" | "onChange" | "autoFocus" | "disabled" | "aria-describedby">) {
+  return <input {...props} aria-label="Feed or website address" placeholder="Feed or website address"
+    className="min-h-[38px] w-full rounded-xl border border-line-strong bg-transparent px-3 py-2 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none" />;
+}
 
 /* Each network's rules allow its logo only as supplied, so these are never tinted with the ink colours. LinkedIn,
    Facebook, Instagram and YouTube are their own files. X, TikTok and Bluesky are pure black or white (--m-mark):

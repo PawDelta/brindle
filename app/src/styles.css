@@ -7,15 +7,13 @@
    keeps its name but is pass green; the tan it once was lives on only in
    the logo's threads (--thread-*). The look is quiet: near-monochrome,
    with green only in status dots, ticks and the one main action a screen
-   has (ui.ts `main`); focus, selection and links are branch. Grounds and
+   has (ui.ts `main`); focus and links use ink, while selection uses --here. Grounds and
    surfaces are one plane (the surface is the canvas), lines are neutral
    hairlines, and sections are dividers and whitespace, not boxes. Radii
    are crisp, 2px and 4px, and pills are a dot and text, never a box. The app
    adds what the site has no word for: a fail red beside the accents,
    on-branch / on-sap for text on those two, and for the terminal a raised
-   shell ground (its tab strip) and the shell's own fail red. The sidebar
-   sits on the same surfaces, with purple (branch) only as its accent for
-   what is selected or focused; the shell blocks take the theme's ground and
+   shell ground (its tab strip) and the shell's own fail red. The shell blocks take the theme's ground and
    ink too (--shell-*, set in both light blocks and dark :root). Every colour in the app is one of these tokens.
    Dark is the default; light under prefers-color-scheme or
    data-theme="light", and data-theme="dark" forces dark
@@ -23,16 +21,20 @@
 @import "tailwindcss";
 
 :root {
-  --canvas: #080d0b; --canvas-2: #0a100d; --surface: #080d0b; --surface-2: #121a16;
+  --canvas: #0b110e; --canvas-2: #0d1411; --surface: #0b110e; --surface-2: #161f1b;
+  --task-backdrop: rgb(5 9 7 / 56%);
+  --here: #1e2b25; --here-block: #141e19;
   --media-card: var(--surface-2);
   --media-lift: 0 18px 44px -24px rgba(0, 0, 0, 0.75);
-  --line: rgba(120, 150, 135, 0.16); --line-strong: rgba(130, 160, 145, 0.28);
-  --ink: #e8f0eb; --ink-2: #afbfb6; --ink-3: #889a90;
+  --line: rgba(132, 162, 148, 0.17); --line-strong: rgba(132, 162, 148, 0.3);
+  --ink: #d3dad6; --ink-2: #a5afaa; --ink-3: #88948e;
   /* A popover (Media's emoji picker): a step above the canvas, with a soft shadow. */
   --popover: #0f1613; --popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
   --fawn: #34d399; --fawn-soft: color-mix(in srgb, var(--fawn) 10%, transparent);
   --sap: #e8875a; --sap-soft: rgba(232, 135, 90, 0.12);
-  --pass: #34d399; --pass-soft: rgba(52, 211, 153, 0.12);
+  --pass: #5cba8c; --pass-soft: rgba(92, 186, 140, 0.13);
+  --work: #74abe8;
+  /* Compatibility palette for Media and existing visuals. */
   --branch: #a99be0; --branch-soft: rgba(169, 155, 224, 0.12);
   --fail: #f08c88; --fail-soft: rgba(240, 140, 136, 0.12);
   --on-fawn: #03160e; --on-branch: #15102a; --on-sap: #1a0f08;
@@ -42,12 +44,13 @@
      opacity at which every text token still reaches 4.5:1 on every ground, and each accent and ink-2 on
      the -soft tints (sap on sap-soft over surface-2 binds). Light's accents sit near 4.6:1 on their tints,
      so light has no room to fade text: its --dim is 1. Secondary text on a tint is ink-2, not ink-3. */
-  --dim: 0.86;
+  --dim: 0.90;
   --thread-in: #d7af87; --thread-top: #e8875a; --thread-mid: #a99be0; --thread-out: #34d399;
   /* The knowledge map's groups: ten hues apart from each other, light on dark here and deeper in light. */
   --group-1: #6ea8fe; --group-2: #f2a65a; --group-3: #f07a7a; --group-4: #5ccfc4; --group-5: #7fd36a;
   --group-6: #e8cc5a; --group-7: #c39bf0; --group-8: #f59ac0; --group-9: #c9a27c; --group-10: #9fb8c8;
-  --shell-bg: #070b09; --shell-bg-2: color-mix(in srgb, var(--shell-bg), white 5%); --shell-ink: #e8f0eb; --shell-dim: #859a8e; --shell-acc: #34d399; --shell-cursor: #a4aba7; --shell-bad: #f08c88; --shell-line: rgba(52, 96, 74, 0.5);
+  --avatar-cream: #e8d7b3; --avatar-taupe: #b6a997;
+  --shell-bg: #0b110e; --shell-bg-2: color-mix(in srgb, var(--shell-bg), white 5%); --shell-ink: #e8f0eb; --shell-dim: #859a8e; --shell-acc: #34d399; --shell-cursor: #a4aba7; --shell-bad: #f08c88; --shell-line: rgba(52, 96, 74, 0.5);
   --shell-black: #121a16; --shell-red: #f08c88; --shell-green: #34d399; --shell-yellow: #d7af87; --shell-blue: #6ea8fe; --shell-magenta: #a99be0; --shell-cyan: #5ccfc4; --shell-white: #afbfb6;
   --shell-bright-black: #889a90; --shell-bright-red: #f08c88; --shell-bright-green: #34d399; --shell-bright-yellow: #e8875a; --shell-bright-blue: #6ea8fe; --shell-bright-magenta: #a99be0; --shell-bright-cyan: #5ccfc4; --shell-bright-white: #e8f0eb;
   --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -66,15 +69,18 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     --canvas: #f4f6f6; --canvas-2: #eef1f1; --surface: #f4f6f6; --surface-2: #e9eded;
+    --task-backdrop: rgb(14 23 22 / 26%);
+    --here: #dae2e0; --here-block: #e6ebe9;
     --media-card: var(--field);
     --media-lift: 0 1px 2px rgba(10, 30, 24, 0.05), 0 18px 40px -24px rgba(10, 30, 24, 0.28);
     --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
-    --ink: #0e1716; --ink-2: #3a4d4a; --ink-3: #4c615e;
+    --ink: #28302d; --ink-2: #4a5652; --ink-3: #5b6863;
     --popover: #ffffff; --popover-shadow: 0 14px 36px rgba(20, 40, 36, 0.16), 0 2px 6px rgba(20, 40, 36, 0.07);
     --fawn: #066f4c;
     --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);
     --card: #ffffff; --post-link: #2a62b8;
-    --pass: #066f4c; --pass-soft: rgba(6, 111, 76, 0.1);
+    --pass: #23694a; --pass-soft: rgba(35, 105, 74, 0.12);
+    --work: #2464a8;
     --branch: #6350b3; --branch-soft: rgba(99, 80, 179, 0.1);
     --fail: #a63e3a; --fail-soft: rgba(166, 62, 58, 0.1);
     --on-fawn: #ffffff; --on-branch: #ffffff; --on-sap: #ffffff;
@@ -82,7 +88,8 @@
     --thread-in: #86572a; --thread-top: #9b4724; --thread-mid: #6350b3; --thread-out: #06744f;
     --group-1: #2d69b5; --group-2: #a05517; --group-3: #b83a3a; --group-4: #1a756d; --group-5: #337825;
     --group-6: #7b690e; --group-7: #7a4fb8; --group-8: #af4274; --group-9: #7f5a36; --group-10: #4f6b7c;
-    --shell-bg: #ffffff; --shell-bg-2: #f4f6f6; --shell-ink: #0e1716; --shell-dim: #4c615e; --shell-acc: #06744f; --shell-cursor: #06744f; --shell-bad: #a63e3a; --shell-line: rgba(20, 40, 36, 0.22);
+    --avatar-cream: #795925; --avatar-taupe: #5d554c;
+    --shell-bg: #f4f6f6; --shell-bg-2: var(--canvas-2); --shell-ink: #0e1716; --shell-dim: #4c615e; --shell-acc: #06744f; --shell-cursor: #06744f; --shell-bad: #a63e3a; --shell-line: rgba(20, 40, 36, 0.22);
     --shell-black: #0e1716; --shell-red: #a63e3a; --shell-green: #067a55; --shell-yellow: #86572a; --shell-blue: #2d69b5; --shell-magenta: #6350b3; --shell-cyan: #1a756d; --shell-white: #556b68;
     --shell-bright-black: #4c615e; --shell-bright-red: #a63e3a; --shell-bright-green: #067a55; --shell-bright-yellow: #9b4724; --shell-bright-blue: #2d69b5; --shell-bright-magenta: #6350b3; --shell-bright-cyan: #1a756d; --shell-bright-white: #3a4d4a;
     color-scheme: light;
@@ -92,15 +99,18 @@
 
 :root[data-theme="light"] {
   --canvas: #f4f6f6; --canvas-2: #eef1f1; --surface: #f4f6f6; --surface-2: #e9eded;
+  --task-backdrop: rgb(14 23 22 / 26%);
+  --here: #dae2e0; --here-block: #e6ebe9;
   --media-card: var(--field);
   --media-lift: 0 1px 2px rgba(10, 30, 24, 0.05), 0 18px 40px -24px rgba(10, 30, 24, 0.28);
   --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
-  --ink: #0e1716; --ink-2: #3a4d4a; --ink-3: #4c615e;
+  --ink: #28302d; --ink-2: #4a5652; --ink-3: #5b6863;
   --popover: #ffffff; --popover-shadow: 0 14px 36px rgba(20, 40, 36, 0.16), 0 2px 6px rgba(20, 40, 36, 0.07);
   --fawn: #066f4c;
   --card: #ffffff; --post-link: #2a62b8;
   --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);
-  --pass: #066f4c; --pass-soft: rgba(6, 111, 76, 0.1);
+  --pass: #23694a; --pass-soft: rgba(35, 105, 74, 0.12);
+  --work: #2464a8;
   --branch: #6350b3; --branch-soft: rgba(99, 80, 179, 0.1);
   --fail: #a63e3a; --fail-soft: rgba(166, 62, 58, 0.1);
   --on-fawn: #ffffff; --on-branch: #ffffff; --on-sap: #ffffff;
@@ -108,7 +118,8 @@
   --thread-in: #86572a; --thread-top: #9b4724; --thread-mid: #6350b3; --thread-out: #06744f;
   --group-1: #2d69b5; --group-2: #a05517; --group-3: #b83a3a; --group-4: #1a756d; --group-5: #337825;
   --group-6: #7b690e; --group-7: #7a4fb8; --group-8: #af4274; --group-9: #7f5a36; --group-10: #4f6b7c;
-  --shell-bg: #ffffff; --shell-bg-2: #f4f6f6; --shell-ink: #0e1716; --shell-dim: #4c615e; --shell-acc: #06744f; --shell-cursor: #06744f; --shell-bad: #a63e3a; --shell-line: rgba(20, 40, 36, 0.22);
+  --avatar-cream: #795925; --avatar-taupe: #5d554c;
+  --shell-bg: #f4f6f6; --shell-bg-2: var(--canvas-2); --shell-ink: #0e1716; --shell-dim: #4c615e; --shell-acc: #06744f; --shell-cursor: #06744f; --shell-bad: #a63e3a; --shell-line: rgba(20, 40, 36, 0.22);
   --shell-black: #0e1716; --shell-red: #a63e3a; --shell-green: #067a55; --shell-yellow: #86572a; --shell-blue: #2d69b5; --shell-magenta: #6350b3; --shell-cyan: #1a756d; --shell-white: #556b68;
   --shell-bright-black: #4c615e; --shell-bright-red: #a63e3a; --shell-bright-green: #067a55; --shell-bright-yellow: #9b4724; --shell-bright-blue: #2d69b5; --shell-bright-magenta: #6350b3; --shell-bright-cyan: #1a756d; --shell-bright-white: #3a4d4a;
   color-scheme: light;
@@ -117,7 +128,7 @@
 
 /* The session's message box (screens/Session/Chat): its field, a step under the canvas in dark and
    white in light. */
-:root { --field: #070b09; }
+:root { --field: #090e0c; }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) { --field: #ffffff; }
 }
@@ -129,6 +140,8 @@
   --color-canvas-2: var(--canvas-2);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
+  --color-here: var(--here);
+  --color-here-block: var(--here-block);
   --color-field: var(--field);
   --color-popover: var(--popover);
   --shadow-popover: var(--popover-shadow);
@@ -146,6 +159,7 @@
   --color-on-sap: var(--on-sap);
   --color-pass: var(--pass);
   --color-pass-soft: var(--pass-soft);
+  --color-work: var(--work);
   --color-branch: var(--branch);
   --color-branch-soft: var(--branch-soft);
   --color-on-branch: var(--on-branch);
@@ -204,6 +218,10 @@ body {
 /* Native controls take the theme's colours (the start form's selects, the
    squash checkbox). In the base layer, so a utility on the element still wins. */
 @layer base {
+  .ink-controls {
+    --control-accent: var(--pass);
+  }
+
   select,
   input,
   button {
@@ -212,12 +230,10 @@ body {
   }
   input[type="checkbox"],
   input[type="radio"] {
-    accent-color: var(--branch);
+    accent-color: var(--control-accent, var(--ink));
   }
-  /* The focus ring: branch, as the fields' focus border and the sidebar's
-     selection, so green stays the action and the pass and nothing else. */
   :focus-visible {
-    outline: 2px solid var(--branch);
+    outline: 2px solid var(--ink);
     outline-offset: 2px;
   }
   /* Scrollbars that sit quietly on either ground. */
@@ -231,7 +247,7 @@ body {
    in Geist Sans 13px, and four roles. The one main action (primary) is pass
    text on a 12% pass wash with a 40% pass hairline; secondary is a hairline;
    quiet is text only; destructive is primary's shape in fail. Hover deepens
-   the wash and the line, pressed deeper still; focus is the branch ring;
+   the wash and the line, pressed deeper still; focus uses an ink outline;
    disabled is 45% and inert. In the components layer, so a utility on the
    element (px-s1, text-xs, rounded-r-none) still wins. ui.ts names them. */
 @layer components {
@@ -256,7 +272,7 @@ body {
   .btn.text-xs { min-height: 24px; }
   /* In the drawn session view a button sits in a 10px card, so it takes the 6px control radius. */
   .native-view .btn { border-radius: var(--r-ctl); }
-  .btn:focus-visible { outline: 2px solid var(--branch); outline-offset: 2px; }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
   .btn-primary { background: color-mix(in srgb, var(--pass) 12%, transparent); border-color: color-mix(in srgb, var(--pass) 40%, transparent); color: var(--pass); }
@@ -314,12 +330,12 @@ body {
 }
 
 /* The first launch's slim bar (screens/Onboarding/Starting.tsx): a short
-   stretch of branch sliding across while the engine starts. */
+   stretch of the working colour sliding across while the engine starts. */
 @keyframes onb-slide {
   from { transform: translateX(-100%); }
   to { transform: translateX(250%); }
 }
-.onb-bar i { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--branch); animation: onb-slide 1.4s var(--ease) infinite; }
+.onb-bar i { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--work); animation: onb-slide 1.4s var(--ease) infinite; }
 @media (prefers-reduced-motion: reduce) {
   .onb-bar i { animation: none; width: 100%; opacity: 0.5; }
 }
@@ -328,7 +344,7 @@ body {
    four steps light one after another as the scrubber crosses them. Still
    (reduced motion), the first step stays lit. */
 @keyframes replay-step {
-  0%, 22% { border-color: var(--branch); background: color-mix(in srgb, var(--branch) 8%, transparent); }
+  0%, 22% { border-color: var(--line-strong); background: var(--here); }
   25%, 100% { border-color: var(--line); background: transparent; }
 }
 @keyframes replay-scrub {
@@ -342,7 +358,7 @@ body {
 .replay-scrub i { animation: replay-scrub 8s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
   .replay-step, .replay-scrub i { animation: none; }
-  .replay-step:first-child { border-color: var(--branch); }
+  .replay-step:first-child { border-color: var(--line-strong); background: var(--here); }
 }
 
 /* A pane is drawn at its own size, never reflowed to the view's
@@ -364,18 +380,16 @@ body {
 .product-encore .logo { --thread-in: #a8603d; --thread-top: #f6b08d; --thread-mid: #d9855c; --thread-out: #ee8a5c; }
 .logo .lm-in { stroke: var(--thread-in); } .logo .lm-top { stroke: var(--thread-top); } .logo .lm-mid { stroke: var(--thread-mid); } .logo .lm-bot { stroke: var(--thread-out); }
 
-/* The sidebar (components/Sidebar.tsx, SessionContext.tsx): the site's
-   surfaces, canvas-2 as its ground, with purple (branch) only as the
-   accent for the selected row and the current milestone; its vocabulary
-   (design/options-v2/M3b-multi's layout): one dot for a status (work
-   branch, wait sap, done pass, idle quiet, fail red, paused hollow), a
-   section heading, the needs-you badge, the milestone ring and bars, the
-   small button. The split between the context and the tree is a handle
-   that drags. Every colour here is a token. */
+/* The sidebar (components/Sidebar.tsx, SessionContext.tsx) uses canvas-2,
+   with StateMark for session and milestone status. The handle resizes the
+   split between the context and the tree. */
 .side-handle { cursor: row-resize; }
-.side-context { flex-shrink: 1; min-height: 100px; max-height: 55%; }
-/* The context gives way first when the window is short, however tall its split was dragged. */
-.side-sessions { flex-basis: 80px; flex-shrink: 0; }
+.side-context { flex-shrink: 4; min-height: 100px; max-height: 55%; }
+/* The context, then Team chat's list, gives way when the window is short, however tall the split was dragged,
+   so the sessions keep a few rows and the foot stays in view. */
+.side-chat { flex-shrink: 1; min-height: 0; }
+.side-sessions { flex-basis: 148px; flex-shrink: 0; }
+@media (max-height: 640px) { .side-sessions { flex-basis: 80px; } }
 .side > .contents > [data-testid="inbox-link"] { flex-shrink: 0; }
 @media (max-height: 500px) {
   .side { gap: 4px; padding-top: 8px; padding-bottom: 8px; }
@@ -383,13 +397,13 @@ body {
   .side .side-h { padding-top: 2px; padding-bottom: 2px; }
 }
 .side-handle i { display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line-strong); }
-.side-handle:hover i, .side-handle[data-dragging="true"] i, .side-handle:focus-visible i { background: var(--branch); }
+.side-handle:hover i, .side-handle[data-dragging="true"] i, .side-handle:focus-visible i { background: var(--ink); }
 .side-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink-3); }
 /* The root's centre shares the tree's 12px inset. Extend the trunk behind
    the solid dot to bridge the row's lower half and the 1px gap below it. */
 .session-root-row { position: relative; gap: 7px; }
 .session-root-row[data-connected="true"]::before { content: ""; position: absolute; left: 12px; top: 50%; bottom: -1px; width: 1px; background: var(--line-strong); }
-.session-root-dot { position: relative; flex: none; width: 12px; height: 12px; margin-left: 6px; padding: 0; border-radius: 50%; background: var(--st, currentColor); cursor: pointer; }
+.session-root-dot { position: relative; display: grid; place-items: center; flex: none; width: 12px; height: 18px; margin-left: 6px; padding: 0; border-radius: 4px; cursor: pointer; }
 .session-root-dot:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 .session-tree { margin-left: 12px; }
 .session-tree-node { position: relative; padding-left: 14px; }
@@ -398,56 +412,44 @@ body {
 .session-tree-node::after { content: ""; position: absolute; left: 0; top: 13px; width: 10px; height: 1px; background: var(--line-strong); }
 /* Five levels in, the tree stops stepping right: deeper rows would have no width left to say anything. */
 .session-tree-node .session-tree-node .session-tree-node .session-tree-node .session-tree-node > .session-tree { margin-left: -14px; }
-.side-dot[data-tone="work"] { background: var(--branch); }
+.side-dot[data-tone="work"] { background: var(--work); }
 .side-dot[data-tone="wait"] { background: var(--sap); }
 .side-dot[data-tone="done"] { background: var(--pass); }
 .side-dot[data-tone="fail"] { background: var(--fail); }
 .side-dot[data-tone="paused"] { background: transparent; border: 1.5px solid var(--ink-3); width: 7px; height: 7px; }
 .side-h { display: flex; align-items: center; gap: 8px; padding: 6px 8px 4px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-3); }
 .side-nb { color: var(--on-sap); background: var(--sap); border-radius: 999px; min-width: 20px; padding: 0 6px; text-align: center; font-family: var(--mono); font-size: 11px; font-weight: 700; line-height: 20px; }
-/* Something new from the team: a small dot beside the Inbox's count, which counts only waits. */
-.side-new { width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: var(--ink-2); flex: none; }
 /* A new inbox item: the pill (sidebar) or the card (Inbox page) glows once. */
 @keyframes inbox-pulse {
   0% { box-shadow: 0 0 0 0 var(--sap); }
   100% { box-shadow: 0 0 0 10px transparent; }
 }
 @keyframes inbox-fade {
-  from { background-color: var(--sap-soft); }
-  to { background-color: transparent; }
+  from { background-color: var(--here); }
+  to { background-color: var(--here-block); }
 }
 .side-nb[data-pulse] { animation: inbox-pulse 900ms var(--ease) 2; }
 .inbox-new { animation: inbox-fade 2400ms var(--ease); }
 @media (prefers-reduced-motion: reduce) {
   .side-nb[data-pulse], .inbox-new { animation: none; }
 }
-/* The sidebar's goal summary: the active step's stage colour (GoalPanel's st-<stage>), a thin bar, the activity line, short steps. */
-.st-working { --st: var(--group-1); }
-.st-resuming { --st: var(--branch); }
-.st-waiting { --st: var(--sap); }
-.st-checks { --st: var(--group-2); }
-.st-review { --st: var(--group-7); }
-.st-merging, .st-done { --st: var(--pass); }
-.side-dot[class*="st-"] { background: var(--st); }
-.stage-word { color: var(--st); }
-.side-bar { display: flex; height: 3px; margin: 0 2px; border-radius: 2px; background: var(--line); overflow: hidden; }
-.side-bar .d { background: var(--pass); }
-.side-bar .n { background: var(--st); }
-.side-act.st-checks { color: var(--st); }
+/* A message opened from search, the Inbox or a notification is marked for a moment: a fade, or with
+   reduced motion a flat mark that goes at once. */
+@keyframes msg-lit {
+  from, 60% { background-color: var(--sap-soft); }
+  to { background-color: transparent; }
+}
+[data-lit] { border-radius: var(--r); animation: msg-lit 2400ms var(--ease) forwards; }
+@media (prefers-reduced-motion: reduce) { [data-lit] { animation-timing-function: steps(1, end); } }
+/* The sidebar's goal summary and milestone rows. */
 .side-act { padding: 0 2px; font-family: var(--sans); font-size: 11.5px; color: var(--ink-3); }
 .side-ms { display: flex; flex-direction: column; gap: 1px; }
 .side-ms .m { display: flex; align-items: center; gap: 7px; padding: 2px 6px; border-radius: var(--r); font-size: 12px; color: var(--ink-2); }
-.side-ms .m .i { width: 10px; flex: none; text-align: center; font-size: 10px; color: var(--ink-3); }
 .side-ms .m[data-state="done"] { color: var(--ink-3); }
-.side-ms .m[data-state="done"] .i { color: var(--pass); }
 .side-ms .m[data-state="pending"] { color: var(--ink-3); }
-.side-ms .m[data-state="pending"] .tag { color: var(--ink-3); }
 .side-ms .m[data-active] { color: var(--ink); font-weight: 500; }
-.side-ms .m[data-active] .i { color: var(--st, var(--ink)); }
-/* Several milestones may be active at once (a live worker each): every one reads in its stage's colour. */
-.side-ms .m[data-active][class*="st-"] .t { color: var(--st); }
 .side-ms .m .t { flex: 1; min-width: 0; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.side-ms .m .tag { flex: none; font-family: var(--mono); font-size: 10px; font-weight: 400; color: var(--st); }
+.side-ms .m .tag { flex: none; font-family: var(--mono); font-size: 10px; font-weight: 400; }
 /* A goal's phase folds over those rows (GoalPanel's PhaseFoldList): one line per phase, a green count once done. */
 .ms-folds { display: flex; flex-direction: column; gap: 1px; }
 .ms-folds .ms-kids { padding-left: 18px; }
@@ -460,15 +462,10 @@ body {
 .ms-fold .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 .ms-fold .k { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); flex: none; }
 .ms-fold.ms-pending { padding: 2px 6px; color: var(--ink-3); gap: 7px; }
-.ms-fold.ms-pending .i { width: 10px; flex: none; text-align: center; font-size: 10px; }
 .ms-fold.ms-pending .n { font-weight: 400; }
 .ms-fold.ms-done .i { color: var(--pass); }
 .ms-fold[data-st="done"] .n, .ms-fold[data-st="todo"] .n { color: var(--ink-3); font-weight: 400; }
 .ms-fold[data-st="done"] .k { color: var(--pass); }
-.ms-fold .bar-s { display: flex; gap: 2px; width: 72px; height: 4px; flex: none; margin: 0 8px; }
-.ms-fold .bar-s i { flex: 1; border-radius: 1px; background: var(--line-strong); }
-.ms-fold .bar-s i[data-s="passed"] { background: var(--pass); }
-.ms-fold .bar-s i[data-s="running"] { background: var(--branch); }
 @media (prefers-reduced-motion: reduce) { .ms-fold .chev { transition: none; } }
 /* The small button is the Tinted secondary (.btn-secondary) at the small size. */
 .side-btn { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: var(--r); font: 500 12px/1 var(--sans); letter-spacing: -0.005em; border: 1px solid var(--line-strong); background: transparent; color: var(--ink); white-space: nowrap; cursor: pointer; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
@@ -484,32 +481,35 @@ body {
 /* The Inbox as a queue you clear (screens/Inbox/InboxQueue.tsx; design inbox-redesign.html). Two parts
    (Waiting on you, From the team), each a list of two-line rows: an unread dot, who, the thing itself over
    who-did-what, then age and one action. One row is open at a time: it holds the answer box, the thread or
-   a preview, and the screen's one green action; a purple rule marks it. Done today folds the day's away. */
+   a preview, and the screen's one green action. Done today folds the day's away. */
 .iq { display: flex; flex-direction: column; gap: 22px; max-width: 920px; }
-.iq-sec-h { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 10px 7px; font: 600 10.5px/1.4 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.iq-sec-h { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 10px 7px 26px; font: 600 10.5px/1.4 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 .iq-sec-h .n { font: 500 11px/1 var(--mono); letter-spacing: 0; text-transform: none; color: var(--ink-2); }
 .iq-sec-h .aside { margin-left: auto; font: 400 11.5px/1.4 var(--sans); letter-spacing: 0; text-transform: none; }
 .iq-sec-h button.aside { color: var(--ink-2); cursor: pointer; background: none; border: 0; padding: 0; }
 .iq-sec-h button.aside:hover { color: var(--ink); }
-.iq-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
-.iq-dot.wait { background: var(--sap); }
 .iq-item { position: relative; display: block; }
 .iq-item + .iq-item::before { content: ""; position: absolute; top: 0; left: 70px; right: 10px; height: 1px; background: var(--line); }
 .iq-item.open::before, .iq-item.open + .iq-item::before { display: none; }
+.iq-item[data-offer="plan"]::before, .iq-item[data-offer="plan"] + .iq-item::before { display: none; }
+[data-field="ownership-actions"]:has(> [data-field="ask-teammate-form"]) > button { display: none; }
 .iq-r { display: grid; grid-template-columns: 14px 28px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; padding: 9px 10px 9px 4px; border-radius: 6px; }
 .iq-item:not(.doneline) > .iq-r { cursor: pointer; }
-.iq-item:not(.open):not(.doneline) > .iq-r:hover, .iq-item.hov > .iq-r { background: color-mix(in srgb, var(--surface-2) 62%, transparent); }
-.iq-u { justify-self: center; width: 6px; height: 6px; border-radius: 50%; }
-.iq-item.new > .iq-r .iq-u { background: var(--ink); }
+.iq-item:not(.open):not(.doneline):not(.hov) > .iq-r:hover { background: color-mix(in srgb, var(--surface-2) 62%, transparent); }
+.iq-item.hov:not(.open) > .iq-r { background: var(--here); }
+.iq-item.hov:not(.open) > .iq-r :is(.iq-m, .iq-age, .iq-ib) { color: var(--ink-2); }
+.iq-u { display: grid; place-items: center; }
+.iq-u > span { width: 6px; height: 6px; }
 .iq-av { position: relative; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-2); font: 600 12px/1 var(--sans); }
 .iq-av.sq { border-radius: 7px; }
 .iq-av svg { width: 16px; height: 16px; }
 .iq-av .braid { width: 17px; height: 12px; }
-.iq-av.tick { background: transparent; box-shadow: none; color: var(--pass); }
+.iq-av.tick { background: transparent; box-shadow: none; }
+.iq-av.tick > span { width: 16px; height: 16px; }
 .iq-av.pair { background: transparent; box-shadow: none; }
-.iq-av.pair b { position: absolute; display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--surface-2); box-shadow: 0 0 0 1.5px var(--canvas), inset 0 0 0 1px var(--line); font: 600 9px/1 var(--sans); }
-.iq-av.pair b:first-child { left: 0; top: 0; }
-.iq-av.pair b:last-child { right: 0; bottom: 0; }
+.iq-pair-person { position: absolute; display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--surface-2); box-shadow: 0 0 0 1.5px var(--canvas), inset 0 0 0 1px var(--line); font: 600 9px/1 var(--sans); }
+.iq-pair-person:first-child { left: 0; top: 0; }
+.iq-pair-person:last-child { right: 0; bottom: 0; }
 .iq-tx { min-width: 0; }
 .iq-t { font: 500 13.5px/1.4 var(--sans); letter-spacing: -0.005em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .iq-item:not(.doneline) > .iq-r .iq-t { white-space: normal; overflow-wrap: anywhere; }
@@ -519,22 +519,20 @@ body {
 .iq-m b { font-weight: 500; color: var(--ink-2); }
 .iq-m .mono, .iq-t .mono { font-family: var(--mono); font-size: 0.92em; }
 .iq-sep::before { content: "·"; margin: 0 6px; opacity: 0.7; }
-.iq-wait { color: var(--sap); }
+.iq-wait { color: var(--ink); }
 .iq-ok { color: var(--pass); }
 .iq-pips { display: inline-flex; gap: 3px; margin-right: 7px; vertical-align: 1px; }
 .iq-pips i { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--ink-3) 50%, transparent); }
 .iq-pips i.on { background: var(--pass); }
 .iq-end { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .iq-age { min-width: 52px; text-align: right; font: 400 11.5px var(--mono); color: var(--ink-3); }
-.iq-age.long { color: var(--sap); }
 .iq-go { min-width: 78px; }
 .iq-tri { display: flex; gap: 2px; opacity: 0; transition: opacity 120ms var(--ease); }
 .iq-r:hover .iq-tri, .iq-r:focus-within .iq-tri, .iq-item.hov .iq-tri { opacity: 1; }
 .iq-ib { display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r); border: 0; background: transparent; color: var(--ink-3); cursor: pointer; }
 .iq-ib:hover, .iq-ib.on { background: var(--surface-2); color: var(--ink); }
 .iq-ib svg { width: 15px; height: 15px; }
-.iq-item.open { margin: 4px 0; border-radius: 6px; background: color-mix(in srgb, var(--surface-2) 74%, transparent); }
-.iq-item.open::after { content: ""; position: absolute; left: 0; top: 11px; bottom: 11px; width: 2px; border-radius: 1px; background: var(--branch); }
+.iq-item.open { margin: 4px 0; border-radius: 6px; background: var(--here-block); }
 .iq-item.open > .iq-r { align-items: start; padding-top: 12px; padding-bottom: 8px; }
 .iq-item.open > .iq-r .iq-u { margin-top: 11px; }
 .iq-item.open > .iq-r .iq-t { white-space: normal; font-size: 14.5px; line-height: 1.45; }
@@ -553,7 +551,7 @@ body {
 .iq-note { padding: 0 14px 8px 70px; font-size: 12px; }
 .iq-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; font: 400 11.5px/1.6 var(--mono); color: var(--ink-3); }
 .iq-box { border: 1px solid var(--line-strong); border-radius: 6px; background: var(--field); }
-.iq-box:focus-within { border-color: var(--branch); }
+.iq-box:focus-within { border-color: var(--ink); }
 .iq-box textarea { display: block; width: 100%; min-height: 60px; padding: 10px 12px; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink); font: 400 13.5px/1.5 var(--sans); }
 .iq-box textarea::placeholder { color: var(--ink-3); }
 .iq-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -595,9 +593,9 @@ body {
 .iq-dl .back:hover { color: var(--ink); }
 .iq-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; max-width: 920px; margin-top: auto; padding: 14px 10px 0; font-size: 11.5px; color: var(--ink-3); }
 .iq-keys span { display: inline-flex; align-items: center; gap: 5px; }
-.iq-tabs { display: flex; flex-wrap: wrap; gap: 0 20px; max-width: 920px; padding: 0 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--ink-3); }
-.iq-tabs button { display: inline-flex; align-items: baseline; gap: 6px; margin-bottom: -1px; padding: 4px 0 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: inherit; font: inherit; cursor: pointer; }
-.iq-tabs button[aria-selected="true"] { border-bottom-color: var(--branch); color: var(--ink); font-weight: 500; }
+.iq-tabs { display: flex; flex-wrap: wrap; gap: 0 4px; max-width: 920px; padding: 0 2px 4px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--ink-3); }
+.iq-tabs button { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 8px; border: 0; border-radius: var(--r); background: none; color: inherit; font: inherit; cursor: pointer; }
+.iq-tabs button[aria-selected="true"] { background: var(--here); color: var(--ink); font-weight: 500; }
 .iq-tabs i { font: 400 11px var(--mono); font-style: normal; }
 .iq-menu { position: absolute; z-index: 2; top: 44px; right: 148px; min-width: 232px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); box-shadow: 0 14px 32px -14px color-mix(in srgb, var(--canvas) 30%, black); font-size: 12.5px; }
 .iq-menu button { display: flex; width: 100%; justify-content: space-between; gap: 20px; padding: 6px 8px; border: 0; border-radius: var(--r); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }

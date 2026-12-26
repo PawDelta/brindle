@@ -9,6 +9,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useRef, useSt
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
 import type { PlanLastReleaseDTO } from "../../../api/schema";
 import { button, label, main, quiet } from "../../../components/ui";
+import { StateMark } from "../../../components/StateMark";
 import { HistoryPage, revisionCount, type HistoryPageOptions } from "./HistoryPage";
 
 export interface HistoryEvent {
@@ -42,8 +43,6 @@ export interface WorkItem {
   from?: string;
 }
 
-const dot = { sign_off: "border-pass bg-pass", freeze: "border-branch bg-branch" } as Record<string, string>;
-
 function DocHistory({ events, latest, actions }: {
   events: HistoryEvent[] | null;
   latest: number;
@@ -73,7 +72,8 @@ function DocHistory({ events, latest, actions }: {
         return (
           <li key={e.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2.5" data-kind={e.kind} data-revision={rev} aria-current={current || undefined}>
             <span className="relative w-px justify-self-center bg-line-strong">
-              <i className={`absolute -left-1 top-[15px] size-[9px] rounded-full border-[1.5px] ${dot[e.kind] ?? "border-ink-3 bg-canvas"}`} />
+              {e.kind === "sign_off" && <StateMark mark="done" label="Signed off" className="absolute -left-1 top-[15px]" />}
+              {e.kind === "freeze" && <StateMark mark="waiting" label="Locked for approval" className="absolute -left-1 top-[15px]" />}
             </span>
             {body}
           </li>
@@ -94,14 +94,18 @@ export interface HistoryClient {
 
 /* `choiceOf` names a pick (its option, on its decision) as the plan on screen has them. */
 export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: string, option: string) => string | undefined): HistoryEvent[] {
-  return [...entries].sort((a, b) => b.at - a.at || b.id.localeCompare(a.id, undefined, { numeric: true })).map((e) => ({
+  // An update to match the code that finished by itself is recorded twice, as `as_built:<rev>` and
+  // as that revision's verdict: the first is its one line.
+  const updated = new Set(entries.flatMap((e) => (e.id.startsWith("as_built:") ? [e.id.replace("as_built", "verdict")] : [])));
+  return entries.filter((e) => !updated.has(e.id)).sort((a, b) => b.at - a.at || b.id.localeCompare(a.id, undefined, { numeric: true })).map((e) => ({
     id: e.id, kind: e.kind,
     // A build from the board is recorded under the account that built it, which is this machine's.
-    who: e.actor === "person" || e.kind === "built" || e.kind === "returned" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
-    brindle: e.actor === "supervisor",
+    who: e.id.startsWith("as_built:") ? "brindle" : e.actor === "person" || e.kind === "built" || e.kind === "returned" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
+    brindle: e.actor === "supervisor" || e.id.startsWith("as_built:"),
     lead: e.kind === "passed" ? "Passed to " : e.kind === "released" ? "Released by " : undefined,
     releasedAt: e.kind === "released" ? Number(e.id.split(":")[1]) || undefined : undefined,
-    what: e.kind === "built" ? "built this plan from the Library board"
+    what: e.id.startsWith("as_built:") ? "updated the plan to match the code"
+      : e.kind === "built" ? "built this plan from the Library board"
       : e.kind === "returned" ? "have this plan back: it is yours again"
       : e.kind === "passed" || e.kind === "released" ? ""
       : e.kind === "revision" ? `made revision ${e.rev} · ${e.source ?? "edit"}`
@@ -230,7 +234,7 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
         className="my-1 grid gap-2 rounded-md border border-line-strong bg-canvas p-3 shadow-md">
         <b id={confirmationId} className="text-ink">{`Restore rev ${rev} as rev ${latest + 1}?`}</b>
         <p className="text-ink-2">{`Rev ${latest + 1} gets the content of rev ${rev}. Earlier revisions stay in History.`}</p>
-        {confirmation.failed && !saving && <p role="alert" className="text-sap">Restore could not be confirmed.</p>}
+        {confirmation.failed && !saving && <p role="alert" className="text-fail">Restore could not be confirmed.</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className={button} disabled={saving} onClick={() => setConfirmation(null)}>Cancel</button>
           <button type="button" className={main} disabled={saving || restore.busy} onClick={() => void confirm(latest, rev)}>Restore</button>
@@ -259,7 +263,7 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
 
   return <div className="flex min-h-0 flex-col" aria-busy={loading}>
     <div className={onOpenPage ? "min-h-0 overflow-y-auto" : undefined} data-testid="history-scroll">
-      {(error || compareError) && <p role="alert" className="px-3.5 py-3 text-sap">History could not be loaded.</p>}
+      {(error || compareError) && <p role="alert" className="px-3.5 py-3 text-fail">History could not be loaded.</p>}
       <DocHistory events={namedEvents} latest={latest} actions={(rev) => actions(rev, () => void pick(rev))} />
     </div>
     {(onOpenPage || restore?.blocked) && <div className="shrink-0 border-t border-line px-3.5 py-2.5" data-testid="history-footer">
@@ -326,7 +330,7 @@ export function DocHistoryComparison({ comparison, onClose, zoom, preview = fals
       }
       result.push(<span key={i} data-active-change={targets[active]?.section === id && targets[active]?.span === i}
         ref={(node) => { if (node) blocks.current.set(`${id}:${i}`, node); else blocks.current.delete(`${id}:${i}`); }}>
-        {span.before && <del className="bg-sap-soft text-sap">{span.before}</del>}
+        {span.before && <del className="bg-fail-soft text-fail">{span.before}</del>}
         {span.after && <ins className="bg-pass-soft text-pass no-underline">{span.after}</ins>}
       </span>);
       position = span.end;
@@ -352,12 +356,12 @@ export function DocHistoryComparison({ comparison, onClose, zoom, preview = fals
       return <section key={s.id} ref={(node) => { if (node) blocks.current.set(s.id, node); else blocks.current.delete(s.id); }}
         className={preview ? "border-t border-line py-4" : "p-3"} data-section={s.id} data-changed={!!change} data-active={!preview && !original && targets[active]?.section === s.id}>
         <h3 className={preview ? "font-serif text-lg font-semibold text-ink" : undefined}>{!original && change && change.before?.title !== change.after?.title
-          ? <>{change.before && <del className="text-sap">{change.before.title}</del>}{" "}{change.after && <ins className="text-pass no-underline">{change.after.title}</ins>}</>
+          ? <>{change.before && <del className="text-fail">{change.before.title}</del>}{" "}{change.after && <ins className="text-pass no-underline">{change.after.title}</ins>}</>
           : s.title}</h3>
         {!original && change && <p className="text-ink-3">{!change.after ? "Section removed" : !change.before ? "Section added" : "Section changed"}</p>}
         <div className={`whitespace-pre-wrap break-words${preview ? " mt-2 font-serif leading-relaxed text-ink-2" : ""}`}>{text(s.id, s.markdown)}</div>
         {!original && change && change.before?.caption !== change.after?.caption && <p>
-          {change.before?.caption && <del className="text-sap">{change.before.caption}</del>}{" "}
+          {change.before?.caption && <del className="text-fail">{change.before.caption}</del>}{" "}
           {change.after?.caption && <ins className="text-pass no-underline">{change.after.caption}</ins>}
         </p>}
       </section>;
@@ -376,8 +380,8 @@ export function WorkItems({ items }: { items: WorkItem[] | null }) {
           <div key={w.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
             <b className="truncate font-medium text-ink">{w.title}</b>
             <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm border border-line px-1.5 font-mono text-[11px] leading-[17px] text-ink-2">
-              <i className={`size-1.5 rounded-full ${w.done ? "bg-pass" : w.active ? "bg-[var(--group-1)]" : "bg-ink-3"}`} />
-              {`${w.key} · ${w.state}`}
+              <StateMark mark={w.done ? "done" : w.active ? "working" : "none"} label={w.done || w.active ? w.state : undefined} />
+              <span className={w.done ? "text-pass" : w.active ? "text-work" : "text-ink-2"}>{`${w.key} · ${w.state}`}</span>
             </span>
             {w.from && <span className="col-span-full text-[11.5px] text-ink-3">{w.from}</span>}
           </div>

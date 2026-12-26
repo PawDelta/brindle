@@ -528,3 +528,11 @@ it("says so when the Library refuses to revoke, instead of reporting the plan un
   await expect(webReaderClient({ api: API, csrf: "t", me: ME, fetch: linkRefused.fetch }, DOC).unshareDesign(DOC)).rejects.toMatchObject({ status: 402 });
   expect(linkRefused.state.link).not.toBeNull();
 });
+
+it("asks an approver nothing on a version updated to match the code", () => {
+  const built = sharedDesign(DOC, view("u_sam", { as_built: true, can_sign_off: true, can_comment: true,
+    reviewers: [{ sub: ME, required: true }, { sub: "u_kai", required: true }], pending_policies: [],
+    policy_reviewers: [{ org_id: "o1", policy: "p1", approvals: 1, on_list: [], met_by: [], status: "not_required", waiver: null }] }), ME);
+  expect(built.gate).toMatchObject({ state: "closed", required: 0, waiting_on: [] });
+  expect([built.can_sign_off, built.can_comment]).toEqual([false, true]);
+});

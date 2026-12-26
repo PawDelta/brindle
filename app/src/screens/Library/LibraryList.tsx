@@ -9,16 +9,16 @@ import type { AnalysisDoc, BulkDocResult, BulkDocsRequest, DaemonClient, DocScop
 import type { RepoDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { FolderIcon, LockIcon } from "../../components/icons";
-import { alert, button, card, danger, notice, quiet } from "../../components/ui";
+import { button, card, danger, notice, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import { changedAgo, folderTree, isPlanDoc, needsYou, openItems, scopeName, scopeSpec, stageOf, versionLine, withScopes, type DesignRecord, type DocGroup, type PlacedFolder, type Queue } from "./libraryStages";
-import { ArchivedVersions, PlanArchiveAction, scopeLabel, SignOffs, StagePill, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { archiveCall, ArchivedVersions, PlanArchiveAction, scopeLabel, SignOffs, StagePill, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 
 /* The table's columns: design, stage, sign-offs, open, shared with, changed. */
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_150px_120px_150px_124px_76px] items-center gap-x-4 px-8";
 // A 1400px window leaves 1048px for the Library beside the 352px sidebar.
 const TABLE_MIN_WIDTH = 1048;
-const checkbox = "absolute left-2 top-1/2 z-1 size-4 -translate-y-1/2 accent-branch";
+const checkbox = "absolute left-2 top-1/2 z-1 size-4 -translate-y-1/2 accent-pass";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -81,7 +81,7 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, archi
           {sharedWith}
           {onShare && <button type="button" className={`${button} relative z-1 !px-2 !py-0.5 text-xs`} onClick={onShare}>Share</button>}
           {archive}
-          {onDelete && <button type="button" className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs text-sap`}
+          {onDelete && <button type="button" className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs text-ink`}
             aria-haspopup="dialog" aria-expanded={confirmDelete} onClick={() => setConfirmDelete(true)}>Delete</button>}
         </span>
       ) : sharedWith}
@@ -115,16 +115,16 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, archi
         )}
       </div>
       {onDelete && confirmDelete && (
-        <div role="alertdialog" aria-label="Delete kept plan" aria-describedby={description} className={`${alert} mx-8 mb-2 flex flex-wrap items-center gap-s1`}>
+        <div role="alertdialog" aria-label="Delete kept plan" aria-describedby={description} className={`${notice} mx-8 mb-2 flex flex-wrap items-center gap-s1`}>
           <span id={description} className="flex-1">Delete this plan from the Library along with its revisions, comments and saved visuals? This can't be undone.</span>
           <button type="button" className={quiet} disabled={deleting} onClick={() => { setConfirmDelete(false); setDeleteError(null); }}>Cancel</button>
           <button type="button" className={danger} disabled={deleting} onClick={() => void deletePlan()}>{deleting ? "Deleting…" : "Delete for good"}</button>
-          {deleteError && <p role="alert" className="w-full text-sap">{deleteError}</p>}
+          {deleteError && <p role="alert" className="w-full text-fail">{deleteError}</p>}
         </div>
       )}
       <ArchivedVersions versions={versions.archived} onOpen={onOpenVersion} />
       {failure && (
-        <p role="alert" data-code={failure.code} className="px-8 pb-2 text-xs text-sap">
+        <p role="alert" data-code={failure.code} className="px-8 pb-2 text-xs text-fail">
           {(failure.error && plain(failure.error)) || "The action failed for this plan."}
         </p>
       )}
@@ -354,7 +354,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
                 onClick={() => setMenu(menu === "move" ? null : "move")}>Move to folder</button>
               <button type="button" className={button} disabled={busy || !client.bulkDocs} aria-expanded={menu === "share"} onClick={() => setMenu(menu === "share" ? null : "share")}>Share / Stop sharing</button>
               <button type="button" className={button} disabled={busy || !client.exportDocs} onClick={download}>Download</button>
-              <button type="button" className={`${quiet} text-sap`} disabled={busy || !client.bulkDocs} aria-haspopup="dialog" aria-expanded={menu === "delete"} onClick={() => setMenu(menu === "delete" ? null : "delete")}>Delete</button>
+              <button type="button" className={`${quiet} text-ink`} disabled={busy || !client.bulkDocs} aria-haspopup="dialog" aria-expanded={menu === "delete"} onClick={() => setMenu(menu === "delete" ? null : "delete")}>Delete</button>
               <button type="button" className={quiet} disabled={busy} onClick={clear}>Clear</button>
             </div>
             {hasLocalOnly && <p id={moveDescription} className="text-xs text-ink-2">Plans saved only on this device can’t be moved to Library folders.</p>}
@@ -379,7 +379,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
               </div>
             )}
             {menu === "delete" && (
-              <div role="alertdialog" aria-label="Delete selected plans" aria-describedby={deleteDescription} className={`${alert} flex flex-wrap items-center gap-s1`}>
+              <div role="alertdialog" aria-label="Delete selected plans" aria-describedby={deleteDescription} className={`${notice} flex flex-wrap items-center gap-s1`}>
                 <span id={deleteDescription} className="flex-1">Delete {plural(ids.length, "plan")} from the Library? {hasShared && "Some are shared. Deleting them stops sharing them. "}This can't be undone.</span>
                 <button type="button" className={quiet} autoFocus onClick={() => setMenu(null)}>Cancel</button>
                 <button type="button" className={danger} onClick={() => bulk("delete", hasShared ? { confirm: true } : {})}>{hasShared ? "Stop sharing and delete" : "Delete for good"}</button>
@@ -396,7 +396,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
             <span>Approvals</span>
             <span>Open</span>
             <span>Shared with</span>
-            <span className="text-right text-branch" title="Most recently changed first">Changed ↓</span>
+            <span className="text-right text-ink" title="Most recently changed first">Changed ↓</span>
           </>}
         </div>}
       </div>
@@ -407,7 +407,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
             {group.docs.map((d) => (
               <Row key={d.id} doc={d} record={records.get(d.id)} queue={queue} scopes={scopes} match={matches?.get(d.id)} failure={failures.get(d.id)} stacked={stacked} onOpen={() => onOpen(d.id)}
                 onOpenVersion={(version) => onOpen(d.id, false, { version, readOnly: true })}
-                archive={d.local_plan_id && (d.archived ? client.unarchivePlan : client.archivePlan) ? <PlanArchiveAction doc={d} client={client} /> : undefined}
+                archive={archiveCall(d, client) ? <PlanArchiveAction doc={d} client={client} /> : undefined}
                 onShare={d.draft ? () => onOpen(d.id, true) : undefined}
                 onDelete={d.kept_plan_id && !sharedWith(d.id).length && client.deleteKeptPlan
                   ? () => client.deleteKeptPlan!(d.kept_plan_id!) : undefined}

@@ -99,20 +99,24 @@ import { TeamDestination } from "./TeamDestination";
 import { Integrations } from "./Integrations";
 import { OrgApprovals } from "./OrgApprovals";
 import { Organization } from "./Organization";
+import { MemberDiskPolicy } from "./MemberDiskPolicy";
+import { memberOrgId } from "../../store/store";
 import { ReviewPolicies } from "./ReviewPolicies";
 import { Permissions } from "./Permissions";
 import { ReleaseBuildUpdate } from "./ReleaseBuildUpdate";
 import { NO_REPO, RepoSelect, useRepo } from "../../components/RepoSelect";
 import { openExternal, type OpenUrl } from "../../api/open";
-import { type SettingsTab } from "../../routes";
+import { visibleSettingsTab, type SettingsTab } from "../../routes";
 import { AccountPanel, UsagePanel } from "../Account";
 import { RepoSettings } from "./ProjectSettingsScreen";
 import { LoadingButton } from "../../components/LoadingButton";
-import { alert, button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
+import { button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
+import { StateMark, stateAppearance } from "../../components/StateMark";
 import { useProviders } from "../../store/providers";
+import { Notifications } from "./Notifications";
+import { chatServed } from "../../store/chatAccount";
 import { StoreContext, useAppState } from "../../store/useStore";
 import {
-  MARK,
   SETTINGS,
   YOURS,
   carryEdits,
@@ -158,7 +162,7 @@ export interface SettingsScreenProps {
      open on another (the sidebar's entry clicked again). */
   visit?: number;
   /* A section opened from the sidebar or Inbox. */
-  section?: "providers" | "permissions" | "storage";
+  section?: "providers" | "permissions" | "storage" | "integrations";
   /* A new value asks to open `tab` and scroll to `section` again, the page already open. */
   ask?: number;
   /* A permission rule to open in its editor (the Inbox's "Open the deny rule"). */
@@ -179,6 +183,7 @@ export const message = (e: unknown) => plain(e instanceof Error ? e.message : St
 
 /* Each tab's one line under the title. Account's is the panel's own (it follows the plan). */
 const LEDE: Record<SettingsTab, string> = {
+  notifications: "What from Team chat notifies you, a pause, and muted conversations.",
   account: "Your brindle plan, sign-in and what brindle is spending.",
   usage: "Each provider's subscription windows: how much is used and when it resets.",
   general: "Your settings apply to every project; a project can override them.",
@@ -189,7 +194,7 @@ const LEDE: Record<SettingsTab, string> = {
   storage: "What brindle keeps on this machine.",
   privacy: "Manage the active-install count and optional usage counts.",
   project: "This repo's settings: what the team sets, what is just for you, and what follows your own.",
-  organization: "What your organization sets for everyone. Only owners and admins can change it.",
+  organization: "What your organization sets for everyone.",
   about: "The engine's version and health, and this app.",
 };
 
@@ -200,7 +205,7 @@ function Pane({ id, tab, seen, children }: { id: SettingsTab; tab: SettingsTab; 
   if (!seen.has(id)) return null;
   const open = tab === id;
   return (
-    <div id={`settings-panel-${id}`} role="tabpanel" aria-labelledby={`settings-tab-${id}`} hidden={!open} className={open ? "flex min-h-0 flex-col gap-s3" : "hidden"}>
+    <div id={`settings-panel-${id}`} role="tabpanel" aria-labelledby={`settings-tab-${id}`} hidden={!open} className={open ? `flex min-h-0 flex-col gap-s3 ${id === "automation" ? "" : "ink-controls"}` : "hidden"}>
       {children}
     </div>
   );
@@ -214,7 +219,7 @@ export function Section({ id, title, blurb, actions, children, testId, staff = f
         <h2 id={`${id}-title`} className={h2}>
           {title}
         </h2>
-        {staff && <span className={`${pill} text-sap`}>STAFF</span>}
+        {staff && <span className={`${pill} text-ink-2`}>STAFF</span>}
         {blurb && <span className="text-xs text-ink-3">{blurb}</span>}
         <span className="flex-1" />
         {actions}
@@ -289,7 +294,7 @@ function GithubRow({ client }: { client: DaemonClient }) {
         )}
       </Row>
       {!open && gh.error && (
-        <p className={`${alert} mx-s2`} role="alert">
+        <p className={`${notice} mx-s2`} role="alert">
           {gh.error}
         </p>
       )}
@@ -356,7 +361,7 @@ function Field({ id, s, value, disabled, onChange }: { id: string; s: Setting; v
             type="number"
             min={0}
             required
-            className={`${field} w-20 text-right ${typeof value !== "number" ? "border-sap" : ""}`}
+            className={`${field} w-20 text-right ${typeof value !== "number" ? "border-fail" : ""}`}
             aria-label={s.label}
             aria-invalid={typeof value !== "number" || undefined}
             value={typeof value === "number" ? value : ""}
@@ -619,7 +624,7 @@ function PermissionMode({ client }: { client: DaemonClient }) {
                     aria-checked={current === m.value}
                     disabled={saving || !settings}
                     title={m.blurb}
-                    className={`rounded-sm px-s2 py-0.5 text-sm disabled:opacity-50 ${current === m.value ? "bg-pass-soft font-medium text-pass" : "text-ink-2 hover:bg-surface-2"}`}
+                    className={`rounded-sm px-s2 py-0.5 text-sm disabled:opacity-50 ${current === m.value ? "bg-here font-medium text-ink" : "text-ink-2 hover:bg-surface-2"}`}
                     onClick={() => void pick(r.key, m.value)}
                   >
                     {m.label}
@@ -631,7 +636,7 @@ function PermissionMode({ client }: { client: DaemonClient }) {
         );
       })}
       {error && (
-        <p role="alert" className={`${alert} w-full`}>
+        <p role="alert" className={`${notice} w-full`}>
           Could not save: {error}
         </p>
       )}
@@ -678,7 +683,7 @@ function DebugLogging({ client }: { client: DaemonClient }) {
         <Toggle id="debug-logging" label="Debug logging" checked={state.enabled} disabled={saving} onChange={(on) => void turn(on)} />
       </Row>
       {error && (
-        <p role="alert" className={`${alert} m-s2`}>
+        <p role="alert" className={`${notice} m-s2`}>
           Could not save: {error}
         </p>
       )}
@@ -768,7 +773,7 @@ function AppUpdate({ client, updater, release, readAbout }: { client: DaemonClie
       )}
       {release && <ReleaseBuildUpdate updater={release} version={version} />}
       {error && (
-        <p role="alert" className={`${alert} m-s2`}>
+        <p role="alert" className={`${notice} m-s2`}>
           Could not update: {error}
         </p>
       )}
@@ -803,26 +808,27 @@ const stoppedOn = (agents: { name: string }[]) => (agents.length ? ` Stopped ${a
    the agents it stopped. `keyLine`: the key's line on a row left to auto. */
 function Health({ connection, keyInfo, keyLine = false }: { connection: ProviderConnection; keyInfo: KeyInfo | undefined; keyLine?: boolean }) {
   const stopped = connection.stopped_agents ?? [];
-  const line = (tone: "pass" | "sap" | "fail" | "ink-3", text: string) => (
-    <span className={`flex items-center gap-1 ${tone === "fail" ? "text-fail" : ""}`} data-testid="provider-health" data-tone={tone} data-stopped={stopped.length}>
-      <span className={`size-2 shrink-0 rounded-full ${tone === "pass" ? "bg-pass" : tone === "sap" ? "bg-sap" : tone === "fail" ? "bg-fail" : "bg-ink-3"}`} aria-hidden />
+  const line = (state: "done" | "waiting" | "failed" | "idle", text: string) => {
+    const { mark, wordClass } = stateAppearance(state);
+    return <span className={`flex items-center gap-1 ${wordClass}`} data-testid="provider-health" data-state={state} data-stopped={stopped.length}>
+      <StateMark mark={mark} />
       {text}
-    </span>
-  );
+    </span>;
+  };
   if (connection.method === "api_key" || keyLine) {
-    if (!keyInfo) return line("sap", "No key stored: Replace adds one.");
+    if (!keyInfo) return line("waiting", "No key stored: Replace adds one.");
     const billing = KEYS[keyInfo.name]?.billing.replace(/^B/, "b");
-    if (keyInfo.status === "rejected") return line("fail", `Rejected ${ago(keyInfo.checked_at)}: ${KEYS[keyInfo.name]?.maker ?? "the provider"} refused this key.${stoppedOn(stopped)}`);
-    if (keyInfo.status === "verified") return line("pass", `Verified ${ago(keyInfo.checked_at)}${billing ? ` · ${billing}` : ""}`);
-    return line("ink-3", "Saved, not checked yet");
+    if (keyInfo.status === "rejected") return line("failed", `Rejected ${ago(keyInfo.checked_at)}: ${KEYS[keyInfo.name]?.maker ?? "the provider"} refused this key.${stoppedOn(stopped)}`);
+    if (keyInfo.status === "verified") return line("done", `Verified ${ago(keyInfo.checked_at)}${billing ? ` · ${billing}` : ""}`);
+    return line("idle", "Saved, not checked yet");
   }
   const login = connection.login;
   if (login?.valid) {
-    if (login.expires_at == null) return line("pass", "Cloud login valid");
-    return line(login.expires_at - Date.now() / 1000 < 3600 ? "sap" : "pass", `Cloud login expires in ${until(login.expires_at)}`);
+    if (login.expires_at == null) return line("done", "Cloud login valid");
+    return line(login.expires_at - Date.now() / 1000 < 3600 ? "waiting" : "done", `Cloud login expires in ${until(login.expires_at)}`);
   }
-  if (login?.expired) return line("fail", `Cloud login expired.${stoppedOn(stopped)}`);
-  return line("ink-3", `Not signed in to ${CLOUD_NAME[connection.cloud ?? ""] ?? "the cloud"} yet`);
+  if (login?.expired) return line("failed", `Cloud login expired.${stoppedOn(stopped)}`);
+  return line("idle", `Not signed in to ${CLOUD_NAME[connection.cloud ?? ""] ?? "the cloud"} yet`);
 }
 
 /* Change method: the three choices (Your cloud only where the engine has a
@@ -899,7 +905,7 @@ function ChangeMethod({ client, row, connection, keys, repo, model: rowModel, on
         ))}
       {choice === "cloud" && cloud && <CloudSetup client={client} provider={row.provider} name={f.name} route={opencode ? model.cloud : undefined} repo={repo} lock={lock} onSignedIn={done} />}
       {error && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           Couldn't change how {f.name} connects: {error}
         </p>
       )}
@@ -908,7 +914,6 @@ function ChangeMethod({ client, row, connection, keys, repo, model: rowModel, on
 }
 
 type RowState = "signed_in" | "signed_out" | "unknown" | "not_installed" | "off";
-const DOT: Record<RowState, string> = { signed_in: "bg-pass", signed_out: "bg-sap", unknown: "bg-ink-3", not_installed: "bg-ink-3", off: "bg-ink-3" };
 const STATE_TEXT: Record<RowState, string> = { signed_in: "Signed in", signed_out: "Not signed in", unknown: "Sign-in not checked", not_installed: "Not installed", off: "Removed from brindle" };
 const SIGN_IN_HELP: Record<RowState, string> = {
   signed_in: "Your account is connected.",
@@ -954,6 +959,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
 }) {
   const f = factsOf(row);
   const state = rowState(row);
+  const signIn = stateAppearance(state === "signed_in" ? "done" : state === "signed_out" ? "waiting" : "idle");
   const on = connected(row);
   const [signing, setSigning] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -1055,7 +1061,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
         </span>
       )}
       {actionError && (
-        <span className="block text-sap" role="alert">
+        <span className="block text-fail" role="alert">
           {actionError}
         </span>
       )}
@@ -1079,8 +1085,8 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
             {Object.values(connection!.settings ?? {}).filter(Boolean).length > 0 && <span className={mono}>· {Object.values(connection!.settings ?? {}).filter(Boolean).join(" · ")}</span>}
           </span>
         ) : (
-          <span className={`inline-flex items-center gap-1 text-xs font-normal ${state === "signed_in" ? "text-pass" : "text-ink-2"}`} data-testid="provider-state">
-            <span className={`size-2 rounded-full ${DOT[state]}`} aria-hidden />
+          <span className={`inline-flex items-center gap-1 text-xs font-normal ${signIn.wordClass}`} data-testid="provider-state">
+            <StateMark mark={signIn.mark} />
             {STATE_TEXT[state]}
             {auto && keyInfo && <span className={`${mono} text-ink-2`}>· key ••••{keyInfo.last4}</span>}
           </span>
@@ -1181,7 +1187,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
               <p className="flex flex-wrap items-center gap-s1 text-sm text-ink-2" data-testid={`provider-install-${row.provider}-detect`}>
                 {detectError ? (
                   <>
-                    <span className="text-sap" role="alert">
+                    <span className="text-fail" role="alert">
                       {f.name} is installed, but brindle couldn't look for it again: {plain(detectError)}
                     </span>
                     <button type="button" className={button} onClick={onLookAgain}>
@@ -1200,18 +1206,15 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
   );
 }
 
-const TONE: Record<string, string> = { ok: "text-pass", warn: "text-sap", fail: "text-fail" };
-
 /* A doctor line as a health row: its mark, name and words, and a fix where the app has one. */
 function HealthRow({ c, busy, onFix }: { c: DoctorCheck; busy: boolean; onFix(fix: Fix): void }) {
   // The doctor marks a pending update ok (nothing is broken); here it is something to do.
   const level = c.name === "brindle update" ? "warn" : c.level;
+  const { mark } = stateAppearance(level === "ok" ? "done" : level === "warn" ? "waiting" : level === "fail" ? "failed" : "idle");
   const fix = fixFor(c);
   return (
     <li className="flex items-start gap-s1 px-s2 py-1 text-sm" data-check={c.name} data-level={level}>
-      <span aria-hidden className={`w-4 shrink-0 font-semibold ${TONE[level] ?? "text-ink-3"}`}>
-        {MARK[level] ?? "·"}
-      </span>
+      <StateMark mark={mark} className="mt-1" />
       <span className="w-36 shrink-0 font-medium">{c.name}</span>
       {/* The doctor's install pointers (a bare command after "Install:") stay: they are the fix. */}
       <span className="min-w-0 flex-1 break-words text-ink-2">{fix ? plain(c.detail) : c.detail}</span>
@@ -1231,22 +1234,26 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   const updateStatus = useAppState((state) => state.appUpdate);
   const account = useAppState((state) => state.account);
   const orgAdmin = account?.signed_in && (account.role === "owner" || account.role === "admin");
+  const memberOrg = memberOrgId(account);
   const pick = useRepo();
   const { repos, setRepo } = pick;
   /* The repo a route names is the one on screen from the first paint, before the repos are known. */
   const repo = pick.repo ?? routed ?? current ?? null;
   /* The tab a route asks for (or the one its section lives on); the person's clicks after that. */
-  const wanted: SettingsTab = routedTab ?? section ?? (routed ? "project" : "general");
-  const [picked, setTab] = useState<SettingsTab>(wanted);
+  // Integrations is a part of General, not a tab.
+  const wanted: SettingsTab = routedTab ?? (section === "integrations" ? "general" : section) ?? (routed ? "project" : "general");
+  const chat = useAppState((s) => chatServed(s.chat));
+  const [requested, setTab] = useState<SettingsTab>(wanted);
   // Automation is Media's: with Media off its tab is not offered, and a route or history entry for it lands on General.
   const media = useMediaEnabled();
-  const tab: SettingsTab = picked === "automation" && !media ? "general" : picked;
+  const visible = visibleSettingsTab(requested, chat);
+  const tab: SettingsTab = visible === "automation" && !media ? "general" : visible;
   // Every navigation here (a new `visit`) opens its tab again, even one to the same route.
   useEffect(() => {
     setTab(wanted);
   }, [wanted, ask, visit]);
   /* The tabs opened so far: their panels stay mounted (Pane). */
-  const [seen, setSeen] = useState<ReadonlySet<SettingsTab>>(() => new Set([wanted]));
+  const [seen, setSeen] = useState<ReadonlySet<SettingsTab>>(() => new Set([tab]));
   if (!seen.has(tab)) setSeen(new Set(seen).add(tab));
   const panes = { tab, seen };
   /* Start on the repo the route names, else the current session's. */
@@ -1473,12 +1480,17 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       <div className="flex min-h-0 flex-col gap-s3" data-tab={tab}>
       {tab !== "account" && tab !== "usage" && tab !== "project" && tab !== "privacy" && noRepo}
       {tab !== "account" && tab !== "usage" && tab !== "project" && tab !== "privacy" && loadError && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not load settings: {loadError}</span>
           <button type="button" className={button} onClick={() => void loadConfig()}>
             Retry
           </button>
         </div>
+      )}
+      {chat && (
+        <Pane id="notifications" {...panes}>
+          <Notifications client={client} />
+        </Pane>
       )}
       <Pane id="account" {...panes}>
         <AccountPanel client={client} openUrl={openUrl} orgLink={org ? { org, ask: ask ?? 0 } : undefined} onNavigate={(to) => (to === "settings" ? (onTab ? onTab("general") : setTab("general")) : onNavigate?.(to))} />
@@ -1503,6 +1515,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         {tab === "general" && <ProviderUpdatesSetting key={account?.org_id ?? ""} client={client} />}
         <VisualsSetting client={client} field="visuals_enabled" />
         <VisualsSetting client={client} />
+        <VisualsSetting client={client} field="definition_review" />
         <MediaSetting client={client} active={tab === "general"} onAutomation={() => (onTab ? onTab("automation") : setTab("automation"))} />
       <div className="border-t border-line">
         <Row label="Appearance">
@@ -1537,7 +1550,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
                 </div>
               )}
               {userMissing.length > 0 && userDirty.length > 0 && (
-                <p className={alert} data-testid="settings-invalid">
+                <p className={notice} data-testid="settings-invalid">
                   {userMissing.map((k) => SETTINGS.find((s) => s.key === k)?.label ?? k).join(", ")} needs a number: the engine keeps what is saved as it is, and an empty value would break it.
                 </p>
               )}
@@ -1547,7 +1560,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
                 </p>
               )}
               {userError && (
-                <p role="alert" className={alert}>
+                <p role="alert" className={notice}>
                   Could not save: {userError}
                 </p>
               )}
@@ -1558,7 +1571,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
 
       <DocSwitches client={client} />
       <TeamDestination client={client} />
-      <Integrations client={client} />
+      <Integrations client={client} reveal={section === "integrations"} />
       </Pane>
 
       <Pane id="automation" {...panes}>
@@ -1594,7 +1607,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
           <div className="flex items-center gap-s2 px-s2 py-s1 text-sm text-ink-3" data-testid="providers-loading">
             {providers.error ? (
               <>
-                <span className="text-sap">Couldn't look for the providers: {plain(providers.error)}</span>
+                <span className="text-fail">Couldn't look for the providers: {plain(providers.error)}</span>
                 <button type="button" className={quiet} onClick={() => void providers.reload()}>
                   Try again
                 </button>
@@ -1608,7 +1621,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
             {/* The rows kept from the last look, and why the newest look failed. */}
             {providers.error && (
               <div className="flex flex-wrap items-center gap-s2 px-s2 py-s1 text-sm" role="alert" data-testid="providers-refresh-error">
-                <span className="text-sap">Couldn't look for the providers again: {plain(providers.error)}</span>
+                <span className="text-fail">Couldn't look for the providers again: {plain(providers.error)}</span>
                 <button type="button" className={quiet} onClick={() => void providers.reload()}>
                   Try again
                 </button>
@@ -1653,7 +1666,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
             </div>
           ))}
         {importError && (
-          <p className={`${alert} mx-s2 my-s1`} role="alert">
+          <p className={`${notice} mx-s2 my-s1`} role="alert">
             {importError}
           </p>
         )}
@@ -1694,7 +1707,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
               ))}
             </ul>
             {otherError && (
-              <p className={alert} role="alert">
+              <p className={notice} role="alert">
                 {otherError}
               </p>
             )}
@@ -1712,7 +1725,9 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       </Pane>
 
       <Pane id="organization" {...panes}>
-        {orgAdmin ? <Organization key={`${account.org_id}:${account.email}`} client={client} /> : <p className="text-sm text-ink-3">Only organization owners and admins can open these settings.</p>}
+        {orgAdmin ? <Organization key={`${account.org_id}:${account.email}`} client={client} adminOrgId={account.org_id} />
+          : memberOrg ? <MemberDiskPolicy key={JSON.stringify([memberOrg, account?.subject])} client={client} org={memberOrg} subject={account?.subject} />
+          : <p className="text-sm text-ink-3">Sign in to an organization to see its settings.</p>}
       </Pane>
       <Pane id="storage" {...panes}>
         <Storage client={client} />
@@ -1736,7 +1751,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         <div className="flex flex-col gap-s1 px-s2 py-s1" data-testid="engine-health-summary">
           <div className="flex flex-wrap items-center gap-x-s2 gap-y-1 text-xs text-ink-2">
             {meta ? <span className={mono}>brindle {meta.engine_version}</span> : <span>No engine</span>}
-            <span data-testid="health-status" data-bad={healthBad ? "true" : "false"} className={healthBad ? "text-sap" : undefined}>
+            <span data-testid="health-status" data-bad={healthBad ? "true" : "false"} className={healthBad ? "text-fail" : undefined}>
               {doctorError ? "Checks didn't run" : checks === null ? "Checking…" : wrong === 0 ? "Healthy" : wrong === 1 ? "1 needs attention" : `${wrong} need attention`}
             </span>
             {cliState !== "idle" && (
@@ -1768,7 +1783,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
           label="Engine"
           help={
             upgradeNotice ? (
-              <span className="text-sap" data-testid="update-notice">
+              <span className="font-medium text-ink" data-testid="update-notice">
                 {plain(upgradeNotice)}
               </span>
             ) : upgradeNotice === undefined ? (
@@ -1796,7 +1811,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
           </button>
         </Row>
         {doctorError && (
-          <p role="alert" className={`${alert} m-s2`} data-testid="doctor-error">
+          <p role="alert" className={`${notice} m-s2`} data-testid="doctor-error">
             Could not run the checks: {doctorError}
           </p>
         )}

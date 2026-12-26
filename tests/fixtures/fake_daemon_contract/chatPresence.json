@@ -1,0 +1,12 @@
+{
+ "method": "POST",
+ "path": "/chat/presence",
+ "route": "chatPresence",
+ "shape": {
+  "fields": {},
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

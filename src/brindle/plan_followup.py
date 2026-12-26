@@ -10,6 +10,18 @@ from brindle.service.errors import ServiceError
 log = logging.getLogger(__name__)
 
 
+def _header(plan_id: str) -> str:
+    return f"Additional feedback on redirected plan {plan_id} "
+
+
+def drop_unread(c, plan_id: str) -> None:
+    """In the transaction of a verdict that carries all the feedback sent before: take back
+    the messages with it that nobody has read, so it arrives once."""
+    for header in (_header(plan_id), plans._verdict_header(plan_id, False)):
+        c.execute("DELETE FROM inbox WHERE delivered_at IS NULL AND id IN (SELECT message_id FROM plan_messages"
+                  " WHERE plan_id=?) AND substr(body, 1, ?)=?", (plan_id, len(header), header))
+
+
 def send(db: DB, plan_id: str, body: dict, *, approval) -> dict:
     plans._person_only(plan_id, approval, "sends follow-up feedback")
     rev = body.get("rev")
@@ -36,7 +48,7 @@ def send(db: DB, plan_id: str, body: dict, *, approval) -> dict:
         if not threads:
             return p
         # pending emits one line per thread or reply, then the edits already sent with the verdict.
-        header = f"Additional feedback on redirected plan {plan_id} (r{rev})."
+        header = f"{_header(plan_id)}(r{rev})."
         text = "\n".join([header, *lines[:len(threads)]])
         queued = plans._queue_message(c, p["root_id"], text, plan_id=plan_id)
         plan_docs.mark_sent(c, threads, rev)

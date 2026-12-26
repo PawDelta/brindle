@@ -18,6 +18,7 @@ prompt, so every task routed to that model fails the same way. This module
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -25,14 +26,63 @@ import subprocess
 import time
 from dataclasses import dataclass
 from contextlib import contextmanager
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Iterable, Mapping, TYPE_CHECKING
 
 from brindle import filelock, spawn
 from brindle.config import brindle_home
 
+if TYPE_CHECKING:
+    from brindle.profiles import Profile
+
 REFUSAL_TTL = 3600.0       # seconds a refused profile stays out of routing
 PROBE_PROMPT = "Reply with the single word: ok"
 PROBE_TIMEOUT = 120.0
+
+
+def profile_unrunnable(profile: Profile, repo_root: str) -> str | None:
+    """Account check for a profile listing without a provisioned worker."""
+    if profile.provider not in ("codex", "antigravity"):
+        return None
+    from brindle import provider_homes, providers_install
+
+    if providers_install.turned_off(profile.provider):
+        return None
+    env = {**os.environ, **provider_homes.launch_env(profile.provider), **profile.env}
+    model = profile.model
+    models = None
+    if profile.provider == "antigravity" and model and model != "default":
+        from brindle import agents, providers
+
+        models = providers.agy_account_models(env)
+        model = agents.routing_model(profile, repo_root, env=env, agy_models=models)
+    return unrunnable(profile.provider, model, env, agy_models=models)
+
+
+def unrunnable(provider: str, model: str | None, env: Mapping[str, str], *,
+               agy_models: frozenset[str] | None = None) -> str | None:
+    """Why the effective account cannot run this profile, if known."""
+    if provider == "codex" and _codex_free_plan(env):
+        return "The ChatGPT free plan cannot run Codex profiles"
+    if provider == "antigravity" and agy_models:
+        from brindle.model_availability import antigravity_model_problem
+
+        return antigravity_model_problem(model, agy_models)
+    return None
+
+
+def _codex_free_plan(env: Mapping[str, str]) -> bool:
+    from brindle.providers import codex_auth_path
+
+    # Read local login metadata only. The payload is never used to authenticate
+    # a request, and neither the token nor its contents leave this function.
+    try:
+        with open(codex_auth_path(env), encoding="utf-8") as f:
+            auth = json.load(f)
+        _, payload, _ = auth["tokens"]["id_token"].split(".")
+        claims = json.loads(base64.b64decode(payload + "=" * (-len(payload) % 4), altchars=b"-_", validate=True))
+        return claims.get("https://api.openai.com/auth", claims).get("chatgpt_plan_type") == "free"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 
 @dataclass(frozen=True)
@@ -344,11 +394,15 @@ NO_TOOLS = ("--tools", "", "--strict-mcp-config", "--no-session-persistence")
 
 
 def ask(binary: str, model: str, prompt: str, cwd: str, env: Mapping[str, str], *,
-        run=None, timeout: float = PROBE_TIMEOUT, raise_on_error: bool = False) -> str | None:
+        run=None, timeout: float = PROBE_TIMEOUT, raise_on_error: bool = False,
+        system: str | None = None) -> str | None:
     """One small call to ``model`` through the claude CLI, with no tools: its
-    reply, or None when the call failed unless the caller needs the cause."""
+    reply, or None when the call failed unless the caller needs the cause.
+    ``system``: the only instructions the model gets, apart from an untrusted
+    ``prompt``; the person's CLAUDE.md, hooks and plugins are left out."""
+    extra = NO_TOOLS if system is None else (*NO_TOOLS, "--safe-mode", "--system-prompt", system)
     try:
-        proc = _claude_p(binary, model, prompt, cwd, env, run, timeout, NO_TOOLS)
+        proc = _claude_p(binary, model, prompt, cwd, env, run, timeout, extra)
     except (subprocess.TimeoutExpired, OSError):
         if raise_on_error:
             raise
