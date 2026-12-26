@@ -491,9 +491,43 @@ class MediaOfferDTO(_DTO):
     rule_applies: str
 
 
+class WaitingApprovalDTO(_DTO):
+    """What the person waits for on a specific version of a plan: an approval, or its author's revision."""
+
+    plan: int | str
+    version: int
+    waiting_on: list[PersonDTO]
+    approved_by: list[PersonDTO]
+    asked_at: float | None = None  # epoch seconds, when the source knows
+    holding_up: str | None = None  # what this approval blocks, when known
+    # "revision": the person requested changes and waits for the author (waiting_on) to revise it.
+    needs: Literal["approval", "revision"] = "approval"
+    requested: str | None = None  # what the person asked to change, when known
+
+
+class InboxRelatedTargetDTO(_DTO):
+    """A local_plan opens the local plan reader by repo-local v_… id.
+    A shared_plan opens by its Library document id.
+    """
+
+    kind: Literal["document", "local_plan", "shared_plan", "session"]
+    id: int | str
+    section: str | None = None
+    repo: str | None = None
+    revision: int | None = None
+
+
+class InboxRelatedDTO(_DTO):
+    kind: Literal["document", "plan", "session"]
+    title: str
+    snippet: str
+    target: InboxRelatedTargetDTO
+
+
 class InboxItemDTO(_DTO):
     kind: str
     reason: str
+    created_at: int | None = None  # Unix seconds, when the daemon has a timestamp for the row
     chat: ChatInboxDTO | None = None   # a Team chat row (c2): kind chat_* or permission
     product: Literal["media"] | None = None
     media_stories: list[MediaStoryDTO] | None = None
@@ -507,7 +541,9 @@ class InboxItemDTO(_DTO):
     item_key: str | None = None    # a team row's key: POST /v1/inbox/read marks it read
     thread_id: int | None = None   # a shared-doc comment's thread in the design
     excerpt: str | None = None     # a shared-doc comment's newest words
+    related: list[InboxRelatedDTO] | None = Field(default=None, exclude_if=lambda value: value is None)
     signoff: SignoffDTO | None = None
+    waiting_approval: WaitingApprovalDTO | None = Field(default=None, exclude_if=lambda value: value is None)
     access_role: Literal["comment", "edit"] | None = None
     share_role: Literal["view", "comment", "edit", "reviewer"] | None = None
     decision_count: int | None = None  # the requested plan's decisions, when known

@@ -7,7 +7,7 @@ import type { DaemonClient } from "../api/client";
 import { debugRecording } from "../api/debug";
 import { EventStream, type EventStreamOptions } from "../api/events";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "./chatAccount";
-import { BusyReads, snapshotTicket, type AppStore } from "./store";
+import { BusyReads, inboxRelatedAccount, snapshotTicket, type AppStore } from "./store";
 
 export interface SyncOptions {
   client: DaemonClient;
@@ -38,8 +38,10 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
-    const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = store.getState();
+    const state = store.getState();
+    const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = state;
     const chatOwner = verifiedChatAccount(chat);
+    const relatedAccount = inboxRelatedAccount(state);
     lastOwner = chatOwner;
     lastInboxGen = chat.gen;
     lastOrg = chat.org;
@@ -73,7 +75,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       const currentInbox = rejoins === chat.rejoins ? inbox : inbox.filter((item) =>
         !item.chat || item.kind === "chat_work_request" || item.kind === "permission" || item.kind === "chat_unsent"
         || rejoins.get(item.chat.conv) === chat.rejoins.get(item.chat.conv));
-      store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner, inboxGen: chat.gen });
+      store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner, inboxGen: chat.gen, relatedAccount });
       return false;
     } catch (e) {
       // Busy: the rows shown stay, with no error, and the store stays stale: read again once the

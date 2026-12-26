@@ -149,7 +149,7 @@ def test_change_request_reaches_the_authors_inbox_without_a_local_plan(db, lib, 
 
     # On the author's account the notice reaches the Inbox even without a local plan.
     monkeypatch.setattr(inbox_team, "_seen", {})
-    monkeypatch.setattr(inbox, "_my_sub", lambda: lib.author)
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (lib.author, None))
     monkeypatch.setattr(review_queue, "account", lambda *_: (auth.Client(None, lib.calls), lib.author, "tok"))
     lib.calls.routes[f"GET {inbox_team.FEED}"] = lambda *_: (200, {"items": notices})
     inbox_team.poll(db)
