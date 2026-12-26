@@ -156,6 +156,18 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
         item, = [i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == "question"]
         return [(r.target.kind, r.target.id) for r in item.related]
 
+    def read_losing_access_after_the_match(lose):
+        search = inbox_related.related
+
+        def related(*args, **kwargs):
+            results = search(*args, **kwargs)
+            assert [(r.target.kind, r.target.id) for r in results] == [target]
+            lose()
+            return results
+
+        with patch.object(inbox_related, "related", side_effect=related):
+            return read()
+
     if access == "session":
         _REAL_SIGNIN_CHECK("claude", cache=True)
         with provider_homes.using("claude", str(tmp_path / "other-home")):
@@ -167,6 +179,11 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
             later = time.monotonic() + company_identity.CACHE_SECONDS + 1
             m.setattr(signin_pause, "time", SimpleNamespace(monotonic=lambda: later))
             global_config.write_text(json.dumps({"oauthAccount": account, "numStartups": 21}))
+            assert read() == [target]
+            # An empty list, not an omitted field: the app keeps the last results when the field is missing.
+            assert read_losing_access_after_the_match(lambda: global_config.write_text(
+                json.dumps({"oauthAccount": {**account, "accountUuid": "new-user"}}))) == []
+            global_config.write_text(json.dumps({"oauthAccount": account}))
             assert read() == [target]
             source = kb.add_source(db, repo, "folder", repo)
             (tmp_path / "runbook.md").write_text("# Runbook\n\nCertificate rotation uses the issuer.\n")
@@ -188,8 +205,12 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
     else:
         assert read() == [target]
         if access == "shared_plan":
-            with db.tx() as c:
-                c.execute("INSERT INTO plan_unshares (doc_id, owner, created_at) VALUES (?, ?, 2)", (target[1], owner))
+            def unshare():
+                with db.tx() as c:
+                    c.execute("INSERT INTO plan_unshares (doc_id, owner, created_at) VALUES (?, ?, 2)",
+                              (target[1], owner))
+
+            assert read_losing_access_after_the_match(unshare) == []
             assert read() == [("local_plan", "plan")]
         if access == "queue":
             # Keep the same account, but replace its sign-in and the associated access proof.

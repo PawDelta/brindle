@@ -676,12 +676,11 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
     for index, results in found.items():
         readable = [r for r in results if (claude_ok or not r.requires_claude_identity)
                     and (r.target.kind != "shared_plan" or str(r.target.id) in still_shared)]
-        if readable or not results:
-            try:
-                related = [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in readable]
-                enriched[index] = visible[index].model_copy(update={"related": related})
-            except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
-                log.debug("Could not render an Inbox item's related results", exc_info=True)
+        try:
+            related = [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in readable]
+            enriched[index] = visible[index].model_copy(update={"related": related})
+        except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
+            log.debug("Could not render an Inbox item's related results", exc_info=True)
     return enriched
 
 
