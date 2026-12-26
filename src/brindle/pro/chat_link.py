@@ -993,7 +993,8 @@ class ChatLink:
         self._missed_again: set[str] = set()        # conversations with another such failure meanwhile
         self._inbox_reads: dict[str, asyncio.Task] = {}     # the one Inbox feed read in flight
         self._inbox_again: set[str] = set()         # asked for again while it was in flight
-        # Held while a read's answer is kept and published, and while ``stop`` or a switch-off retires it.
+        self._inbox_asked = 0                       # the generation the latest request was made in
+        # Held by the read while it keeps and publishes its answer; a switch-off waits it out.
         self._inbox_fence = threading.Lock()
         self._ended: asyncio.Event | None = None    # set when this connection ends: a busy wait stops there
         self._task: asyncio.Task | None = None
@@ -1429,9 +1430,7 @@ class ChatLink:
         self.created.clear()
         self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
-        self._inbox_again.clear()
-        with self._inbox_fence:
-            self._gen += 1
+        self._gen += 1
         conn = self._conn
         detached = [sub for sub, conv in self._subs.items() if conv]
         for sub in detached:
@@ -1442,6 +1441,10 @@ class ChatLink:
         self._asked.clear()
 
         def forget(db: DB) -> None:
+            # An Inbox read that found itself wanted before ``_gen`` moved finishes publishing first:
+            # waited out here, on the cache's thread, never on the event loop.
+            with self._inbox_fence:
+                pass
             _forget_org(db, self.org, self.expected_sub or self.me.get("sub"))
             self._publish(db, "state")
 
@@ -2144,14 +2147,22 @@ class ChatLink:
 
     def _kick_inbox(self) -> None:
         """On the link's loop: read the Inbox feed in the background, one read at a time, so no event
-        waits on it. Asked again while one is in flight, it makes one more pass."""
+        waits on it. Asked again while one is in flight, it makes one more pass. A request belongs to
+        the generation it was made in: a switch-off retires it, started or not, and none is taken while
+        chat is off."""
+        if self.off is not None:
+            return
+        self._inbox_asked = self._gen
         self._one_delivery(self._inbox_reads, self._inbox_again, "", self._read_inbox_in_turn)
 
     async def _read_inbox_in_turn(self, key: str) -> None:
         while True:
             self._inbox_again.discard(key)
+            gen = self._inbox_asked
+            if self._stopping or gen != self._gen:
+                return
             try:
-                await asyncio.to_thread(self._read_inbox, self._gen)
+                await asyncio.to_thread(self._read_inbox, gen)
             except Exception:  # noqa: BLE001 - the next event or the watch's poll reads it again
                 log.debug("brindle: reading the inbox failed", exc_info=True)
             if self._stopping or key not in self._inbox_again:
@@ -2550,8 +2561,7 @@ class ChatLink:
                 return
 
     async def stop(self) -> None:
-        with self._inbox_fence:
-            self._stopping = True
+        self._stopping = True
         with cache_lock:
             self.photos.clear()
         self.disk_epoch = object()
