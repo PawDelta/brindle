@@ -211,7 +211,7 @@ describe("App", () => {
     await waitFor(() => expect(states()).toEqual(["resuming", "resuming"]));
     const row = screen.getByTestId("tree-session-sup1");
     expect(screen.queryByTestId("paused-toggle-proj")).toBeNull();
-    expect(row.querySelector('button[aria-expanded][data-state="resuming"]')).toBeTruthy();
+    expect(row.querySelector('[data-testid="session-mark"][data-state="resuming"]')).toBeTruthy();
     expect(row.querySelector('[data-testid="session-close-sup1"], [data-testid="session-done-sup1"]')).toBeNull();
     const headerStatus = within(screen.getByTestId("session-bar")).getByTestId("session-status");
     expect(within(headerStatus).getByRole("img")).toBeTruthy();
@@ -238,7 +238,7 @@ describe("App", () => {
     daemon.publish("agent.status", { repo_root: REPO, agent_id: "sup1", payload: { status: "idle" } });
     // At rest the row has no word: only the header says it.
     await waitFor(() => expect(states()).toEqual(["idle"]));
-    expect(screen.getByTestId("tree-session-sup1").querySelector('button[aria-expanded][data-state="idle"]')).toBeTruthy();
+    expect(screen.getByTestId("tree-session-sup1").querySelector('[data-testid="session-mark"][data-state="idle"]')).toBeTruthy();
   });
   it("startup steps are timed", async () => {
     const native = vi.spyOn(shell, "isTauri").mockReturnValue(true);

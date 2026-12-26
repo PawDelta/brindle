@@ -343,12 +343,7 @@ describe("Sidebar", () => {
     expect(label()?.dataset.state).toBe(word?.toLowerCase());
     const rested = status === "paused" || status === "failed";
     expect(row.querySelector(".supervisor-tag")).toBeNull();
-    if (!rested) {
-      expect(within(row).getByTestId("session-model").textContent).toBe("Claude Sonnet");
-      fireEvent.click(screen.getByRole("button", { name: "Hide sup1's agents" }));
-      expect(agentRow("w1")).toBeNull();
-      expect(label()?.textContent).toBe(word);
-    }
+    if (!rested) expect(within(row).getByTestId("session-model").textContent).toBe("Claude Sonnet");
   });
 
   it("a session at rest on its supervisor's lapsed sign-in needs the person", async () => {
@@ -375,7 +370,7 @@ describe("Sidebar", () => {
     ["a finished worker is ignored once its process ends", { status: "idle" }, [{ ...reported, alive: false, ws: { review: "approved" } }], "none"],
     ["paused, its agents are stopped with it", { status: "paused" }, [dead], "none"],
     ["nothing to say", { status: "idle" }, [{ status: "idle" }], "none"],
-  ])("one mark for a session, open or folded: %s", async (_, supervisor, workers, mark) => {
+  ])("one mark for a session: %s", async (_, supervisor, workers, mark) => {
     const { store } = mount({ workspaces: [root], sessions: [live] });
     await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
     act(() => {
@@ -385,13 +380,10 @@ describe("Sidebar", () => {
       ] });
       store.dispatch({ type: "stream", message: { type: "liveness", agents: Object.fromEntries(workers.map((w, i) => [`w${i}`, w.alive ?? true])) } });
     });
-    const toggle = screen.getByRole("button", { name: "Hide sup1's agents" });
-    const shown = () => toggle.querySelector<HTMLElement>("[data-mark]")!.dataset.mark;
-    expect(shown()).toBe(mark);
-    fireEvent.click(toggle);
-    expect(shown()).toBe(mark);
-    // Never by its look alone: the button, still named for what it does, says it too.
-    expect(screen.getByRole("button", { name: "Show sup1's agents" }).title !== "").toBe(mark !== "none");
+    const shown = within(sessionRow("sup1")!).getByTestId("session-mark");
+    expect(shown.querySelector<HTMLElement>("[data-mark]")!.dataset.mark).toBe(mark);
+    // Never by its look alone: it says it too.
+    expect(!!within(shown).queryByRole("img")).toBe(mark !== "none");
   });
 
   it("no drift mark: a drifting session has none with or without a PR", async () => {
@@ -425,7 +417,6 @@ describe("Sidebar", () => {
       expect(screen.queryByTestId("session-pr")).toBeNull();
       return;
     }
-    fireEvent.click(screen.getByRole("button", { name: "Hide sup1's agents" }));    // folded rows show it too
     const line = await screen.findByTestId("session-pr");
     expect(line.textContent).toBe(text);
     expect(line.dataset.state).toBe(pr_state?.state);
@@ -453,8 +444,6 @@ describe("Sidebar", () => {
     });
     await act(async () => {});
     act(() => store.dispatch({ type: "stream", message: { type: "liveness", agents: { w1: workerAlive } } }));
-    const fold = screen.queryByRole("button", { name: "Hide sup1's agents" });
-    if (fold) fireEvent.click(fold);
     const line = await screen.findByTestId("session-pr");
     expect(line.dataset.state).toBe(expected);
     if (expected === "fixing") {
@@ -467,7 +456,7 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("session-context").textContent).toContain("Refactor the cache"));
   });
 
-  it("branches workers from the root dot, folds from it, and opens the supervisor from the row", async () => {
+  it("always lists an active session's workers under it, and opens the supervisor from anywhere on its row, the mark included", async () => {
     const supervisor = { ...worker.agents![0], profile: "supervisor-sonnet", role: "supervisor", milestone: "Release page", model_display: "Claude Sonnet" };
     const { navigate } = mount({ workspaces: [root, { ...worker, agents: [supervisor, child] }] });
     await waitFor(() => expect(agentRow("c1")).toBeTruthy());
@@ -479,20 +468,15 @@ describe("Sidebar", () => {
     expect(within(agentRow("w1")!).getByTestId("agent-role").dataset).toMatchObject({ role: "supervisor", modelName: "Claude Sonnet" });
     expect(agentRow("w1")!.querySelector('[data-avatar="brindle"]')).toBeTruthy();
     expect(agentRow("w1")!.querySelector(".supervisor-tag")).toBeNull();
-    const dot = screen.getByRole("button", { name: "Hide sup1's agents" });
-    expect(dot.classList.contains("session-root-dot")).toBe(true);
-    expect(dot.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(dot);
-    expect(dot.getAttribute("aria-expanded")).toBe("false");
-    expect(agentRow("w1")).toBeNull();
-    expect(navigate).not.toHaveBeenCalled();
-    fireEvent.click(dot);
-    expect(dot.getAttribute("aria-expanded")).toBe("true");
-    expect(agentRow("c1")).toBeTruthy();
     // SessionGoal's block wrapper fills the row; its button must fill that wrapper.
     expect(sessionRow("sup1")!.classList.contains("w-full")).toBe(true);
-    fireEvent.click(sessionRow("sup1")!);
-    expect(navigate).toHaveBeenLastCalledWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+    for (const target of [within(sessionRow("sup1")!).getByTestId("session-mark"), sessionRow("sup1")!]) {
+      navigate.mockClear();
+      fireEvent.click(target);
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+      expect(agentRow("w1")).toBeTruthy();
+      expect(agentRow("c1")).toBeTruthy();
+    }
   });
 
   it("uses the short goal summary on one line and copies the full goal", async () => {

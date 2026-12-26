@@ -431,8 +431,6 @@ body {
    ring, and bridges the rest of the row and the 1px gap below it. */
 .session-root-row { position: relative; gap: 7px; }
 .session-root-row[data-connected="true"]::before { content: ""; position: absolute; left: 12px; top: calc(50% + 5px); bottom: -1px; width: 1px; background: var(--line-strong); }
-.session-root-dot { position: relative; display: grid; place-items: center; flex: none; width: 12px; height: 18px; margin-left: 6px; padding: 0; border-radius: 4px; cursor: pointer; }
-.session-root-dot:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 .session-tree { margin-left: 12px; }
 .session-tree-node { position: relative; padding-left: 14px; }
 .session-tree-node::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--line-strong); }

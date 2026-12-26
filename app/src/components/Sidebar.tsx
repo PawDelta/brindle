@@ -9,8 +9,8 @@
    and checks, and the one lifecycle that carries its PR step); a handle
    that drags the split between them (kept in localStorage); then every
    open session grouped by repo, each
-   row its short goal, model and status word, a root dot that folds its
-   workers, and a close ("✕", on hover or focus; "Done · Close", always
+   row its short goal, model and status word, one mark for the whole
+   session, its workers always listed under it, and a close ("✕", on hover or focus; "Done · Close", always
    there, once its goal is Done or, with no goal, all in it is at rest)
    that closes the session in one click, nothing asked, the row just
    going; its workers connected by tree lines in compact rows (the mockup's dot vocabulary
@@ -515,7 +515,7 @@ function agentLook(a: AgentDTO, workspace: WorkspaceDTO, alive: boolean | undefi
   return { status, word, state, appearance: stateAppearance(state) };
 }
 
-/* A session's one mark: the most pressing thing anywhere in it, whether its agents are folded away or not.
+/* A session's one mark: the most pressing thing anywhere in it.
    What is done says nothing here, and a finished worker is no longer part of it. `says` is that in words. */
 const PRESSING: Mark[] = ["needs", "stopped", "working"];
 
@@ -639,8 +639,7 @@ function useRowGoal(repo: string, root: string) {
 /* The goal is reached: Done, whatever the session's process is doing (live or paused). */
 const goalDone = (goal: GoalDTO | null | undefined) => !!goal && goalPhase(goal, UNKNOWN).phase === "done";
 
-/* The supervisor's live activity, even when its workers are folded away.
-   A finished goal wins; a paused process cannot still be doing its last stage. */
+/* The supervisor's live activity. A finished goal wins; a paused process cannot still be doing its last stage. */
 function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined, supervisor?: AgentDTO | null, alive?: boolean) {
   if (session.status === "resuming") return "Resuming";
   if (goalDone(goal)) return "Done";
@@ -722,7 +721,7 @@ function PrivateLock({ root }: { root: string }) {
 }
 
 /* The session row is its supervisor; workers branch directly from it. */
-function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, folded, toggle, onClose, list, openUrl }: { session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; folded: boolean; toggle(): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
+function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, onClose, list, openUrl }: { session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
@@ -746,42 +745,37 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
   const done = goalDone(goal) || (goal === null && idle);
   return (
     <li className="flex flex-col gap-px" data-testid={`tree-session-${root}`} data-session={root}>
-      <div className={`session-root-row group flex items-center rounded-md ${open || cursor === key ? "bg-here" : "hover:bg-surface/60"}`} data-connected={!folded && !!tree?.children.length}>
-        <button
-          type="button"
-          className="session-root-dot"
-          data-state={word.toLowerCase()}
-          aria-label={folded ? `Show ${root}'s agents` : `Hide ${root}'s agents`}
-          aria-expanded={!folded}
-          title={says}   // the mark in words: the button's tooltip, and its description beside that name
-          onClick={toggle}
-        >
-          <StateMark {...appearance} label={says} />
-        </button>
+      <div className={`session-root-row group flex items-center rounded-md ${open || cursor === key ? "bg-here" : "hover:bg-surface/60"}`} data-connected={!!tree?.children.length}>
         <SessionGoal
           text={goal?.goal || session.goal}
           enterCopies={false}
           treeSession={root}
           row={key}
           current={open && (route.agent ?? root) === root ? "page" : undefined}
-          className={`@container/row flex w-full min-w-0 items-center gap-s1 rounded-md py-[5px] pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
+          className={`flex w-full min-w-0 items-center gap-[7px] rounded-md py-[5px] pl-[6px] pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
           title={`${root} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
           onOpen={openSession}
         >
+          {/* The mark in words is its tooltip, and part of the row's name. */}
+          <span className="grid w-3 shrink-0 place-items-center" title={says} data-testid="session-mark" data-state={word.toLowerCase()}>
+            <StateMark {...appearance} label={says} />
+          </span>
           {/* Short of room, the title keeps 80px: the model gives way first (all of it, in a narrow row), then
               the state's word. */}
-          <span className="flex min-w-20 flex-1 items-center gap-1">
-            <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
-            <PrivateLock root={root} />
+          <span className="@container/row flex min-w-0 flex-1 items-center gap-s1">
+            <span className="flex min-w-20 flex-1 items-center gap-1">
+              <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
+              <PrivateLock root={root} />
+            </span>
+            <span className="whole-words hidden shrink-[9999] text-right text-[11px] text-ink-2 @[190px]/row:block" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
+            <SessionStatus word={word} />
           </span>
-          <span className="whole-words hidden shrink-[9999] text-right text-[11px] text-ink-2 @[190px]/row:block" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
-          <SessionStatus word={word} />
         </SessionGoal>
         {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
       </div>
       <OutsideRow root={root} />
       <PrLine goal={goal} working={working} openUrl={openUrl} onOpen={openSession} />
-      {folded ? null : tree ? (
+      {tree ? (
         <ul className="session-tree mb-1">
           {tree.children.map((child) => <AgentRow key={child.agent.id} node={child} route={route} navigate={navigate} repo={repo} root={root} cursor={cursor} setCursor={setCursor} />)}
         </ul>
@@ -1117,7 +1111,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
   const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
   const [cursor, setCursor] = useState<string | null>(null);
-  const [folded, setFolded] = useState<Set<string>>(new Set());
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
   const list = useRef<HTMLElement>(null);
@@ -1207,9 +1200,8 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const warning = !!liveWarning && (liveWarning.limited || planWindows(liveWarning).some((window) => window.used >= WARN));
   const checkingUsage = checking && (route.screen !== "session" || agent?.provider === "claude" || agent?.provider === "codex");
 
-  // An open session's agents show, on each navigation to it; a sheet opening or closing over the
-  // session (a visual, Review changes) isn't one, so Back finds the tree folded as it was left.
-  // The panel follows the page the same way.
+  // The panel follows the page on each navigation; a sheet opening or closing over the session
+  // (a visual, Review changes) isn't one, so Back finds the panel as it was left.
   const lastRoute = useRef(route);
   useLayoutEffect(() => {
     const was = lastRoute.current;
@@ -1220,8 +1212,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     if (next !== undefined) setPlace(next);
     if (next === "chat" || next === "sessions") setPanel(next);
     setPeek(false);
-    if (route.screen !== "session") return;
-    setFolded((f) => (f.has(route.root) ? new Set([...f].filter((id) => id !== route.root)) : f));
   }, [route]);
 
   const resize = useCallback((next: number) => {
@@ -1426,8 +1416,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                       navigate={navigate}
                       cursor={cursor}
                       setCursor={setCursor}
-                      folded={folded.has(session.id)}
-                      toggle={() => setFolded((f) => (f.has(session.id) ? new Set([...f].filter((id) => id !== session.id)) : new Set([...f, session.id])))}
                       onClose={closeRow}
                       list={list}
                       openUrl={openUrl ?? openExternal}
