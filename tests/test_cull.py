@@ -413,14 +413,26 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
     panes["%2"] = True
     snapshots = iter([initial, panes])
     monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: next(snapshots, panes))
+
+    def mcp(aid, pid):
+        env = f"BRINDLE_AGENT_ID={aid}\0BRINDLE_HOME={os.environ['BRINDLE_HOME']}\0"
+        return procs.Proc.from_posix(pid, 1, b"brindle\0mcp\0", os.fsencode(env))
+
     # The third reviewer still has a process even though its pane disappeared.
-    env = f"BRINDLE_AGENT_ID=d0f3a031\0BRINDLE_HOME={os.environ['BRINDLE_HOME']}\0"
-    proc = procs.Proc.from_posix(4242, 1, b"brindle\0mcp\0", os.fsencode(env))
-    monkeypatch.setattr(procs, "table", lambda: {proc.pid: proc})
+    process_table = {4242: mcp("d0f3a031", 4242)}
+    monkeypatch.setattr(procs, "table", lambda: process_table)
     stopped = []
     stand_in_for_stopping(monkeypatch, stopped)
 
     if unavailable is None:
+        add(db, ws, "97c214b0", mode="review", status="processing", tmux_window="%8",
+            status_since=now - 120)
+        add(db, ws, "97c214b1", mode="review", status="processing", tmux_window="%9",
+            result="APPROVED", status_since=now - 120)
+        process_table.update({4243: mcp("97c214b0", 4243), 4244: mcp("97c214b1", 4244)})
+        for snapshot in (initial, panes):
+            snapshot["%9"] = False
+            snapshot.exits["%9"] = (143, None)
         add(db, ws, "97c214af", mode="assign", status="processing", tmux_window="%7")
         agents.close(db, "97c214af", initial)
         closed = db.get_agent("97c214af")
@@ -430,6 +442,8 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
         snapshots = iter([initial, panes])
 
     if unavailable:
+        add(db, ws, "97c214b2", status="processing", tmux_window="%10", status_since=now - 7200)
+        add(db, ws, "97c214b3", status="done", tmux_window="%11", status_since=now - 7200)
         with monkeypatch.context() as probe:
             if unavailable == "ps":
                 def broken_ps(table=None):
@@ -450,6 +464,8 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
             cull.sweep(db, now)
             assert db.get_agent("97c214ab").status == "processing"
             assert db.get_agent("97c214ab").dismissed_at is None
+            assert db.get_agent("97c214b2").dismissed_at is None
+            assert db.get_agent("97c214b3").dismissed_at is not None
 
     notes = cull.sweep(db, now)
 
@@ -465,13 +481,47 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
     assert dismissed_worker.status == "failed" and dismissed_worker.dismissed_at == now - 3600
     assert not agents.counts_as_load(db, dismissed_worker)
     assert [db.get_agent(a.id) for a in live] == live
-    assert stopped == [], notes
+    expected_stops = [4243, 4244] if unavailable is None else []
+    assert sorted(stopped) == expected_stops, notes
+    if unavailable is None:
+        assert not agents.counts_as_load(db, db.get_agent("97c214b0"))
+        assert db.get_agent("97c214b1").status == "done"
 
     # Explicit pruning also encounters old rows whose checkout disappeared.
     db.conn.execute("UPDATE workspaces SET path=? WHERE id=?", (str(repo / "missing"), ws.id))
     assert cull.prune_stale_agents(db, now) == []
     assert [db.get_agent(a.id) for a in live] == live
-    assert stopped == []
+    assert sorted(stopped) == expected_stops
+
+
+@pytest.mark.parametrize("whole_session", [False, True], ids=["exited", "session"])
+def test_bulk_close_continues_when_one_agent_exit_is_unconfirmed(db, ws, monkeypatch, whole_session):
+    from brindle import session_terminals
+    from brindle.service import sessions
+
+    add(db, ws, "root", mode="interactive", status="paused")
+    add(db, ws, "uncertain", parent_id="root", status="processing", tmux_window="%1")
+    add(db, ws, "stopped", parent_id="root", status="processing", tmux_window="%2")
+    before = db.get_agent("uncertain")
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: panes)
+    monkeypatch.setattr(session_terminals, "end_idle", lambda *args: None)
+
+    own_panes = agents.own_panes
+
+    def probe(agent):
+        if agent.id == "uncertain":
+            raise tmux.PanesUnknown("pane listing unavailable", {})
+        return own_panes(agent)
+
+    monkeypatch.setattr(agents, "own_panes", probe)
+    if whole_session:
+        closed = [a for a, _ in sessions.close_session(db, "root")]
+    else:
+        closed = sessions.close_exited(db, ws.repo_root)
+    assert {a.id for a in closed} == {"root", "stopped"}
+    assert db.get_agent("uncertain") == before
+    assert db.get_agent("stopped").dismissed_at is not None
 
 
 @pytest.mark.parametrize("case,exit_,cause", [

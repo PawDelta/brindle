@@ -1991,6 +1991,17 @@ def test_passing_milestones_wait_for_the_completion_audit(db, root, repo, monkey
     ap = db.get_autopilot("boss")
     assert ap.auditor_id == auditor.id and ap.audit_sha == sh("git rev-parse HEAD", repo)
 
+    def unconfirmed_close(*args):
+        raise agents.CloseUnconfirmed("auditor exit unconfirmed")
+
+    db.update_agent(auditor.id, status="processing")
+    with monkeypatch.context() as replacement:
+        replacement.setattr(autopilot, "_commit", lambda *a, **k: start)
+        replacement.setattr(agents, "close", unconfirmed_close)
+        assert autopilot.start_audit(db, "boss", ws) is None
+        assert db.get_autopilot("boss").auditor_id == auditor.id
+        assert len(spawned) == 1
+
     goals = autopilot.session_goals_path(db, "boss")
     assert "status: passed" in goals.read_text()
     milestones, contents = db.milestones("boss"), goals.read_text()
