@@ -104,21 +104,21 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   };
   const openPlan = (doc: AnalysisDoc) => setOpened(doc.id);
   const moving = (doc: AnalysisDoc, building: boolean) => (
-    <button key={doc.id} type="button" onClick={() => openPlan(doc)} className="grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-md px-3 py-[5px] text-left text-ink-2 hover:bg-surface-2 hover:text-ink">
-      <PlanMark record={records.get(doc.id)} building={building} />
-      <span className="truncate">{planTitle(doc)}</span>
+    <button key={doc.id} type="button" onClick={() => openPlan(doc)} className="grid w-full grid-cols-[20px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md px-2 py-[5px] text-left text-ink-2 hover:bg-surface-2 hover:text-ink">
+      <PlanMark className="mt-[3px] self-start" record={records.get(doc.id)} building={building} />
+      <span className="line-clamp-2">{planTitle(doc)}</span>
       <span className="text-xs text-ink-3">{progressText(records.get(doc.id), building)}</span>
     </button>
   );
   return (
-    <RailShell label="Plans" testId="plans-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
+    <RailShell label="Plans" testId="plans-panel" folded={folded} replaceWhenFolded railStyle="w-[300px] bg-canvas-2">
       {open && openRecord ? <PlanDetail key={open.id} client={client} plan={open} record={openRecord} mine={mine}
         question={questions.get(open.id)} actions={actions} held={openWait === "review" ? undefined : stuckPlan(open, input)} me={me} wait={openWait}
         history={history.get(open.id)} means={means} nameOf={nameOf} onMessage={(conv) => message(conv, open)}
         related={activePlans} building={stage(open) === "building"} approved={stage(open) === "approved"}
         conversation={channel.conv} onBack={() => setOpened(undefined)} onClose={onClose}
         onSelect={openPlan} onOpen={() => navigate({ screen: "shared-design", doc: open.id, repo: open.plan_repo, title: open.title })} /> : <>
-        <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-6">
+        <header className="flex min-h-[52px] shrink-0 items-center gap-2 pl-4 pr-2">
           {folded && <button type="button" className={railIconButton} aria-label="Back to conversation" onClick={onClose} autoFocus><ArrowLeftIcon size={16} /></button>}
           <h2 className="mr-auto text-sm font-semibold text-ink">Plans</h2>
           {onLink && channel.state !== "archived" && (linking
@@ -135,15 +135,15 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
             : <button type="button" className={linkClass} onClick={() => setLinking(true)}>Link a plan</button>)}
           <button type="button" className={railIconButton} aria-label="Hide plans" onClick={onClose}><CloseIcon size={13} /></button>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-7 text-sm [mask-image:linear-gradient(black_calc(100%-20px),transparent)]">
-          {failed && <p role="alert" className="mx-3 mt-2 text-xs text-ink-2">Couldn't read the plans.</p>}
-          {groups.waiting.length > 0 && <PlanGroup title="Waiting on you" yours>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6 text-sm [mask-image:linear-gradient(black_calc(100%-20px),transparent)]">
+          {failed && <p role="alert" className="mx-2 mt-2 text-xs text-ink-2">Couldn't read the plans.</p>}
+          {groups.waiting.length > 0 && <PlanGroup title="Needs you" yours>
             <div className={`divide-y divide-line rounded-md ${planTint}`}>
               {groups.waiting.map((doc) => {
                 const question = questions.get(doc.id);
                 const review = waitingReason(doc, queue, records.get(doc.id), me) === "review";
                 const author = records.get(doc.id)?.design?.ownership?.author;
-                return <div key={doc.id} className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1 px-3 py-3">
+                return <div key={doc.id} className="grid grid-cols-[20px_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 p-2">
                   <PlanMark className="mt-0.5" record={records.get(doc.id)} building={stage(doc) === "building"} waiting />
                   <button type="button" className={`col-span-2 font-semibold text-ink ${titleClass}`} onClick={() => openPlan(doc)}>{planTitle(doc)}</button>
                   <p className="col-start-2 line-clamp-3 self-center text-xs leading-[18px] text-ink-2">
@@ -160,7 +160,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
               const held = stuckPlan(doc, input)!;
               const name = nameOf(held.who, held.name);
               return <button key={doc.id} type="button" onClick={() => openPlan(doc)}
-                className="grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-2.5 rounded-md px-3 py-1.5 text-left hover:bg-surface-2">
+                className="grid w-full grid-cols-[20px_minmax(0,1fr)] items-start gap-x-2 rounded-md px-2 py-[5px] text-left hover:bg-surface-2">
                 {held.who ? <PersonAvatar size="sm" quiet name={name} sub={held.who} /> : <span />}
                 <span className="font-medium text-ink">{planTitle(doc)}</span>
                 <HeldLine held={held} name={name} me={me} now={now} className="col-start-2" />
@@ -180,7 +180,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
                 onDragEnd={() => setDrag(undefined)}
                 onDragOver={(event) => { if (drag && drag !== doc.id) event.preventDefault(); }}
                 onDrop={(event) => { if (!drag) return; event.preventDefault(); move(drag, index); setDrag(undefined); }}
-                className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1 rounded-md px-3 py-1.5 hover:bg-surface-2">
+                className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1 rounded-md py-[5px] pl-9 pr-2 hover:bg-surface-2">
                 <button type="button" className={titleClass}
                   aria-description={board.order ? "Use Up and Down arrow keys to move this plan." : undefined}
                   onKeyDown={(event) => {
@@ -196,15 +196,15 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
               </div>;
             })}
           </PlanGroup>}
-          {board.note && <p role="status" className="mx-3 mt-2 text-xs text-ink-2">{board.note}</p>}
+          {board.note && <p role="status" className="mx-2 mt-2 text-xs text-ink-2">{board.note}</p>}
           {drafts && groups.drafting.length > 0 && <PlanGroup title="Drafting">
-            {groups.drafting.map((doc) => <button key={doc.id} type="button" onClick={() => openPlan(doc)} className={`block w-full px-3 py-1.5 ${titleClass}`}>{planTitle(doc)}</button>)}
+            {groups.drafting.map((doc) => <button key={doc.id} type="button" onClick={() => openPlan(doc)} className={`block w-full py-[5px] pl-9 pr-2 ${titleClass}`}>{planTitle(doc)}</button>)}
           </PlanGroup>}
-          {groups.unavailable.length > 0 && <ul className="mt-5 pl-[38px] pr-3 text-ink-3">
-            {groups.unavailable.map(({ id, title }) => <li key={id} className="py-1.5">{title}</li>)}
+          {groups.unavailable.length > 0 && <ul className="mt-5 pl-9 pr-2 text-ink-3">
+            {groups.unavailable.map(({ id, title }) => <li key={id} className="py-[5px]">{title}</li>)}
           </ul>}
         </div>
-        <footer className="mx-6 flex shrink-0 items-baseline gap-5 border-t border-line pb-5 pt-3.5 text-xs text-ink-3">
+        <footer className="mx-4 flex shrink-0 items-baseline gap-4 border-t border-line py-4 text-xs text-ink-3">
           {groups.drafting.length > 0 && <button type="button" className={linkClass} aria-expanded={drafts}
             onClick={() => showDrafts(!drafts)}>{groups.drafting.length} drafting</button>}
           {groups.shipped > 0 && <span>{groups.shipped} shipped</span>}
@@ -230,8 +230,8 @@ function usePlanHistory(client: DaemonClient, ids: string, records: Map<string, 
 }
 
 function PlanGroup({ title, yours, note, children }: { title: string; yours?: boolean; note?: string; children: ReactNode }) {
-  return <section aria-label={title} className="mt-[26px] first:mt-2.5">
-    <h3 className={`mx-3 mb-1.5 flex justify-between gap-2 text-xs font-semibold ${yours ? "text-ink" : "text-ink-3"}`}>
+  return <section aria-label={title} className="mt-5 first:mt-2">
+    <h3 className={`mx-2 mb-1 flex justify-between gap-2 text-xs font-semibold ${yours ? "text-ink" : "text-ink-3"}`}>
       {title}{note && <span className="text-right font-normal">{note}</span>}
     </h3>
     {children}

@@ -55,7 +55,7 @@ export function VisualsButton({ visuals: read, expected = false, failed = false,
       <button type="button" className={`${button} relative px-2 py-1 text-ink-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-2 ${open ? "bg-here" : ""}`} aria-label="Documents" aria-description={notification} title="Documents" aria-expanded={open} aria-haspopup="true" data-testid="visuals-button" onClick={() => setOpen((o) => !o)}>
         <FileIcon size={16} />
         {notification && (
-          <StateMark mark="waiting" className="absolute -right-1 -top-1" label={notification} />
+          <StateMark mark="needs" className="absolute -right-1 -top-1" label={notification} />
         )}
       </button>
       {open && (
@@ -106,9 +106,9 @@ function Row({ v, onPick }: { v: VisualDTO; onPick(id: string): void }) {
   const picked = v.answer && v.options?.find((o) => o.id === v.answer!.option);
   return (
     <button type="button" className="flex min-w-0 items-start gap-s1 rounded-md px-s1 py-1 text-left hover:bg-surface-2" data-testid={`visual-row-${v.id}`} onClick={() => onPick(v.id)}>
-      <span className="w-1.5 shrink-0" aria-hidden />
+      <span className="mt-[7px] flex w-1.5 shrink-0">{v.unread && <StateMark mark="needs" shape="dot" className="size-1.5!" />}</span>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className={`truncate text-sm ${v.unread ? "font-semibold text-ink" : "text-ink-2"}`}>{v.title}</span>
+        <span className={`truncate text-sm ${v.unread ? "text-ink" : "text-ink-2"}`}>{v.title}</span>
         <span className="truncate text-xs text-ink-3">
           <VisualAuthor visual={v} showAvatar={false} /> · {formatAge(Math.max(0, Date.now() / 1000 - v.created_at))}
           {picked && ` · ${picked.label}`}

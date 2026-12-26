@@ -119,27 +119,27 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
     return name === "Someone" ? [] : [name];
   });
   const note = question && actions.notes[itemKey(question)];
-  const prompt = question && <div className={`space-y-2 rounded-md p-3 ${planTint}`}>
+  const prompt = question && <div className={`space-y-2 rounded-md p-2 ${planTint}`}>
     <p className="whitespace-pre-wrap text-ink">{question.detail || question.reason}</p>
     <QuestionMenu key={`${itemKey(question)}:${itemDecision(question)}`} item={question} actions={actions} placeholder="Your answer…" inline />
     {note && <p role="alert" className="text-xs">{note.text}</p>}
   </div>;
   return <>
-    <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-6">
+    <header className="flex min-h-[52px] shrink-0 items-center gap-2 pl-4 pr-2">
       <button type="button" className="mr-auto inline-flex items-center gap-2 text-sm text-ink-2 hover:underline" onClick={onBack}>
         <ArrowLeftIcon size={14} /> Plans
       </button>
       <button type="button" className="text-xs text-ink-3 hover:text-ink hover:underline" onClick={onOpen}>Open the plan</button>
       <button type="button" className={railIconButton} aria-label="Hide plans" onClick={onClose}><CloseIcon size={13} /></button>
     </header>
-    <article className="min-h-0 flex-1 overflow-y-auto break-words px-6 pb-7 pt-2 text-sm text-ink-2">
+    <article className="min-h-0 flex-1 overflow-y-auto break-words px-4 pb-6 pt-2 text-sm text-ink-2">
       <h2 className="text-base font-semibold text-ink">{planTitle(plan)}</h2>
       {statusLine && <p className="text-xs text-ink-3">{statusLine}</p>}
       {approved && !held && (canOffer || (means && ownership)) && <div className="mt-3 flex flex-wrap items-start gap-1.5">
         {means && ownership ? <OwnershipActions docId={id} ownership={ownership} means={means}
           rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved panelAsk={askAction} /> : askAction}
       </div>}
-      {held && !question && <div className={`-mx-3 mt-4 space-y-2 rounded-md p-3 ${planTint}`}>
+      {held && !question && <div className={`-mx-2 mt-4 space-y-2 rounded-md p-2 ${planTint}`}>
         <div className="flex items-center gap-2">
           {held.who && <PersonAvatar size="sm" quiet sub={held.who} name={named(held.who, held.name)} />}
           <HeldLine held={held} name={nameOf(held.who, held.name || (held.who && design?.teammate_names?.[held.who]))} me={me} />
@@ -152,8 +152,8 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
             rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved={false} />}
         </div>
       </div>}
-      {prompt && <div className="-mx-3 mt-4">{prompt}</div>}
-      {wait && !question && !held && <div className={`-mx-3 mt-4 flex items-center justify-between gap-2 rounded-md p-3 ${planTint}`}>
+      {prompt && <div className="-mx-2 mt-4">{prompt}</div>}
+      {wait && !question && !held && <div className={`-mx-2 mt-4 flex items-center justify-between gap-2 rounded-md p-2 ${planTint}`}>
         <p className="text-ink">{wait === "review" ? "Your approval is needed" : "Sent back for changes"}</p>
         <button type="button" className="btn btn-secondary text-xs" onClick={onOpen}>{wait === "review" ? "Review" : "Open"}</button>
       </div>}
@@ -173,7 +173,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
             return <li key={step.id} className={mine ? "grid grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2.5" : undefined}>
               {mine && <StateMark mark={mark.mark} fraction={mark.fraction} className="self-center" />}
               <span>{step.title}</span>
-              {state && <span className={`text-xs ${waits ? "" : "capitalize"} ${mark.wordClass}`}>{waits ? "Waiting on you" : state}</span>}
+              {state && <span className={`text-xs ${waits ? "" : "capitalize"} ${mark.wordClass}`}>{waits ? "Needs you" : state}</span>}
             </li>;
           })}
         </ul>
@@ -223,8 +223,8 @@ function temporaryPlanReadFailure(error: unknown): boolean {
 
 /* A request can link to a plan outside the channel's board. Read it with the same
    Library access as the full plan and keep the request in view alongside it. */
-export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen }: {
-  client: DaemonClient; doc: string; folded?: boolean; onClose(): void; onOpen(): void;
+export function RequestPlanPanel({ client, doc, folded = false, backLabel, onClose, onOpen }: {
+  client: DaemonClient; doc: string; folded?: boolean; backLabel?: string; onClose(): void; onOpen(): void;
 }) {
   const signIn = useLibrarySignIn();
   const changes = useLibraryChanges();
@@ -263,12 +263,13 @@ export function RequestPlanPanel({ client, doc, folded = false, onClose, onOpen 
   const phase = plan?.phase ?? (read?.detail && stageOf(read.detail, new Map(), read.detail));
   const ownerLine = ownership ? owner ? (owner.id === account ? "yours" : `with ${owner.name || "a teammate"}`) : "nobody has it" : null;
   const approved = [...new Set(plan?.sign_offs?.filter((row) => row.rev === plan.rev).map((row) => row.sub) ?? [])];
-  return <RailShell label="Plan" testId="request-plan-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
-    <header className="flex min-h-[52px] shrink-0 items-center justify-end gap-2 px-6">
+  return <RailShell label="Plan" testId="request-plan-panel" folded={folded} replaceWhenFolded railStyle="w-[300px] bg-canvas-2">
+    <header className="flex min-h-[52px] shrink-0 items-center justify-end gap-2 pl-4 pr-2">
+      {folded && backLabel && <button type="button" className="btn btn-quiet mr-auto text-xs" onClick={onClose}>{backLabel}</button>}
       {plan && <button type="button" className="text-xs text-ink-3 hover:underline" onClick={onOpen}>Open the plan</button>}
-      <button type="button" className={railIconButton} aria-label="Hide plan" onClick={onClose}><CloseIcon size={13} /></button>
+      {(!folded || !backLabel) && <button type="button" className={railIconButton} aria-label="Hide plan" onClick={onClose}><CloseIcon size={13} /></button>}
     </header>
-    <article className="min-h-0 flex-1 overflow-y-auto break-words px-6 pb-7 pt-2 text-sm text-ink-2">
+    <article className="min-h-0 flex-1 overflow-y-auto break-words px-4 pb-6 pt-2 text-sm text-ink-2">
       {!plan ? <>
         <p role="status">{read === null ? "Couldn't open the plan." : "Opening the plan…"}</p>
         {read === null && <button type="button" className="mt-2 text-xs text-ink underline underline-offset-2" onClick={() => setAttempt((now) => now + 1)}>Try again</button>}
@@ -295,7 +296,7 @@ export function PlanMark({ record, building, waiting, className = "" }: { record
   const review = signOffs(record?.design);
   const fraction = building && progress ? progress.merged / progress.total : review?.required ? review.signed / review.required : 0;
   return <StateMark mark="working" fraction={fraction} className={`size-3.5! ${waiting || !building ? "!text-pass" : ""} ${className}`}
-    label={progressText(record, building) || (waiting ? "Waiting on you" : building ? "Building" : "In review")} />;
+    label={progressText(record, building) || (waiting ? "Needs you" : building ? "Building" : "In review")} />;
 }
 
 export function progressText(record: DesignRecord | undefined, building: boolean) {

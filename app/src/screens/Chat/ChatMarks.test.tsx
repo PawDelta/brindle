@@ -56,6 +56,23 @@ function mount() {
 }
 
 describe("chat marks", () => {
+  it("marks the Chat place with a dot for an unread message, and with the number once someone mentions the person", async () => {
+    const { sync, stop, arrive } = mount();
+    const place = () => document.querySelector<HTMLElement>('[data-place="chat"]')!;
+    await waitFor(() => expect(place()).toBeTruthy());
+    await arrive("c_random", { head: 4, unread: true });         // muted: no mark
+    expect(within(place()).queryByTestId("chat-dot")).toBeNull();
+    const quiet = place().getAttribute("aria-label");
+    await arrive("c_dev", { head: 4, unread: true });
+    expect(within(place()).getByTestId("chat-dot")).toBeTruthy();
+    expect(place().getAttribute("aria-label")).not.toBe(quiet);  // said, not only shown
+    await arrive("c_general", { head: 4, unread: true, mentions: 2 });
+    expect(within(place()).getByTestId("chat-badge").textContent).toBe("2");
+    expect(within(place()).queryByTestId("chat-dot")).toBeNull();
+    stop();
+    sync.stop();
+  });
+
   it("c2 a mention raises the Inbox number, marks the channel and notifies; an ordinary message, a muted channel, a non-member mention and pause each behave as specified", async () => {
     const { daemon, client, store, sync, notify, count, stop, arrive, side } = mount();
     await waitFor(() => expect(side("c_general")).toBeTruthy());
@@ -94,6 +111,7 @@ describe("chat marks", () => {
     render(inTestContext(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />, { client, store }, { daemon: true }));
     await waitFor(() => expect(daemon.chatReads).toContainEqual({ conv: "c_general", seq: 4 }));
     await waitFor(() => expect(side("c_general").dataset.mark).toBe("none"));
+    expect(count).toHaveBeenLastCalledWith(1);
     const offered = (type: string) => document.querySelector<HTMLElement>(`li[data-notice="${type}"]`)!;
     await waitFor(() => expect(offered("not_member")).toBeTruthy());
     expect(within(offered("owner_not_member")).queryByTestId("notice-add")).toBeNull();

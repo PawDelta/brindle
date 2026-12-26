@@ -19,7 +19,7 @@ export interface Page {
   refocus(): Promise<void>;
   /* Hovering shows `shows`. */
   hover(css: string, shows: string): Promise<void>;
-  /* `parts` share one line of `row`, none cut off, in a sidebar 352px wide. */
+  /* `parts` share one line of `row`, none cut off, in a sidebar 328px wide. */
   oneLine(row: string, parts: string[]): Promise<void>;
   /* Types `value` into a field, or swaps `from` for `to` in what it holds. */
   fill(css: string, value: string): Promise<void>;
@@ -306,13 +306,14 @@ export const JOURNEYS: Journey[] = [
     transcript: "J8",
     async run(page) {
       const inbox = id("inbox-row");
+      const offer = `${inbox}[data-kind="provider_switch"]`;
       const notice = `${inbox}[data-kind="provider_switch_back"]`;
       await page.count(sessionRow("session"), 1);
       // 84% used and forecast to run out: nothing to ask yet.
       await page.count(inbox, 0);
       // At 97% it asks, once for that limit.
       await page.advance();
-      await page.press("Answer");
+      await page.click(`${offer} ${id("row-summary")}`);
       await page.attr(OFFER, "data-state", "ask");
       await page.press("Not now", OFFER);
       await page.count(inbox, 0);
@@ -350,7 +351,7 @@ export const JOURNEYS: Journey[] = [
       // Both forecast to run out, neither at its limit: no warning.
       await page.attr(name("claude"), "data-state", "ok");
       await page.attr(name("codex"), "data-state", "ok");
-      await page.oneLine(id("sidebar-foot-row"), [pill, id("library-button"), id("terminal-toggle")]);
+      await page.oneLine(id("sidebar-foot-row"), [pill, id("terminal-toggle")]);
       await page.hover(pill, id("usage-tip"));
       await page.text(tip("claude"), /^Claude.*84%.*Resets/);
       await page.text(tip("codex"), /^Codex.*75%.*Resets/);

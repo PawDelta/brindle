@@ -674,6 +674,89 @@ def config_entries(path: Path, *, read: bool = True, deadline: float | None = No
     return snapshot[2] if snapshot is not None else None
 
 
+def local_origin(path: Path) -> str | None:
+    """Read a cold checkout's simple origin without starting Git.
+
+    An empty string means no origin. Includes and config injection that could
+    affect the answer require a listing already resolved by Git.
+    """
+    if any(name in os.environ for name in ("GIT_CONFIG", "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")):
+        return None
+    from shlex import split
+
+    # Git also exports inherited -c settings through GIT_CONFIG_PARAMETERS.
+    # Credential helpers, signing and other unrelated settings don't bear on
+    # an origin lookup.
+    injected = [arg.partition("=")[0] for arg in split(os.environ.get("GIT_CONFIG_PARAMETERS", ""))]
+    injected += [os.environ[f"GIT_CONFIG_KEY_{i}"] for i in range(int(os.environ.get("GIT_CONFIG_COUNT", "0")))]
+    if any(key.lower() in ("remote.origin.url", "extensions.worktreeconfig", "core.worktree")
+           or key.lower().startswith(("include.", "includeif.")) for key in injected):
+        return None
+    try:
+        (path / ".git").lstat()
+    except FileNotFoundError:
+        # Inbox passes the repo root. A nested or bare checkout still needs
+        # Git's discovery, so leave its origin unknown.
+        if not path.is_dir() or (path / "HEAD").exists() or any((p / ".git").exists() for p in path.parents):
+            return None
+        return ""
+    wt_gitdir = _worktree_gitdir(path)
+    common = _common_gitdir(wt_gitdir)
+    origin, worktree_config = _origin_config(common / "config")
+    if worktree_config:
+        override, _ = _origin_config(wt_gitdir / "config.worktree", missing=True)
+        if override is not None:
+            origin = override
+    if origin is not None:
+        return origin
+    # With no repo-local value, a lower-priority source may supply the URL.
+    # Check for its absence without guessing which system config Git picked.
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    glob = os.environ.get("GIT_CONFIG_GLOBAL")
+    configs = [path / glob] if glob else [xdg / "git" / "config", Path.home() / ".gitconfig"]
+    if not os.environ.get("GIT_CONFIG_NOSYSTEM"):
+        system = os.environ.get("GIT_CONFIG_SYSTEM")
+        configs += [path / system] if system else _system_configs()
+    return "" if all(_origin_config(file, missing=True)[0] is None for file in configs) else None
+
+
+def _origin_config(path: Path, *, missing: bool = False) -> tuple[str | None, bool]:
+    """The last origin URL and worktree-config setting in one simple Git config file."""
+    from configparser import Error, RawConfigParser
+
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if missing:
+            return None, False
+        raise
+    except UnicodeError:
+        raise ValueError("unreadable Git config") from None
+    if any(line.endswith("\\") for line in text.splitlines()):
+        raise ValueError("continued Git config value")
+    # Git's section names are case-insensitive, but quoted subsections are
+    # case-sensitive. Normalize the names whose ordering matters here.
+    text = re.sub(r'^\s*\[\s*(?i:remote)\s+"origin"\s*\]', '[remote.origin]', text, flags=re.M)
+    text = re.sub(r'^\s*\[\s*((?i:remote\.origin|extensions))\s*\]',
+                  lambda m: f"[{m[1].lower()}]", text, flags=re.M)
+    parser = RawConfigParser(strict=False, delimiters=("=",), allow_no_value=True, default_section="\0")
+    try:
+        parser.read_string(text)
+        worktree_config = parser.getboolean("extensions", "worktreeconfig", fallback=False)
+    except (Error, ValueError):
+        raise ValueError("unresolved Git config") from None
+    if any(re.match(r"include(?:if)?(?:\s|\.|$)", name.strip(), re.I) for name in parser.sections()):
+        raise ValueError("included Git config")
+    raw = parser.get("remote.origin", "url", fallback=None)
+    origin = None
+    if raw is not None:
+        value = re.fullmatch(r'(?:"([^"\\]*)"|([^\s"#;\\]*))\s*(?:[#;].*)?', raw)
+        if value is None:
+            raise ValueError("unresolved Git origin URL")
+        origin = value[1] if value[1] is not None else value[2]
+    return origin, worktree_config
+
+
 def remotes(path: str | Path) -> frozenset[str] | None:
     """The remotes ``git remote`` lists in the checkout at ``path``, asked of
     git once per repo and per config as git reads it there, includes and

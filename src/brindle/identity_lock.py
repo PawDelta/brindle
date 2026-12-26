@@ -34,10 +34,16 @@ def locked_by(agent_id: str, fresh: bool = False) -> str | None:
     try:
         from brindle import signin_pause
 
-        was = signin_pause.recorded_identity(agent_id)
+        if fresh:
+            with signin_pause.reading(fresh=True):
+                was = signin_pause.recorded_identity(agent_id)
+        else:
+            was = signin_pause.recorded_identity(agent_id)
     except Exception:  # an agent without a known owner is not locked
         return None
-    return locked_owner(was, fresh=fresh)
+    if fresh or not was:
+        return locked_owner(was, fresh=fresh)
+    return signin_pause.shared(("locked", was), lambda: locked_owner(was, fresh=False))
 
 
 def locked_owner(was: str | None, *, fresh: bool) -> str | None:

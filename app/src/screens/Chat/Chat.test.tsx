@@ -28,8 +28,11 @@ import { PersonCard } from "./PersonCard";
 import { useChatWindow, WINDOW } from "./useChat";
 
 afterEach(cleanup);
-// The sidebar remembers a suggestion turned down on this machine: each test starts from none.
-beforeEach(() => localStorage.clear());
+// What the app keeps on this machine: each test starts from none.
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("innerWidth", 1280);   // wide enough for a panel beside the conversation
+});
 
 const message = (seq: number, text: string, extra: Partial<ChatPostDTO> = {}): ChatPostDTO =>
   ({ id: `m${seq}`, seq, at: 1765238400 + seq, by: { kind: "person", sub: "u_maya", device: "d_maya" }, text, kind: "message", ...extra });
@@ -79,7 +82,18 @@ describe("Chat", () => {
 
   it.each(["chat", "inbox"] as const)("returns to the narrow %s when its sidebar row is picked with a plan preview open", async (surface) => {
     localStorage.setItem(ONBOARDED_KEY, "1");
-    vi.stubGlobal("innerWidth", 959);
+    vi.stubGlobal("innerWidth", 1159);
+    const layoutReads = new Map<Element, (width: number) => void>();
+    if (surface === "inbox") vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        const measure = (width: number) => this.callback(
+          [{ target, contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+        layoutReads.set(target, measure);
+        measure(460);
+      }
+      disconnect() {}
+    });
     try {
       const channel = { conv: "c_general", type: "channel", name: "general", head: 1 };
       const offer = { request: "wr_offer", kind: "work" as const, offer: "plan" as const, state: "submitted", conv: channel.conv,
@@ -107,8 +121,9 @@ describe("Chat", () => {
       expect(screen.queryByTestId("request-plan-panel")).toBeNull();
       expect(section.hidden).toBe(false);
 
-      vi.stubGlobal("innerWidth", 1024);
+      vi.stubGlobal("innerWidth", 1160);
       act(() => window.dispatchEvent(new Event("resize")));
+      if (surface === "inbox") act(() => layoutReads.get(screen.getByTestId("inbox-layout"))?.(840));
       fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
       const widePreview = screen.getByTestId("request-plan-panel");
       expect(section.hidden).toBe(false);
@@ -191,6 +206,7 @@ describe("Chat", () => {
   });
 
   it("c1 a reply opens in the thread panel", async () => {
+    savePlansPanelOpen(true);
     const answer = message(2, "the answer", {
       root: 1, by: { kind: "brindle" }, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
     });
@@ -247,6 +263,7 @@ describe("Chat", () => {
     });
 
   it("keeps Plans hidden when changing channels until the header opens them again", async () => {
+    savePlansPanelOpen(true);
     const { client } = fakeChat([]);
     const chatState = await client.chatState();
     client.chatState = async () => ({ ...chatState, conversations: [...chatState.conversations ?? [], { conv: "c_second", type: "channel", name: "second" }] });
@@ -267,7 +284,7 @@ describe("Chat", () => {
 
   it.each([true, false])("replaces the conversation with either rail in a narrow window (wide Plans preference: %s)", async (wideOpen) => {
     savePlansPanelOpen(wideOpen);
-    vi.stubGlobal("innerWidth", 959);
+    vi.stubGlobal("innerWidth", 1159);
     clearChatDrafts();
     try {
       const plan = { id: "stuck-plan", title: "Rebuild indexes", kind: "plan", scope: { kind: "org", id: "org_a" },
@@ -320,7 +337,7 @@ describe("Chat", () => {
       expect(conversation.hidden).toBe(false);
       expect(screen.queryByTestId("plans-panel")).toBeNull();
 
-      vi.stubGlobal("innerWidth", 1024);
+      vi.stubGlobal("innerWidth", 1160);
       act(() => window.dispatchEvent(new Event("resize")));
       expect(!!screen.queryByTestId("plans-panel")).toBe(wideOpen);
 
@@ -1189,16 +1206,17 @@ const PEOPLE: ChatPrincipalDTO[] = [
   { kind: "person", sub: "u_ana", handle: "ana", name: "Ana" },
   { kind: "team", sub: "t_search", name: "Search", size: 1 },      // Ana's team
 ];
-const CLONE = "/home/u/work/proj-copy";          // a second checkout of REPO's address
 const channelRow = (conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
   ({ conv, type: "channel", name: conv.slice(2), visibility: "open", state: "active", head: 0, read_seq: 0, version: 1, links: [], ...fields });
 
-/** The sidebar and the conversation it opens, over the fake daemon (its chat routes as routes_chat.py answers). */
-function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorParameters<typeof FakeDaemon>[0]> = {},
-  addresses?: Record<string, string | null>) {
+const place = (name: string) => document.querySelector<HTMLElement>(`[data-place="${name}"]`)!;
+
+/** The sidebar, on Chat's list, and the conversation it opens, over the fake daemon (its chat routes as
+    routes_chat.py answers). */
+function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorParameters<typeof FakeDaemon>[0]> = {}) {
   const state: ChatStateDTO = { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations };
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], ...extra,
-    chat: { state, messages: Object.fromEntries(conversations.map((c) => [c.conv, []])), threads: {}, pending: [], members: {}, people: PEOPLE, addresses,
+    chat: { state, messages: Object.fromEntries(conversations.map((c) => [c.conv, []])), threads: {}, pending: [], members: {}, people: PEOPLE,
       teams: { t_search: ["u_ana"] } } });
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
@@ -1219,6 +1237,7 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
     <AppUpdateProvider updates={{} as AppUpdates}><SessionsProvider client={client}><UsageProvider client={client}>
       <Shell />
     </UsageProvider></SessionsProvider></AppUpdateProvider>, { client, store }, { daemon: true, providers: true }));
+  fireEvent.click(place("chat"));
   const created = () => daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations").map((r) => r.body);
   return { daemon, client, store, created };
 }
@@ -1235,6 +1254,14 @@ async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" 
   await waitFor(() => expect(list.querySelector(`option[value="${kind}:${sub}"]`)).toBeTruthy());
   fireEvent.change(list, { target: { value: `${kind}:${sub}` } });
   fireEvent.click(within(picker).getByRole("button", { name: "Add" }));
+}
+
+/* The sidebar's New message sheet, open, with Maya picked. */
+async function newMessage() {
+  fireEvent.click(await screen.findByRole("button", { name: "New message" }));
+  const form = within(await screen.findByTestId("create-channel"));
+  await choose(form.getByTestId("principal-picker"), "u_maya");
+  return form;
 }
 
 describe("Chat screens", () => {
@@ -1527,26 +1554,19 @@ describe("Chat screens", () => {
     expect(screen.queryByTestId("channel-view")).toBeNull();
   });
 
-  it("removed_creation ignores a suggested channel lost while linking its project", async () => {
-    const { daemon, client, store } = chatApp([], {}, { [REPO]: "github.com/acme/proj" });
-    const linking = deferred<string>();
-    const release = deferred<void>();
-    client.chatLinks = async (conv) => {
-      linking.done(conv);
-      await release.promise;
-      throw new DaemonError("not_a_member", "removed", 403);
-    };
-    const card = await screen.findByTestId("suggested-channel");
-    fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
-    fireEvent.click(within(screen.getByTestId("create-channel")).getByRole("button", { name: "Create" }));
-    const conv = await linking.promise;
-    daemon.data.chat!.state.conversations = [];
+  it("removed_creation ignores a new conversation lost before its creation answers", async () => {
+    const { daemon, client, store } = chatApp();
+    const create = deferred<ChatConvDTO>();
+    client.chatCreate = () => create.promise;
+    const form = await newMessage();
+    fireEvent.click(form.getByRole("button", { name: "Start" }));
+    const conv = "d_maya";
     await act(async () => {
       daemon.publish("chat.changed", { payload: { org: "o_acme", what: "conv", conv, removed: true } });
       store.dispatch({ type: "chat_state", state: await client.chatState() });
     });
     expect(store.getState().chat.removed.get("o_acme")?.has(conv)).toBe(true);
-    await act(async () => release.done());
+    await act(async () => create.done(channelRow(conv, { type: "dm" })));
     expect(store.getState().chat.convs[conv]).toBeUndefined();
     expect(screen.queryByTestId("channel-view")).toBeNull();
   });
@@ -1585,9 +1605,7 @@ describe("Chat screens", () => {
     const { client, store, daemon } = chatApp(kind === "existing" ? [dm] : []);
     const create = deferred<ChatConvDTO>();
     client.chatCreate = () => create.promise;
-    fireEvent.click(await screen.findByRole("button", { name: "New message" }));
-    const form = within(screen.getByTestId("create-channel"));
-    await choose(form.getByTestId("principal-picker"), "u_maya");
+    const form = await newMessage();
     fireEvent.click(form.getByRole("button", { name: "Start" }));
     fireEvent.click(form.getByRole("button", { name: "Cancel" }));
 
@@ -1631,10 +1649,7 @@ describe("Chat screens", () => {
 
   it("c1 a direct conversation becomes a group conversation when a third person is added from Members", async () => {
     const { created } = chatApp();
-    fireEvent.click(await screen.findByRole("button", { name: "New message" }));
-    const form = await screen.findByTestId("create-channel");
-    await choose(within(form).getByTestId("principal-picker"), "u_maya");
-    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    fireEvent.click((await newMessage()).getByRole("button", { name: "Start" }));
     const header = await screen.findByTestId("channel-header");
     const direct = screen.getByTestId("channel-view").querySelector("section")!.getAttribute("aria-label");
 
@@ -1652,100 +1667,31 @@ describe("Chat screens", () => {
   });
 
   it("cannot submit an old dialog after an org switch, even before React closes it", async () => {
-    const { store, created } = chatApp([], {}, { [REPO]: "github.com/acme/proj" });
-    const card = await screen.findByTestId("suggested-channel");
-    fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
-    const form = screen.getByTestId("create-channel");
+    const { store, created } = chatApp();
+    const form = await newMessage();
+    const start = form.getByRole("button", { name: "Start" });
     await act(async () => {
       store.dispatch({ type: "chat_state", state: { on: true, org: "o_other", me: { sub: "u_me" }, conversations: [] } });
-      fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+      fireEvent.click(start);
     });
     expect(created()).toEqual([]);
-    expect(form.isConnected).toBe(false);
-    expect(card.isConnected).toBe(false);
+    expect(start.isConnected).toBe(false);
   });
 
-  it("drops the open suggestion and its pending creation when the person changes", async () => {
-    const { daemon, store, created } = chatApp([], {}, { [REPO]: "github.com/acme/proj" });
-    const card = await screen.findByTestId("suggested-channel");
-    fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
-    const form = screen.getByTestId("create-channel");
+  it("drops the open new message and its pending creation when the person changes", async () => {
+    const { daemon, store, created } = chatApp();
+    const form = await newMessage();
+    const start = form.getByRole("button", { name: "Start" });
     // Switch after the POST starts, before the client can consume its response.
     await act(async () => {
-      fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+      fireEvent.click(start);
       store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_next" }, conversations: [] } });
     });
     expect(created()).toHaveLength(1);
-    expect(daemon.requests.some((r) => r.path.endsWith("/links"))).toBe(false);
+    expect(daemon.requests.find((r) => r.method === "POST" && r.path === "/chat/conversations")?.query).toEqual({ expected_org: "o_acme", expected_sub: "u_me" });
     expect(store.getState().chat.order).toEqual([]);
     expect(screen.queryByTestId("channel-view")).toBeNull();
-    expect(form.isConnected).toBe(false);
-    expect(card.isConnected).toBe(false);
-  });
-
-  async function checkSuggestedLink(outcome: string) {
-    // Two checkouts of one address, and a project with no remote: one card, for the address.
-    const { created, daemon, client, store } = chatApp([], { repos: [{ repo_root: "/home/u/scratch", name: "scratch" }, { repo_root: REPO, name: "proj" },
-      { repo_root: CLONE, name: "proj-copy" }] }, { "/home/u/scratch": null, [CLONE]: "github.com/acme/proj" });
-    const card = await screen.findByTestId("suggested-channel");
-    expect(card.dataset.address).toBe("github.com/acme/proj");
-    expect(created()).toEqual([]);
-    fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
-    const form = await screen.findByTestId("create-channel");
-    expect(created()).toEqual([]);                                    // the form opens; nothing is made yet
-    const linking = deferred<void>();
-    const release = deferred<void>();
-    const link = client.chatLinks.bind(client);
-    client.chatLinks = async (...args) => {
-      const linked = outcome === "late success" ? await link(...args) : undefined;
-      linking.done();
-      await release.promise;
-      return linked ?? link(...args);
-    };
-    const changed = { name: "renamed", version: outcome === "conflict" ? 2 : 3, links: [{ address: "github.com/acme/other" }] };
-    const activity = { head: 5, unread: true, mentions: 1 };
-    await act(async () => {
-      fireEvent.click(within(form).getByRole("button", { name: "Create" }));
-      await linking.promise;
-      if (outcome !== "success") Object.assign(daemon.data.chat!.state.conversations![0], changed);
-      const state = await client.chatState();
-      store.dispatch({ type: "chat_state", state: { ...state, conversations: [{ ...state.conversations![0], ...activity }] } });
-    });
-    if (outcome === "success") expect(store.getState().chat.convs.c_proj.links).toEqual([]);
-    await act(async () => release.done());
-    if (outcome === "conflict") {
-      // The link was refused: the sheet says so, and leaving it opens the channel that was made.
-      expect(within(form).getByRole("alert").dataset.state).toBe("unlinked");
-      expect(screen.queryByTestId("channel-header")).toBeNull();
-      fireEvent.click(within(form).getByTestId("open-made-channel"));
-    }
-    const header = await screen.findByTestId("channel-header");
-    if (outcome !== "success") {
-      expect(store.getState().chat.convs.c_proj).toMatchObject({ ...changed, ...activity });
-      return;
-    }
-    expect(store.getState().chat.convs.c_proj).toMatchObject({ version: 2, ...activity });
-    expect(created()).toEqual([{ type: "channel", name: "proj", visibility: "open", members: [] }]);
-    fireEvent.click(within(header).getByRole("button", { name: "#proj" }));
-    expect(within(header).getByText("github.com/acme · proj")).toBeTruthy();
-    const writes = daemon.requests.filter((r) => (r.method === "POST" && r.path === "/chat/conversations") || r.path.endsWith("/links"));
-    expect(writes.map((r) => r.query)).toEqual(Array(2).fill({ expected_org: "o_acme", expected_sub: "u_me" }));
-    expect(screen.queryByTestId("suggested-channel")).toBeNull();     // its address has a channel now, the copy's too
-  }
-
-  it("c1 late_dm the suggested channel is created only when accepted, and links the project", () => checkSuggestedLink("success"));
-  it.each(["conflict", "late success"])("c1 late_dm suggested_link preserves newer changes on %s", checkSuggestedLink);
-
-  it("c1 Not now on the suggested channel creates nothing and is remembered on this machine", async () => {
-    const clones = { repos: [{ repo_root: REPO, name: "proj" }, { repo_root: CLONE, name: "proj-copy" }] };
-    const first = chatApp([], clones, { [CLONE]: "github.com/acme/proj" });
-    fireEvent.click(within(await screen.findByTestId("suggested-channel")).getByRole("button", { name: "Not now" }));
-    expect(screen.queryByTestId("suggested-channel")).toBeNull();     // the address is turned down, not one checkout
-    cleanup();
-    const again = chatApp([], clones, { [CLONE]: "github.com/acme/proj" });
-    await screen.findByTestId("chat-groups");
-    expect(screen.queryByTestId("suggested-channel")).toBeNull();
-    expect([...first.created(), ...again.created()]).toEqual([]);
+    expect(start.isConnected).toBe(false);
   });
 
   it("c1 the search bar's channel, sender, date and thread filters narrow what it finds (UC-15)", async () => {
@@ -1790,15 +1736,56 @@ describe("Chat screens", () => {
     expect(within(await screen.findByTestId("notify-mute")).getByText("Maya Chen")).toBeTruthy();
   });
 
-  it("c1 the Library opens from the Library button at the foot of the sidebar", async () => {
+  it.each([1280, 760])("c1 the rail opens the Library, and picking Chat from it goes back with Chat's list, not the page's own, at %s wide", async (width) => {
+    vi.stubGlobal("innerWidth", width);
     chatApp([channelRow("c_search", { name: "search" })]);
     await sidebarRow("c_search");
-    const [library] = screen.getAllByTestId("library-button");
-    expect(screen.getAllByTestId("library-button")).toHaveLength(1);
-    expect(screen.getByTestId("sidebar-foot-row").contains(library)).toBe(true);
-    expect(library.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(place("sessions"));
+    const panel = screen.getByTestId("side-panel");
+    expect(panel.dataset.panel).toBe("sessions");
+    const library = screen.getByTestId("library-button");
     fireEvent.click(library);
-    await waitFor(() => expect(screen.getByTestId("library-button").getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(library.getAttribute("aria-pressed")).toBe("true"));
+    expect(panel.dataset.panel).toBeUndefined();
+    expect(place("sessions").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(place("chat"));
+    await waitFor(() => expect(library.getAttribute("aria-pressed")).toBe("false"));
+    expect(panel.dataset.panel).toBe("chat");
+    expect(place("chat").dataset.on).toBe("true");
+    // Shown there and then: a narrow window opens it over the page.
+    expect(place("chat").getAttribute("aria-expanded")).toBe("true");
+    expect(panel.dataset.peek).toBe(width < 860 ? "open" : "closed");
+  });
+
+  it("c1 a list is an overlay that Escape closes only while the window is narrow", async () => {
+    chatApp([channelRow("c_search", { name: "search" })]);
+    await sidebarRow("c_search");
+    const panel = screen.getByTestId("side-panel");
+    // Whether Escape gets past the sidebar to the page under it.
+    const escapes = () => fireEvent.keyDown(document.body, { key: "Escape" });
+    const resize = (width: number) => act(() => { vi.stubGlobal("innerWidth", width); window.dispatchEvent(new Event("resize")); });
+    const expanded = () => (["chat", "sessions"] as const).filter((name) => place(name).getAttribute("aria-expanded") === "true");
+
+    // Beside the page there is nothing to close.
+    fireEvent.click(place("sessions"));
+    expect(expanded()).toEqual(["sessions"]);
+    expect(escapes()).toBe(true);
+    // Narrowed: the list goes, and opens over the page only when asked for.
+    resize(760);
+    expect(panel.dataset.peek).toBe("closed");
+    expect(expanded()).toEqual([]);
+    fireEvent.click(place("sessions"));
+    expect(expanded()).toEqual(["sessions"]);
+    expect(escapes()).toBe(false);
+    expect(expanded()).toEqual([]);
+    expect(document.activeElement).toBe(place("sessions"));
+    // Widened with it open: beside the page again, and Escape is the page's.
+    fireEvent.click(place("sessions"));
+    resize(1280);
+    expect(expanded()).toEqual(["sessions"]);
+    expect(escapes()).toBe(true);
+    resize(760);
+    expect(expanded()).toEqual([]);
   });
 
   it("c1 shows message times, grows the composer, confirms deletion in place and opens the settings rail", async () => {
@@ -1952,7 +1939,8 @@ describe("Chat screens", () => {
       me="u_me" onEdit={onEdit} client={{} as DaemonClient} navigate={vi.fn()} />);
     const row = screen.getByTestId("message-row");
     fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
-    const box = within(row).getByLabelText("Edit message");
+    const box = within(row).getByLabelText<HTMLTextAreaElement>("Edit message");
+    expect(box.selectionStart).toBe("before".length);     // typing goes on from the end
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     fireEvent.keyDown(box, { key: "Enter", isComposing: true });
     fireEvent.change(box, { target: { value: "  " } });

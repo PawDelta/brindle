@@ -15,7 +15,8 @@ afterEach(cleanup);
 const rowOf = (kind: string, chat: Record<string, unknown>): Row => ({ key: "k", part: "team", kind,
   items: [{ kind, reason: "Answered you", item_key: "k", read: false, inbox_group: "from_team",
     chat: { key: "k", org: "o_acme", conv: "c_general", seq: 4, ...chat } } as InboxItemDTO] } as Row);
-const props = { client: {} as DaemonClient, navigate: vi.fn(), onRead: vi.fn() };
+const props = { client: {} as DaemonClient, navigate: vi.fn(), onRead: vi.fn(), stacked: false };
+const closed = { open: false, onToggle: () => undefined };
 
 const storeWith = (features: string[]) => {
   const store = createAppStore();
@@ -27,7 +28,7 @@ it.each([
   [{ kind: "brindle" }, "brindle", true],
   [{ kind: "supervisor", sub: "u_maya", handle: "maya" }, "@maya's session", false],
 ])("a message's row names its sender: %j", (sender, name, ai) => {
-  render(<ChatRows row={rowOf("chat_answer", { sender })} {...props} />);
+  render(<ChatRows row={rowOf("chat_answer", { sender })} {...props} {...closed} />);
   expect(screen.getByTestId("chat-row").getAttribute("aria-label")).toBe(name);
   expect(!!screen.queryByTestId("ai-badge")).toBe(ai);
 });
@@ -36,7 +37,7 @@ it("opens a collapsed plan offer from the request listing without a separate rea
   const onToggle = vi.fn();
   render(<WorkRequestRow row={rowOf("chat_work_request", { request: "wr_plan", sender: { kind: "person", handle: "maya" } })}
     {...props} offerListed open={false} onToggle={onToggle} />);
-  const open = await screen.findByRole("button", { name: "Open" });
+  const open = await screen.findByTestId("row-summary");
   expect(screen.getByTestId("chat-row").getAttribute("aria-label")).toContain("asks you to take this plan");
   fireEvent.click(open);
   expect(onToggle).toHaveBeenCalled();
@@ -44,7 +45,7 @@ it("opens a collapsed plan offer from the request listing without a separate rea
 
 it("a row for a request @brindle passed on says it came through @brindle", () => {
   render(<StoreContext.Provider value={storeWith(["brindle"])}>
-    <ChatRows row={rowOf("chat_told", { sender: { kind: "person", sub: "u_david", handle: "david" }, via: "brindle" })} {...props} />
+    <ChatRows row={rowOf("chat_told", { sender: { kind: "person", sub: "u_david", handle: "david" }, via: "brindle" })} {...props} {...closed} />
   </StoreContext.Provider>);
   expect(document.querySelector('[data-via="brindle"]')).toBeTruthy();
 });

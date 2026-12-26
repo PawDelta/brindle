@@ -255,7 +255,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
   const fill = { "--search-field": theme === "dark" ? FIELD_FILL : "var(--field)" } as CSSProperties;
   const showingFilters = open || (!!query && inUse.length > 0);
   const details = drop && (showingFilters || hits || failed) && createPortal(
-    <div className="relative z-[1] border-b border-line px-4 pb-3 pt-3 min-[420px]:px-8" style={fill} data-testid="search-drop">
+    <div className="relative z-[1] border-b border-line px-4 pb-3 pt-3 min-[420px]:px-6" style={fill} data-testid="search-drop">
       <div className="max-w-[760px] [&>*:first-child]:mt-0">
         {open ? (
           <div id={row} role="group" aria-label="Filters" className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="search-filters">

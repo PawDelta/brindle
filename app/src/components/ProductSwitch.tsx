@@ -35,7 +35,7 @@ export function ProductSwitch({ current, onSwitch, compact }: { current: Product
   return (
     <div ref={root} className="relative">
       <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label={`${["brindle", here.name].filter(Boolean).join(" ")}, switch product`} data-testid="product-switch"
-        onClick={() => setOpen((o) => !o)} className={`flex items-center gap-[4px] rounded-md py-1 text-[17px] text-ink hover:bg-surface-2 ${compact ? "px-1" : "-ml-1.5 px-1.5"}`}>
+        onClick={() => setOpen((o) => !o)} className={`flex items-center rounded-md py-1 text-ink hover:bg-surface-2 ${compact ? "gap-0.5 px-0.5 text-[15px]" : "-ml-1.5 gap-1 px-1.5 text-[17px]"}`}>
         <Logo mark={compact} />
         {!compact && here.name && <span className={`font-semibold leading-6 tracking-[-0.02em] ${here.ink}`}>{here.name}</span>}
         <ChevronsUpDownIcon size={compact ? 12 : 14} className={`shrink-0 text-ink-3 ${compact ? "" : "ml-1"}`} />

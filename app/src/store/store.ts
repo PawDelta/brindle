@@ -13,14 +13,30 @@ import type { BusEvent, OrgNotice, StreamMessage, StreamState } from "../api/eve
 import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
-import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
+import { type ChatAction, type ChatState, chatMessageRead, initialChat, reduceChat } from "./chat";
 import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
+type AgentStatusPatch = { event: number; began: number; status: string; status_since: number };
+
+export interface PendingInboxEditor {
+  item: InboxItemDTO;
+  owner: string | null;
+  before: string[];
+  after: string[];
+}
+
 type InboxActionState =
-  | { decision: string; phase: "pending"; hide: boolean }
-  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed" | "read" };
+  | { decision: string; phase: "pending"; hide: boolean; editor?: PendingInboxEditor }
+  /* `created`: the time of the comment replied to. A newer one on the same thread shows, even in the same words. */
+  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed"; created?: number | null };
+
+interface InboxDraftNotice {
+  owner: string | null;
+  text: string;
+  draft: string;
+}
 
 export interface AppState {
   connection: StreamState | "idle";
@@ -31,11 +47,13 @@ export interface AppState {
   connectionOpens: number;
   /* The connection that last reported an unreplayable gap. */
   eventLossGeneration: number | null;
+  /* The cursor at the last replay gap. Replaced for every gap, even on one connection. */
+  eventGap: { cursor: number } | null;
   /* Per read lane ("one", "render", "list"), how many times the daemon has said it is free again
      (its "reads_free" resnapshots): a read it answered busy reads again when its lane's count moves
      (BusyReads). */
   readsFree: Record<string, number>;
-  /* Invalidates pending reads that could restore a closed or rewound agent. */
+  /* Invalidates pending reads after a close or rewind. */
   lifecycleVersion: number;
   /* Shared identity and the ticket of the newest account read applied. */
   account: AccountInfo | null;
@@ -54,6 +72,7 @@ export interface AppState {
   inbox: InboxItemDTO[];
   /* Inbox decisions in flight or acknowledged since the last relevant read. */
   inboxActions: ReadonlyMap<string, InboxActionState>;
+  inboxDraftNotices: Record<string, InboxDraftNotice>;
   /* Past ids also suppress independently fetched permission groups. A live
      snapshot of the same id clears it when a session is continued. */
   pastWorkers: string[];
@@ -75,6 +94,8 @@ export interface AppState {
   /* When the read whose rows are applied began (snapshotTicket): a read begun before it,
      ending later (the panes gate's, overtaken by sync's), never puts older rows over them. */
   snapshotBegan: number;
+  /* Status events newer than the last snapshot's cursor, by agent. */
+  agentStatuses: ReadonlyMap<string, AgentStatusPatch>;
   /* Session root → its chat's own row (GET /sessions/{root}/view), read once it was back after a restart, and
      the ticket of that moment: a whole snapshot begun before it (seconds each while sessions come back) can
      still land with the chat as the last daemon left it, so the row is kept over such a snapshot's rows
@@ -105,10 +126,11 @@ export type Action =
   | { type: "account"; account: AccountInfo; began?: number }
   | { type: "app_update"; status: AppUpdateStatus }
   | { type: "inbox_action"; key: string; entry: InboxActionState | null }
+  | { type: "inbox_draft_notice"; key: string; notice: InboxDraftNotice | null }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
   | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
-      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number }
+      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number; relatedAccount?: string }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
@@ -122,6 +144,7 @@ export const initialState: AppState = {
   connectionGeneration: 0,
   connectionOpens: 0,
   eventLossGeneration: null,
+  eventGap: null,
   readsFree: {},
   lifecycleVersion: 0,
   account: null,
@@ -134,6 +157,7 @@ export const initialState: AppState = {
   workspaces: [],
   inbox: [],
   inboxActions: new Map(),
+  inboxDraftNotices: {},
   pastWorkers: [],
   alive: {},
   liveness: 0,
@@ -144,6 +168,7 @@ export const initialState: AppState = {
   chatInboxSynced: false,
   snapshotVersion: 0,
   snapshotBegan: 0,
+  agentStatuses: new Map(),
   sessionViews: {},
   panes: {},
   settledVisuals: {},
@@ -161,7 +186,7 @@ export function accountTicket(): number {
   return ++accountReads;
 }
 
-/* A snapshot read's place among all of them, taken as it begins (sync's and the panes gate's alike). */
+/* Orders snapshot and recovery reads with status events in this app. */
 export function snapshotTicket(): number {
   return ++tickets;
 }
@@ -169,13 +194,22 @@ export function snapshotTicket(): number {
 // service.inbox scopes notices, reviews, plan approvals and the team feed to
 // the account. Group alone can't distinguish these from local permission blocks.
 const accountKinds = new Set([
-  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved",
+  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved", "waiting_approval",
   "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
-  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released",
+  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built",
 ]);
 
 function localInboxItem(item: InboxItemDTO): boolean {
   return !item.chat && !accountKinds.has(item.kind);
+}
+
+export function inboxRelatedAccount({ account, chat, chatAccount }: AppState): string {
+  return JSON.stringify([chatAccount.generation, chat.gen, chat.me?.sub ?? chatAccount.sub ?? account?.email,
+    chat.org ?? chatAccount.org]);
+}
+
+function clearQuestionLinks(item: InboxItemDTO): InboxItemDTO {
+  return item.kind === "question" && item.related != null ? { ...item, related: undefined } : item;
 }
 
 // Work requests and permission prompts have their own access rules. Message excerpts
@@ -191,9 +225,24 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet
   return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
 }
 
+function applyChatRead(inbox: InboxItemDTO[], chat: ChatState): InboxItemDTO[] {
+  let changed = false;
+  const next = inbox.map((item) => {
+    if (item.read === true || !chatMessageRead(item, chat)) return item;
+    changed = true;
+    return { ...item, read: true };
+  });
+  return changed ? next : inbox;
+}
+
 export function reduce(state: AppState, action: Action): AppState {
-  const next = reduceApp(state, action);
+  let next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
+  // Local questions survive an account switch, but their suggestions were read for the old account.
+  if ((chat !== state.chat || next.account !== state.account) &&
+      inboxRelatedAccount(state) !== inboxRelatedAccount({ ...next, chat })) {
+    next = { ...next, inbox: next.inbox.map(clearQuestionLinks) };
+  }
   // Connecting chat has no subject to compare, so verification can reveal a
   // different owner without bumping gen. Only keep a known matching feed.
   const verified = chat !== state.chat && !verifiedChatAccount(state.chat) && verifiedChatAccount(chat);
@@ -203,11 +252,16 @@ export function reduce(state: AppState, action: Action): AppState {
   // even when the app has confirmed a signed-in Library account.
   if (chat.gen !== state.chat.gen || changedOwner
     || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
-    return { ...next, chat, chatInboxSynced: false, deletedMessages: new Set(), inbox: next.inbox.filter(localInboxItem) };
+    return { ...next, chat, agentStatuses: new Map(), chatInboxSynced: false,
+      deletedMessages: new Set(), inbox: next.inbox.filter(localInboxItem) };
   }
   if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
     const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
-    if (inbox.length !== next.inbox.length) return { ...next, chat, inbox };
+    if (inbox.length !== next.inbox.length) next = { ...next, inbox };
+  }
+  if (next.inbox !== state.inbox || chat.convs !== state.chat.convs || chat.threadReads !== state.chat.threadReads) {
+    const inbox = applyChatRead(next.inbox, chat);
+    if (inbox !== next.inbox) next = { ...next, inbox };
   }
   return chat === next.chat ? next : { ...next, chat };
 }
@@ -251,6 +305,7 @@ function reduceApp(state: AppState, action: Action): AppState {
     case "account":
       if (action.began !== undefined && action.began < state.accountBegan) return state;
       return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan,
+        agentStatuses: state.account?.signed_in === false && action.account.signed_in ? new Map() : state.agentStatuses,
         ...chatForAccount(state, action.account) };
     case "app_update":
       return { ...state, appUpdate: action.status };
@@ -260,10 +315,19 @@ function reduceApp(state: AppState, action: Action): AppState {
       else inboxActions.delete(action.key);
       return { ...state, inboxActions };
     }
-    case "connection":
+    case "inbox_draft_notice": {
+      const inboxDraftNotices = { ...state.inboxDraftNotices };
+      if (action.notice) inboxDraftNotices[action.key] = action.notice;
+      else delete inboxDraftNotices[action.key];
+      return { ...state, inboxDraftNotices };
+    }
+    case "connection": {
+      const opened = action.state === "open" && state.connection !== "open";
       return { ...state, connection: action.state,
+        agentStatuses: opened && state.connectionOpens > 0 ? new Map() : state.agentStatuses,
         connectionGeneration: state.connectionGeneration + Number(state.connection !== action.state),
-        connectionOpens: state.connectionOpens + Number(action.state === "open" && state.connection !== "open") };
+        connectionOpens: state.connectionOpens + Number(opened) };
+    }
     case "snapshot": {
       if (action.began !== undefined && action.began < state.snapshotBegan) return state;
       // The pane gate can apply ready rows before inbox answers. Keep the
@@ -292,6 +356,9 @@ function reduceApp(state: AppState, action: Action): AppState {
           if (i.chat) return (currentChat || (i.kind === "chat_unsent" && currentAccount)) && visibleInChat(i, chat, state.deletedMessages);
           return currentAccount || localInboxItem(i);
         });
+        if (action.relatedAccount !== undefined && action.relatedAccount !== inboxRelatedAccount(state)) {
+          inbox = inbox.map(clearQuestionLinks);
+        }
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, s]) => s.event > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
@@ -302,19 +369,29 @@ function reduceApp(state: AppState, action: Action): AppState {
       const panes = Object.fromEntries(Object.entries(state.panes).filter(([, p]) => p.event > announcedSince));
       const workspaces = withPanes(
         Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces), panes);
-      const live = liveSnapshot(workspaces, inbox, state.pastWorkers);
+      // Sync supplies the bus cursor. Use local tickets for recovery reads
+      // and for fresh status events numbered below the previous daemon's cursor.
+      const { since, began } = action;
+      const gapCursor = state.eventGap?.cursor;
+      const agentStatuses = new Map([...state.agentStatuses].filter(([, status]) =>
+        since !== undefined && (gapCursor === undefined || status.event > gapCursor)
+          ? status.event > since : began !== undefined && status.began > began));
+      const patches = new Map([...agentStatuses].filter(([id, status]) => status.began > (sessionViews[id]?.began ?? 0)));
+      const live = liveSnapshot(withAgentStatuses(workspaces, patches), inbox, state.pastWorkers);
       return { ...state, ...live, stale: false,
         synced: state.synced || action.inbox !== undefined, chatInboxSynced, error: null,
         snapshotVersion: state.snapshotVersion + 1, snapshotBegan: Math.max(state.snapshotBegan, action.began ?? 0),
         inboxActions: action.inbox === undefined ? state.inboxActions : reconcileInboxActions(state.inboxActions, live.inbox, action.began),
-        settledVisuals, sessionViews, panes };
+        settledVisuals, sessionViews, panes, agentStatuses };
     }
     case "visual_read":
       return { ...state, inbox: state.inbox.filter((i) => !clears(i, action.id, action.rev)) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
       if (state.snapshotBegan > action.began) return state;
-      return { ...state, workspaces: withChat(state.workspaces, action.workspace),
+      const statuses = new Map([...state.agentStatuses].filter(([, status]) => status.began > action.began));
+      const [workspace] = withAgentStatuses([action.workspace], statuses);
+      return { ...state, workspaces: withChat(state.workspaces, workspace),
         sessionViews: { ...state.sessionViews, [action.root]: { began: action.began, workspace: action.workspace } } };
     }
     case "error":
@@ -333,7 +410,7 @@ function reduceApp(state: AppState, action: Action): AppState {
 function reconcileInboxActions(actions: AppState["inboxActions"], inbox: InboxItemDTO[], began?: number): AppState["inboxActions"] {
   if (actions.size === 0) return actions;
   // A read begun before acknowledgment can still carry the original item.
-  // A current read can also confirm a dismissal or mark a replied comment read.
+  // A current read can also confirm a dismissal or removal.
   const next = new Map([...actions].filter(([key, entry]) =>
     entry.phase === "pending" || (began !== undefined && began <= entry.after) ||
     (entry.until !== "snapshot" && inbox.some((item) => itemKey(item) === key && hidesInboxItem(entry, item))),
@@ -348,7 +425,7 @@ export function inboxActionHidden(actions: AppState["inboxActions"], item: Inbox
 
 function hidesInboxItem(entry: InboxActionState, item: InboxItemDTO): boolean {
   return entry.decision === itemDecision(item) &&
-    (entry.phase === "pending" ? entry.hide : entry.until !== "read" || item.read === false);
+    (entry.phase === "pending" ? entry.hide : entry.created == null || entry.created === item.created_at);
 }
 
 /* `rows` with a chat read alone (`row`: its workspace with that agent only) in its place: its agent put
@@ -395,6 +472,16 @@ function paneRow(row: unknown): WorkspaceDTO | null {
   return typeof ws.id === "string" && Array.isArray(ws.agents) ? (ws as WorkspaceDTO) : null;
 }
 
+function withAgentStatuses(rows: WorkspaceDTO[], patches: AppState["agentStatuses"]): WorkspaceDTO[] {
+  if (!patches.size) return rows;
+  return rows.map((ws) => (ws.agents?.some((a) => patches.has(a.id))
+    ? { ...ws, agents: ws.agents.map((a) => {
+        const patch = patches.get(a.id);
+        return patch ? { ...a, status: patch.status, status_since: patch.status_since } : a;
+      }) }
+    : ws));
+}
+
 /* One boundary for every live surface, including Inbox badges. Do not drop
    items merely because their agent is absent: paused sessions keep requests. */
 function liveSnapshot(workspaces: WorkspaceDTO[], inbox: InboxItemDTO[], previous: string[]) {
@@ -434,7 +521,11 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
     case "resnapshot":
       // Reads free: only the reads busy in those lanes read again (BusyReads), not the whole store.
       if (m.reason === "reads_free") return { ...state, readsFree: freedLanes(state.readsFree, m.lanes ?? []) };
-      return { ...state, stale: true, eventLossGeneration: m.reason === "events_lost" ? state.connectionGeneration : state.eventLossGeneration };
+      if (m.reason !== "events_lost") return { ...state, stale: true, agentStatuses: new Map() };
+      // A replay gap calls for another read. The one already out can still
+      // supply the first rows, and the unchanged cursor lets observers see the gap.
+      return { ...state, stale: true, eventLossGeneration: state.connectionGeneration,
+        eventGap: { cursor: state.lastEventId }, agentStatuses: new Map() };
     case "liveness": {
       const liveness = state.liveness + 1;
       const said = Object.fromEntries(Object.keys(m.agents).map((id) => [id, liveness]));
@@ -479,11 +570,17 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       return state;
     case "chat.changed":
       return state;     // the chat slice's (reduceChat): the snapshot holds no chat
+    case "job.progress":
+      // Provider install output and the engine upgrade's start are only
+      // progress messages. Untagged output can come from a PR gate after sync.
+      return typeof e.payload.provider === "string" || e.payload.stage === "upgrading"
+        ? state : { ...state, stale: true };
     case "agent.closed":
       if (!e.agent_id) return { ...state, stale: true };
       return {
         ...state,
         stale: true,
+        agentStatuses: new Map([...state.agentStatuses].filter(([id]) => id !== e.agent_id)),
         pastWorkers: e.agent_id ? [...new Set([...state.pastWorkers, e.agent_id])] : state.pastWorkers,
         workspaces: state.workspaces.map((ws) => ({ ...ws, agents: ws.agents?.filter((a) => a.id !== e.agent_id) })),
         inbox: state.inbox.filter((i) => i.agent_id !== e.agent_id),
@@ -491,18 +588,18 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
     case "agent.status": {
       const status = e.payload.status;
       if (typeof status !== "string" || !e.agent_id) return { ...state, stale: true };
+      const patch = { event: e.id, began: snapshotTicket(), status, status_since: e.ts };
+      const agentStatuses = new Map(state.agentStatuses).set(e.agent_id, patch);
       // An agent the snapshot doesn't have yet: a session just started says so only with its status (the
       // engine has no event of its own for a new agent). Patching nothing would leave it out for good.
-      if (!state.workspaces.some((ws) => ws.agents?.some((a) => a.id === e.agent_id))) return { ...state, stale: true };
+      if (!state.workspaces.some((ws) => ws.agents?.some((a) => a.id === e.agent_id))) return { ...state, stale: true, agentStatuses };
       return {
         ...state,
         // Status determines waiting/failed cards as well as the agent row.
         // Keep the row responsive while fetching the authoritative inbox.
         stale: true,
-        ...liveSnapshot(state.workspaces.map((ws) => ({
-          ...ws,
-          agents: ws.agents?.map((a) => (a.id === e.agent_id ? { ...a, status, status_since: e.ts } : a)),
-        })), state.inbox, state.pastWorkers),
+        agentStatuses,
+        ...liveSnapshot(withAgentStatuses(state.workspaces, new Map([[e.agent_id, patch]])), state.inbox, state.pastWorkers),
       };
     }
     case "agent.pane_registered": {

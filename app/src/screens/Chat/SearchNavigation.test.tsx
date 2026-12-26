@@ -13,6 +13,7 @@ const scrolled: Element[] = [];
 const original = Element.prototype.scrollIntoView;
 beforeEach(() => {
   scrolled.length = 0;
+  vi.stubGlobal("innerWidth", 1280);   // wide enough for a thread beside the conversation
   Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
 });
 afterEach(() => {

@@ -641,7 +641,7 @@ def test_what_was_unsent_before_removal_stays_in_its_accounts_inbox_until_discar
     sent = client.post("/v1/chat/conversations/c_general/messages", json={"client_id": K1, "text": "kept words"})
     assert sent.status_code == 202
     account = [ME["sub"]]
-    monkeypatch.setattr(inbox, "_my_sub", lambda *_: account[0])
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (account[0], None))
 
     def unsent() -> list:
         return [(i.request_id, i.excerpt, i.chat.conv) for i in inbox.items(db, None) if i.kind == "chat_unsent"]
