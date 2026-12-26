@@ -7,7 +7,7 @@ import time
 import pytest
 
 from brindle import agents, gates, launch_health, tmux, workspaces
-from brindle.db import Agent
+from brindle.db import PERSON_SENDER, Agent
 
 REAL_PULLS = agents.pulls_messages  # conftest patches it off for the other tests
 
@@ -159,6 +159,16 @@ def test_watched_supervisor_gets_stop_reminders_through_its_inbox(db, boss, push
     # Ignored, it isn't repeated on every stop: once per notice window.
     assert agents.handle_hook(db, "boss", "stop", {}) is None
     assert len(via_inbox) == 1
+
+
+def test_failed_stop_inbox_keeps_the_original_person_message(db, boss, via_inbox, monkeypatch):
+    from brindle import inbox
+
+    mid = db.enqueue("boss", "Yes", PERSON_SENDER)
+    monkeypatch.setattr(inbox, "send", lambda *a, **kw: False)
+    assert agents.handle_hook(db, "boss", "stop", {"stop_hook_active": True}) is None
+    pending = db.pop_pending("boss")
+    assert (pending.id, pending.sender_id, pending.body) == (mid, PERSON_SENDER, "Yes")
 
 
 def test_a_person_message_goes_once_beside_read_messages(db, boss, monkeypatch):

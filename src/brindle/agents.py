@@ -37,7 +37,7 @@ from brindle.config import RepoConfig
 from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, ARGV_HOOK_SEEN, ARGV_PENDING,
                         ARGV_PROMPT_SUBMITTED, CLAUDE_LAUNCH,
                         NATIVE_RECOVERY, PERSON_LABEL, PERSON_LEAD, PERSON_SENDER, RELAUNCH_WAIT_NOTICE,
-                        DB, Agent, GoalArchiveError,
+                        DB, Agent, GoalArchiveError, Message,
                         Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
@@ -3838,7 +3838,7 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
             model = _claude_launch_model(profile, ws, agent=agent)
             if agent.mode in REPORTING_MODES:
                 _check_launch_model(ws.repo_root, agent.provider, model)
-        ctx = LaunchContext(agent_id, profile, _text_delivery(msg), resume=session,
+        ctx = LaunchContext(agent_id, profile, text_delivery(msg.body, getattr(msg, "sender_id", None)), resume=session,
                             cwd=ws.path, session_id=new_session, mode=agent.mode,
                             plan_first=bool(agent.plan_first), resolved_model=model)
         print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
@@ -5174,11 +5174,11 @@ def message_lead(db: DB, agent: Agent, sender_id: str | None) -> str | None:
     return f"brindle delivered this message from {who}:"
 
 
-def _text_delivery(msg) -> str:
+def text_delivery(body: str, sender_id: str | None) -> str:
     """Supply attribution where the transport takes only a body."""
-    if getattr(msg, "sender_id", None) == PERSON_SENDER:
-        return f"{PERSON_LEAD}\n{msg.body}"
-    return msg.body
+    if sender_id == PERSON_SENDER:
+        return f"{PERSON_LEAD}\n{body}"
+    return body
 
 
 def pulls_messages(db: DB, agent: Agent) -> bool:
@@ -5244,7 +5244,7 @@ def render_unread(db: DB, messages: list) -> str:
         if wake.remote_name(m.sender_id) is not None:
             return one_line(db, m.id, m.body, m.sender_id)
         if not m.held:
-            return _text_delivery(m) if m.sender_id else f"[brindle] {m.body}"
+            return text_delivery(m.body, m.sender_id) if m.sender_id else f"[brindle] {m.body}"
         if m.sender_id and len(m.body) <= 4000:
             sender = db.get_agent(m.sender_id)
             if _is_peer(sender, db.get_agent(m.agent_id)):
@@ -9692,14 +9692,15 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
 
 def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                    waiter: bool = False, *, ended_at: float | None = None,
-                   permission_pending: bool = False) -> dict | None:
+                   permission_pending: bool = False) -> dict | Message | None:
     """What the Stop hook decides: a "block" with the reason to carry on, or
     None to let the agent stop. ``via_inbox``: the reason will be sent as an
     inbox message (or handed to its waiter) rather than block the stop, so
     ``stop_hook_active`` never caps a repeat; the unread-mail reminder is
     then limited to one per NOTICE_TTL (DB.claim_stop_reminder). ``waiter``:
     the agent runs brindle's waiter (brindle.wake), which this Stop has just
-    started: queued messages stay queued for it."""
+    started: queued messages stay queued for it. A direct inbox send gets
+    the claimed Message so a failed send can release the same row."""
     if agent.mode == "doc_question":
         from brindle.pro import doc_questions
 
@@ -9712,7 +9713,7 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
             message = None if capped else db.pop_pending(agent.id)
         if message is not None:
             db.set_status(agent.id, "processing")
-            return {"decision": "block", "reason": _text_delivery(message)}
+            return {"decision": "block", "reason": text_delivery(message.body, message.sender_id)}
         return None
     raw_bg = payload.get("background_tasks")
     running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
@@ -9763,7 +9764,9 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     msg = None if waiter or capped else db.pop_pending(agent.id)
     if msg:
         db.set_status(agent.id, "processing")
-        return {"decision": "block", "reason": _text_delivery(msg)}
+        if via_inbox:
+            return msg
+        return {"decision": "block", "reason": text_delivery(msg.body, msg.sender_id)}
     # If this Stop was already blocked once, leave its mail for pane delivery.
     if agent_state(db, agent) == "waiting" and db.stop_for_agent_wait(
         agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
@@ -10381,6 +10384,18 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         if agent.mode == "interactive" and inbox.usable(agent):
             decision = _stop_decision(db, agent, payload, via_inbox=True, ended_at=ended_at,
                                       permission_pending=permission_pending)
+            if isinstance(decision, Message):
+                try:
+                    if _send_to_inbox(db, agent, decision.body, decision.sender_id):
+                        return None
+                except BaseException:
+                    db.release_pending(decision.id, agent_id)
+                    raise
+                if not payload.get("stop_hook_active"):
+                    return {"decision": "block", "reason": text_delivery(decision.body, decision.sender_id)}
+                db.release_pending(decision.id, agent_id)
+                db.set_status(agent_id, "idle")
+                return None
             if decision and inbox.send(agent, decision["reason"]):
                 return None
             if decision and payload.get("stop_hook_active"):

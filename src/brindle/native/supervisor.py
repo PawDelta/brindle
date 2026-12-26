@@ -162,15 +162,15 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     if msg is None:
         return None
     person = msg.sender_id == PERSON_SENDER
-    # Plan actions already recorded the person's decision at the source.
+    # Plan and visual actions already recorded the person's decision at the source.
     if person and db.conn.execute("SELECT 1 FROM plan_messages WHERE message_id=?", (msg.id,)).fetchone() is None:
         agent = db.get_agent(agent_id)
         if agent is not None:
             from brindle import autopilot, visual_offers
 
             autopilot.user_spoke(db, agent)
-            visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn,
-                                       fold_visuals=db.message_folds(msg.id))
+            if db.message_folds(msg.id):
+                visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn)
     sender = _sender(db, msg.sender_id)
     display_content = None
     # Interactive deliveries can point to a full copy already kept as read.
