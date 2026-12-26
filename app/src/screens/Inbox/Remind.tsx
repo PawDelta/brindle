@@ -191,12 +191,16 @@ export function useRemind(client: DaemonClient, session: string | null) {
     // Still posting: the same text replays its key with what it was saved with (mentions and linked item too), which
     // the engine answers with the one message. Edited text waits for today to pass, since its key may have arrived;
     // accepted limit (supervisor): one reminder a day, so that is at worst one on each of two days.
-    const latest = readSaved<Sent>(record);
+    let latest = readSaved<Sent>(record);
     const posting = latest?.state === "posting" ? latest : undefined;
     if (posting && posting.text !== message.text && today(posting.at)) {
       throw new Error(`Your earlier reminder may have arrived: "${posting.text}". Send that one again, or send this one tomorrow.`);
     }
-    const pending = posting?.text === message.text ? posting : undefined;
+    // A refused row is never left behind under its own key, where Team chat could send it beside another one:
+    // unchanged, that row is sent again; edited, it is discarded before the new text is posted.
+    const refused = latest?.state === "refused" ? latest : undefined;
+    const again = refused?.text === message.text ? refused : undefined;
+    const pending = again ?? (posting?.text === message.text ? posting : undefined);
     const outgoing: ComposerSend = pending ? { ...message, mentions: pending.mentions ?? [] } : message;
     const doc = pending ? pending.library : linked;
     const { rejoins } = store.getState().chat;
@@ -210,22 +214,40 @@ export function useRemind(client: DaemonClient, session: string | null) {
       store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
       conv = made.conv;
     }
+    if (refused && !again) {
+      // Not confirmed (it may just have been sent again from Team chat): nothing is sent, and it is looked up again.
+      try {
+        await client.chatDiscard(refused.conv, refused.client_id, to.account);
+      } catch (error) {
+        setSaved((n) => n + 1);
+        throw error;
+      }
+      if (saveIfCurrent(record, refused, undefined)) latest = undefined;
+      check();
+    }
     const target = conv;
     const client_id = pending?.client_id ?? newClientId();
     // A replay that is still posting keeps the time of its first post, so repeated tries do not push the day forward.
     // Once answered, the time is when it was sent: a replay on a later day must not count as yesterday's.
-    const keep = (state: Sent["state"]): Sent => ({ at: state === "posting" && pending ? pending.at : Date.now(), conv: target, client_id, state,
+    const keep = (state: Sent["state"]): Sent => ({ at: state === "posting" && pending && !again ? pending.at : Date.now(), conv: target, client_id, state,
       ...(state === "sent" ? {} : { text: outgoing.text, mentions: outgoing.mentions, ...(doc ? { library: doc } : {}) }) });
     const posted = keep("posting");
-    let answer: Awaited<ReturnType<typeof postChat>>;
+    const claim = () => {
+      if (!saveIfCurrent(record, latest, posted, saveDurably)) throw new Error("Your last reminder changed. Try again.");
+    };
+    let answer: { state?: string };
     try {
-      answer = await postChat(store, client, { conv: target, account: to.account, membership: rejoins.get(target),
-        draft: key, library: () => doc ?? null, clientId: client_id, posting: () => {
-          if (!saveIfCurrent(record, latest, posted, saveDurably)) throw new Error("Your last reminder changed. Try again.");
-        } }, outgoing);
+      if (again) {
+        claim();
+        answer = await client.chatSendAgain(target, client_id, to.account);
+      } else {
+        answer = await postChat(store, client, { conv: target, account: to.account, membership: rejoins.get(target),
+          draft: key, library: () => doc ?? null, clientId: client_id, posting: claim }, outgoing);
+      }
     } catch (error) {
       // A refusal before the outbox took the key restores what was there before this post.
       if (refusedBeforeQueue(error)) saveIfCurrent(record, posted, latest);
+      setSaved((n) => n + 1);
       throw error;
     }
     if (answer.state === "refused") {
@@ -275,8 +297,8 @@ function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {
   useEffect(() => {
     if (text) return;
     if (kept?.text) setText(kept.text);
-    // One that may be replayed comes back with the link it was saved with, or none; any other starts with the item's.
-    const doc = kept?.text && kept.state !== "refused" ? kept.library : item.doc;
+    // An unsent one comes back with the link it was saved with, or none; any other starts with the item's.
+    const doc = kept?.text ? kept.library : item.doc;
     if (!linked && doc) setLinked({ id: doc, title: item.detail ?? "" } as AnalysisDoc);
   }, []);
   const name = fullName(person);
