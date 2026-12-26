@@ -130,10 +130,12 @@ it("sends a discarded refusal again, and it arrives once", async () => {
 });
 
 // `discarded` is a state an earlier build of this screen saved.
-it.each(["refused", "discarded"])("posts one message when Team chat delivered a %s reminder the Inbox hasn't looked up", async (saved) => {
+it.each([["refused", true], ["discarded", false]] as const)("posts one message when Team chat delivered a %s reminder the Inbox hasn't looked up", async (saved, linked) => {
   const { daemon, client, store, open } = setup();
   const first = open();
-  await press((await write("Ping")).box);
+  const original = await write("Ping");
+  fireEvent.click(original.shelf.getByRole("button", { name: "Remove the Library link" }));
+  await press(original.box);
   await refuse(daemon);
   first.unmount();
   vi.spyOn(client, "chatDiscard").mockRejectedValueOnce(new DaemonError("unreachable", "No answer from the engine.", 0));
@@ -152,11 +154,49 @@ it.each(["refused", "discarded"])("posts one message when Team chat delivered a 
   const held = new Promise<void>((done) => { answer = done; });
   vi.spyOn(client, "chatMessages").mockImplementation(async (...args) => { await held; return lookup(...args); });
   open();
-  await press((await write("Ping")).box);
+  const { shelf, box } = await write("Ping");
+  expect(shelf.queryByTestId("library-linked") !== null).toBe(linked);
+  await press(box);
   await act(async () => answer());
 
   expect(daemon.chatSent).toHaveLength(1);
   expect(sentPings(daemon)).toHaveLength(1);
+});
+
+it("posts nothing when an older lookup saves a refusal before the send's own finds the delivery", async () => {
+  const { daemon, client, open } = setup();
+  const post = client.chatPost.bind(client);
+  vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {
+    await post(...args);
+    throw new DaemonError("unreachable", "No answer from the engine.", 0);
+  });
+  const lookup = client.chatMessages.bind(client);
+  // Unanswered, so the saved reminder stays as the lost reply left it.
+  const looks = vi.spyOn(client, "chatMessages").mockImplementation(() => new Promise<never>(() => {}));
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+  await refuse(daemon);
+
+  let answerMount!: () => void;
+  let answerSend!: () => void;
+  const mount = new Promise<void>((done) => { answerMount = done; });
+  const sending = new Promise<void>((done) => { answerSend = done; });
+  // The mount's look reads the refusal now and answers late; the send's reads after the delivery.
+  looks
+    .mockImplementationOnce(async (...args) => { const page = await lookup(...args); await mount; return page; })
+    .mockImplementationOnce(async (...args) => { await sending; return lookup(...args); });
+  clearChatDrafts();
+  open();
+  const { box } = await write("Ping");
+  await press(box);
+  // Sent again from Team chat and delivered, its events not yet here.
+  const [row] = daemon.data.chat!.pending.splice(0);
+  daemon.data.chat!.messages.c_dm1 = [{ seq: 1, client_id: row.client_id, text: "Ping", at: Date.now() / 1000, mine: true }];
+  await act(async () => answerMount());
+  await act(async () => answerSend());
+
+  expect(daemon.chatSent).toHaveLength(1);
 });
 
 it("allows no second message the day a delivered one has left the page", async () => {

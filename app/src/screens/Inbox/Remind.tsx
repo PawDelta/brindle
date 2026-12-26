@@ -179,8 +179,10 @@ export function useRemind(client: DaemonClient, session: string | null) {
     if (last && last.state !== "sent") {
       const now = await outcome(client, to.account, last);
       check();
-      saveIfCurrent(record, last, now);
+      // Another lookup may have saved first, with an older answer: unless that holds this one back, don't pick a key from it.
+      const kept = saveIfCurrent(record, last, now);
       setSaved((n) => n + 1);
+      if (!kept && !blocking(record)) throw new Error("Your last reminder changed. Try again.");
     }
     const blocked = blocking(record);
     if (blocked) throw new Error(blocked.state === "sending"
@@ -273,8 +275,8 @@ function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {
   useEffect(() => {
     if (text) return;
     if (kept?.text) setText(kept.text);
-    // A reminder still posting comes back with the link it was saved with, or none; a new one starts with the item's.
-    const doc = kept?.state === "posting" ? kept.library : item.doc;
+    // One that may be replayed comes back with the link it was saved with, or none; any other starts with the item's.
+    const doc = kept?.text && kept.state !== "refused" ? kept.library : item.doc;
     if (!linked && doc) setLinked({ id: doc, title: item.detail ?? "" } as AnalysisDoc);
   }, []);
   const name = fullName(person);
