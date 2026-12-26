@@ -1347,11 +1347,14 @@ describe("App", () => {
     let answered = false;
     daemon.fetch = async (input, init) => {
       const path = new URL(String(input)).pathname;
-      if (init?.method !== "POST" || !(identity ? /\/git-identity$/ : /\/(sessions|continue)$/).test(path)) return fetch(input, init);
-      await held;
+      const post = init?.method === "POST";
+      const holds = post && (identity ? /\/git-identity$/ : /\/(sessions|continue)$/).test(path);
+      if (holds) await held;
       const got = await fetch(input, init);
-      answered = true;
-      return got;
+      if (holds) answered = true;
+      // A start or resume that goes through also warns.
+      if (!post || !got.ok || !/\/(sessions|continue)$/.test(path)) return got;
+      return new Response(JSON.stringify({ ...await got.json(), notes: [{ text: "! a.md could not be saved", tone: "warn" }] }), { status: got.status, headers: got.headers });
     };
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
@@ -1375,6 +1378,7 @@ describe("App", () => {
     await waitFor(() => expect(answered).toBe(true));
     if (identity) await waitFor(() => expect(daemon.data.sessions).toHaveLength(1));
     await act(async () => { await sync.refresh(); });
+    await waitFor(() => expect(document.querySelector("[data-start-warnings]")).toBeTruthy());
     expect(screen.getByRole("region", { name: "Inbox" })).toBe(inbox);
     expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
   });
@@ -1819,6 +1823,26 @@ describe("App", () => {
       expect(attachedWords()[0]).toMatchObject({ root: "new1", clicked: 1000 });
     } finally {
       release();
+      sync.stop();
+    }
+  });
+
+  it("a file that could not be saved is said in the opened session", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, connect: daemon.connect, fetch: async (input, init) => {
+      const answer = await daemon.fetch(input, init);
+      if (init?.method !== "POST" || new URL(String(input)).pathname !== "/v1/sessions") return answer;
+      return new Response(JSON.stringify({ ...await answer.json(), notes: [{ text: "! a.md could not be saved", tone: "warn" }] }), { status: answer.status, headers: answer.headers });
+    } });
+    const { store, sync } = connectDaemon(daemon, client);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    try {
+      await screen.findByLabelText("What should brindle work on?");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await screen.findByRole("region", { name: "Session" });
+      expect(document.querySelector("[data-start-warnings]")).toBeTruthy();
+    } finally {
       sync.stop();
     }
   });

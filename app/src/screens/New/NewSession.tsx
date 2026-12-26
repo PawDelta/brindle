@@ -40,7 +40,7 @@ import { isPaused, providerName } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
 import { chatServed } from "../../store/chatAccount";
 import { useAppState } from "../../store/useStore";
-import { useStay } from "../../stay";
+import { useStay, useWarn } from "../../stay";
 import { PracticeRow } from "../Onboarding/Demo";
 import { ChatDrop } from "../Session/Chat/ChatDrop";
 import { FileChip, pastedFiles, readAttached, type Attached } from "../Session/Chat/Composer";
@@ -200,8 +200,13 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   // Files still being read: a start waits for them. Their sizes count toward the limit from the moment they are given.
   const [reading, setReading] = useState<number[]>([]);
   const reads = useRef<Promise<unknown>>(Promise.resolve());
+  // While a start's request is out, its files are what was sent: none is taken or taken off (one added then would
+  // be lost unsaid as the session opens). The count is read by the handlers, the state drawn.
+  const sends = useRef(0);
+  const [sending, setSending] = useState(false);
+  const sendsBy = (n: number) => setSending((sends.current += n) > 0);
   const addFiles = async (given: File[], pasted = false) => {
-    if (!given.length) return;
+    if (!given.length || sends.current) return;
     const over = given.filter((f) => f.size > MAX_FILE_MB * MB);
     const list = given.filter((f) => !over.includes(f));
     const tooBig = over.length ? `Not attached, over ${MAX_FILE_MB} MB: ${over.map((f) => f.name).join(", ")}.` : null;
@@ -254,6 +259,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   const [preflight, setPreflight] = useState<{ fields: StartFields; how: SendHow; items: PreflightDTO; attempt: number } | null>(null);
   const attempts = useRef(0);
   const stay = useStay();
+  const warn = useWarn();
   const currentRepo = useRef(repo);
   currentRepo.current = repo;
   const [identity, setIdentity] = useState<{ repo: string; fields: StartFields; how: SendHow } | null>(null);
@@ -323,14 +329,19 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     // goes on without one taken off meanwhile, and with one added.
     for (let read; read !== reads.current;) await (read = reads.current);
     const fields = filesNow.current.length ? { ...wanted, attachments: filesNow.current.map(({ name, data_base64 }) => ({ name, data_base64 })) } : wanted;
-    if (how === "n" && (sessions[repo] ?? []).length > 0) return client.startSession({ repo, ...fields, choice: "n" }, asked);
+    sendsBy(1);
     try {
-      return await client.startSession({ repo, ...fields }, asked);
-    } catch (e) {
-      const conflict = e instanceof DaemonError ? e.conflict : undefined;
-      const target = conflict?.kind === "running" && conflict.choices.some((c) => c.key === how) ? (conflict.sessions[conflict.default] ?? conflict.sessions[0]) : undefined;
-      if (!target) throw e;
-      return client.startSession({ repo, ...fields, choice: how, session_id: target.id }, asked);
+      if (how === "n" && (sessions[repo] ?? []).length > 0) return await client.startSession({ repo, ...fields, choice: "n" }, asked);
+      try {
+        return await client.startSession({ repo, ...fields }, asked);
+      } catch (e) {
+        const conflict = e instanceof DaemonError ? e.conflict : undefined;
+        const target = conflict?.kind === "running" && conflict.choices.some((c) => c.key === how) ? (conflict.sessions[conflict.default] ?? conflict.sessions[0]) : undefined;
+        if (!target) throw e;
+        return await client.startSession({ repo, ...fields, choice: how, session_id: target.id }, asked);
+      }
+    } finally {
+      sendsBy(-1);
     }
   };
 
@@ -345,6 +356,8 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     let created = false;
     try {
       const got = await post(fields, how);
+      // Said app-wide before anything else: the session started, whether or not this composer is still on screen.
+      if (!("opened" in got)) warn(got.notes);
       if (currentRepo.current !== repo || attempt !== attempts.current) return false;
       setIdentity(null);
       setPreflight(null);
@@ -438,7 +451,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     setError(null);
     let resumed = false;
     try {
-      await client.continueSession(session.id);
+      warn((await client.continueSession(session.id)).notes);
       resumed = true;
     } catch (e) {
       if (current()) setError(message(e));
@@ -524,11 +537,11 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   );
   return (
     <>
-    <form aria-label="Start a session" onSubmit={submit} data-dropping={dropping || undefined} className={`mt-s3 flex flex-col rounded-[10px] border ${dropping ? "border-[var(--drop)]" : "border-line"} bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--canvas))] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(0,0,0,0.16)]`}>
+    <form aria-label="Start a session" onSubmit={submit} data-dropping={(dropping && !sending) || undefined} className={`mt-s3 flex flex-col rounded-[10px] border ${dropping && !sending ?"border-[var(--drop)]" : "border-line"} bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--canvas))] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(0,0,0,0.16)]`}>
       <textarea
         className="field-sizing-content max-h-[50vh] min-h-[118px] w-full resize-none rounded-t-[10px] bg-transparent px-4 py-3.5 text-[15px] leading-[24px] text-ink placeholder:text-ink-3 focus:outline-none"
         aria-label="What should brindle work on?"
-        placeholder={dropping ? "Drop to attach…" : "What should brindle work on? Describe the task…"}
+        placeholder={dropping && !sending ?"Drop to attach…" : "What should brindle work on? Describe the task…"}
         value={prompt}
         rows={3}
         autoFocus
@@ -545,7 +558,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       />
       {files.length > 0 && (
         <div className="flex max-h-[20vh] flex-wrap gap-2 overflow-y-auto px-4 pb-3">
-          {files.map((f) => <FileChip key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x !== f))} />)}
+          {files.map((f) => <FileChip key={f.id} file={f} locked={sending} onRemove={() => setFiles((now) => now.filter((x) => x !== f))} />)}
         </div>
       )}
       <div className="flex items-start gap-2 border-t border-line px-3 py-2.5" role="toolbar" aria-label="Session settings">
@@ -596,7 +609,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           <SlidersIcon />
           Options <span className="text-[10px] text-ink-3">{options ? "▴" : "▾"}</span>
         </button>
-        <button type="button" className={quiet} onClick={() => picker.current?.click()}>
+        <button type="button" className={quiet} disabled={sending} onClick={() => picker.current?.click()}>
           <PaperclipIcon size={14} />
           Attach files
         </button>

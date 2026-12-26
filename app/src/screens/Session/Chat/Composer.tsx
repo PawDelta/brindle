@@ -579,7 +579,7 @@ export function pastedFiles(data: DataTransfer): File[] {
 }
 
 /* A file waiting for Send: its name, or for an image its thumbnail, pixel size and weight. */
-export function FileChip({ file, onRemove }: { file: Attached; onRemove(): void }) {
+export function FileChip({ file, onRemove, locked = false }: { file: Attached; onRemove(): void; locked?: boolean }) {
   const [pixels, setPixels] = useState<string | null>(null);
   return (
     <span data-testid="attachment-chip" className={`${chipClass} border-line-strong ${file.image ? "h-8" : ""}`}>
@@ -595,7 +595,7 @@ export function FileChip({ file, onRemove }: { file: Attached; onRemove(): void 
           <span className="truncate font-mono">{file.name}</span>
         </>
       )}
-      <button type="button" className={removeClass} aria-label={`Remove ${file.image && file.pasted ? "pasted screenshot" : file.name}`} onClick={onRemove}>
+      <button type="button" className={removeClass} disabled={locked} aria-label={`Remove ${file.image && file.pasted ? "pasted screenshot" : file.name}`} onClick={onRemove}>
         <CloseIcon size={12} />
       </button>
     </span>
