@@ -375,3 +375,26 @@ it.each([
   }
   vi.useRealTimers();
 });
+
+it("does not offer another reminder the day an unchanged replay is delivered", async () => {
+  const { daemon, client, open } = setup();
+  const post = vi.spyOn(client, "chatPost");
+  post.mockImplementationOnce(() => Promise.reject(new DaemonError("unreachable", "No answer from the engine.", 0)));
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  clearChatDrafts();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 86_400_000);
+  open();
+  const { shelf, box } = await write("Ping");
+  await press(box);
+  expect(post.mock.calls[1][1].client_id).toBe(post.mock.calls[0][1].client_id);
+  await deliver(daemon);
+
+  await shelf.findByRole("button", { name: /Audit log export.*reminded just now/ });
+  expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
+  expect(daemon.chatSent).toHaveLength(1);
+  vi.useRealTimers();
+});

@@ -210,8 +210,9 @@ export function useRemind(client: DaemonClient, session: string | null) {
     }
     const target = conv;
     const client_id = pending?.client_id ?? newClientId();
-    // A replay keeps the time of its first post, so repeated tries do not push the day forward.
-    const keep = (state: Sent["state"]): Sent => ({ at: pending?.at ?? Date.now(), conv: target, client_id, state,
+    // A replay that is still posting keeps the time of its first post, so repeated tries do not push the day forward.
+    // Once answered, the time is when it was sent: a replay on a later day must not count as yesterday's.
+    const keep = (state: Sent["state"]): Sent => ({ at: state === "posting" && pending ? pending.at : Date.now(), conv: target, client_id, state,
       ...(state === "sent" ? {} : { text: outgoing.text, mentions: outgoing.mentions, ...(doc ? { library: doc } : {}) }) });
     // What the record held before this post: a refusal before the outbox took the key leaves it as it was.
     const prior = readSaved<Sent>(record);
