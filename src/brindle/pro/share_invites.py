@@ -421,8 +421,13 @@ def _send(db: DB, row: dict, client, store) -> None:
     # the invite asks them itself, and a reviewer list still owed from the ask follows it.
     signs = bool(row["sign_off"])
     quiet = signs and plans.is_quiet(db, plan_id)
+
+    def uninvite(call: sa.Call, before: dict) -> None:
+        if sub not in (before["design"].get("permissions") or {}):
+            sa.revoke(call, sub)
+
     sa.plan_write(db, plan_id, lambda call: sa.invite(call, sub, row["access"], signs and not quiet),
-                  first=True, notify=False, client=client, store=store)
+                  first=True, undo=uninvite, notify=False, client=client, store=store)
     sd.want_reviewer(db, plan_docs._plan(db, plan_id), sub, True if signs else None, notify=False)
     if quiet and not plans.is_quiet(db, plan_id):   # asked meanwhile: ask them now
         sd.set_reviewer(db, plan_id, sub, True, client=client, store=store)

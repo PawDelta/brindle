@@ -278,20 +278,35 @@ def plan_reads(db: DB, p: dict, doc_id: str, client, store, *, metadata_optional
 
 
 def plan_write(db: DB, plan_id: str, work: Callable[[Call], dict | None], *, first: bool = False,
-               revoking: bool = False, notify: bool = True, client=None, store=None) -> dict | None:
+               undo: Callable[[Call, dict], Any] | None = None, revoking: bool = False, notify: bool = True,
+               client=None, store=None) -> dict | None:
     """Run one write on the plan's Library doc and keep the review state it
     answered with. ``first``: the write may be its first share, which
-    uploads the plan. ``revoking`` allows access removal after review closes.
+    uploads the plan; into a linked task's document it goes only once ``work``
+    is done there, and ``undo`` takes ``work`` back (given the document as it
+    was) should the plan be refused after all. ``revoking`` allows access removal after review closes.
     Queued invites publish once their queue entry is settled."""
     p = plan_docs._plan(db, plan_id)
     if not revoking:
         sd._review_open(db, p)
     client, store = ad._session(client, store)
-    doc_id = (sd.ensure_doc(db, p, None, None, client=client, store=store) if first
+    done = False
+
+    def grant(doc_id: str, before: dict) -> Callable[[], None] | None:
+        nonlocal done
+        call = _plan_call(db, p, doc_id, client, store)
+        with plan_docs.revision_guard(db, p["id"]):
+            work(call)
+        done = True
+        return None if undo is None else lambda: undo(call, before)
+
+    doc_id = (sd.ensure_doc(db, p, None, None, client=client, store=store, grant=grant) if first
               else sd._shared(db, p["id"], store)["doc_id"])
-    with plan_docs.revision_guard(db, p["id"]):     # never during a guarded change of its reviewers
-        design = work(_plan_call(db, p, doc_id, client, store))
-        changed = isinstance(design, dict) and sd._remember(db, p["id"], design)
+    changed = False
+    if not done:        # else what it answered was the task's, before it was the plan
+        with plan_docs.revision_guard(db, p["id"]):     # never during a guarded change of its reviewers
+            design = work(_plan_call(db, p, doc_id, client, store))
+            changed = isinstance(design, dict) and sd._remember(db, p["id"], design)
     if notify and (changed or first):
         plan_docs._changed(db, p, p["rev"])
     return sd.link(db, p["id"])

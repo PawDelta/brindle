@@ -966,12 +966,35 @@ def _task_live() -> ServiceError:
                         "Unlink the task to share the plan on its own.", 409)
 
 
-def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, task: dict, client, store) -> str:
+# Gives a task's document (its id, and as just read) the access a share asked for; answers how to take it back.
+Grant = Callable[[str, dict], "Callable[[], Any] | None"]
+
+
+def _take_back(undo: Callable[[], Any]) -> None:
+    try:
+        undo()
+    except Exception:  # noqa: BLE001 - what stopped the share is what the person is told
+        log.warning("brindle: couldn't take back the access given to a task", exc_info=True)
+
+
+def _refused(e: Exception) -> bool:
+    """Whether the Library, or a check here, said no: not a failure that leaves the outcome unknown."""
+    from brindle import plan_ownership
+
+    status = e.http_status if isinstance(e, ServiceError) else e.status if isinstance(e, ad.Refused) else 500
+    return status < 500 and status not in plan_ownership.UNSETTLED
+
+
+def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, task: dict, client, store,
+               grant: Grant | None) -> str:
     """The first share of a plan linked to a task: the plan's text becomes the next revision of the task's
     document, which is the plan's one document from then on. ``claim`` keeps the revision written on
     (``remote_rev``, 0 before the first write) and the plan's revision sent, so that a write whose answer
     never came is recognized instead of made twice or taken for a teammate's. A refusal gives the claim
-    up and leaves the plan linked and unshared. The private copy goes once the task's document has the text."""
+    up and leaves the plan linked and unshared. The private copy goes once the task's document has the text.
+
+    ``grant`` gives the task's document the access this share asked for, before the plan's text goes in: a
+    plan in a task's document can't be taken out again, so a refused share must be refused before it."""
     from brindle import plan_ownership
 
     plan_id, doc_id = p["id"], task["task_doc"]
@@ -1006,6 +1029,14 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, ta
         if refused and e.http_status in (403, 404):
             raise plan_ownership._task_refused("not_yours", "You can't open this task any more.") from e
         raise
+    undo = None
+    if grant is not None:
+        try:
+            undo = grant(doc_id, doc)
+        except Exception as e:
+            if _refused(e) or not claim["remote_rev"]:
+                give_up()
+            raise
     base = doc["design"]["rev"]
     with db.tx() as c:
         if not c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=? AND doc_id IS NULL"
@@ -1017,6 +1048,8 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, ta
         return done(resp["rev"], cur["rev"])
     if status < 500 and status not in plan_ownership.UNSETTLED:
         give_up()
+        if undo is not None:        # the task changed since the check above: it goes back to who had it
+            _take_back(undo)
         if status == 409 and resp.get("error") == "live_draft":
             raise _task_live()
         if status == 409 and resp.get("error") == "stale":
@@ -1343,11 +1376,13 @@ def _file_in_repo(doc_id: str, folder: dict | None, client, store) -> None:
                                  api=lambda method, path, body=None: ad.api(method, path, body, client=client, store=store))
 
 
-def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None) -> str:
+def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None,
+               grant: Grant | None = None) -> str:
     """The plan's Library document, saved there first if it has none: the
     upload a first share makes, or, for a plan linked to a task, the write
     into the task's (_into_task). ``team`` and ``folder`` choose the format
-    the plan must meet (doc_templates.SHARE)."""
+    the plan must meet (doc_templates.SHARE). ``grant``: called only for a plan
+    going into its task's document, before it does (_into_task)."""
     from brindle.pro import library_folders
 
     # Validate the requested sharing scope before authorizing its Library writes.
@@ -1375,7 +1410,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     try:
         # Read under the claim: from here on the plan can be neither linked nor unlinked.
         if task := _paired_task(db, p["id"], ent.sub):
-            return _into_task(db, p, row, cur, resumed, task, client, store)
+            return _into_task(db, p, row, cur, resumed, task, client, store, grant)
         return _create(db, p, row, cur, content, resumed, client, store, destination)
     finally:
         with _creating_lock:
@@ -1454,9 +1489,8 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         body["only_if_exists"] = True
     elif only_if_exists:
         return link(db, p["id"])
-    doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now)
 
-    def send() -> None:
+    def send(doc_id: str) -> None:
         try:
             review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
                                 client=client, store=store)
@@ -1468,15 +1502,46 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
             if _scope_exists(db, p, doc_id, scope, client, store) is not False:
                 raise
 
-    try:
-        send()
-    except ad.Refused as e:
-        # The person's own share switch is off (moving their plans to this Mac turns it off) and it
-        # alone refused this share: they just asked to share, so it goes back on and the share is asked
-        # once more. Whenever that can't be established, nothing is written and the refusal stands.
-        if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
+    def offer(doc_id: str) -> None:
+        try:
+            send(doc_id)
+        except ad.Refused as e:
+            # The person's own share switch is off (moving their plans to this Mac turns it off) and it
+            # alone refused this share: they just asked to share, so it goes back on and the share is asked
+            # once more. Whenever that can't be established, nothing is written and the refusal stands.
+            if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
+                raise
+            send(doc_id)
+
+    offered = False
+
+    def grant(doc_id: str, doc: dict) -> Callable[[], None]:
+        from urllib.parse import quote
+
+        nonlocal offered
+        had_scope = any(s.get("kind") == scope["kind"] and s.get("id") == scope["id"] for s in doc.get("scopes") or [])
+        held = doc["design"].get("permissions") or {}
+
+        def undo() -> None:
+            if permissions:
+                ad.api("PUT", _path(doc_id, "/permissions"), {"permissions": held}, client=client, store=store)
+            if not had_scope:
+                ad.api("DELETE", ad._doc_path(doc_id, f"/share/{scope['kind']}/{quote(scope['id'], safe='')}"),
+                       client=client, store=store)
+
+        offer(doc_id)
+        try:
+            if permissions:
+                _grant(db, p, doc_id, [], permissions, client, store)
+        except Exception:
+            _take_back(undo)
             raise
-        send()
+        offered = True
+        return undo
+
+    doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now, grant=grant)
+    if not offered:
+        offer(doc_id)
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
     with plan_docs.revision_guard(db, p["id"]) if people is not None else nullcontext():

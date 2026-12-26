@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 
 from brindle import plan_ownership, task_plan_suggestions
 from brindle.daemon.app import build_app
+from brindle.db import DB
 from brindle.pro import auth, share_access, shared_docs
 from brindle.service.errors import ServiceError
 
@@ -30,7 +31,8 @@ class Tasks(Library):
 
     def __init__(self):
         super().__init__()
-        self.lose, self.refuse_delete = False, False
+        self.lose, self.refuse_delete, self.refuse_share = False, False, False
+        self.on_share = lambda: None                    # what someone else does right after a share
         self.docs[TASK] = {"scope": {"kind": "user", "id": "david"}, "scopes": [dict(TEAM)], "source": {},
                            "heads": [text("Cold start is slow.")], "owner": "me", "draft": None}
 
@@ -41,6 +43,16 @@ class Tasks(Library):
             if doc is None:
                 self.calls.append((method, path.split("?")[0]))
                 return 404, {"error": "not_found"}
+            if parts[3:4] == ["share"]:
+                self.calls.append((method, path))
+                if method == "DELETE":
+                    doc["scopes"] = [s for s in doc["scopes"] if [s["kind"], s["id"]] != parts[4:]]
+                elif self.refuse_share:
+                    return 403, {"error": "forbidden"}
+                else:
+                    doc["scopes"].append(body["scope"])
+                    self.on_share()
+                return 200, {}
             if method == "DELETE":
                 self.calls.append((method, path.split("?")[0]))
                 if self.refuse_delete:
@@ -173,6 +185,50 @@ def test_a_task_that_changed_stops_the_share_and_keeps_everything(db, plan, task
     plan_ownership.detach_task(db, plan)                # the way out: shared on its own, as any plan
     shared_docs.share(db, plan, TEAM, now=NOW)
     assert shared_docs.link(db, plan)["doc_id"] == private
+
+
+@pytest.mark.parametrize("share", [
+    pytest.param(lambda db, plan: shared_docs.share(db, plan, TEAM, now=NOW), id="with a team"),
+    pytest.param(lambda db, plan: share_access.plan_write(
+        db, plan, lambda call: share_access.invite(call, "zoe", "view", False), first=True), id="with a person"),
+])
+def test_a_refused_share_puts_no_plan_text_in_the_task(db, plan, tasks, share):
+    plan_ownership.attach_task(db, plan, TASK)
+    private = doc_of(db, plan)
+    tasks.refuse_share = True
+    before = copy.deepcopy(tasks.docs)
+
+    with pytest.raises(RuntimeError):
+        share(db, plan)
+
+    assert tasks.docs == before and doc_of(db, plan) == private
+    plan_ownership.detach_task(db, plan)                # nothing went out, so it can still be unlinked
+
+
+def test_a_task_edited_after_the_team_was_added_goes_back_to_who_had_it(db, plan, tasks):
+    plan_ownership.attach_task(db, plan, TASK)
+    tasks.docs[TASK]["scopes"] = []
+    tasks.on_share = lambda: tasks.docs[TASK]["heads"].append(text("Ana's words."))
+
+    refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW)
+
+    assert tasks.docs[TASK]["scopes"] == [] and tasks.text(TASK) == "Ana's words."
+
+
+def test_a_database_from_before_the_link_kept_a_version_still_opens(tmp_path):
+    path = tmp_path / "old.db"
+    old = DB(path)
+    old.conn.execute("DROP TABLE plan_task_links")
+    old.conn.execute("CREATE TABLE plan_task_links (plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,"
+                     " task_doc TEXT NOT NULL UNIQUE, account TEXT NOT NULL, state TEXT NOT NULL,"
+                     " because TEXT NOT NULL, linked_at INTEGER NOT NULL)")
+    old.conn.close()
+
+    db = DB(path)
+
+    assert shared_docs._paired_task(db, PLAN, "me") is None         # what every first share asks
+    shared_docs._drop_private_copies(db, "me", None, None)          # and every background pass
+    db.conn.close()
 
 
 def test_offline_only_a_task_known_to_be_the_persons_is_linked(db, plan, tasks):

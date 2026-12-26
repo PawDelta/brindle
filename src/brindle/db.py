@@ -3902,6 +3902,7 @@ class DB:
             # from; NULL for a plan written here.
             self.conn.execute("ALTER TABLE plans ADD COLUMN origin TEXT")
         self._migrate_plan_owners()
+        self._migrate_plan_task_links()
         try:   # only brindle.kb needs FTS5: a SQLite built without it still opens
             if not self._has_schema_object("kb_fts"):
                 self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5("
@@ -3984,6 +3985,18 @@ class DB:
                       " (SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id),"
                       " (SELECT owner FROM plan_library_saves WHERE plan_id=plans.id),"
                       " (SELECT owner FROM plan_shares WHERE plan_id=plans.id)) WHERE rev>0")
+
+    def _migrate_plan_task_links(self) -> None:
+        def missing(c: sqlite3.Connection) -> list[tuple[str, str]]:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(plan_task_links)")}
+            return [(col, kind) for col, kind in (("task_version", "INTEGER"), ("private_copy", "TEXT"))
+                    if col not in cols]
+
+        if not missing(self.conn):
+            return
+        with self.tx() as c:
+            for col, kind in missing(c):    # read again: another process opening at the same time may have added them
+                c.execute(f"ALTER TABLE plan_task_links ADD COLUMN {col} {kind}")
 
     def _migrate_inbox_startup(self) -> None:
         if self._has_schema_object("inbox_startup"):
