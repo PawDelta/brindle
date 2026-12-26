@@ -108,8 +108,8 @@ describe("App", () => {
     expect(daemon.requests.some(({ method, path }) => method === "POST" && path.endsWith("/act"))).toBe(false);
   });
 
-  it("reaches a team's channels from New session with no project yet", async () => {
-    const state = { on: true, link: "live" as const, org: "org_a", me: { sub: "u_me" },
+  it.each(["live", "unavailable"] as const)("reaches a team's channels from New session with no project yet, its server %s", async (link) => {
+    const state = { on: true, link, org: "org_a", me: { sub: "u_me" },
       conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const }] };
     const daemon = new FakeDaemon({ repos: [], sessions: [], workspaces: [],
       chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [] } });

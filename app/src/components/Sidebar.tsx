@@ -57,6 +57,7 @@ import { useSessionPrivacy } from "../screens/Session/privacy";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
+import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
 import { cliStatus, formatAge, isFinished, isPastWorker, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
 import { nowSeconds, planWindows, providerName, when, WARN } from "../screens/Account/usage";
@@ -65,7 +66,7 @@ import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
 import { chatDraftKey, convMark } from "../store/chat";
-import { chatServed } from "../store/chatAccount";
+import { chatListed, chatServed } from "../store/chatAccount";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { PersonAvatar } from "./PersonAvatar";
@@ -284,6 +285,9 @@ function PauseMarker() {
 type Place = "inbox" | "chat" | "sessions" | "library";
 type List = "chat" | "sessions";
 
+/* The window's width under which the lists leave the page's side; styles.css folds `.side-panel` at the same one. */
+const LISTS_FOLD = 860;
+
 /* The place a route belongs to; null for Settings (none is on), undefined for a page that is no place's
    (a design, a link), which leaves the rail as it was. */
 function placeOf(route: Route): Place | null | undefined {
@@ -312,10 +316,9 @@ function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark,
   );
 }
 
-/* Team chat's place: what its rows' marks add up to. None while chat is off or has nothing to list;
-   turned off for the organization, its list says so. */
+/* Team chat's place, while it has one: what its rows' marks add up to. */
 function useChatPlace(): { shown: boolean; mentions: number; unread: boolean } {
-  const shown = useAppState(({ chat }) => (chat.on ? chat.link !== "unavailable" || chat.order.some((c) => chat.convs[c]) : chat.whyOff === "chat_off" && !!chat.wasOn));
+  const shown = useAppState((s) => chatListed(s.chat));
   const order = useAppState((s) => s.chat.order);
   const convs = useAppState((s) => s.chat.convs);
   const marks = shown ? order.flatMap((c) => (convs[c] && convs[c].type !== "session" ? [convMark(convs[c])] : [])) : [];
@@ -1082,7 +1085,7 @@ const samePage = (a: Route, b: Route) =>
   || (a.screen === "chat" && b.screen === "chat" && a.conv === b.conv && (a.thread !== b.thread || a.at !== b.at));
 
 /* No project at all yet, on New session: the first run's slim rail stands in for the sidebar (and the page
-   beside it is no card). Someone with Team chat keeps the sidebar: their channels are in it. */
+   beside it is no card). Someone with a Chat place (`chat`, chatListed) keeps the sidebar: their channels are in it. */
 export const firstRunRail = (repos: readonly unknown[] | null, route: Route, chat: boolean) => repos !== null && repos.length === 0 && route.screen === "new" && !chat;
 
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
@@ -1120,21 +1123,27 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
   // The list asked for from Settings or the Library, for when the page it goes back to is there.
   const asked = useRef<List | null>(null);
-  // A narrow window has no room for the lists beside the page: a place opens its own over it.
+  // A narrow window has no room for the lists beside the page: a place opens its own over it (`peek`, never
+  // set while there is room, or Escape would close nothing instead of what is open on the page).
+  const { folded: narrow } = useRailWidth(LISTS_FOLD, "window");
   const [peek, setPeek] = useState(false);
+  useLayoutEffect(() => setPeek(false), [narrow]);
   const frame = useRef<HTMLElement>(null);
-  useDismiss(peek, () => setPeek(false), frame);
+  // What opened the list, which gets the focus back.
+  const opener = useRef<HTMLButtonElement>(null);
+  useDismiss(peek, () => setPeek(false), opener, frame);
   const chatPlace = useChatPlace();
   const panel: List = chatPlace.shown ? lastPanel : "sessions";
   const place = picked === "chat" ? panel : picked;
-  const showPanel = (next: List) => {
-    if (railOpen || libraryOpen) {
-      asked.current = next;
-      back();
-    }
+  const swapped = railOpen || libraryOpen;
+  const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
+    opener.current = e.currentTarget;
     setPlace(next);
     setPanel(next);
-    setPeek((open) => !(open && place === next));
+    if (swapped) {
+      asked.current = next;
+      back();
+    } else setPeek(narrow && !(peek && place === next));
   };
   const orgName = useAppState((s) => s.account?.orgs?.find((o) => o.id === s.chat.org)?.name);
   const noRefresh = useCallback(() => Promise.resolve(), []);
@@ -1206,12 +1215,13 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   useLayoutEffect(() => {
     const was = lastRoute.current;
     lastRoute.current = route;
+    // A list opened over the page goes with any move, a sheet's too; one just asked for opens over the page it is back on.
+    setPeek(narrow && asked.current !== null);
     if (samePage(was, route)) return;
     const next = asked.current ?? placeOf(route);
     asked.current = null;
     if (next !== undefined) setPlace(next);
     if (next === "chat" || next === "sessions") setPanel(next);
-    setPeek(false);
   }, [route]);
 
   const resize = useCallback((next: number) => {
@@ -1314,9 +1324,10 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return () => window.removeEventListener("keydown", jump);
   }, [live, navigate, toggleLibrary]);
 
-  if (firstRunRail(repos, route, chat)) return <SlimRail route={route} navigate={navigate} />;
+  if (firstRunRail(repos, route, chatPlace.shown)) return <SlimRail route={route} navigate={navigate} />;
 
-  const swapped = railOpen || libraryOpen;
+  // The list on screen: beside the page, or in a narrow window opened over it.
+  const visible = swapped || (narrow && !peek) ? null : panel;
   let index = 0;
   return (
     <aside ref={frame} className="side flex min-h-0 max-w-full shrink-0 flex-col bg-canvas-2 text-[13px] text-ink" aria-label="Sidebar" data-testid="sidebar">
@@ -1328,12 +1339,12 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         </div>
         <InboxPlace route={route} on={place === "inbox"} onOpen={() => { setPlace("inbox"); setPeek(false); navigate({ screen: "inbox" }); }} />
         {chatPlace.shown && (
-          <PlaceButton place="chat" label="Chat" icon={<ChatPlaceIcon />} on={place === "chat"} unread={chatPlace.unread} aria-expanded={place === "chat"} onClick={() => showPanel("chat")}
+          <PlaceButton place="chat" label="Chat" icon={<ChatPlaceIcon />} on={place === "chat"} unread={chatPlace.unread} aria-expanded={visible === "chat"} onClick={showPanel("chat")}
             says={chatPlace.mentions > 0 ? `${chatPlace.mentions} ${chatPlace.mentions === 1 ? "mention" : "mentions"}` : chatPlace.unread ? "unread" : undefined}
             mark={chatPlace.mentions > 0 ? <span className="place-nb" data-wide={chatPlace.mentions > 9 || undefined} data-testid="chat-badge" aria-hidden>{capped(chatPlace.mentions)}</span>
               : chatPlace.unread && <span className="place-dot bg-ink-3" data-testid="chat-dot" aria-hidden />} />
         )}
-        <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={place === "sessions"} onClick={() => showPanel("sessions")} />
+        <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={visible === "sessions"} onClick={showPanel("sessions")} />
         <LibraryPlace open={libraryOpen} on={place === "library"} waiting={plansWaiting} onToggle={toggleLibrary} />
       </div>
       <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"}>

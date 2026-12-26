@@ -14,6 +14,9 @@ import { useAppState, useStore } from "../../store/useStore";
    session is offered to the team now, and the delete of its uploaded log that a private session owes. */
 interface Held { private: boolean; offered: boolean; logDelete: "waiting" | "unconfirmed" | null }
 
+/* The last switch, for the session and account it was made for: under way until it says why it wasn't kept. */
+interface Turn { key: string; error?: string }
+
 function heldShare(got: ChatSessionDTO): Held | null {
   return typeof got.private === "boolean" ? { private: got.private, offered: !!got.offered, logDelete: got.log_delete ?? null } : null;
 }
@@ -36,7 +39,7 @@ export function useSessionPrivacy(client: DaemonClient | null, root: string | nu
   });
   const key = client && root && who ? JSON.stringify([root, who]) : "";
   const [share, setShare] = useState<{ key: string; held: Held } | null>(null);
-  const [turn, setTurn] = useState<{ key: string; error?: string } | null>(null);
+  const [turn, setTurn] = useState<Turn | null>(null);
   const shown = useRef(key);
   shown.current = key;
   const fresh = () => shown.current === key && chatAccountFresh(store.getState().chat, JSON.parse(who) as ChatAccount);
@@ -71,28 +74,35 @@ export function useSessionPrivacy(client: DaemonClient | null, root: string | nu
   const set = (want: boolean) => {
     if (busy || !fresh()) return;
     const account = JSON.parse(who) as ChatAccount;
+    // The daemon publishes no event with a refusal: the session's row reads its lock again here.
+    const tell = () => client.emitBus({ kind: "chat.changed", payload: { org: account.org, what: "session", session: root } });
     const keep = (held: Held | null) => {
       reads.current++;
       if (!held) return;
       setShare({ key, held });
-      // The daemon publishes no event with a refusal: the session's row reads its lock again here.
-      client.emitBus({ kind: "chat.changed", payload: { org: account.org, what: "session", session: root } });
+      tell();
     };
-    setTurn({ key });
+    // The switch stops being busy however it ends, also while the person is on another agent: only what it
+    // says of itself waits on being the one shown. A later switch's own turn is left alone.
+    const begun: Turn = { key };
+    const settle = (next: Turn | null) => setTurn((now) => (now === begun ? next : now));
+    setTurn(begun);
     reads.current++;
     client.chatSessionPrivate(root, want, account).then((got) => {
-      if (!fresh()) return;
-      keep(heldShare(got));
-      setTurn(null);
+      if (fresh()) keep(heldShare(got));
+      settle(null);
     }, async (e: unknown) => {
-      if (!fresh()) return;
       // A partial delete can leave the switch applied. Never read another account's switch after a mismatch.
-      const held = e instanceof DaemonError && e.code === "account_changed" ? null
+      const held = !fresh() || (e instanceof DaemonError && e.code === "account_changed") ? null
         : await client.chatSession(root, account).then(heldShare, () => null);
-      if (!fresh()) return;
+      if (!fresh()) {
+        settle(null);
+        tell();
+        return;
+      }
       keep(held);
       // Not an error when the daemon did keep the switch asked for: the delete's state says the rest.
-      setTurn(held && held.private === want ? null
+      settle(held && held.private === want ? null
         : { key, error: `Couldn't switch ${want ? "private" : "back"}: ${e instanceof Error ? e.message : String(e)}` });
     });
   };

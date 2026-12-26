@@ -1736,7 +1736,8 @@ describe("Chat screens", () => {
     expect(within(await screen.findByTestId("notify-mute")).getByText("Maya Chen")).toBeTruthy();
   });
 
-  it("c1 the rail opens the Library, and picking Chat from it goes back with Chat's list, not the page's own", async () => {
+  it.each([1280, 760])("c1 the rail opens the Library, and picking Chat from it goes back with Chat's list, not the page's own, at %i wide", async (width) => {
+    vi.stubGlobal("innerWidth", width);
     chatApp([channelRow("c_search", { name: "search" })]);
     await sidebarRow("c_search");
     fireEvent.click(place("sessions"));
@@ -1746,10 +1747,45 @@ describe("Chat screens", () => {
     fireEvent.click(library);
     await waitFor(() => expect(library.getAttribute("aria-pressed")).toBe("true"));
     expect(panel.dataset.panel).toBeUndefined();
+    expect(place("sessions").getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(place("chat"));
     await waitFor(() => expect(library.getAttribute("aria-pressed")).toBe("false"));
     expect(panel.dataset.panel).toBe("chat");
     expect(place("chat").dataset.on).toBe("true");
+    // Shown there and then: a narrow window opens it over the page.
+    expect(place("chat").getAttribute("aria-expanded")).toBe("true");
+    expect(panel.dataset.peek).toBe(width < 860 ? "open" : "closed");
+  });
+
+  it("c1 a list is an overlay that Escape closes only while the window is narrow", async () => {
+    chatApp([channelRow("c_search", { name: "search" })]);
+    await sidebarRow("c_search");
+    const panel = screen.getByTestId("side-panel");
+    // Whether Escape gets past the sidebar to the page under it.
+    const escapes = () => fireEvent.keyDown(document.body, { key: "Escape" });
+    const resize = (width: number) => act(() => { vi.stubGlobal("innerWidth", width); window.dispatchEvent(new Event("resize")); });
+    const expanded = () => (["chat", "sessions"] as const).filter((name) => place(name).getAttribute("aria-expanded") === "true");
+
+    // Beside the page there is nothing to close.
+    fireEvent.click(place("sessions"));
+    expect(expanded()).toEqual(["sessions"]);
+    expect(escapes()).toBe(true);
+    // Narrowed: the list goes, and opens over the page only when asked for.
+    resize(760);
+    expect(panel.dataset.peek).toBe("closed");
+    expect(expanded()).toEqual([]);
+    fireEvent.click(place("sessions"));
+    expect(expanded()).toEqual(["sessions"]);
+    expect(escapes()).toBe(false);
+    expect(expanded()).toEqual([]);
+    expect(document.activeElement).toBe(place("sessions"));
+    // Widened with it open: beside the page again, and Escape is the page's.
+    fireEvent.click(place("sessions"));
+    resize(1280);
+    expect(expanded()).toEqual(["sessions"]);
+    expect(escapes()).toBe(true);
+    resize(760);
+    expect(expanded()).toEqual([]);
   });
 
   it("c1 shows message times, grows the composer, confirms deletion in place and opens the settings rail", async () => {

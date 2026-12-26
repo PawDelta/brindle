@@ -83,7 +83,7 @@ import { IndexedDocument } from "./screens/Knowledge/IndexedDocument";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
 import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
-import { chatServed } from "./store/chatAccount";
+import { chatListed } from "./store/chatAccount";
 import { isPaused } from "./store/overview";
 import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
 import { OpenSessionContext, PanesReadyContext, type PanesReady, type VerifiedWorkerTarget } from "./store/panes";
@@ -488,7 +488,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // A session visual or a plan opened from the Inbox takes the whole window.
   // The sidebar stays mounted so Back restores its folds, scroll and split.
   const reading = shown.screen === "shared-design" || shown.screen === "doc-link" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryReading) || (shown.screen === "session" && shown.sheet?.kind === "visual");
-  const chat = useAppState((s) => chatServed(s.chat));
+  const chat = useAppState((s) => chatListed(s.chat));
   const carded = !reading && !mediaOpen && !firstRunRail(repos, shown, chat);
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
   const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "chat" || shown.screen === "channels" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);

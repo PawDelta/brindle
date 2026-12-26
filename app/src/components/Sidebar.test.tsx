@@ -30,7 +30,7 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: fetch?.(daemon) ?? daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
   const navigate = vi.fn();
-  render(
+  const at = (route: Route) =>
     inTestContext(<><AppUpdateProvider updates={{} as AppUpdates}>
             <SessionsProvider client={client}>
               <UsageProvider client={client}>
@@ -39,9 +39,9 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
                 </DirectPeopleProvider>
               </UsageProvider>
             </SessionsProvider>
-          </AppUpdateProvider></>, { client, store }, { daemon: true, providers: true }),
-  );
-  return { daemon, sync, navigate, store };
+          </AppUpdateProvider></>, { client, store }, { daemon: true, providers: true });
+  const { rerender } = render(at(route));
+  return { daemon, sync, navigate, store, go: (route: Route) => rerender(at(route)) };
 }
 
 /* A provider's forecast as GET /routing carries it; a run-out time gives it one window that runs out. */
@@ -112,6 +112,18 @@ describe("Sidebar", () => {
     fireEvent.click(place("chat"));
     fireEvent.click(within(off[0]).getByRole("button"));
     expect(navigate).toHaveBeenCalledWith({ screen: "settings", tab: "organization" });
+  });
+
+  it("a list open over a narrow window's page goes when its session's review opens under it", async () => {
+    vi.stubGlobal("innerWidth", 760);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const onSession: Route = { screen: "session", root: "sup1", repo: REPO };
+    const { go } = mount({ workspaces: [root] }, onSession);
+    await act(async () => {});
+    fireEvent.click(place("sessions"));
+    expect(screen.getByTestId("side-panel").dataset.peek).toBe("open");
+    go({ ...onSession, agent: "sup1", sheet: { kind: "review" } });
+    expect(screen.getByTestId("side-panel").dataset.peek).toBe("closed");
   });
 
   it("lists the company channel first among channels, whatever its name", async () => {
