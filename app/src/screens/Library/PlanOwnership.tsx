@@ -21,6 +21,7 @@ import { StoreContext } from "../../store/useStore";
 import { CloudLoginStatus, useCloudLogin } from "../Inbox/CloudSignIn";
 import { stageOf } from "./libraryStages";
 import { Face } from "./parts";
+import { givenName, useWho, type Who } from "./people";
 
 /* A design's stage from its own detail, outside any person's queue. */
 const stageOfDetail = (docId: string, detail: AnalysisDocDetail) => stageOf(docId, new Map(), detail);
@@ -158,7 +159,8 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       // shows it at once (and its re-read confirms it); the request is not sent again.
       const latest = code === "conflict" ? daemonError?.ownership : undefined;
       if (latest) setApplied((had) => new Map(had).set(docId, { base: ownershipKey(recordedNow.current(docId)), ownership: latest }));
-      const holder = latest ? (latest.owner ? latest.owner.name || latest.owner.id : null) : daemonError?.holder?.name ?? null;
+      const held = latest ? latest.owner : daemonError?.holder;
+      const holder = held ? givenName(held.id, held.name) ?? "A teammate" : null;
       const signedOut = code === "signed_out" || (code === "not_entitled" && account?.signed_in === false);
       const takeOver = code === "release_running" ? daemonError?.takeOver : undefined;
       setRequest(docId, { busy: null, refused: { action, code, holder, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent, ...(latest ? { changedHands: true } : {}), ...(signedOut ? { signedOut } : {}), ...(takeOver ? { takeOver } : {}) } });
@@ -232,13 +234,14 @@ export function needsFooter(o: PlanOwnershipDTO, stage: string, request: CardReq
   return showsOwner(stage) && ownershipState(o) !== "shipped";
 }
 
-export const nameOf = (p: { id: string; name?: string | null } | null | undefined, viewer?: Viewer) =>
-  !p ? "nobody" : viewer?.id && p.id === viewer.id ? "you" : p.name || "A teammate";
+export const nameOf = (p: { id: string; name?: string | null } | null | undefined, viewer: Viewer | undefined, who: Who) =>
+  !p ? "nobody" : viewer?.id && p.id === viewer.id ? "you" : givenName(p.id, p.name) ?? who(p.id);
 
 const day = (at?: number | null) => (at ? new Date(at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null);
 
 /* "Owner: you · assigned by Sam", or Unassigned. */
 export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; viewer: Viewer }) {
+  const who = useWho();
   const owner = ownership.owner;
   const state = ownershipState(ownership);
   if (!owner) {
@@ -253,10 +256,10 @@ export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; 
   return (
     <span data-field="owner" data-state={state} data-owner={owner.id} data-mine={isMine(ownership, viewer) || undefined} data-member={owner.member === false ? "false" : undefined}
       className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-2">
-      <Face sub={owner.id} name={owner.name || owner.id} />
-      <span>Owner: <b className="font-semibold text-ink">{nameOf(owner, viewer)}</b></span>
+      <Face sub={owner.id} name={viewer.id === owner.id ? "You" : givenName(owner.id, owner.name)} />
+      <span>Owner: <b className="font-semibold text-ink">{nameOf(owner, viewer, who)}</b></span>
       {owner.member === false && <span className="text-ink-2">(no longer in the organization)</span>}
-      {ownership.assigned && <span>· assigned by {nameOf(ownership.assigned.by, viewer)}</span>}
+      {ownership.assigned && <span>· assigned by {nameOf(ownership.assigned.by, viewer, who)}</span>}
       {since && <span className="text-ink-3">· since {since}</span>}
     </span>
   );
@@ -275,6 +278,7 @@ export function refusalText(r: Refusal): string {
     case "task_running": return "Refused while a task is running. Stop the workers first.";
     /* The daemon's text names what holds the plan (which brindle process, since when, its last step). */
     case "release_running": return r.message || "This build is already being released or assigned. Wait for that to finish.";
+    case "built_elsewhere": return r.message || "A newer version of this plan is being built from another copy of it.";
     case "conflict":
       if (!r.changedHands) break;
       return r.holder ? `${r.holder} has this plan now, so nothing was changed. Check the card before trying again.`
@@ -319,6 +323,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   approved: boolean;
   panelAsk?: ReactNode;
 }) {
+  const who = useWho();
   const { client, viewer, repo } = means;
   const { busy, refused, stopped } = means.request(docId);
   const store = useContext(StoreContext);      // a sign-in's progress is a job the store follows
@@ -372,7 +377,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   // A refused assign's choices go to the teammate it was refused for, named, whatever the picker shows since.
   const refusedTo = refused?.action === "assign" ? refused.sent.to : undefined;
   const refusedName = refusedTo && (viewer.id === refusedTo ? "me"
-    : (Array.isArray(people) && people.find((p) => p.id === refusedTo)?.display_name) || "a teammate");
+    : givenName(refusedTo, Array.isArray(people) ? people.find((p) => p.id === refusedTo)?.display_name : null) ?? "a teammate");
   const verb = refusedTo ? `assign to ${refusedName}` : "release";
   const without = `${refusedTo ? `Assign to ${refusedName}` : "Release"} without ${refused?.workers.length === 1 ? "it" : "them"}`;
   const adminRelease = (reason: string) => { if (reason) run("admin_release", () => client.adminReleasePlan(docId, reason, shown)); };
@@ -396,13 +401,13 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   if (approved) {
     if (state === "awaiting-owner") lines.push({ state: "awaiting-owner", text: "Waiting for the owner's app to update before it can change hands." });
     else if (state === "unassigned" && !can.take && !can.build && !can.assign) lines.push({ state: "no-actions", text: "Someone with edit access can take this, or assign it to you." });
-    else if (state === "owned" && !mine && panelAsk === undefined) lines.push({ state: "owned-by-other", text: `${nameOf(owner, viewer)} owns this and has not started building.` });
-    else if ((state === "claimed" || state === "building") && !mine) lines.push({ state: "built-by-other", text: `${nameOf(owner, viewer)} is building this.` });
+    else if (state === "owned" && !mine && panelAsk === undefined) lines.push({ state: "owned-by-other", text: `${nameOf(owner, viewer, who)} owns this and has not started building.` });
+    else if ((state === "claimed" || state === "building") && !mine) lines.push({ state: "built-by-other", text: `${nameOf(owner, viewer, who)} is building this.` });
     else if (state === "claimed" && mine) lines.push({ state: "claimed-not-started", text: "Build claimed, not started. Press Build again to pick it up." });
     if (lastRelease && !owner) {
       const done = lastRelease.done?.length ?? 0;
       const branches = lastRelease.branches?.length ?? 0;
-      lines.push({ state: "released", text: `Released by ${nameOf(lastRelease.by, viewer)}: ${done} merged${branches ? `, ${branches} unfinished branch${branches === 1 ? "" : "es"} named for the next owner` : ""}.` });
+      lines.push({ state: "released", text: `Released by ${nameOf(lastRelease.by, viewer, who)}: ${done} merged${branches ? `, ${branches} unfinished branch${branches === 1 ? "" : "es"} named for the next owner` : ""}.` });
       if (lastRelease.reason) lines.push({ state: "admin-reason", text: `An admin released it. Reason: ${lastRelease.reason}` });
       if (lastRelease.note) lines.push({ state: "release-note", text: `Their note: ${lastRelease.note}` });
     }
@@ -481,7 +486,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
           ) : (
             <select aria-label="Teammate to assign this to" className={field} value={to} disabled={disabled || !Array.isArray(people)} onChange={(e) => setTo(e.target.value)}>
               <option value="">{Array.isArray(people) ? "Assign to…" : "Loading teammates…"}</option>
-              {others.map((p) => <option key={p.id} value={p.id}>{viewer.id && p.id === viewer.id ? "Me" : p.display_name || p.email}</option>)}
+              {others.map((p) => <option key={p.id} value={p.id}>{viewer.id && p.id === viewer.id ? "Me" : givenName(p.id, p.display_name, p.email) ?? "A teammate"}</option>)}
             </select>
           )}
           <button type="button" data-action="assign-confirm" data-busy={busy === "assign" || undefined} disabled={disabled || !to} className={button} onClick={assign}>Assign</button>
@@ -513,6 +518,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   /* The plan's last release as this strip shows it: the reader's timeline names an admin's reason from it. */
   onLastRelease?(release: PlanLastReleaseDTO | null): void;
 }) {
+  const who = useWho();
   const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; rev: number | null; stage: string; tasks?: DesignTaskDTO[] } | null>(null);
   const recorded = read?.docId === docId ? read.ownership : null;
   const means = useOwnership(client, repo, () => recorded);
@@ -549,13 +555,13 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
       {approved && (
         <>
           <span data-field="byline" className="flex flex-wrap items-center gap-x-1.5">
-            <span>written by {nameOf(author, viewer)}</span>
+            <span>written by {nameOf(author, viewer, who)}</span>
             {builtHere ? <span data-state="built-by-you">· built by you</span>
-              : owner && owner.id !== author.id && <span data-state="owned-by">· owned by {nameOf(owner, viewer)}</span>}
+              : owner && owner.id !== author.id && <span data-state="owned-by">· owned by {nameOf(owner, viewer, who)}</span>}
           </span>
           {authorsCopy && (
             <span role="note" data-state="taken" className="text-ink-2">
-              {`${owner ? `Owned by ${nameOf(owner, viewer)} now.` : "Released: nobody owns it now."} Your copy stays readable, with its history; it can no longer be revised or built here.`}
+              {`${owner ? `Owned by ${nameOf(owner, viewer, who)} now.` : "Released: nobody owns it now."} Your copy stays readable, with its history; it can no longer be revised or built here.`}
             </span>
           )}
           <OwnerLine ownership={ownership} viewer={viewer} />

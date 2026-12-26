@@ -10,25 +10,37 @@ import { pill, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
 import { signOffs, taskProgress } from "./libraryStages";
+import { useWho } from "./people";
 
-export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan">>;
+export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan" | "archiveDoc" | "unarchiveDoc">>;
+
+/* What a row's Archive (or Unarchive) button does, if it has one: a Library doc's archive is the
+   server's (the daemon falls back to this device's); a local draft's, or a doc's without a server
+   archive, is this device's, and takes a local plan. */
+export function archiveCall(doc: AnalysisDoc, client?: PlanArchiveClient): (() => Promise<unknown>) | null {
+  const onServer = !doc.draft && doc.archived_at !== undefined;
+  const id = onServer ? doc.id : doc.local_plan_id;
+  const action = onServer
+    ? (doc.archived ? client?.unarchiveDoc : client?.archiveDoc)
+    : (doc.archived ? client?.unarchivePlan : client?.archivePlan);
+  return id && action ? () => action.call(client, id) : null;
+}
 
 export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: PlanArchiveClient }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const id = doc.local_plan_id;
-  const action = doc.archived ? client?.unarchivePlan : client?.archivePlan;
-  if (!id || !action) return null;
+  const call = archiveCall(doc, client);
+  if (!call) return null;
 
   async function change() {
-    if (busy || !id || !action) return;
+    if (busy || !call) return;
     setBusy(true);
     setError(null);
     try {
-      await action.call(client, id);
+      await call();
       libraryChanged();
     } catch (e) {
-      setError(e instanceof Error ? plain(e.message) : "Could not update this plan's archive status.");
+      setError(e instanceof Error ? plain(e.message) : "Could not update the archive status.");
     } finally {
       setBusy(false);
     }
@@ -55,10 +67,10 @@ export function StagePill({ stage, need, record }: { stage: DesignStage; need: "
   if (need) return <span className={`${pill} whitespace-nowrap text-sap`} data-stage="needs-you">{need === "review" ? "Needs your approval" : "Changes requested"}</span>;
   const progress = taskProgress(record);
   const { wordClass } = stateAppearance(stage);
-  const label = { building: "Building", approved: "Ready to build", shipped: "Shipped", "in-review": "In review", drafting: "Drafting" }[stage];
+  const label = { building: "Building", approved: record?.as_built ? "As built" : "Ready to build", shipped: "Shipped", "in-review": "In review", drafting: "Drafting" }[stage];
   const shape = stage === "drafting" || stage === "in-review" ? "pill-hollow" : stage === "shipped" ? "" : "whitespace-nowrap";
   const tone = stage === "drafting" ? "text-ink-3" : wordClass;
-  return <span className={`${pill} ${shape} ${tone}`} data-stage={stage}>
+  return <span className={`${pill} ${shape} ${tone}`} data-stage={stage} data-as-built={(stage === "approved" && record?.as_built) || undefined}>
     {label}{stage === "building" && progress ? ` · ${progress.merged} of ${progress.total} green` : ""}
   </span>;
 }
@@ -103,12 +115,14 @@ export function WorkItem({ item }: { item?: WorkItemLink | null }) {
   );
 }
 
-/* Two letters for a person, from their id or address, and their colour: PersonAvatar's. */
-export function Face({ sub, name = sub, ring }: { sub: string; name?: string; ring?: "done" }) {
+/* `sub` is their account id, which picks the colour and photo; `name`, where the caller's record has it. */
+export function Face({ sub, name, ring }: { sub: string; name?: string; ring?: "done" }) {
+  const who = useWho();
+  const shown = name ?? who(sub);
   const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : "0 0 0 1.5px var(--canvas)";
-  return <PersonAvatar name={name} sub={sub.includes("@") ? undefined : sub} appearance={{ letters: subInitials(name),
+  return <PersonAvatar name={shown} sub={sub.includes("@") ? undefined : sub} appearance={{ letters: subInitials(shown),
     className: "inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas",
-    style: { background: `var(${personTone(name)})`, boxShadow: shadow },
+    style: { background: `var(${personTone(sub)})`, boxShadow: shadow },
   }} />;
 }
 

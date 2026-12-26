@@ -263,6 +263,9 @@ def test_approved_plan_goes_to_the_library(db, session, tmp_path, monkeypatch, b
     split = [{"id": "w1", "title": "Schema", "files": ["src/brindle/db.py"], "test": "tests/test_x.py::test_a"},
              {"id": "w2", "title": "UI", "after": ["w1"]}]
     pid = mcp_server.propose_plan(PLAN, DECISIONS, split).split()[2]
+    with pytest.raises(ServiceError) as bad:        # a list isn't an option: refused, not a crash
+        plans.decide(db, pid, 1, False, picks={"d1": ["repo"]}, approval=PERSON_IN_APP)
+    assert bad.value.code == "invalid"
     out = plans.decide(db, pid, 1, True, picks={"d1": "repo"},
                        comments=[{"section": "s1", "text": "Keep it small."}], approval=PERSON_IN_APP,
                        then_build=True)

@@ -710,6 +710,156 @@
       "title": "AgentDTO",
       "type": "object"
     },
+    "AgentDoctorFindingDTO": {
+      "properties": {
+        "acknowledged": {
+          "title": "Acknowledged",
+          "type": "boolean"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Agent"
+        },
+        "alternatives": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Alternatives",
+          "type": "array"
+        },
+        "fallback": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Fallback",
+          "type": "object"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "sizes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sizes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "sizes",
+        "model",
+        "reason",
+        "fallback",
+        "alternatives",
+        "acknowledged"
+      ],
+      "title": "AgentDoctorFindingDTO",
+      "type": "object"
+    },
+    "AgentsDoctorDTO": {
+      "$defs": {
+        "AgentDoctorFindingDTO": {
+          "properties": {
+            "acknowledged": {
+              "title": "Acknowledged",
+              "type": "boolean"
+            },
+            "agent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent"
+            },
+            "alternatives": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Alternatives",
+              "type": "array"
+            },
+            "fallback": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": "Fallback",
+              "type": "object"
+            },
+            "model": {
+              "title": "Model",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            },
+            "sizes": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Sizes",
+              "type": "array"
+            }
+          },
+          "required": [
+            "agent",
+            "sizes",
+            "model",
+            "reason",
+            "fallback",
+            "alternatives",
+            "acknowledged"
+          ],
+          "title": "AgentDoctorFindingDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/AgentDoctorFindingDTO"
+          },
+          "title": "Findings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "findings"
+      ],
+      "title": "AgentsDoctorDTO",
+      "type": "object"
+    },
     "AllowAllGrantDTO": {
       "$defs": {
         "AskScopeDTO": {
@@ -4785,7 +4935,7 @@
       "type": "object"
     },
     "ChatMemberDTO": {
-      "description": "A member's row. ``added_by``: the sub of whoever added them (or ``brindle``), where the server\nsays.",
+      "description": "A member's row. ``presence``: ``active`` or ``away``; None where the server says neither.\n``added_by``: the sub of whoever added them (or ``brindle``), where the server says.",
       "properties": {
         "added_by": {
           "anyOf": [
@@ -4863,6 +5013,18 @@
           ],
           "default": null,
           "title": "Photo"
+        },
+        "presence": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Presence"
         },
         "size": {
           "anyOf": [
@@ -9373,6 +9535,443 @@
         "created_at"
       ],
       "title": "DecisionDTO",
+      "type": "object"
+    },
+    "DefinitionAuditDTO": {
+      "properties": {
+        "event": {
+          "additionalProperties": true,
+          "title": "Event",
+          "type": "object"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "event"
+      ],
+      "title": "DefinitionAuditDTO",
+      "type": "object"
+    },
+    "DefinitionDTO": {
+      "description": "A personal agent's definition, as its Markdown file says it.",
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "instructions": {
+          "title": "Instructions",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "developer",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "role",
+        "instructions"
+      ],
+      "title": "DefinitionDTO",
+      "type": "object"
+    },
+    "DefinitionMarkdownDTO": {
+      "properties": {
+        "markdown": {
+          "title": "Markdown",
+          "type": "string"
+        }
+      },
+      "required": [
+        "markdown"
+      ],
+      "title": "DefinitionMarkdownDTO",
+      "type": "object"
+    },
+    "DefinitionPreviewDTO": {
+      "$defs": {
+        "DefinitionDTO": {
+          "description": "A personal agent's definition, as its Markdown file says it.",
+          "properties": {
+            "description": {
+              "title": "Description",
+              "type": "string"
+            },
+            "instructions": {
+              "title": "Instructions",
+              "type": "string"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Model"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "role": {
+              "enum": [
+                "developer",
+                "reviewer"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "description",
+            "role",
+            "instructions"
+          ],
+          "title": "DefinitionDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/DefinitionDTO"
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "title": "DefinitionPreviewDTO",
+      "type": "object"
+    },
+    "DefinitionReadDTO": {
+      "$defs": {
+        "DefinitionDTO": {
+          "description": "A personal agent's definition, as its Markdown file says it.",
+          "properties": {
+            "description": {
+              "title": "Description",
+              "type": "string"
+            },
+            "instructions": {
+              "title": "Instructions",
+              "type": "string"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Model"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "role": {
+              "enum": [
+                "developer",
+                "reviewer"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "description",
+            "role",
+            "instructions"
+          ],
+          "title": "DefinitionDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/DefinitionDTO"
+        },
+        "ignored": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Ignored",
+          "type": "array"
+        },
+        "protected": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Protected"
+        },
+        "rules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Rules",
+          "type": "array"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "definition",
+        "version"
+      ],
+      "title": "DefinitionReadDTO",
+      "type": "object"
+    },
+    "DefinitionRemovedDTO": {
+      "properties": {
+        "previous": {
+          "title": "Previous",
+          "type": "string"
+        }
+      },
+      "required": [
+        "previous"
+      ],
+      "title": "DefinitionRemovedDTO",
+      "type": "object"
+    },
+    "DefinitionResultDTO": {
+      "description": "What a save did. ``unchecked``: saved with no scanner to review it.",
+      "properties": {
+        "asks_review_choice": {
+          "default": false,
+          "title": "Asks Review Choice",
+          "type": "boolean"
+        },
+        "guidance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Guidance"
+        },
+        "overridable": {
+          "default": false,
+          "title": "Overridable",
+          "type": "boolean"
+        },
+        "previous": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous"
+        },
+        "record": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Record"
+        },
+        "saved": {
+          "title": "Saved",
+          "type": "boolean"
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "warn",
+            "block",
+            "unavailable",
+            "unchecked"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "verdict",
+        "saved"
+      ],
+      "title": "DefinitionResultDTO",
+      "type": "object"
+    },
+    "DefinitionSuggestionDTO": {
+      "properties": {
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "explanation": {
+          "title": "Explanation",
+          "type": "string"
+        },
+        "field": {
+          "enum": [
+            "description",
+            "instructions"
+          ],
+          "title": "Field",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "replacement": {
+          "title": "Replacement",
+          "type": "string"
+        },
+        "sentence": {
+          "title": "Sentence",
+          "type": "string"
+        },
+        "start": {
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "field",
+        "category",
+        "start",
+        "sentence",
+        "explanation",
+        "replacement",
+        "key"
+      ],
+      "title": "DefinitionSuggestionDTO",
+      "type": "object"
+    },
+    "DefinitionSuggestionsDTO": {
+      "$defs": {
+        "DefinitionSuggestionDTO": {
+          "properties": {
+            "category": {
+              "title": "Category",
+              "type": "string"
+            },
+            "explanation": {
+              "title": "Explanation",
+              "type": "string"
+            },
+            "field": {
+              "enum": [
+                "description",
+                "instructions"
+              ],
+              "title": "Field",
+              "type": "string"
+            },
+            "key": {
+              "title": "Key",
+              "type": "string"
+            },
+            "replacement": {
+              "title": "Replacement",
+              "type": "string"
+            },
+            "sentence": {
+              "title": "Sentence",
+              "type": "string"
+            },
+            "start": {
+              "title": "Start",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "field",
+            "category",
+            "start",
+            "sentence",
+            "explanation",
+            "replacement",
+            "key"
+          ],
+          "title": "DefinitionSuggestionDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "suggestions": {
+          "items": {
+            "$ref": "#/$defs/DefinitionSuggestionDTO"
+          },
+          "title": "Suggestions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "suggestions"
+      ],
+      "title": "DefinitionSuggestionsDTO",
       "type": "object"
     },
     "DesignAccessRequestDTO": {
@@ -16414,6 +17013,198 @@
       "title": "PlanCommentDTO",
       "type": "object"
     },
+    "PlanComparisonDTO": {
+      "$defs": {
+        "PlanDifferenceDTO": {
+          "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+          "properties": {
+            "choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fix",
+                    "accept"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Choice"
+            },
+            "code_does": {
+              "title": "Code Does",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "missing",
+                "different",
+                "extra"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "plan_says": {
+              "title": "Plan Says",
+              "type": "string"
+            },
+            "refs": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Refs",
+              "type": "array"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "to_fix",
+                "accepted",
+                "fixed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "plan_says",
+            "code_does",
+            "state"
+          ],
+          "title": "PlanDifferenceDTO",
+          "type": "object"
+        }
+      },
+      "description": "The latest version compared with the code (brindle.plan_as_built), and whose turn it is.\n``state``: comparing (the session compares or re-checks), review (the person chooses),\nupdating (the session writes the as-built text), proposed (that text, ``as_built_rev``,\nchanges more than the person accepted, so it waits for them) or closed (a new draft ended it;\nCompare opens it again). ``turn`` names this screen: every action sends it back, and an older\none is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the\nsession that wrote the text. ``session_stopped``: the turn is the session's (comparing,\nupdating) and the plan's session isn't running.",
+      "properties": {
+        "as_built_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built By"
+        },
+        "as_built_rev": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built Rev"
+        },
+        "asked_at": {
+          "title": "Asked At",
+          "type": "number"
+        },
+        "commit_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit Sha"
+        },
+        "differences": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanDifferenceDTO"
+          },
+          "title": "Differences",
+          "type": "array"
+        },
+        "reported_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported At"
+        },
+        "session_stopped": {
+          "default": false,
+          "title": "Session Stopped",
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "comparing",
+            "review",
+            "updating",
+            "proposed",
+            "closed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "turn": {
+          "title": "Turn",
+          "type": "integer"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "state",
+        "turn",
+        "asked_at"
+      ],
+      "title": "PlanComparisonDTO",
+      "type": "object"
+    },
     "PlanDTO": {
       "$defs": {
         "HeldApprovalDTO": {
@@ -16665,6 +17456,103 @@
           "title": "PlanCommentDTO",
           "type": "object"
         },
+        "PlanComparisonDTO": {
+          "description": "The latest version compared with the code (brindle.plan_as_built), and whose turn it is.\n``state``: comparing (the session compares or re-checks), review (the person chooses),\nupdating (the session writes the as-built text), proposed (that text, ``as_built_rev``,\nchanges more than the person accepted, so it waits for them) or closed (a new draft ended it;\nCompare opens it again). ``turn`` names this screen: every action sends it back, and an older\none is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the\nsession that wrote the text. ``session_stopped``: the turn is the session's (comparing,\nupdating) and the plan's session isn't running.",
+          "properties": {
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Rev"
+            },
+            "asked_at": {
+              "title": "Asked At",
+              "type": "number"
+            },
+            "commit_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Commit Sha"
+            },
+            "differences": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanDifferenceDTO"
+              },
+              "title": "Differences",
+              "type": "array"
+            },
+            "reported_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reported At"
+            },
+            "session_stopped": {
+              "default": false,
+              "title": "Session Stopped",
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "comparing",
+                "review",
+                "updating",
+                "proposed",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "turn": {
+              "title": "Turn",
+              "type": "integer"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "state",
+            "turn",
+            "asked_at"
+          ],
+          "title": "PlanComparisonDTO",
+          "type": "object"
+        },
         "PlanDecisionDTO": {
           "description": "A decision that shapes the plan: its alternatives and the supervisor's pick.",
           "properties": {
@@ -16805,6 +17693,99 @@
             "body"
           ],
           "title": "PlanDeliveryItemDTO",
+          "type": "object"
+        },
+        "PlanDifferenceDTO": {
+          "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+          "properties": {
+            "choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fix",
+                    "accept"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Choice"
+            },
+            "code_does": {
+              "title": "Code Does",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "missing",
+                "different",
+                "extra"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "plan_says": {
+              "title": "Plan Says",
+              "type": "string"
+            },
+            "refs": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Refs",
+              "type": "array"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "to_fix",
+                "accepted",
+                "fixed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "plan_says",
+            "code_does",
+            "state"
+          ],
+          "title": "PlanDifferenceDTO",
           "type": "object"
         },
         "PlanDraftReviewerDTO": {
@@ -17536,7 +18517,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), a teammate's approved plan this machine built\nfrom the Library board (``import``), or the plan updated to what the code\ndoes (``as_built``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -17565,7 +18546,8 @@
                 "suggestion",
                 "restore",
                 "draft",
-                "import"
+                "import",
+                "as_built"
               ],
               "title": "Source",
               "type": "string"
@@ -17906,7 +18888,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.\n``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),\nwhich is never built again; ``as_built_commit``, the commit it was checked against, and\n``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who\napproved it as built, and when.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -17931,6 +18913,35 @@
               ],
               "default": null,
               "title": "Approved By"
+            },
+            "as_built": {
+              "default": false,
+              "title": "As Built",
+              "type": "boolean"
+            },
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Commit"
             },
             "asked_at": {
               "anyOf": [
@@ -18136,6 +19147,17 @@
           "title": "Can Edit",
           "type": "boolean"
         },
+        "comparison": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanComparisonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "created_at": {
           "title": "Created At",
           "type": "number"
@@ -18314,6 +19336,18 @@
         "title": {
           "title": "Title",
           "type": "string"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
         },
         "verdict": {
           "anyOf": [
@@ -18594,6 +19628,99 @@
         "body"
       ],
       "title": "PlanDeliveryItemDTO",
+      "type": "object"
+    },
+    "PlanDifferenceDTO": {
+      "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+      "properties": {
+        "choice": {
+          "anyOf": [
+            {
+              "enum": [
+                "fix",
+                "accept"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choice"
+        },
+        "code_does": {
+          "title": "Code Does",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "missing",
+            "different",
+            "extra"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "plan_says": {
+          "title": "Plan Says",
+          "type": "string"
+        },
+        "refs": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "to_fix",
+            "accepted",
+            "fixed"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "plan_says",
+        "code_does",
+        "state"
+      ],
+      "title": "PlanDifferenceDTO",
       "type": "object"
     },
     "PlanDraftReviewerDTO": {
@@ -20961,7 +22088,7 @@
       "type": "object"
     },
     "PlanRevisionDTO": {
-      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
+      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), a teammate's approved plan this machine built\nfrom the Library board (``import``), or the plan updated to what the code\ndoes (``as_built``); ``changed``, the sections it changed.",
       "properties": {
         "at": {
           "title": "At",
@@ -20990,7 +22117,8 @@
             "suggestion",
             "restore",
             "draft",
-            "import"
+            "import",
+            "as_built"
           ],
           "title": "Source",
           "type": "string"
@@ -21398,7 +22526,8 @@
             "suggestion",
             "restore",
             "draft",
-            "import"
+            "import",
+            "as_built"
           ],
           "title": "Source",
           "type": "string"
@@ -22252,6 +23381,103 @@
           "title": "PlanCommentDTO",
           "type": "object"
         },
+        "PlanComparisonDTO": {
+          "description": "The latest version compared with the code (brindle.plan_as_built), and whose turn it is.\n``state``: comparing (the session compares or re-checks), review (the person chooses),\nupdating (the session writes the as-built text), proposed (that text, ``as_built_rev``,\nchanges more than the person accepted, so it waits for them) or closed (a new draft ended it;\nCompare opens it again). ``turn`` names this screen: every action sends it back, and an older\none is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the\nsession that wrote the text. ``session_stopped``: the turn is the session's (comparing,\nupdating) and the plan's session isn't running.",
+          "properties": {
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Rev"
+            },
+            "asked_at": {
+              "title": "Asked At",
+              "type": "number"
+            },
+            "commit_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Commit Sha"
+            },
+            "differences": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanDifferenceDTO"
+              },
+              "title": "Differences",
+              "type": "array"
+            },
+            "reported_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reported At"
+            },
+            "session_stopped": {
+              "default": false,
+              "title": "Session Stopped",
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "comparing",
+                "review",
+                "updating",
+                "proposed",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "turn": {
+              "title": "Turn",
+              "type": "integer"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "state",
+            "turn",
+            "asked_at"
+          ],
+          "title": "PlanComparisonDTO",
+          "type": "object"
+        },
         "PlanDTO": {
           "description": "A planning doc (brindle.plans): markdown brindle renders itself, split\ninto its ``##`` sections. ``state``: open (the person hasn't decided),\nredirected (their comments went back; a new revision is coming) or\napproved. While open or redirected, the plan's own work queues (assigns\nlinked to its split or to a goal milestone); ``alongside`` is the work\nthe supervisor declared outside it, which runs at once.",
           "properties": {
@@ -22279,6 +23505,17 @@
               "default": false,
               "title": "Can Edit",
               "type": "boolean"
+            },
+            "comparison": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanComparisonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "created_at": {
               "title": "Created At",
@@ -22458,6 +23695,18 @@
             "title": {
               "title": "Title",
               "type": "string"
+            },
+            "updated_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Updated At"
             },
             "verdict": {
               "anyOf": [
@@ -22647,6 +23896,99 @@
             "body"
           ],
           "title": "PlanDeliveryItemDTO",
+          "type": "object"
+        },
+        "PlanDifferenceDTO": {
+          "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+          "properties": {
+            "choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fix",
+                    "accept"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Choice"
+            },
+            "code_does": {
+              "title": "Code Does",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "missing",
+                "different",
+                "extra"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "plan_says": {
+              "title": "Plan Says",
+              "type": "string"
+            },
+            "refs": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Refs",
+              "type": "array"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "to_fix",
+                "accepted",
+                "fixed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "plan_says",
+            "code_does",
+            "state"
+          ],
+          "title": "PlanDifferenceDTO",
           "type": "object"
         },
         "PlanDraftReviewerDTO": {
@@ -23378,7 +24720,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), a teammate's approved plan this machine built\nfrom the Library board (``import``), or the plan updated to what the code\ndoes (``as_built``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -23407,7 +24749,8 @@
                 "suggestion",
                 "restore",
                 "draft",
-                "import"
+                "import",
+                "as_built"
               ],
               "title": "Source",
               "type": "string"
@@ -23748,7 +25091,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.\n``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),\nwhich is never built again; ``as_built_commit``, the commit it was checked against, and\n``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who\napproved it as built, and when.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -23773,6 +25116,35 @@
               ],
               "default": null,
               "title": "Approved By"
+            },
+            "as_built": {
+              "default": false,
+              "title": "As Built",
+              "type": "boolean"
+            },
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Commit"
             },
             "asked_at": {
               "anyOf": [
@@ -24390,6 +25762,35 @@
           "default": null,
           "title": "Approved By"
         },
+        "as_built": {
+          "default": false,
+          "title": "As Built",
+          "type": "boolean"
+        },
+        "as_built_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built By"
+        },
+        "as_built_commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built Commit"
+        },
         "ask": {
           "anyOf": [
             {
@@ -24537,7 +25938,7 @@
       "type": "object"
     },
     "PlanVersionSummaryDTO": {
-      "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+      "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.\n``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),\nwhich is never built again; ``as_built_commit``, the commit it was checked against, and\n``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who\napproved it as built, and when.",
       "properties": {
         "approved_at": {
           "anyOf": [
@@ -24562,6 +25963,35 @@
           ],
           "default": null,
           "title": "Approved By"
+        },
+        "as_built": {
+          "default": false,
+          "title": "As Built",
+          "type": "boolean"
+        },
+        "as_built_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built By"
+        },
+        "as_built_commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built Commit"
         },
         "asked_at": {
           "anyOf": [
@@ -25304,6 +26734,25 @@
       "title": "QueuedChatMessageDTO",
       "type": "object"
     },
+    "QuotaWaitDTO": {
+      "description": "A session at its provider's limit that no other provider can take.",
+      "properties": {
+        "reset": {
+          "title": "Reset",
+          "type": "number"
+        },
+        "stays": {
+          "default": false,
+          "title": "Stays",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reset"
+      ],
+      "title": "QuotaWaitDTO",
+      "type": "object"
+    },
     "RepoDTO": {
       "description": "A repo brindle has worked in. ``demo``: brindle's practice repo (under the\ndemo folder), which the app does not offer as a project to start in.\n``last_used``: when brindle last worked there (epoch seconds), for the\npickers' recent-first order; the list itself keeps first-opened order.",
       "properties": {
@@ -25438,8 +26887,134 @@
       "title": "RoutingAgentDTO",
       "type": "object"
     },
+    "RoutingConvertedDTO": {
+      "$defs": {
+        "RoutingRule": {
+          "properties": {
+            "always": {
+              "title": "Always",
+              "type": "string"
+            },
+            "avoid": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Avoid",
+              "type": "array"
+            },
+            "if_busy": {
+              "title": "If Busy",
+              "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
+            }
+          },
+          "title": "RoutingRule",
+          "type": "object"
+        }
+      },
+      "description": "A saved tier list the upgrade replaced. ``rule``: what it became (None: brindle picks now).",
+      "properties": {
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Models",
+          "type": "array"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutingRule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "models",
+        "rule"
+      ],
+      "title": "RoutingConvertedDTO",
+      "type": "object"
+    },
     "RoutingDTO": {
       "$defs": {
+        "Forecast": {
+          "properties": {
+            "governing_window": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Governing Window"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model"
+            },
+            "next_expiry": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Next Expiry"
+            },
+            "provider": {
+              "title": "Provider",
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "unknown",
+                "on_track",
+                "shortfall",
+                "limited"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "windows": {
+              "items": {
+                "$ref": "#/$defs/WindowForecast"
+              },
+              "title": "Windows",
+              "type": "array"
+            }
+          },
+          "required": [
+            "provider",
+            "model",
+            "state",
+            "windows",
+            "governing_window",
+            "next_expiry"
+          ],
+          "title": "Forecast",
+          "type": "object"
+        },
         "RoutingAgentDTO": {
           "properties": {
             "builtin": {
@@ -25490,6 +27065,34 @@
             "builtin"
           ],
           "title": "RoutingAgentDTO",
+          "type": "object"
+        },
+        "RoutingConvertedDTO": {
+          "description": "A saved tier list the upgrade replaced. ``rule``: what it became (None: brindle picks now).",
+          "properties": {
+            "models": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Models",
+              "type": "array"
+            },
+            "rule": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RoutingRule"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "models",
+            "rule"
+          ],
+          "title": "RoutingConvertedDTO",
           "type": "object"
         },
         "RoutingKindDTO": {
@@ -25583,6 +27186,37 @@
           "title": "RoutingLockDTO",
           "type": "object"
         },
+        "RoutingMigrationDTO": {
+          "description": "The \"What's changed\" notice for someone who had tier lists.",
+          "properties": {
+            "converted": {
+              "additionalProperties": {
+                "$ref": "#/$defs/RoutingConvertedDTO"
+              },
+              "title": "Converted",
+              "type": "object"
+            },
+            "pins": {
+              "additionalProperties": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              "default": {},
+              "title": "Pins",
+              "type": "object"
+            }
+          },
+          "required": [
+            "converted"
+          ],
+          "title": "RoutingMigrationDTO",
+          "type": "object"
+        },
         "RoutingModelOrderDTO": {
           "description": "The configured model order and its current learning state.",
           "properties": {
@@ -25625,6 +27259,102 @@
             }
           },
           "title": "RoutingModelOrderDTO",
+          "type": "object"
+        },
+        "RoutingPickDTO": {
+          "properties": {
+            "fallback": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fallback"
+            },
+            "pick": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pick"
+            },
+            "pin_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Pin Reason"
+            },
+            "rule": {
+              "$ref": "#/$defs/RoutingRule"
+            },
+            "skipped": {
+              "items": {
+                "$ref": "#/$defs/SkippedModelDTO"
+              },
+              "title": "Skipped",
+              "type": "array"
+            },
+            "source": {
+              "enum": [
+                "table",
+                "learned",
+                "rule",
+                "saving"
+              ],
+              "title": "Source",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pick",
+            "fallback",
+            "source",
+            "rule",
+            "skipped"
+          ],
+          "title": "RoutingPickDTO",
+          "type": "object"
+        },
+        "RoutingPlanDTO": {
+          "properties": {
+            "learned_picks": {
+              "title": "Learned Picks",
+              "type": "integer"
+            },
+            "learning_entitled": {
+              "title": "Learning Entitled",
+              "type": "boolean"
+            },
+            "plan": {
+              "enum": [
+                "free",
+                "pro",
+                "team",
+                "enterprise"
+              ],
+              "title": "Plan",
+              "type": "string"
+            }
+          },
+          "required": [
+            "plan",
+            "learning_entitled",
+            "learned_picks"
+          ],
+          "title": "RoutingPlanDTO",
           "type": "object"
         },
         "RoutingPolicyDTO": {
@@ -25896,6 +27626,18 @@
               "title": "Signed In",
               "type": "boolean"
             },
+            "skip_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Skip Reason"
+            },
             "tool": {
               "anyOf": [
                 {
@@ -25918,6 +27660,34 @@
             "cost_tier"
           ],
           "title": "RoutingProfileDTO",
+          "type": "object"
+        },
+        "RoutingRule": {
+          "properties": {
+            "always": {
+              "title": "Always",
+              "type": "string"
+            },
+            "avoid": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Avoid",
+              "type": "array"
+            },
+            "if_busy": {
+              "title": "If Busy",
+              "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
+            }
+          },
+          "title": "RoutingRule",
           "type": "object"
         },
         "RoutingSavedOrderDTO": {
@@ -26094,12 +27864,130 @@
               ],
               "default": null,
               "title": "Provider Name"
+            },
+            "skip_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Skip Reason"
             }
           },
           "required": [
             "profile"
           ],
           "title": "RoutingTierModelDTO",
+          "type": "object"
+        },
+        "SkippedModelDTO": {
+          "properties": {
+            "model": {
+              "title": "Model",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "model",
+            "reason"
+          ],
+          "title": "SkippedModelDTO",
+          "type": "object"
+        },
+        "WindowForecast": {
+          "properties": {
+            "confident": {
+              "title": "Confident",
+              "type": "boolean"
+            },
+            "exhausts_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Exhausts At"
+            },
+            "observed_at": {
+              "title": "Observed At",
+              "type": "number"
+            },
+            "projected_percent": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Projected Percent"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reason"
+            },
+            "remaining_per_day": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Remaining Per Day"
+            },
+            "resets_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resets At"
+            },
+            "scope": {
+              "title": "Scope",
+              "type": "string"
+            },
+            "used": {
+              "title": "Used",
+              "type": "number"
+            }
+          },
+          "required": [
+            "scope",
+            "used",
+            "observed_at",
+            "resets_at",
+            "projected_percent",
+            "exhausts_at",
+            "remaining_per_day",
+            "confident",
+            "reason"
+          ],
+          "title": "WindowForecast",
           "type": "object"
         }
       },
@@ -26115,6 +28003,14 @@
         "exclude_providers": {
           "$ref": "#/$defs/RoutingSettingDTO"
         },
+        "forecast": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Forecast"
+          },
+          "title": "Forecast",
+          "type": "array"
+        },
         "kinds": {
           "additionalProperties": {
             "$ref": "#/$defs/RoutingKindDTO"
@@ -26123,6 +28019,17 @@
           "title": "Kinds",
           "type": "object"
         },
+        "migration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutingMigrationDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "orders": {
           "additionalProperties": {
             "$ref": "#/$defs/RoutingSizeOrdersDTO"
@@ -26130,6 +28037,17 @@
           "default": {},
           "title": "Orders",
           "type": "object"
+        },
+        "plan_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutingPlanDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "policy": {
           "$ref": "#/$defs/RoutingPolicyDTO",
@@ -26155,6 +28073,22 @@
         },
         "reviewer": {
           "$ref": "#/$defs/RoutingSettingDTO"
+        },
+        "saving": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Saving",
+          "type": "array"
+        },
+        "sizes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/RoutingPickDTO"
+          },
+          "default": {},
+          "title": "Sizes",
+          "type": "object"
         },
         "tiers": {
           "additionalProperties": {
@@ -26264,6 +28198,95 @@
       "title": "RoutingLockDTO",
       "type": "object"
     },
+    "RoutingMigrationDTO": {
+      "$defs": {
+        "RoutingConvertedDTO": {
+          "description": "A saved tier list the upgrade replaced. ``rule``: what it became (None: brindle picks now).",
+          "properties": {
+            "models": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Models",
+              "type": "array"
+            },
+            "rule": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RoutingRule"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "models",
+            "rule"
+          ],
+          "title": "RoutingConvertedDTO",
+          "type": "object"
+        },
+        "RoutingRule": {
+          "properties": {
+            "always": {
+              "title": "Always",
+              "type": "string"
+            },
+            "avoid": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Avoid",
+              "type": "array"
+            },
+            "if_busy": {
+              "title": "If Busy",
+              "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
+            }
+          },
+          "title": "RoutingRule",
+          "type": "object"
+        }
+      },
+      "description": "The \"What's changed\" notice for someone who had tier lists.",
+      "properties": {
+        "converted": {
+          "additionalProperties": {
+            "$ref": "#/$defs/RoutingConvertedDTO"
+          },
+          "title": "Converted",
+          "type": "object"
+        },
+        "pins": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "title": "Pins",
+          "type": "object"
+        }
+      },
+      "required": [
+        "converted"
+      ],
+      "title": "RoutingMigrationDTO",
+      "type": "object"
+    },
     "RoutingModelOrderDTO": {
       "description": "The configured model order and its current learning state.",
       "properties": {
@@ -26306,6 +28329,150 @@
         }
       },
       "title": "RoutingModelOrderDTO",
+      "type": "object"
+    },
+    "RoutingPickDTO": {
+      "$defs": {
+        "RoutingRule": {
+          "properties": {
+            "always": {
+              "title": "Always",
+              "type": "string"
+            },
+            "avoid": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Avoid",
+              "type": "array"
+            },
+            "if_busy": {
+              "title": "If Busy",
+              "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
+            }
+          },
+          "title": "RoutingRule",
+          "type": "object"
+        },
+        "SkippedModelDTO": {
+          "properties": {
+            "model": {
+              "title": "Model",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "model",
+            "reason"
+          ],
+          "title": "SkippedModelDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "fallback": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fallback"
+        },
+        "pick": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Pick"
+        },
+        "pin_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pin Reason"
+        },
+        "rule": {
+          "$ref": "#/$defs/RoutingRule"
+        },
+        "skipped": {
+          "items": {
+            "$ref": "#/$defs/SkippedModelDTO"
+          },
+          "title": "Skipped",
+          "type": "array"
+        },
+        "source": {
+          "enum": [
+            "table",
+            "learned",
+            "rule",
+            "saving"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pick",
+        "fallback",
+        "source",
+        "rule",
+        "skipped"
+      ],
+      "title": "RoutingPickDTO",
+      "type": "object"
+    },
+    "RoutingPlanDTO": {
+      "properties": {
+        "learned_picks": {
+          "title": "Learned Picks",
+          "type": "integer"
+        },
+        "learning_entitled": {
+          "title": "Learning Entitled",
+          "type": "boolean"
+        },
+        "plan": {
+          "enum": [
+            "free",
+            "pro",
+            "team",
+            "enterprise"
+          ],
+          "title": "Plan",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan",
+        "learning_entitled",
+        "learned_picks"
+      ],
+      "title": "RoutingPlanDTO",
       "type": "object"
     },
     "RoutingPolicyDTO": {
@@ -26602,6 +28769,18 @@
           "title": "Signed In",
           "type": "boolean"
         },
+        "skip_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skip Reason"
+        },
         "tool": {
           "anyOf": [
             {
@@ -26624,6 +28803,71 @@
         "cost_tier"
       ],
       "title": "RoutingProfileDTO",
+      "type": "object"
+    },
+    "RoutingRuleUpdateDTO": {
+      "$defs": {
+        "RoutingRule": {
+          "properties": {
+            "always": {
+              "title": "Always",
+              "type": "string"
+            },
+            "avoid": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Avoid",
+              "type": "array"
+            },
+            "if_busy": {
+              "title": "If Busy",
+              "type": "string"
+            },
+            "then": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Then",
+              "type": "array"
+            }
+          },
+          "title": "RoutingRule",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "previous": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutingRule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "was": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "unset"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Was"
+        }
+      },
+      "required": [
+        "previous"
+      ],
+      "title": "RoutingRuleUpdateDTO",
       "type": "object"
     },
     "RoutingSavedOrderDTO": {
@@ -26828,6 +29072,18 @@
               ],
               "default": null,
               "title": "Provider Name"
+            },
+            "skip_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Skip Reason"
             }
           },
           "required": [
@@ -26912,6 +29168,18 @@
           ],
           "default": null,
           "title": "Provider Name"
+        },
+        "skip_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skip Reason"
         }
       },
       "required": [
@@ -27065,6 +29333,27 @@
       "type": "object"
     },
     "SessionDTO": {
+      "$defs": {
+        "QuotaWaitDTO": {
+          "description": "A session at its provider's limit that no other provider can take.",
+          "properties": {
+            "reset": {
+              "title": "Reset",
+              "type": "number"
+            },
+            "stays": {
+              "default": false,
+              "title": "Stays",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "reset"
+          ],
+          "title": "QuotaWaitDTO",
+          "type": "object"
+        }
+      },
       "properties": {
         "created_at": {
           "title": "Created At",
@@ -27105,6 +29394,17 @@
         "profile": {
           "title": "Profile",
           "type": "string"
+        },
+        "quota_wait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotaWaitDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "request": {
           "anyOf": [
@@ -27148,6 +29448,24 @@
         "created_at"
       ],
       "title": "SessionDTO",
+      "type": "object"
+    },
+    "SessionTokenSavingDTO": {
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "low": {
+          "title": "Low",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "low"
+      ],
+      "title": "SessionTokenSavingDTO",
       "type": "object"
     },
     "ShareLinkSettingsDTO": {
@@ -27703,6 +30021,103 @@
           "title": "PlanCommentDTO",
           "type": "object"
         },
+        "PlanComparisonDTO": {
+          "description": "The latest version compared with the code (brindle.plan_as_built), and whose turn it is.\n``state``: comparing (the session compares or re-checks), review (the person chooses),\nupdating (the session writes the as-built text), proposed (that text, ``as_built_rev``,\nchanges more than the person accepted, so it waits for them) or closed (a new draft ended it;\nCompare opens it again). ``turn`` names this screen: every action sends it back, and an older\none is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the\nsession that wrote the text. ``session_stopped``: the turn is the session's (comparing,\nupdating) and the plan's session isn't running.",
+          "properties": {
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Rev"
+            },
+            "asked_at": {
+              "title": "Asked At",
+              "type": "number"
+            },
+            "commit_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Commit Sha"
+            },
+            "differences": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanDifferenceDTO"
+              },
+              "title": "Differences",
+              "type": "array"
+            },
+            "reported_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reported At"
+            },
+            "session_stopped": {
+              "default": false,
+              "title": "Session Stopped",
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "comparing",
+                "review",
+                "updating",
+                "proposed",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "turn": {
+              "title": "Turn",
+              "type": "integer"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "state",
+            "turn",
+            "asked_at"
+          ],
+          "title": "PlanComparisonDTO",
+          "type": "object"
+        },
         "PlanDecisionDTO": {
           "description": "A decision that shapes the plan: its alternatives and the supervisor's pick.",
           "properties": {
@@ -27843,6 +30258,99 @@
             "body"
           ],
           "title": "PlanDeliveryItemDTO",
+          "type": "object"
+        },
+        "PlanDifferenceDTO": {
+          "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+          "properties": {
+            "choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fix",
+                    "accept"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Choice"
+            },
+            "code_does": {
+              "title": "Code Does",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "missing",
+                "different",
+                "extra"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "plan_says": {
+              "title": "Plan Says",
+              "type": "string"
+            },
+            "refs": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Refs",
+              "type": "array"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "to_fix",
+                "accepted",
+                "fixed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "plan_says",
+            "code_does",
+            "state"
+          ],
+          "title": "PlanDifferenceDTO",
           "type": "object"
         },
         "PlanDraftReviewerDTO": {
@@ -28574,7 +31082,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), a teammate's approved plan this machine built\nfrom the Library board (``import``), or the plan updated to what the code\ndoes (``as_built``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -28603,7 +31111,8 @@
                 "suggestion",
                 "restore",
                 "draft",
-                "import"
+                "import",
+                "as_built"
               ],
               "title": "Source",
               "type": "string"
@@ -28944,7 +31453,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.\n``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),\nwhich is never built again; ``as_built_commit``, the commit it was checked against, and\n``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who\napproved it as built, and when.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -28969,6 +31478,35 @@
               ],
               "default": null,
               "title": "Approved By"
+            },
+            "as_built": {
+              "default": false,
+              "title": "As Built",
+              "type": "boolean"
+            },
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Commit"
             },
             "asked_at": {
               "anyOf": [
@@ -29212,6 +31750,17 @@
           "title": "Can Suggest",
           "type": "boolean"
         },
+        "comparison": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanComparisonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "created_at": {
           "title": "Created At",
           "type": "number"
@@ -29424,6 +31973,18 @@
           "title": "Title",
           "type": "string"
         },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
         "verdict": {
           "anyOf": [
             {
@@ -29531,6 +32092,24 @@
         "required"
       ],
       "title": "SignoffDTO",
+      "type": "object"
+    },
+    "SkippedModelDTO": {
+      "properties": {
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "reason"
+      ],
+      "title": "SkippedModelDTO",
       "type": "object"
     },
     "StoppedAgentDTO": {
@@ -30534,6 +33113,14 @@
     },
     {
       "method": "GET",
+      "path": "/v1/agents/doctor"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/agents/doctor"
+    },
+    {
+      "method": "GET",
       "path": "/v1/agents/{id}"
     },
     {
@@ -30658,6 +33245,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/analysis-docs/{id}/archive"
+    },
+    {
+      "method": "POST",
       "path": "/v1/analysis-docs/{id}/export"
     },
     {
@@ -30671,6 +33262,10 @@
     {
       "method": "POST",
       "path": "/v1/analysis-docs/{id}/share"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/analysis-docs/{id}/unarchive"
     },
     {
       "method": "PUT",
@@ -30817,6 +33412,10 @@
       "path": "/v1/chat/people/{sub}/photo"
     },
     {
+      "method": "POST",
+      "path": "/v1/chat/presence"
+    },
+    {
       "method": "GET",
       "path": "/v1/chat/proposals"
     },
@@ -30939,6 +33538,30 @@
     {
       "method": "POST",
       "path": "/v1/decisions"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/definitions/audit/{seq:int}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/definitions/export"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/definitions/preview"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/definitions/suggestions"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/definitions/{name}"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/definitions/{name}"
     },
     {
       "method": "DELETE",
@@ -31921,8 +34544,28 @@
       "path": "/v1/plans/{id}/versions/{n:int}/approve"
     },
     {
+      "method": "GET",
+      "path": "/v1/plans/{id}/versions/{n:int}/as-built"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/as-built"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/as-built/approve"
+    },
+    {
       "method": "POST",
       "path": "/v1/plans/{id}/versions/{n:int}/build"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/compare"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/compare/choices"
     },
     {
       "method": "POST",
@@ -31955,6 +34598,10 @@
     {
       "method": "PUT",
       "path": "/v1/profiles/{name}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/profiles/{name}/definition"
     },
     {
       "method": "GET",
@@ -32077,6 +34724,14 @@
       "path": "/v1/routing/goal"
     },
     {
+      "method": "POST",
+      "path": "/v1/routing/migration/dismiss"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/routing/rules/{size}"
+    },
+    {
       "method": "GET",
       "path": "/v1/rules"
     },
@@ -32179,6 +34834,14 @@
     {
       "method": "POST",
       "path": "/v1/sessions/{root}/switch-provider"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/sessions/{root}/token-saving"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/sessions/{root}/token-saving"
     },
     {
       "method": "POST",

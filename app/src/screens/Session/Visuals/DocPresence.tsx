@@ -35,7 +35,7 @@ function readFrozenTexts(encoded: string): Map<string, string> | null {
   }
 }
 
-export function DocPresence({ client, visual, isAuthor, name, onState, onCapability, onText, refreshes = 0, mode = "editing", stripHost, reviewers = [], onHistory, onNewDraft }: {
+export function DocPresence({ client, visual, isAuthor, name, onState, onCapability, onText, refreshes = 0, mode = "editing", stripHost, reviewers = [], onHistory, onNewDraft, asBuilt }: {
   client: LiveClient; visual: string; isAuthor: boolean; name: string;
   onState?(review: LiveReviewState | null): void;
   onCapability?(capability: LiveCapability): void;
@@ -48,6 +48,8 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
   stripHost?: HTMLElement | null;
   /* Who signs a frozen version, by name: Freeze says it asks them. */
   reviewers?: string[];
+  /* The plan's version was updated to match the code: its frozen text waits for no approval. */
+  asBuilt?: boolean;
   /* Show what the frozen version changed (the reader's History tab). */
   onHistory?(): void;
   /* The plan's author on this machine: start a new draft from the frozen version through the plan
@@ -172,7 +174,7 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
   // A lock whose version hasn't come in yet reads as an empty one.
   const lockedVersion = state?.version ?? { id: 0, writers: [], signOffs: [], snapshot: "" };
   const strip = state?.lock === "sign_off"
-    ? <LockStrip version={lockedVersion} author={author} writers={lockedVersion.writers} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} />
+    ? <LockStrip version={lockedVersion} author={author} writers={lockedVersion.writers} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} asBuilt={asBuilt} />
     : state?.lock === "author_offline"
       ? <OfflineStrip author={author} />
       : mode === "editing" || isAuthor || refused

@@ -242,6 +242,9 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
 
   // A draft has no gate: who it names to sign off is asked once the person asks for approval.
   const draft = !plan.gate && !!plan.shared;
+  // A version updated to match the code: its approvers are told, so nobody is waited on. Who must
+  // approve stays set, for the next version.
+  const told = !draft && !!plan.version?.as_built;
   const gateRows: SignRow[] = plan.gate ? (plan.gate.reviewers ?? []).filter((r): r is PlanGateRowDTO & { sub: string } => !!r.sub)
     : plan.draft_reviewers ?? [];
   const reviewerOf = (sub: string) => gateRows.find((r) => r.sub === sub);
@@ -369,12 +372,13 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     if (r?.status === "signed_off") return { text: `Approved r${plan.rev}`, tone: "ok" };
     if (r?.status === "changes_requested") return { text: "Asked for changes", tone: "wait" };
     if (r?.status === "waived") return { text: "Approval waived", tone: "" };
-    return must === "required" ? { text: "Must approve · waiting", tone: "wait" } : { text: "May approve", tone: "" };
+    if (must !== "required") return { text: "May approve", tone: "" };
+    return told ? { text: "Must approve", tone: "" } : { text: "Must approve · waiting", tone: "wait" };
   };
   const waiting = people.filter((p) => (p.signOff ?? (reviewerOf(p.sub)?.required ? "required" : null)) === "required");
   const unsigned = waiting.filter((p) => reviewerOf(p.sub)?.status !== "signed_off").map((p) => firstWord(p.name));
   const signed = waiting.filter((p) => reviewerOf(p.sub)?.status === "signed_off").map((p) => firstWord(p.name));
-  const buildNote = draft ? null : unsigned.length ? `Waiting for ${list(unsigned)} to approve.${signed.length ? ` ${list(signed)} already approved.` : ""}` : null;
+  const buildNote = draft || told ? null : unsigned.length ? `Waiting for ${list(unsigned)} to approve.${signed.length ? ` ${list(signed)} already approved.` : ""}` : null;
 
   // A refused write keeps its row, its error and Try again; `cancel` drops one that never landed.
   const status = (key: string, label: string, cancel?: () => void) => {
@@ -394,7 +398,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     const note = signNote(p);
     const r = reviewerOf(p.sub);
     const must = (p.signOff ?? (r?.required ? "required" : null)) === "required";
-    const state = busy[key]?.state ?? p.sent ?? (draft && must ? "not_asked" : r?.status === "signed_off" ? "signed_off" : "waiting");
+    const state = busy[key]?.state ?? p.sent ?? (draft && must ? "not_asked" : r?.status === "signed_off" ? "signed_off" : told ? "not_asked" : "waiting");
     const level = p.access;
     // Added here but not yet in the Library (still being sent, or refused): nothing to change until the add lands.
     const pending = (!!added[p.sub] && !access?.people.some((a) => a.sub === p.sub)) || !!p.sent;
@@ -424,7 +428,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
           {why ? <span className="note bad" role="alert">{why}</span>
             : p.sent === "sharing" && p.why ? <span className="note wait" title={p.why}>Waiting to reach your Library</span>
             : note && <span className={`note ${note.tone}`}>{note.tone === "ok" && <ShareCheck />}{note.text}</span>}</span>
-        {status(key, "Couldn't save", pending && !p.sent ? () => drop(p.sub) : undefined) ?? sentStatus() ?? (signOff?.sub === p.sub && r?.status !== "signed_off"
+        {status(key, "Couldn't save", pending && !p.sent ? () => drop(p.sub) : undefined) ?? sentStatus() ?? (!told && signOff?.sub === p.sub && r?.status !== "signed_off"
           ? <button className="sp-btn q end" disabled={signOff.disabled} onClick={signOff.run}>Approve</button> : null)}
         {pending ? !busy[key] && level && <span className="st">{CAN[level]}</span> : target && (level || r) ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${p.name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{level ? CAN[level] : "Reviewer"}<ShareChevron /></button>
           : level && <span className="st">{CAN[level]}</span>}

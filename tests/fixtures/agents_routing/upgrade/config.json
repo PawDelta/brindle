@@ -1,0 +1,30 @@
+{
+  "agent_models": {
+    "reviewer": {
+      "light": [
+        "review.gpt-luna"
+      ],
+      "medium": [
+        "review.gpt-luna"
+      ],
+      "heavy": [
+        "review.gpt-luna"
+      ],
+      "advanced": [
+        "review.gpt-luna"
+      ]
+    }
+  },
+  "routing": {
+    "medium": [
+      "dev.claude-sonnet",
+      "dev.gpt-sol"
+    ]
+  },
+  "routing_locked": {
+    "medium": true
+  },
+  "routing_rules": {
+    "medium": {"always": "dev.claude-sonnet", "if_busy": "dev.gpt-sol"}
+  }
+}

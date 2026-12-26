@@ -236,7 +236,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       </select>}
       {panel || conversation ? <span className="-mx-1.5 grid" role="radiogroup" aria-label="Teammate to ask">
         {eligible.map((m) => {
-          const name = m.name || (m.handle ? `@${m.handle}` : m.sub!);
+          const name = m.name || (m.handle ? `@${m.handle}` : "A teammate");
           return <label key={m.sub} className="flex h-8 cursor-pointer items-center gap-2 rounded px-1.5 text-sm text-ink-2 hover:text-ink has-checked:bg-here has-checked:font-medium has-checked:text-ink has-focus-visible:outline-2 has-focus-visible:-outline-offset-1 has-focus-visible:outline-ink has-disabled:cursor-default has-disabled:text-ink-3">
             <input type="radio" className="sr-only" name={recipientGroup} value={m.sub!} checked={to === m.sub}
               disabled={state === "sending" || asked.has(m.sub!)} onChange={() => setTo(m.sub!)} />
@@ -248,7 +248,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
         })}
       </span> : <select aria-label="Teammate to ask" className={field} value={to} disabled={state === "sending" || !eligible.length} onChange={(e) => setTo(e.target.value)}>
         <option value="">{members === "loading" ? "Loading…" : "Teammate…"}</option>
-        {eligible.map((m) => <option key={m.sub} value={m.sub!}>{m.name || (m.handle ? `@${m.handle}` : m.sub)}</option>)}
+        {eligible.map((m) => <option key={m.sub} value={m.sub!}>{m.name || (m.handle ? `@${m.handle}` : "A teammate")}</option>)}
       </select>}
       {Array.isArray(members) && !error && (!eligible.length || cannotTake > 0) && <span className="text-ink-3" role="status">
         {unknown && !eligible.length ? "This server doesn't say who can take the plan."
