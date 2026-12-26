@@ -1385,7 +1385,7 @@ describe("App", () => {
 
   /* New session with a prompt and a file in it, whose start (or, first, its Git identity) the engine answers on `answer`. */
   const drafted = async ({ identity = false, refused = false } = {}) => {
-    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [root], inbox: [] });
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], sessions: [], workspaces: [root], inbox: [] });
     if (identity) daemon.gitIdentityMissing.add(REPO);
     const fetch = daemon.fetch;
     let answer = () => {};
@@ -1398,24 +1398,45 @@ describe("App", () => {
       return refused ? Response.json({ error: { code: "busy", message: "No room to start yet." } }, { status: 503 }) : fetch(input, init);
     };
     const { client, store, sync } = connectDaemon(daemon);
-    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
     const prompt = () => screen.findByLabelText<HTMLTextAreaElement>("What should brindle work on?");
     const send = () => screen.getByRole("button", { name: "Send" });
     fireEvent.change(await prompt(), { target: { value: "Fix login" } });
     fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["hi"], "spec.md")] } });
     await screen.findByTestId("attachment-chip");
     await waitFor(() => expect(send()).toHaveProperty("disabled", false));
-    return { daemon, prompt, send, asked: () => waitFor(() => expect(asked).toBe(true)), answer: () => act(async () => { answer(); await held; }) };
+    const wasAsked = () => waitFor(() => expect(asked).toBe(true));
+    const saveAndStart = async () => {
+      fireEvent.click(send());
+      const form = await screen.findByRole("region", { name: "Git identity" });
+      fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
+      fireEvent.change(within(form).getByLabelText("Email"), { target: { value: "person@example.com" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Save and start" }));
+      await wasAsked();
+    };
+    return { daemon, prompt, send, saveAndStart, asked: wasAsked, answer: () => act(async () => { answer(); await held; }) };
   };
 
+  it("a start held for one project doesn't take the draft once it is for another", async () => {
+    const { daemon, prompt, send, saveAndStart, answer } = await drafted({ identity: true });
+    await saveAndStart();
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    fireEvent.click(link(/^New session/));
+    const back = await prompt();
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^other/ }));
+    fireEvent.change(back, { target: { value: "Fix logout" } });
+    await answer();
+    await waitFor(() => expect(send()).toHaveProperty("disabled", false));
+    expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/sessions")).toHaveLength(1);   // the one refused for the identity
+    expect(back.value).toBe("Fix logout");
+    expect(screen.getByTestId("attachment-chip")).toBeTruthy();
+  });
+
   it("a held start that went through leaves an empty draft", async () => {
-    const { daemon, prompt, send, asked, answer } = await drafted({ identity: true });
-    fireEvent.click(send());
-    const form = await screen.findByRole("region", { name: "Git identity" });
-    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
-    fireEvent.change(within(form).getByLabelText("Email"), { target: { value: "person@example.com" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Save and start" }));
-    await asked();
+    const { daemon, prompt, saveAndStart, answer } = await drafted({ identity: true });
+    await saveAndStart();
     fireEvent.click(link("Settings"));
     await within(nav()).findByRole("tablist", { name: "Settings" });
     await answer();

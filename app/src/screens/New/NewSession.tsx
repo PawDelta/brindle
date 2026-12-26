@@ -24,7 +24,7 @@
    repository): in the first run's hero while there is none, and from the
    project menu after. */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { DaemonError, type DaemonClient, type NativeLead, type Note, type PreflightDTO, type Repo, type StartSession } from "../../api/client";
 import type { PickFolder } from "../../api/open";
 import type { SessionDTO } from "../../api/schema";
@@ -106,11 +106,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   const [attempt, setAttempt] = useState(0);
   const draft = useNewDraft();
   /* The project to start in: as opened, else the one a draft left here was for; or the one just added. */
-  const [chosen, setChosen] = useState(() => initialRepo ?? draft.get().repo);
-  const choose = (repo: string) => {
-    setChosen(repo);
-    draft.set({ repo });
-  };
+  const [chosen, setChosen] = useState(() => initialRepo ?? draft.leftFor());
   /* The way of adding a project this screen was opened for, until a project is added: the
      composer that mounts once there is one must not open the picker or the clone form again. */
   const [intent, setIntent] = useState(add);
@@ -119,7 +115,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   const [dropping, setDropping] = useState(false);
   const added = (repo: Repo) => {
     setIntent(undefined);
-    choose(repo.repo_root);
+    setChosen(repo.repo_root);
     void reload();
   };
   useEffect(() => {
@@ -150,7 +146,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
           <div className="mx-auto flex min-h-full w-full max-w-[672px] flex-col pb-7 pt-s8">
             <h1 className={title}>Start a session</h1>
             <p className={`${lede} mt-1.5`}>Say what you want done. The supervisor plans it and hands out the work.</p>
-            <Composer client={client} draft={draft} repos={repos} sessions={sessions} reload={reload} refresh={refresh} onOpen={onOpen} onStarted={onStarted} chosen={chosen} onChoose={choose} pickFolder={pickFolder} onAdded={added} onSignIn={onSignIn} add={intent} dropped={dropped} dropping={dropping} />
+            <Composer client={client} draft={draft} repos={repos} sessions={sessions} reload={reload} refresh={refresh} onOpen={onOpen} onStarted={onStarted} chosen={chosen} onChoose={setChosen} pickFolder={pickFolder} onAdded={added} onSignIn={onSignIn} add={intent} dropped={dropped} dropping={dropping} />
             <div className="mt-auto pt-s4">
               <PracticeRow client={client} refresh={refresh} onStarted={onStarted} />
             </div>
@@ -197,7 +193,10 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   // A project being added from the project menu: how, and which ask (each one opens afresh).
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
   const { prompt, files, reading, name: sessionName, branch, chatPrivate, start: underWay } = useDraftNow(draft);
-  const edit = (next: Partial<NewDraft>) => draft.edit({ ...next, repo });
+  const edit = (next: Partial<NewDraft>) => draft.edit(next);
+  useLayoutEffect(() => draft.set({ repo }), [draft, repo]);
+  // Whether the draft is still for this project: another may be picked, here or in a composer opened since.
+  const stillHere = () => draft.get().repo === repo;
   const busy = underWay !== null;
   // From the click until the session opens (or the start ends without one): said at once, as a status line,
   // so a slow start never looks like a frozen screen.
@@ -252,8 +251,6 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   const attempts = useRef(0);
   const stay = useStay();
   const warn = useWarn();
-  const currentRepo = useRef(repo);
-  currentRepo.current = repo;
   const [identity, setIdentity] = useState<{ repo: string; on: RunsOn; how: SendHow } | null>(null);
   const [gitName, setGitName] = useState("");
   const [gitEmail, setGitEmail] = useState("");
@@ -358,7 +355,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
       // spent, and its warnings are said app-wide.
       draft.sent();
       if (!("opened" in got)) warn(got.notes);
-      if (currentRepo.current !== repo) return;
+      if (!stillHere()) return;
       setIdentity(null);
       setPreflight(null);
       if ("opened" in got) opened = got.opened.id;
@@ -368,7 +365,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
         created = true;
       }
     } catch (e) {
-      if (currentRepo.current !== repo) return;
+      if (!stillHere()) return;
       if (e instanceof DaemonError && e.code === "git_identity_missing") {
         setIdentity({ repo, on, how });
         return;
@@ -389,18 +386,18 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
 
   const saveIdentity = async (e: FormEvent) => {
     e.preventDefault();
-    if (!identity || busy) return;
+    if (identity?.repo !== repo || busy) return;
     const mine = identity;
     const here = stay();
     draft.set({ start: "waiting" });
     setError(null);
     try {
       await client.setRepoGitIdentity(mine.repo, gitName, gitEmail);
-      if (currentRepo.current !== mine.repo) return;
+      if (!stillHere()) return;
       setIdentity(null);
       await start(mine.on, mine.how, here);
     } catch (e) {
-      if (currentRepo.current === mine.repo) setError(message(e));
+      if (stillHere()) setError(message(e));
     } finally {
       draft.set({ start: null });
     }
@@ -423,7 +420,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     const attempt = ++attempts.current;
     const here = stay();
     // Still this resume's project and the latest action: another project picked meanwhile keeps the screen.
-    const current = () => currentRepo.current === repo && attempt === attempts.current;
+    const current = () => stillHere() && attempt === attempts.current;
     draft.set({ start: "waiting" });
     setError(null);
     let resumed = false;

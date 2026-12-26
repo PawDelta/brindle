@@ -13,7 +13,7 @@ export interface NewDraft {
   name: string;
   branch: string;
   chatPrivate: boolean;
-  /* The project it was last written for. */
+  /* The project it is for: the one the composer shows, or showed last. A start held for another leaves it alone. */
   repo?: string;
   /* One start or resume at a time. "waiting": something comes first (a Git identity being saved) or a session is
      being resumed, and the draft can still change. "out": this draft is being sent, and changes no more. */
@@ -37,7 +37,9 @@ export function createNewDraft() {
       if (now.start !== "out") set(next);
     },
     /* It went through: nothing of it is left to send again. */
-    sent: () => set({ ...EMPTY, repo: undefined }),
+    sent: () => set(EMPTY),
+    /* The project to come back to: only for a draft with something in it, or on its way. */
+    leftFor: () => (now.prompt || now.files.length || now.reading.length || now.name || now.branch || now.chatPrivate || now.start ? now.repo : undefined),
     watch: (tell: () => void) => {
       watchers.add(tell);
       return () => void watchers.delete(tell);
