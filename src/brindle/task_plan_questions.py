@@ -5,15 +5,16 @@ worked out here off every reply, when a plan changed or a task became the person
 (``plan_task_questions``); a read (``state``) only looks at what is kept, on this machine. What is kept
 counts only for the account and the plan revision it was worked out for.
 
-``Watch`` runs in the daemon's background Library pass and works on what is new there: the event log's
-plan changes, which any process may have written, and the Inbox feed's ``plan_assigned`` rows."""
+What to work on is queued where it happens: a changed plan with its event (``bus.publish``, in any
+process), a task given to the person where the Inbox feed is read (``inbox_team.poll``). ``drain`` takes it
+from there in the daemon's background Library pass."""
 
 from __future__ import annotations
 
 import json
 import logging
 
-from brindle import bus, inbox_team, plan_ownership, plans
+from brindle import bus, plan_ownership, plans
 from brindle import task_plan_suggestions as suggestions
 from brindle.db import DB
 from brindle.pro import shared_docs
@@ -23,8 +24,6 @@ from brindle.service.errors import ServiceError
 log = logging.getLogger(__name__)
 
 CHANGED = "task_suggestion.changed"
-_PLAN_EVENTS = ("visual.published", "visual.plan_changed")
-_PAGE = 500
 
 
 def changed(db: DB, plan_id: str) -> None:
@@ -62,6 +61,17 @@ def state(db: DB, plan_id: str) -> PlanTaskStateDTO:
     plan = account and suggestions._plan(db, plan_id)
     if not plan:
         return PlanTaskStateDTO()
+    found = _linked_or_asked(db, account, plan)
+    left = db.conn.execute("SELECT task_doc, undo FROM task_access_undo WHERE plan_id=? AND account=? AND denied=1",
+                           (plan_id, account)).fetchone()
+    if left is None:
+        return found
+    title = suggestions._safe(json.loads(left["undo"])["title"]) or ""
+    return found.model_copy(update={"access_left": PlanTaskDTO(doc=left["task_doc"], title=title)})
+
+
+def _linked_or_asked(db: DB, account: str, plan: dict) -> PlanTaskStateDTO:
+    plan_id = plan["id"]
     link = db.conn.execute(
         "SELECT l.*, m.title FROM plan_task_links l LEFT JOIN task_link_mine m"
         " ON m.account=l.account AND m.doc_id=l.task_doc WHERE l.plan_id=? AND l.account=?",
@@ -157,59 +167,40 @@ def session_started(db: DB, root_id: str, account: str, task_doc: str, at: float
         work_out(db, row["id"])
 
 
-class Watch:
-    """What the background pass has already acted on, for one signed-in account at a time."""
-
-    def __init__(self) -> None:
-        self.account: str | None = None
-        self._reset(None)
-
-    def _reset(self, account: str | None) -> None:
-        self.account = account
-        self.last_event = 0
-        self.assigned: set[tuple[str, int]] = set()
-        # What the Library couldn't answer for. Asked again beside the next new plan or task, never by itself.
-        self.owed_tasks: dict[str, None] = {}
-        self.owed_plans: dict[str, None] = {}
-
-    def run(self, db: DB) -> None:
-        account = shared_docs.account()
-        if not account:
-            return
-        if account != self.account:     # the last account's work says nothing about this one's
-            self._reset(account)
-        plans_due = dict.fromkeys(self._changed_plans(db))
-        rows = [r for r in inbox_team.assigned(account) if (r["key"], r["created_at"]) not in self.assigned]
-        if not plans_due and not rows:
-            return
-        self.assigned.update((r["key"], r["created_at"]) for r in rows)
-        tasks_due = {**self.owed_tasks, **dict.fromkeys(r["doc_id"] for r in rows)}
-        plans_due = {**self.owed_plans, **plans_due}
-        self.owed_tasks, self.owed_plans = {}, {}
-        for doc_id in tasks_due:
-            try:
-                _read(db, account, doc_id)
-            except Exception:  # noqa: BLE001 - the Library is away
-                log.debug("brindle: couldn't read an assigned task yet", exc_info=True)
-                self.owed_tasks[doc_id] = None
-                continue
-            plans_due.update(dict.fromkeys(suggestions.plans_matching(db, account, doc_id)))
-        for plan_id in plans_due:
-            try:
-                answered = work_out(db, plan_id)
-            except Exception:  # noqa: BLE001 - one plan never holds up the rest
-                log.debug("brindle: couldn't work out plan %s's task", plan_id, exc_info=True)
-                answered = False
-            if not answered:
-                self.owed_plans[plan_id] = None
-
-    def _changed_plans(self, db: DB) -> list[str]:
-        newest = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
-        if self.last_event > newest:
-            self.last_event = 0         # another database than last time
-        found: list[str] = []
-        while events := bus.tail(db, self.last_event, kinds=_PLAN_EVENTS, limit=_PAGE):
-            self.last_event = events[-1]["id"]
-            found += [e["payload"]["visual"] for e in events if e["payload"].get("visual")]
-        self.last_event = max(self.last_event, newest)      # the other kinds' events aren't read again
-        return found
+def drain(db: DB) -> None:
+    """Work on the plans and tasks queued for the signed-in account. One the Library couldn't answer for is
+    owed: asked again beside the next new one, never by itself. Another account's plans wait for it."""
+    account = shared_docs.account()
+    if not account:
+        return
+    tasks = db.conn.execute("SELECT task_doc, state FROM task_link_due WHERE account=? AND state!='done'",
+                            (account,)).fetchall()
+    due = db.conn.execute("SELECT d.plan_id, d.owed FROM plan_task_due d JOIN plans p ON p.id=d.plan_id"
+                          " WHERE COALESCE(p.owner, '') IN ('', ?)", (account,)).fetchall()
+    if all(t["state"] == "owed" for t in tasks) and all(p["owed"] for p in due):
+        return
+    # Owed until answered: a row queued again meanwhile is new, and isn't taken off below.
+    with db.tx() as c:
+        c.executemany("UPDATE task_link_due SET state='owed' WHERE account=? AND task_doc=?",
+                      [(account, t["task_doc"]) for t in tasks])
+        c.executemany("UPDATE plan_task_due SET owed=1 WHERE plan_id=?", [(p["plan_id"],) for p in due])
+    plan_ids = dict.fromkeys(p["plan_id"] for p in due)
+    for task in tasks:
+        try:
+            _read(db, account, task["task_doc"])
+        except Exception:  # noqa: BLE001 - the Library is away
+            log.debug("brindle: couldn't read an assigned task yet", exc_info=True)
+            continue
+        plan_ids.update(dict.fromkeys(suggestions.plans_matching(db, account, task["task_doc"])))
+        with db.tx() as c:
+            c.execute("UPDATE task_link_due SET state='done' WHERE account=? AND task_doc=? AND state='owed'",
+                      (account, task["task_doc"]))
+    for plan_id in plan_ids:
+        try:
+            answered = work_out(db, plan_id)
+        except Exception:  # noqa: BLE001 - one plan never holds up the rest
+            log.debug("brindle: couldn't work out plan %s's task", plan_id, exc_info=True)
+            answered = False
+        with db.tx() as c:
+            c.execute("DELETE FROM plan_task_due WHERE plan_id=? AND owed=1" if answered
+                      else "INSERT OR IGNORE INTO plan_task_due (plan_id, owed) VALUES (?,1)", (plan_id,))

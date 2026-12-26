@@ -1124,9 +1124,12 @@ class PlanTaskQuestionDTO(_DTO):
 
 
 class PlanTaskStateDTO(_DTO):
-    """A plan and its task: linked, a question to ask, or neither."""
+    """A plan and its task: linked, a question to ask, or neither. ``access_left``: a task that a share of
+    this plan opened to others without the plan getting there, and that changed hands before brindle could
+    close it again. Its owner can."""
     linked: PlanTaskLinkDTO | None = None
     suggestion: PlanTaskQuestionDTO | None = None
+    access_left: PlanTaskDTO | None = None
 
 
 class PlanTaskLinkedDTO(_DTO):

@@ -7,7 +7,7 @@ import copy
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import plan_ownership, task_plan_suggestions
+from brindle import plan_ownership, task_plan_questions, task_plan_suggestions
 from brindle.daemon.app import build_app
 from brindle.db import DB
 from brindle.pro import auth, share_access, shared_docs
@@ -45,6 +45,8 @@ class Tasks(Library):
                 return 404, {"error": "not_found"}
             if parts[3:4] == ["share"]:
                 self.calls.append((method, path))
+                if doc.get("owner", "me") != "me":
+                    return 403, {"error": "forbidden"}
                 if method == "DELETE":
                     doc["scopes"] = [s for s in doc["scopes"] if [s["kind"], s["id"]] != parts[4:]]
                 elif self.refuse_share:
@@ -147,6 +149,15 @@ def test_a_linked_plan_is_shared_as_its_task_and_leaves_no_second_card(db, plan,
     assert app.get(f"/v1/plans/{plan}/task-suggestion").json()["linked"]["can_unlink"] is False
     refused("plan_shared", plan_ownership.detach_task, db, plan)
 
+    # Another copy of the plan knows only the document: what was answered here holds for it.
+    with db.tx() as c:
+        c.execute("DELETE FROM plans WHERE id=?", (plan,))
+    again = new_plan(db, "v_00000000000b", "Answer from the snapshot.")
+    with db.tx() as c:
+        c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (TASK, again))
+    assert task_plan_suggestions._open(db, again, "me") is None
+    assert task_plan_suggestions._said_no(db, "me", task_plan_suggestions._plan(db, again)) == {TASK}
+
 
 def test_a_share_whose_answer_was_lost_finishes_in_the_same_document(db, plan, tasks):
     plan_ownership.attach_task(db, plan, TASK)
@@ -234,6 +245,28 @@ def test_access_given_for_a_write_that_never_landed_is_taken_back_by_the_next_at
 
     assert tasks.docs[TASK]["scopes"] == [] and tasks.text(TASK) == "Ana's words."
     plan_ownership.detach_task(db, plan)
+
+
+def test_access_left_on_a_task_that_changed_hands_is_shown_and_taken_back_once_it_is_mine_again(db, plan, tasks):
+    plan_ownership.attach_task(db, plan, TASK)
+    tasks.docs[TASK]["scopes"] = []
+    tasks.on_share = lambda: setattr(tasks, "down", auth.TransportError("no route"))
+    with pytest.raises(auth.TransportError):
+        shared_docs.share(db, plan, TEAM, now=NOW)
+    tasks.down = None
+    tasks.docs[TASK]["owner"] = "ana"
+
+    refused("not_yours", shared_docs.share, db, plan, TEAM, now=NOW + shared_docs.CLAIM_FOR + 1)
+
+    assert task_plan_questions.state(db, plan).access_left.doc == TASK
+    tasks.calls.clear()
+    shared_docs.sync_open(db, now=NOW)
+    assert not [c for c in tasks.writes() if TASK in c[1]]      # refused once, it isn't asked for on every pass
+
+    tasks.docs[TASK]["owner"] = "me"
+    task_plan_suggestions.task_is_mine(db, "me", plan_ownership.read_task(TASK))    # as its new Inbox row does
+    shared_docs.sync_open(db, now=NOW)
+    assert tasks.docs[TASK]["scopes"] == [] and task_plan_questions.state(db, plan).access_left is None
 
 
 def test_access_that_could_not_be_taken_back_at_once_is_taken_back_in_the_background(db, plan, tasks):

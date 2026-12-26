@@ -259,6 +259,14 @@ def poll(db: DB, *, client=None, store=None, signed=None,
                         " SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
                         ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
             changed = previous != rows
+            given = [(sub, r["doc_id"], r["created_at"]) for r in rows if r["kind"] == ASSIGNED and r["doc_id"]
+                     and (r["owner"] is None or r["owner"].sub == sub)]
+            if changed and given:
+                with db.tx() as c:      # for task_plan_questions.drain: only a newer giving is new
+                    c.executemany(
+                        "INSERT INTO task_link_due (account, task_doc, given_at) VALUES (?,?,?) ON CONFLICT"
+                        " (account, task_doc) DO UPDATE SET given_at=excluded.given_at, state='new'"
+                        " WHERE excluded.given_at>given_at", given)
             _seen[sub] = rows
             for chat, receipt in reopened:
                 if plan_outbox.clear_stopped_plan_offer(db, sub, receipt):
@@ -352,13 +360,6 @@ def expire_messages(db: DB, sub: str, org: str, before: int) -> None:
             return
         _seen[sub] = kept
     bus.publish(db, CHANGED)
-
-
-def assigned(sub: str) -> list[dict]:
-    """The feed's rows, as last read, for plans and tasks given to ``sub`` and still theirs."""
-    with _lock:
-        return [dict(r) for r in _seen.get(sub, []) if r["kind"] == ASSIGNED
-                and (r["owner"] is None or r["owner"].sub == sub)]
 
 
 def forget_conv(db: DB, sub: str, org: str, conv: str | None) -> None:

@@ -24977,8 +24977,19 @@
           "type": "object"
         }
       },
-      "description": "A plan and its task: linked, a question to ask, or neither.",
+      "description": "A plan and its task: linked, a question to ask, or neither. ``access_left``: a task that a share of\nthis plan opened to others without the plan getting there, and that changed hands before brindle could\nclose it again. Its owner can.",
       "properties": {
+        "access_left": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanTaskDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "linked": {
           "anyOf": [
             {

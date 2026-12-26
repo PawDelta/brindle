@@ -1606,6 +1606,23 @@ CREATE TABLE IF NOT EXISTS task_access_undo (
     task_doc TEXT NOT NULL,
     plan_id TEXT NOT NULL,
     undo TEXT NOT NULL,            -- JSON (shared_docs.Grant.undo)
+    denied INTEGER NOT NULL DEFAULT 0,  -- the Library no longer lets this account take it back; tried again
+                                        -- once the task is theirs again (task_link_mine)
+    PRIMARY KEY (account, task_doc)
+);
+-- What task_plan_questions.drain has to look at. A changed plan is queued with its event (bus.publish), and
+-- leaves when it was answered for. owed: the Library couldn't answer; asked again beside the next new row.
+CREATE TABLE IF NOT EXISTS plan_task_due (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    owed INTEGER NOT NULL DEFAULT 0
+);
+-- A task given to the account is queued when the Inbox feed brings it (inbox_team.poll), once for each time
+-- it was given, so the row stays.
+CREATE TABLE IF NOT EXISTS task_link_due (
+    account TEXT NOT NULL,
+    task_doc TEXT NOT NULL,
+    given_at INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new',  -- new | owed | done
     PRIMARY KEY (account, task_doc)
 );
 -- The tasks to ask about for a plan's revision, as last worked out for an account (brindle.task_plan_questions).

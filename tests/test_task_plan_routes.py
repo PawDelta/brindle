@@ -1,6 +1,8 @@
 """The question which task a plan is (task_plan_questions): worked out by the daemon's background
 pass when a plan or a task is new, read by the app from this machine alone."""
 
+from types import SimpleNamespace
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -9,7 +11,6 @@ from brindle import task_plan_suggestions as suggestions
 from brindle.daemon import lifecycle, routes_actions
 from brindle.daemon.app import build_app
 from brindle.pro import auth, shared_docs
-from brindle.service.dto import PersonDTO
 
 from test_new_session_speed import _start
 from test_task_plan_suggestions import SNAPSHOT, doc, world  # noqa: F401
@@ -23,7 +24,6 @@ def daemon(db, world, monkeypatch):  # noqa: F811
         account, away, reads = "me", False, 0
 
         def __init__(self):
-            self.watch = task_plan_questions.Watch()
             self.app = TestClient(build_app("t" * 43), headers={"Authorization": f"Bearer {'t' * 43}"})
 
         def read_task(self, doc_id, **kw):
@@ -44,29 +44,32 @@ def daemon(db, world, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(inbox_team, "_seen", {})
     d = Daemon()
-    monkeypatch.setattr(lifecycle, "_plan_tasks", d.watch)
     monkeypatch.setattr(shared_docs, "account", lambda store=None: d.account)
     monkeypatch.setattr(plan_ownership, "read_task", d.read_task)
     return d
 
 
-def given(world, doc_id, title, owner="me"):  # noqa: F811
-    """The Inbox feed's row for a task David gave to ``owner``."""
-    world.library[doc_id] = doc(doc_id, title, owner=owner)
-    inbox_team._seen["me"] = [{"kind": inbox_team.ASSIGNED, "key": f"ownership:{doc_id}", "doc_id": doc_id,
-                               "read": False, "title": title, "created_at": 5, "by": PersonDTO(sub="david"),
-                               "owner": PersonDTO(sub=owner)}]
+def given(db, world, doc_id, title, at=5):  # noqa: F811
+    """The Inbox feed brings the row for a task David gave me."""
+    world.library[doc_id] = doc(doc_id, title)
+    feed = {"items": [{"kind": inbox_team.ASSIGNED, "item_key": f"ownership:{doc_id}", "doc_id": doc_id, "title": title,
+                       "created_at": at, "by": {"sub": "david"}, "owner": {"sub": "me"}}]}
+    assert inbox_team.poll(db, signed=(SimpleNamespace(call=lambda *a, **kw: (200, feed)), "me", "token"))
 
 
 def test_a_task_given_to_me_asks_the_session_with_the_matching_plan_once(db, world, daemon):  # noqa: F811
     root = world.session("boss")
     plan = world.plan(root)
     other = world.plan(world.session("other"), "Dictation on the phone", number=2)
-    daemon.watch.run(db)
-    given(world, "snap", SNAPSHOT)
+    task_plan_questions.drain(db)
+    given(db, world,"snap", SNAPSHOT)
 
     lifecycle._ask_plan_tasks()
+    inbox_team._seen.clear()                            # a restarted daemon reads the same row again
+    given(db, world, "snap", SNAPSHOT)
+    reads = daemon.reads
     lifecycle._ask_plan_tasks()
+    assert daemon.reads == reads
 
     assert daemon.events() == [(root, plan)]
     reads = daemon.reads
@@ -81,26 +84,26 @@ def test_a_task_given_to_me_asks_the_session_with_the_matching_plan_once(db, wor
 
 def test_an_outage_is_waited_out_until_something_new_happens(db, world, daemon):  # noqa: F811
     plan = world.plan(world.session("boss"))
-    daemon.watch.run(db)
+    task_plan_questions.drain(db)
     daemon.away = True
-    given(world, "snap", SNAPSHOT)
-    daemon.watch.run(db)
+    given(db, world,"snap", SNAPSHOT)
+    task_plan_questions.drain(db)
     reads = daemon.reads
 
-    daemon.watch.run(db)
-    daemon.watch.run(db)
+    task_plan_questions.drain(db)
+    task_plan_questions.drain(db)
     assert daemon.reads == reads
 
     daemon.away = False
     bus.publish(db, "visual.published", visual=world.plan(world.session("other"), "Dictation on the phone", number=2))
-    daemon.watch.run(db)
+    task_plan_questions.drain(db)
     assert daemon.asked(plan) == ["snap"]               # owed from the outage
 
 
 def test_a_task_the_account_lost_is_not_shown_for_any_plan(db, world, daemon):  # noqa: F811
     plan = world.plan(world.session("boss"))
-    given(world, "snap", SNAPSHOT)
-    daemon.watch.run(db)
+    given(db, world,"snap", SNAPSHOT)
+    task_plan_questions.drain(db)
     assert daemon.asked(plan) == ["snap"]
     del world.library["snap"]
 
@@ -112,22 +115,22 @@ def test_a_task_the_account_lost_is_not_shown_for_any_plan(db, world, daemon):  
 
 def test_a_plan_revised_since_is_asked_about_only_once_worked_out_again(db, world, daemon):  # noqa: F811
     plan = world.plan(world.session("boss"))
-    given(world, "snap", SNAPSHOT)
-    daemon.watch.run(db)
+    given(db, world,"snap", SNAPSHOT)
+    task_plan_questions.drain(db)
 
     with db.tx() as c:
         c.execute("UPDATE plans SET rev=2 WHERE id=?", (plan,))
     bus.publish(db, "visual.plan_changed", visual=plan, rev=2)
     assert daemon.asked(plan) == []                     # what was worked out for revision 1
-    daemon.watch.run(db)
+    task_plan_questions.drain(db)
 
     assert daemon.asked(plan) == ["snap"] and len(daemon.events()) == 2
 
 
 def test_nothing_is_answered_for_another_account(db, world, daemon):  # noqa: F811
     plan = world.plan(world.session("boss"))
-    given(world, "snap", SNAPSHOT)
-    daemon.watch.run(db)
+    given(db, world,"snap", SNAPSHOT)
+    task_plan_questions.drain(db)
     assert daemon.asked(plan) == ["snap"]
 
     daemon.account = "sam"

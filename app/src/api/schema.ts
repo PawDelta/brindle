@@ -3396,12 +3396,15 @@ export interface PlanTaskQuestionDTO {
   tasks: PlanTaskDTO[];
 }
 /**
- * A plan and its task: linked, a question to ask, or neither.
+ * A plan and its task: linked, a question to ask, or neither. ``access_left``: a task that a share of
+ * this plan opened to others without the plan getting there, and that changed hands before brindle could
+ * close it again. Its owner can.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanTaskStateDTO".
  */
 export interface PlanTaskStateDTO {
+  access_left?: PlanTaskDTO | null;
   linked?: PlanTaskLinkDTO | null;
   suggestion?: PlanTaskQuestionDTO | null;
 }

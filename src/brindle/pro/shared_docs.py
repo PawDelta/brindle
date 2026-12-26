@@ -872,6 +872,15 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
                          " WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
                          (doc_id, remote_rev, local_rev, plan_id, claim["owner"], claim["claimed_at"])).rowcount
         if mine:
+            # What the person answered about the plan's task holds for the document too: another copy of the
+            # plan, made from it, has only that in common with this one (task_plan_suggestions._plan).
+            keys = (claim["owner"], plan_id,
+                    c.execute("SELECT library_doc_id FROM plans WHERE id=?", (plan_id,)).fetchone()[0])
+            c.execute("INSERT OR IGNORE INTO task_link_asked (account, plan_key, at) SELECT account, ?, at"
+                      " FROM task_link_asked WHERE account=? AND plan_key IN (?,?)", (doc_id, *keys))
+            c.execute("INSERT OR IGNORE INTO task_link_answers (account, plan_key, task_doc, at)"
+                      " SELECT account, ?, task_doc, at FROM task_link_answers WHERE account=? AND plan_key IN (?,?)",
+                      (doc_id, *keys))
             c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (doc_id, plan_id))     # its one document
             # Written before there was anyone to read it: linked to no Library thread, so it is never sent.
             c.execute("INSERT OR IGNORE INTO plan_share_threads (plan_id, remote_id, local_id, status)"
@@ -988,7 +997,7 @@ class Grant:
         elif self.scope["kind"] != "user" and self.access and had.get("access") not in (None, self.access):
             scope = {**self.scope, "access": had["access"]}
         held, signs = doc["design"].get("permissions") or {}, _signs(doc["design"])
-        return {"scope": scope, "people": {sub: {"grant": held.get(sub), "signs": signs.get(sub)} for sub in self.people}}
+        return {"title": doc.get("title") or "", "scope": scope, "people": {sub: {"grant": held.get(sub), "signs": signs.get(sub)} for sub in self.people}}
 
 
 def _signs(view: dict) -> dict[str, bool]:
@@ -996,15 +1005,19 @@ def _signs(view: dict) -> dict[str, bool]:
     return {r["sub"]: bool(r.get("required", True)) for r in view.get("reviewers") or []}
 
 
-def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> None:
-    """Take back the access that a share which put no plan in task ``doc_id`` gave there. Raises when the
-    Library can't be asked: it stays owed. Safe to run again."""
+def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> bool:
+    """Take back the access that a share which put no plan in task ``doc_id`` gave there. False when the
+    Library doesn't let this account do it any more (the task changed hands): it is kept, shown with the
+    plan (task_plan_questions.state) and tried again once the task is theirs again. Raises when the Library
+    can't be asked: it stays owed. Safe to run again."""
     from urllib.parse import quote
 
-    row = db.conn.execute("SELECT undo FROM task_access_undo WHERE account=? AND task_doc=?",
+    from brindle import task_plan_questions, task_plan_suggestions
+
+    row = db.conn.execute("SELECT plan_id, undo, denied FROM task_access_undo WHERE account=? AND task_doc=?",
                           (owner, doc_id)).fetchone()
     if row is None:
-        return
+        return True
     undo = json.loads(row["undo"])
     try:
         if scope := undo["scope"]:
@@ -1012,7 +1025,9 @@ def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> None:
             if scope["access"] is None:
                 status, resp = ad._call("DELETE", ad._doc_path(
                     doc_id, f"/share/{who['kind']}/{quote(who['id'], safe='')}"), client=client, store=store)
-                if status not in (200, 404):        # 404: the share never got there
+                if status == 404:       # the share never got there, unless the task itself can't be seen any more
+                    ad.api("GET", ad._doc_path(doc_id), client=client, store=store)
+                elif status != 200:
                     raise ad.Refused.from_response(status, resp)
             else:
                 ad.api("POST", ad._doc_path(doc_id, "/share"), {"scope": who, "access": scope["access"]},
@@ -1035,10 +1050,19 @@ def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> None:
     except ad.Refused as e:
         if e.status not in (403, 404):
             raise
-        log.warning("brindle: task %s can't be changed from this account any more, so the access given to it stays",
-                    doc_id)
+        with db.tx() as c:
+            c.execute("UPDATE task_access_undo SET denied=1 WHERE account=? AND task_doc=?", (owner, doc_id))
+        task_plan_suggestions.forget(db, owner, doc_id)
+        if not row["denied"]:
+            log.warning("brindle: task %s can't be changed from this account any more, so the access a share gave"
+                        " to it stays for now", doc_id)
+            task_plan_questions.changed(db, row["plan_id"])
+        return False
     with db.tx() as c:
         c.execute("DELETE FROM task_access_undo WHERE account=? AND task_doc=? AND undo=?", (owner, doc_id, row["undo"]))
+    if row["denied"]:
+        task_plan_questions.changed(db, row["plan_id"])
+    return True
 
 
 def _take_back_access(db: DB, owner: str, doc_id: str, client, store) -> None:
@@ -1050,8 +1074,9 @@ def _take_back_access(db: DB, owner: str, doc_id: str, client, store) -> None:
 
 def _take_back_owed(db: DB, owner: str, client, store) -> None:
     """The access still to take back after shares that ended. One whose share may have reached the task is
-    left to that share's next attempt."""
-    owed = ("SELECT u.plan_id, u.task_doc FROM task_access_undo u WHERE u.account=? AND NOT EXISTS (SELECT 1 FROM"
+    left to that share's next attempt, and one refused to this account waits until the task is theirs again."""
+    owed = ("SELECT u.plan_id, u.task_doc FROM task_access_undo u WHERE u.account=? AND (u.denied=0 OR EXISTS (SELECT 1"
+            " FROM task_link_mine m WHERE m.account=u.account AND m.doc_id=u.task_doc)) AND NOT EXISTS (SELECT 1 FROM"
             " plan_shares s JOIN plan_task_links l ON l.plan_id=s.plan_id WHERE l.task_doc=u.task_doc)")
     for row in db.conn.execute(owed, (owner,)).fetchall():
         with _creating_lock:
@@ -1100,11 +1125,15 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, ta
                 return done(landed, claim["local_rev"])
         if resumed is None:
             raise CreateInFlight("this plan is already being shared: it hasn't reached its task yet")
-        _restore_access(db, claim["owner"], doc_id, client, store)      # an earlier attempt's: this one starts anew
+        # An earlier attempt's: this one starts anew.
+        closed = _restore_access(db, claim["owner"], doc_id, client, store)
         doc = plan_ownership.read_task(doc_id, client=client, store=store)
         plan_ownership.check_task(p, claim["owner"], doc, task["task_version"], client=client, store=store)
         if doc["design"].get("draft"):
             raise _task_live()
+        if not closed:
+            raise plan_ownership._task_refused("access_left", "An earlier share gave others access to this task, and "
+                                               "the Library won't let you take that back. Ask an admin to.")
     except Exception as e:
         # A sign-in refused says nothing about the task, so it doesn't end a claim that may have written.
         refused = isinstance(e, ServiceError) and e.http_status in (403, 404, 409)

@@ -1864,22 +1864,16 @@ def _sync_shared_docs() -> None:
     _ask_plan_tasks()       # after the Inbox feed, which may have brought a task
 
 
-_plan_tasks = None      # task_plan_questions.Watch: what earlier passes of this daemon already acted on
-
-
 @sweep_timing.timed("plan_tasks")
 def _ask_plan_tasks() -> None:
-    """task_plan_questions.Watch, on the plans and tasks that are new since the last pass."""
-    global _plan_tasks
+    """task_plan_questions.drain, on the plans and tasks queued since the last pass."""
     from brindle import task_plan_questions
     from brindle.db import DB
 
     try:
-        if _plan_tasks is None:
-            _plan_tasks = task_plan_questions.Watch()
         db = DB()
         try:
-            _plan_tasks.run(db)
+            task_plan_questions.drain(db)
         finally:
             db.conn.close()
     except Exception:  # noqa: BLE001 - an optional question must never stop the watch
