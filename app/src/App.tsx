@@ -77,6 +77,7 @@ import { syncMediaStore, useMediaSessionRevision } from "./media/serverSignIn";
 import { useCalendar, type CalendarState } from "./media/calendar/state";
 import { confirmLeave, hasUnsaved } from "./media/composer/guard";
 import { SessionScreen } from "./screens/Session";
+import { usageRoute } from "./components/SessionHeader/SessionUsage";
 import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
 import { IndexedDocument } from "./screens/Knowledge/IndexedDocument";
@@ -306,6 +307,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           onCloseSession={closeSession}
           onHome={() => navigate({ screen: "new" })}
           onStartOwn={(add) => navigate({ screen: "new", add })}
+          onUsage={() => navigate(usageRoute())}
         />
       );
   }
