@@ -1146,6 +1146,9 @@ class PlanOwnershipReplyDTO(_DTO):
     ``brindle trash restore`` takes), and the paths of the stopped workers' worktrees it left in
     place because something was in them (``worktrees_left``)."""
     ownership: PlanOwnershipDTO
+    client_id: str | None = None
+    conv: str | None = None
+    state: Literal["waiting", "sent"] | None = None
     plan_id: str | None = None
     session: str | None = None
     work_saved: list[str] = Field(default_factory=list)

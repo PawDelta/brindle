@@ -225,6 +225,10 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
         try { result = await part.offer(conv, to); }
         catch { if (fresh()) setState("idle"); return; }
         if (!fresh()) return;
+        if (result.state === "waiting") {
+          store.dispatch({ type: "chat_pending", pending: { client_id: result.client_id, conv: result.conv,
+            state: "waiting", operation: "request", text: title.slice(0, 200) } });
+        }
         setOpen(false);
         return offered(result.client_id, result.state === "sent");
       }

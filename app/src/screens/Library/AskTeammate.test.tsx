@@ -2,11 +2,38 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import type { BusNote } from "../../api/client";
 import type { ChatRequestDTO } from "../../store/chat";
+import { chatWindow } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { AskTeammate } from "./AskTeammate";
 
 afterEach(cleanup);
+
+it("keeps a queued part recipient guarded across a stale loaded window and early request refresh", async () => {
+  const store = createAppStore();
+  const conv = { conv: "c_search", type: "channel" as const };
+  store.dispatch({ type: "chat_state", state: { on: true, org: "team", me: { sub: "me" }, conversations: [conv] } });
+  store.dispatch({ type: "chat_open", conv: conv.conv });
+  const opened = chatWindow(store.getState().chat, conv.conv)!.opened;
+  store.dispatch({ type: "chat_page", conv: conv.conv, page: { messages: [], pending: [] }, gen: store.getState().chat.gen, asked: 0, opened });
+  const chatMembers = vi.fn(async () => ({ members: [{ sub: "sam", name: "Sam", can_take_part: true }] }));
+  let listener: ((event: BusNote) => void) | undefined;
+  const onBus = (onEvent: (event: BusNote) => void) => { listener = onEvent; return () => { listener = undefined; }; };
+  const chatRequests = vi.fn(async () => ({ requests: [], more: false }));
+  const offer = vi.fn(async () => ({ client_id: "part-request", conv: conv.conv, state: "waiting" as const }));
+  render(<StoreContext.Provider value={store}><AskTeammate client={{ chatMembers, chatRequests, onBus, chatAskTeammate: vi.fn() }}
+    docId="doc_plan" title="Plan" convs={[conv]} conversation={conv.conv}
+    panel account={{ org: "team", sub: "me", gen: store.getState().chat.gen }}
+    part={{ id: "schema", offer }} /></StoreContext.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: "Ask a teammate" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "Sam" }));
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(offer).toHaveBeenCalled());
+  await act(async () => listener?.({ kind: "chat.changed", payload: { org: "team", what: "request" } }));
+  fireEvent.click(screen.getByRole("button", { name: "Ask a teammate" }));
+  expect((await screen.findByRole<HTMLInputElement>("radio", { name: /Sam/ })).disabled).toBe(true);
+  expect(chatRequests).toHaveBeenCalled();
+});
 
 it("offers nobody when the roster has no plan eligibility and still offers to open sharing", async () => {
   const store = createAppStore();
