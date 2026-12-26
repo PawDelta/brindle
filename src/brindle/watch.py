@@ -1359,16 +1359,18 @@ def _run(repo_root: str | None, sidebar: bool, reexec: bool = True) -> bool:
     if sidebar:
         redact.guard_std(("stderr",))   # tmux keeps the sidebar's stderr in sidebar.log
     _log_to_file()
-    # tmux hangs up the sidebar as it closes the pane: exit cleanly, stopping the
-    # `claude -p /usage` the costs thread may be waiting on (its own session).
-    from brindle import spawn
+    # tmux hangs up the sidebar as it closes the pane: exit cleanly, stopping
+    # whatever a thread may be waiting on (in a session of its own).
+    from brindle import providers, spawn
 
     spawn.exit_on_hangup()
     # shortcut: the text logo everywhere; the braid image (sidebar_logo.probe())
     # broke the sidebar in iTerm2 after a session switch. Bring it back once fixed.
     logo = None
     try:
-        result = curses.wrapper(_loop, repo_root, sidebar, logo)
+        # One dashboard per session: none of its threads (costs, org status) starts a provider's CLI.
+        with providers.no_sign_in_probes(whole_process=True):
+            result = curses.wrapper(_loop, repo_root, sidebar, logo)
     except Exception:
         # Down despite _loop's guard (curses setup, say): leave the traceback
         # where it can be read once the pane has gone.

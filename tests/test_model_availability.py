@@ -175,15 +175,13 @@ def test_antigravity_formats_are_advisory():
 
 
 
-def test_antigravity_nonzero_exit_or_large_output_is_not_trusted(monkeypatch):
-    code, limit = 1, 100
-    from brindle import antigravity
+def test_antigravity_nonzero_exit_is_not_trusted(monkeypatch):
+    from brindle import antigravity, providers
 
     monkeypatch.setattr(antigravity, "binary", lambda: "/mock/agy")
-    monkeypatch.setattr(ma, "MAX_BYTES", limit)
-    monkeypatch.setattr(ma.subprocess, "Popen", Mock(return_value=FakeProcess(b"gemini-test\n", code)))
+    monkeypatch.setattr(providers, "_auth_probe", lambda argv, env: (1, "gemini-test\n"))
     with pytest.raises(ma._DiscoveryError):
-        ma._antigravity_catalog()
+        ma._antigravity_catalog({})
 
 
 def test_ollama_native_tags_uses_configured_server_and_never_pulls():

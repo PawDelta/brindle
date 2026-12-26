@@ -6,7 +6,7 @@ import pytest
 from starlette.requests import Request
 
 from brindle import (agents, antigravity, cascade, config, doctor, mcp_server, model_availability, provider_health,
-                     providers, quota, workspaces)
+                     providers, quota, spawn, workspaces)
 from brindle.daemon import routes_read
 from brindle.db import Agent
 
@@ -140,6 +140,40 @@ def test_agy_probe_uses_the_same_executable_as_launch(account, monkeypatch):
     assert providers.signed_out("antigravity", {
         "BRINDLE_AGY_BIN": "/repo/agy", "PATH": "/repo", "GOOGLE_GEMINI_BASE_URL": "https://example.invalid",
     }) is None
+
+
+def test_antigravity_login_quiet_processes_share_one_models_run(account, monkeypatch):
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(providers.time, "time", lambda: now[0])
+    runs = []
+
+    def probe(argv, env):
+        runs.append(env.get("GOOGLE_CLOUD_PROJECT"))
+        return 0, "gemini-4-hydrogen\n"
+
+    monkeypatch.setattr(providers, "_auth_probe", probe)
+    monkeypatch.setattr(spawn, "start", lambda *args, **kw: pytest.fail("a second run just for the catalog"))
+
+    def process(**env):
+        """What a session's own process asks: a sign-in check, then the catalog."""
+        monkeypatch.setattr(providers, "_SIGNED_IN", {})
+        monkeypatch.setattr(providers, "_AGY_CATALOGS", {}, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        assert providers.signed_out("antigravity") is None
+        assert providers.agy_account_models(os.environ) == {"gemini-4-hydrogen"}
+        request = model_availability.Request("antigravity", env=os.environ, cwd=os.getcwd())
+        assert model_availability._isolated_discovery(request, 1.0).models == {"gemini-4-hydrogen"}
+
+    for terminal in ("one", "two", "three"):
+        process(TERM_SESSION_ID=terminal)
+    assert len(runs) == 1
+    now[0] += providers.SIGNED_IN_TTL       # a sign-in is confirmed again at its own pace, once for all
+    process(TERM_SESSION_ID="one")
+    process(TERM_SESSION_ID="two")
+    assert len(runs) == 2
+    process(GOOGLE_CLOUD_PROJECT="other")     # never another account's answer
+    assert runs[2:] == ["other"]
 
 
 def test_unknown_account_access_keeps_profiles_usable(repo, account, monkeypatch):
