@@ -299,6 +299,17 @@ def _pending_dto(conv: str, row: dict) -> dict:
 
 
 def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 0, stale: bool = False) -> dict:
+    with db.snapshot():
+        page = _page_snapshot(db, org, sub, conv, params, thread, stale)
+    cached = [message["client_id"] for message in page["messages"]
+              if message.get("mine") and message.get("client_id")]
+    if cached:
+        plan_outbox.clear_cached_messages(db, sub, f"{org}/{conv['conv']}", cached)
+    return page
+
+
+def _page_snapshot(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 0,
+                   stale: bool = False) -> dict:
     limit = max(1, min(_int(params, "limit", PAGE) or PAGE, PAGE_MAX))
     rows, more = chat_cache.window(db, org, conv["conv"], before=_int(params, "before"), after=_int(params, "after"),
                                    limit=limit, thread=thread)

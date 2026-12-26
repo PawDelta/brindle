@@ -441,6 +441,18 @@ def recent_sent_messages(db, owner, doc, since):
              "code": None, "body": json.loads(r["payload"])} for r in rows]
 
 
+def clear_cached_messages(db, owner, doc, client_ids):
+    """Drop temporary display fields once the accepted message is present in the page cache."""
+    if not client_ids:
+        return
+    marks = ",".join("?" * len(client_ids))
+    db.conn.execute(
+        "UPDATE plan_outbox SET payload=CASE WHEN json_extract(payload,'$.notices') IS NULL THEN '{}' "
+        "ELSE json_object('notices',json_extract(payload,'$.notices')) END "
+        f"WHERE owner=? AND doc=? AND kind='chat' AND tail='/messages' AND state='sent' AND client_id IN ({marks}) "
+        "AND json_extract(payload,'$.text') IS NOT NULL", (owner, doc, *client_ids))
+
+
 def queue_chat(db, owner, doc, item, *, kind="chat", launch=None):
     """``item`` (``client_id``, ``tail``, ``body``) written to the outbox and nothing sent: a local
     route answers at once and the chat link sends it (``deliver_chat``). One row per idempotency
@@ -652,13 +664,21 @@ def sweep_abandoned_files(conn, prefix, before):
     return removed
 
 
-def prune_sent(conn, prefix, before):
+def prune_sent(conn, prefix, before, *, display_before=None):
     """Inside the caller's transaction: the sent rows under ``prefix`` (``<org>/``) delivered before
     ``before`` that nothing reads again, so every delivery pass does not walk the doc's whole history.
-    These are automatic session updates (a fresh key each, nothing kept), chat rows whose receipt kept
-    nothing, and files that no waiting or refused message still names. Kept: a notice, a mute receipt, a
-    launch, a decision or request (their keys are fixed, so the row is their idempotency), a log delete
-    (the session's deletion confirmation) and anything not yet sent. How many rows were removed."""
+    Temporary message display fields older than ``display_before`` are cleared first. Then these are
+    automatic session updates (a fresh key each, nothing kept), chat rows whose receipt kept nothing,
+    and files that no waiting or refused message still names. Kept: a notice, a mute receipt, a launch,
+    a decision or request (their keys are fixed, so the row is their idempotency), a log delete (the
+    session's deletion confirmation) and anything not yet sent. How many rows were removed."""
+    if display_before is not None:
+        conn.execute(
+            "UPDATE plan_outbox SET payload=CASE WHEN json_extract(payload,'$.notices') IS NULL THEN '{}' "
+            "ELSE json_object('notices',json_extract(payload,'$.notices')) END "
+            "WHERE state='sent' AND kind='chat' AND tail='/messages' AND sent_at>0 AND sent_at<? "
+            "AND json_extract(payload,'$.text') IS NOT NULL AND substr(doc, 1, ?)=?",
+            (display_before, len(prefix), prefix))
     return conn.execute(
         "DELETE FROM plan_outbox AS o WHERE state='sent' AND launch IS NULL AND sent_at>0 AND sent_at<? "
         f"AND substr(doc, 1, ?)=? AND (({_AUTOMATIC}) OR (kind='chat' AND payload='{{}}') "

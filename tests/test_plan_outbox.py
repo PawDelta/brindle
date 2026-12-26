@@ -622,6 +622,9 @@ def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db)
         (chat, "unfollow", "chat", "/prefs", "sent", {}, None, old),
         (chat, "recent", "chat", "/messages", "sent", {}, None, fresh),                # a double click may follow
         (chat, "noticed", "chat", "/messages", "sent", {"notices": [{"sub": "usr_x"}]}, None, old),
+        (chat, "display", "chat", "/messages", "sent", {"text": "hello", "root": 1}, None, now - 180),
+        (chat, "display_notice", "chat", "/messages", "sent",
+         {"text": "hello", "root": 1, "notices": [{"sub": "usr_y"}]}, None, now - 180),
         (chat, "muted", "chat", "/prefs", "sent", {"mute_changed": True}, None, old),
         ("org_a/library", "dec1", "decision", "/library", "sent", {}, None, old),      # its key is the decision's
         (chat, "act-accept-r1", "request", "/requests/r1/act", "sent", {"launch_recorded": True},
@@ -640,8 +643,11 @@ def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db)
     chat_cache.apply_retention(db, "org_a", None, now)      # no retention policy: receipts are still bounded
 
     kept = {r["client_id"] for r in db.conn.execute("SELECT client_id FROM plan_outbox")}
-    assert kept == {"delete", "recent", "noticed", "muted", "dec1", "act-accept-r1", "f_named", "m_refused",
-                    "waiting"}
+    assert kept == {"delete", "recent", "noticed", "display", "display_notice", "muted", "dec1",
+                    "act-accept-r1", "f_named", "m_refused", "waiting"}
+    payloads = {r["client_id"]: json.loads(r["payload"]) for r in db.conn.execute(
+        "SELECT client_id,payload FROM plan_outbox WHERE client_id IN ('display','display_notice')")}
+    assert payloads == {"display": {}, "display_notice": {"notices": [{"sub": "usr_y"}]}}
 
 
 @pytest.mark.variant("which index a query uses is invisible to line coverage: only the pass's SQLite step count "

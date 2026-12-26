@@ -749,6 +749,47 @@ def test_chat_reliability_sent_message_stays_pending_until_cached(monkeypatch):
     assert [h["seq"] for h in hits["hits"]] == [1]                              # the unsent message is not found
 
 
+def test_chat_reliability_cache_handoff_uses_one_page_snapshot(monkeypatch):
+    class SendingThreadApi(ThreadApi):
+        def outbox_send(self, conv, tail, body):
+            return {}
+
+    event = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME,
+             "text": "handoff", "client_id": K1}
+    api = SendingThreadApi(convs={"c_general": [event]})
+    signed_in(monkeypatch, api)
+    db = DB()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/messages"
+    assert client.post(path, json={"text": "handoff", "client_id": K1}).status_code == 202
+
+    original = plan_outbox.chat_rows
+    handed_off = False
+
+    def cache_between_outbox_reads(read_db, owner, doc):
+        nonlocal handed_off
+        rows = original(read_db, owner, doc)
+        if not handed_off:
+            handed_off = True
+            writer = DB(read_db.path)
+            writer.conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=? "
+                                "WHERE owner=? AND doc=? AND client_id=?",
+                                (plan_outbox.time.time(), json.dumps({"text": "handoff"}), owner, doc, K1))
+            synced(writer, "c_general", [event])
+            writer.conn.close()
+        return rows
+
+    monkeypatch.setattr(plan_outbox, "chat_rows", cache_between_outbox_reads)
+    page = client.get(path).json()
+    assert page["messages"] == []
+    assert [(row["client_id"], row["text"]) for row in page["pending"]] == [(K1, "handoff")]
+
+    page = client.get(path).json()
+    assert [message["text"] for message in page["messages"]] == ["handoff"]
+    assert page["pending"] == []
+    assert plan_outbox.chat_row_in_doc(db, api.sub, f"{api.org}/c_general", K1)["body"] == {}
+
+
 @pytest.mark.parametrize(("filters", "found"), [
     pytest.param({"after": 200}, [(None, 3), (1, 1), (None, 2)], marks=pytest.mark.variant(
         "the lower bound includes the message at exactly 200 seconds")),
