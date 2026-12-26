@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UNOWNED, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
-import { libraryChanged } from "../../store/libraryReader";
+import { libraryChanged, PLAN_EVENTS_SETTLE_MS } from "../../store/libraryReader";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
@@ -379,6 +379,33 @@ it("the plan reader names who wrote and who owns the plan, with the same actions
   fireEvent.click(strip.querySelector('[data-action="build"]')!);
   await waitFor(() => expect(screen.getByTestId("plan-ownership").getAttribute("data-state")).toBe("claimed"));
   expect(d.client.buildFromBoard).toHaveBeenCalledWith(DOC, 3);
+});
+
+it("the plan reader drops Build when a channel notice says a teammate took the last free part", async () => {
+  const sam = { id: "u_sam", name: "Sam" };
+  const part = { id: "index", title: "The index", after: [], state: "free" as const, ready: true, waits_on: [], can: {} };
+  const open = block({ owner: null, can: { build: false }, parts: { rev: 3, items: [part], can: { build: true } } });
+  const d = daemon(open, "1.1", { ready: true, sign_offs: [{ sub: "u_maya", rev: 3 }], features: ["plan_parts"] });
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: ME.org_id, me: { sub: ME.subject }, conversations: [] } });
+  render(<StoreContext.Provider value={store}><ReaderOwnership client={Object.assign(d.client, { takeParts: vi.fn() }) as unknown as DaemonClient} docId={DOC} /></StoreContext.Provider>);
+  const strip = await screen.findByTestId("plan-ownership");
+  await waitFor(() => expect(strip.querySelector('[data-action="build"]')).not.toBeNull());
+
+  vi.useFakeTimers();
+  try {
+    d.state.ownership = { ...open, parts: { rev: 3, items: [{ ...part, state: "queued", holder: sam, since: 30 }], can: { build: false } } };
+    act(() => store.dispatch({ type: "stream", message: {
+      type: "event", kind: "chat.changed", id: 1, ts: 1, repo_root: null, root_id: null,
+      agent_id: null, workspace_id: null, task_id: null,
+      payload: { org: ME.org_id, what: "plan", conv: "c_search", doc: DOC },
+    } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
+    expect(strip.isConnected).toBe(true);
+    expect(strip.querySelector('[data-action="build"]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([
