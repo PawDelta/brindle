@@ -140,7 +140,8 @@ def assigned_helper(db, lib, asker, monkeypatch, request):
 
 
 @pytest.mark.parametrize("assigned_helper", [
-    "doc_question",
+    pytest.param("doc_question", marks=pytest.mark.variant(
+        "a helper that answers only in chat gets exactly one reminder, then one failure reply")),
     pytest.param("interactive", marks=pytest.mark.variant("the asker's live supervisor must settle its own question")),
 ], indirect=True)
 def test_unposted_answer_gets_one_reminder_and_a_thread_reply(db, lib, assigned_helper):

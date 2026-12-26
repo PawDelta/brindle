@@ -16,7 +16,6 @@ rows; Claude's ANSI-only theme and orange slot need live verification.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import time
@@ -25,7 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 
-from brindle import agents, attachments as files, identity_lock, providers, tmux
+from brindle import agents, attachments as files, identity_lock, providers, session_switch, tmux
 from brindle.db import DB, Agent
 from brindle.native import supervisor
 from brindle.service.dto import ChatAttachmentDTO, ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO
@@ -40,7 +39,7 @@ _sending_lock = Lock()
 
 
 @contextmanager
-def _delivery(agent_id: str):
+def _delivery(db: DB, agent_id: str):
     # The shared pane lock is re-entrant. Refuse a second chat dispatch even
     # within the same thread, and retain its draft via a conflict response.
     with _sending_lock:
@@ -49,6 +48,8 @@ def _delivery(agent_id: str):
         _sending.add(agent_id)
     try:
         with agents.delivery_lock(agent_id):
+            if db.live_recipient(agent_id) != agent_id:
+                raise ServiceError("conflict", "the session just moved to another supervisor; send again", 409)
             yield
     finally:
         with _sending_lock:
@@ -56,7 +57,10 @@ def _delivery(agent_id: str):
 
 
 def _ready(db: DB, agent: Agent) -> bool:
-    return agent.status == "idle" and db.latest_permission_request(agent.id) is None
+    """Whether a message can be typed to ``agent`` now. One a provider switch
+    is replacing takes no more: the queue keeps it for the supervisor left."""
+    return (agent.status == "idle" and db.latest_permission_request(agent.id) is None
+            and not session_switch.leaving(db, agent.id))
 
 
 def _destination(agent: Agent) -> list:
@@ -90,11 +94,15 @@ _LIVE = ("starting", "idle", "processing", "waiting")
 
 def _live_agent(db: DB, agent_id: str, *, native: bool = False) -> Agent:
     """The live agent chat may write to. ``native``: a headless native
-    supervisor is one too (its runner drains its inbox; there is no pane)."""
+    supervisor is one too (its runner drains its inbox; there is no pane).
+    So is one a manual provider switch has paused: its queue goes on to the
+    supervisor the switch leaves, and it is never ready to be typed to."""
     agent = db.get_agent(agent_id)
     if agent is None:
         raise ServiceError("not_found", f"no agent {agent_id}", 404)
     identity_lock.ensure(agent)
+    if agents._between_supervisors(db, agent):
+        return agent
     if native and supervisor.is_native_supervisor(agent):
         if agent.status not in _LIVE:
             raise ServiceError("conflict", "send chat to a running agent", 409)
@@ -110,21 +118,26 @@ def _validate_message(message: ChatMessageDTO) -> None:
 
 
 def send(db: DB, agent_id: str, message: ChatMessageDTO) -> ChatResultDTO:
-    """Idle: deliver; busy or asking permission: enqueue. No generated lead.
+    """Idle: deliver; busy, asking permission or being replaced by a provider
+    switch: enqueue. No generated lead. Behind messages already queued it waits
+    its turn too, and an idle agent then gets the oldest.
 
     Resolve the exact live agent and enforce its identity lock. Reject an empty
     message without attachments. Preserve all text, including large pastes.
     """
-    with _delivery(agent_id):
+    agent_id = db.live_recipient(agent_id)
+    with _delivery(db, agent_id):
         agent = _live_agent(db, agent_id, native=True)
         _validate_message(message)
         if supervisor.is_native_supervisor(agent):
             _queue_native(db, agent, message)
             return ChatResultDTO(status="delivered")
-        if not _ready(db, agent):
-            return enqueue(db, agent.id, message)
-        _deliver(db, agent.id, message)
-    return ChatResultDTO(status="delivered")
+        if _ready(db, agent) and not _items(db, agent.id):
+            _deliver(db, agent.id, message)
+            return ChatResultDTO(status="delivered")
+        queued = enqueue(db, agent.id, message)
+    release(db, agent.id)
+    return queued
 
 
 def deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
@@ -134,7 +147,8 @@ def deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
     failed delivery must leave the draft/queue item available to the person.
     A headless native supervisor gets it in its inbox instead, idle or busy.
     """
-    with _delivery(agent_id):
+    agent_id = db.live_recipient(agent_id)
+    with _delivery(db, agent_id):
         agent = _live_agent(db, agent_id, native=True)
         if supervisor.is_native_supervisor(agent):
             _validate_message(message)
@@ -195,6 +209,7 @@ def _deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
         progress(state["stage"])
         raise
     db.set_mark(agent.id, "chat-paste", None)
+    _spend(db, agent.id, _idle_spell(agent))
     if agent.parent_id is None:
         from brindle import session_sync
 
@@ -209,18 +224,15 @@ def _deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
 SUPPORTED = False
 
 _QUEUE = "chat-queue"          # mark: JSON list of {"id", "text", "attachments": [{name, data_base64}]}
-_TURNS = "chat-queue-turns"    # mark: JSON list of the turn ids that released an item
+_TURNS = "chat-queue-turns"    # mark: JSON list of the turn ids and idle spells (_idle_spell) that are spent
 _TURNS_KEPT = 32
 # Screen reads (two samples each, about 1.4s) send-now makes for the prompt to
 # come back after its Esc, before it leaves the item queued and says so.
 PROMPT_CHECKS = 15
 
 
-def _queue_lock(agent_id: str):
-    """Held around each read-modify-write of an agent's queue, across processes."""
-    from brindle import pipeline
-
-    return pipeline._reentrant_lock("chat-queue-" + hashlib.sha1(agent_id.encode()).hexdigest()[:16])
+# Each read-modify-write of a queue is one transaction, which first asks whose
+# the queue is now: a provider switch moves it (move_queue) in one of its own.
 
 
 def _items(db: DB, agent_id: str) -> list[dict]:
@@ -228,8 +240,18 @@ def _items(db: DB, agent_id: str) -> list[dict]:
     return json.loads(saved) if saved else []
 
 
-def _store(db: DB, agent_id: str, items: list[dict]) -> None:
-    db.set_mark(agent_id, _QUEUE, json.dumps(items) if items else None)
+def _store(c, agent_id: str, items: list[dict]) -> None:
+    DB.set_mark_tx(c, agent_id, _QUEUE, json.dumps(items) if items else None)
+
+
+def move_queue(db: DB, c, old_id: str, new_id: str) -> None:
+    """In the transaction that moves a session's unread mail in a provider
+    switch: its queued chat goes too, in order, bytes and all."""
+    if items := _items(db, old_id):
+        _store(c, new_id, [*_items(db, new_id), *items])
+        _store(c, old_id, [])
+        _changed(db, old_id)
+        _changed(db, new_id)
 
 
 def _changed(db: DB, agent_id: str) -> None:
@@ -248,7 +270,7 @@ def enqueue(db: DB, agent_id: str, message: ChatMessageDTO) -> ChatResultDTO:
     Return status=queued and message_id. Publish snapshot invalidation after
     each mutation; snapshot entries contain attachment names, never base64.
     """
-    agent = _live_agent(db, agent_id)
+    agent = _live_agent(db, db.live_recipient(agent_id))
     _validate_message(message)
     if message.attachments:
         # Refuse now what delivery would refuse later, while the draft is still in the box.
@@ -258,9 +280,10 @@ def enqueue(db: DB, agent_id: str, message: ChatMessageDTO) -> ChatResultDTO:
             files.decode_clipboard(attachment.name, attachment.data_base64)
     item = {"id": uuid.uuid4().hex[:12], "text": message.text,
             "attachments": [a.to_json() for a in message.attachments]}
-    with _queue_lock(agent.id):
-        _store(db, agent.id, [*_items(db, agent.id), item])
-    _changed(db, agent.id)
+    with db.tx() as c:
+        holder = db.live_recipient_tx(c, agent.id)
+        _store(c, holder, [*_items(db, holder), item])
+    _changed(db, holder)
     return ChatResultDTO(status="queued", message_id=item["id"])
 
 
@@ -273,11 +296,31 @@ def queue_snapshot(db: DB, agent_id: str) -> list[QueuedChatMessageDTO]:
             for item in _items(db, agent_id)]
 
 
+def _spent(db: DB, agent_id: str) -> list[str]:
+    return json.loads(db.mark(agent_id, _TURNS) or "[]")
+
+
+def _spend(db: DB, agent_id: str, turn: str) -> None:
+    """With the delivery lock held: ``turn`` has had its message and releases no other."""
+    with db.tx() as c:
+        db.set_mark_tx(c, agent_id, _TURNS, json.dumps([*_spent(db, agent_id), turn][-_TURNS_KEPT:]))
+
+
+def _idle_spell(agent: Agent) -> str:
+    """The time ``agent`` has been idle since its last turn, as a turn id.
+    Whatever types a message (a send, send-now, a release) spends it, since
+    the CLI still reads idle until it takes the message up. So a helper of the
+    turn's end that runs late adds no second one. Every turn that ends starts
+    a new spell: a Stop counts only for an agent that was at work."""
+    return f"idle:{agent.status_since}"
+
+
 def _take(db: DB, agent_id: str, message_id: str) -> bool:
-    with _queue_lock(agent_id):
-        items = _items(db, agent_id)
+    with db.tx() as c:
+        holder = db.live_recipient_tx(c, agent_id)
+        items = _items(db, holder)
         kept = [item for item in items if item["id"] != message_id]
-        _store(db, agent_id, kept)
+        _store(c, holder, kept)
     return len(kept) != len(items)
 
 
@@ -314,6 +357,7 @@ def _refuse_in_flight(agent_id: str, message_id: str) -> None:
 
 def remove(db: DB, agent_id: str, message_id: str) -> None:
     """Remove only this agent's queued item, without writing to its CLI."""
+    agent_id = db.live_recipient(agent_id)
     agent = db.get_agent(agent_id)
     if agent is None:
         raise ServiceError("not_found", f"no agent {agent_id}", 404)
@@ -352,9 +396,12 @@ def send_now(db: DB, agent_id: str, message_id: str) -> ChatResultDTO:
     # _delivery is the claim: a second trigger in this process is refused while
     # the first is in flight, and one in another process waits for it, then
     # finds the item gone. Neither interrupts or types anything.
-    with _delivery(agent_id):
+    agent_id = db.live_recipient(agent_id)
+    with _delivery(db, agent_id):
         agent = _live_agent(db, agent_id)
         item = _queued(db, agent.id, message_id)
+        if session_switch.leaving(db, agent.id) or agents._between_supervisors(db, agent):
+            raise ServiceError("conflict", "the session is switching provider; the message stays queued", 409)
         if db.hook_permission_request(agent.id) is not None:
             # Its hook holds a request for the person's answer in the app: an
             # Esc would leave it to settle on the hook's own clock, unanswered.
@@ -389,7 +436,8 @@ def turn_id(agent: Agent, payload: dict) -> str:
 
 
 def on_turn_end(db: DB, agent_id: str, turn_id: str, *, permission_prompt: bool = False) -> None:
-    """Release one FIFO item per distinct completed turn, never at permission.
+    """Release one FIFO item per distinct completed turn, never at permission,
+    nor when a message has gone in since the turn ended (_idle_spell).
 
     The hook/status adapter supplies a stable turn id (duplicate observations
     must not drain the queue). Wire the real turn-end dispatch here; a waiting
@@ -398,25 +446,32 @@ def on_turn_end(db: DB, agent_id: str, turn_id: str, *, permission_prompt: bool 
     if permission_prompt or not turn_id or not _items(db, agent_id):
         return
     try:
-        with _delivery(agent_id):
+        with _delivery(db, agent_id):
             agent = db.get_agent(agent_id)
             if agents._delivery_held(db, agent, waiter=False):
                 return   # gone, headless, paused on a login or held for a restart
-            seen = json.loads(db.mark(agent_id, _TURNS) or "[]")
             items = _items(db, agent_id)
-            if turn_id in seen or not items:
+            if not items or {turn_id, _idle_spell(agent)} & set(_spent(db, agent_id)):
                 return
             with _claim(agent_id, items[0]["id"]):
                 _deliver(db, agent_id, _message(items[0]))
-                with _queue_lock(agent_id):
-                    _store(db, agent_id, [item for item in _items(db, agent_id) if item["id"] != items[0]["id"]])
-                    db.set_mark(agent_id, _TURNS, json.dumps([*seen, turn_id][-_TURNS_KEPT:]))
+                _spend(db, agent_id, turn_id)
+                _take(db, agent_id, items[0]["id"])
     except (ServiceError, agents.AgentError, tmux.TmuxError) as e:
         # Not ready after all (a send in flight, a new turn, an unresolved
         # paste): the item stays queued for the next turn's end.
         log.info("brindle: chat queue for %s kept at turn end: %s", agent_id, e)
         return
     _changed(db, agent_id)
+
+
+def release(db: DB, agent_id: str) -> None:
+    """Send an idle agent its oldest queued message, when no turn's end is due
+    to: a provider switch left it the queue, or a new message joined one. Not
+    as mail starts its next turn."""
+    agent = db.get_agent(agent_id)
+    if agent is not None and _ready(db, agent) and not agents.mail_turn_starting(db, agent_id):
+        on_turn_end(db, agent_id, _idle_spell(agent))
 
 
 # -- attach owner -------------------------------------------------------------

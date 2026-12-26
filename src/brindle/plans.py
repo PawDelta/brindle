@@ -176,7 +176,7 @@ def _title(markdown: str) -> str | None:
 def _queue_message(c, root_id: str, text: str, *, plan_id: str | None) -> int:
     """Queue a plan update for the supervisor in the same transaction ``c``."""
     mid = int(c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
-                        (root_id, redact.mask(text), time.time())).lastrowid)
+                        (DB.live_recipient_tx(c, root_id), redact.mask(text), time.time())).lastrowid)
     c.execute("INSERT INTO plan_messages (message_id, plan_id) VALUES (?,?)", (mid, plan_id))
     return mid
 
@@ -977,7 +977,8 @@ def to_dto(db: DB, p: dict) -> dict:
                    state=p["state"], ask=p.get("ask"), markdown=p["markdown"], split=[],
                    verdict=p["decision"], queued=queued, shared=share["shared"],
                    draft_reviewers=share["draft_reviewers"], live=share["live"], live_restore=share["live_restore"],
-                   created_at=p["created_at"], gate=gate(db, p) if share["shared"] else None,
+                   created_at=p["created_at"], updated_at=p["updated_at"],
+                   gate=gate(db, p) if share["shared"] else None,
                    team_ended=share["team_ended"], needs_approvers=share["needs_approvers"],
                    reference=doc_templates.reference_of(db, p["id"]), alongside=alongside(db, p["id"]),
                    outbox=author_delivery(db, p["id"]),
@@ -1353,8 +1354,9 @@ def _refuse_overwrite(c, p: dict, cur: dict, revised_from: int, *, any_author: b
     supervisor published since refuses it too."""
     from brindle import plan_docs
 
+    # A discarded draft's revisions are history: the text went back to the version's.
     rows = c.execute("SELECT rev, author, changed FROM plan_revisions WHERE plan_id=? AND rev>?"
-                     f" AND {plan_docs.REVISION} ORDER BY rev", (p["id"], revised_from)).fetchall()
+                     f" AND discarded_at IS NULL AND {plan_docs.REVISION} ORDER BY rev", (p["id"], revised_from)).fetchall()
     rows = [r for r in rows if any_author or r["author"] != plan_docs.SUPERVISOR]
     if not rows:
         return
@@ -2790,7 +2792,7 @@ def _record_ask(db: DB, plan_id: str, rev: int, library_rev: int | None, asked_b
 def _insert_ask(c, plan_id: str, version: int, rev: int, asked_by: str, at: float,
                 library_rev: int | None) -> None:
     # Asking ends the feedback nobody acted on; an approval given before stays on record.
-    c.execute("UPDATE plans SET state='open', updated_at=?, decision=CASE WHEN json_extract(decision, '$.approved')"
+    c.execute("UPDATE plans SET state='open', updated_at=MAX(updated_at, ?), decision=CASE WHEN json_extract(decision, '$.approved')"
               " THEN decision END WHERE id=? AND state IN ('open','redirected')", (at, plan_id))
     c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
               " VALUES (?,?,?,?,?,?,?)", (plan_id, version, rev, V_ASKING, asked_by, at, library_rev))
@@ -3475,7 +3477,9 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
             c.execute("UPDATE plan_shares SET reviewers_wanted=?, reviewers_at_draft=NULL WHERE plan_id=?",
                       (json.loads(at_draft["reviewers_at_draft"])["wanted"], p["id"]))
         # A "changes requested" verdict was on the draft discarded with it; an approval stays with its version.
-        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, state=?, updated_at=?,"
+        # `at` is from before the Library was asked: a change since then must not read as later than this.
+        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, state=?,"
+                  " updated_at=MAX(updated_at, ?),"
                   " decision=CASE WHEN json_extract(decision, '$.approved') THEN decision END WHERE id=?",
                   (latest["rev"], kept["markdown"], json.dumps(kept["decisions"]), json.dumps(kept["split"]),
                    kept["ask"], "approved" if built or unbuildable else "open", at, p["id"]))

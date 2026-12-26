@@ -200,6 +200,27 @@ it("a version's text is frozen: choosing Editing starts a new draft, no suggesti
   expect(editing().getAttribute("aria-checked")).toBe("false");
 });
 
+it("a draft sent back after an approved version can be discarded, also while an earlier version's build is paused", async () => {
+  const approved = atPhase(base(2), "approved", 2);
+  const draft: Plan = { ...approved, rev: 3, updated_at: 5, state: "redirected", phase: "paused", paused: { version: 1, draft_rev: 3, ways_out: ["build_next"] },
+    revisions: [{ rev: 3, author: "person", source: "draft", at: 2 }],
+    versions: [{ version: null, rev: 3, state: "draft", draft: true }, ...approved.versions!] };
+  const { client, calls } = reader(draft, (call, plan) => call === "discard"
+    ? { ...approved, updated_at: 6, revisions: plan.revisions, paused: { version: 1, draft_rev: null, ways_out: ["build_next"] }, phase: "approved" } : plan);
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  expect((await screen.findByTestId("plan-paused")).dataset.ways).toBe("build_next");    // the banner has no discard of its own
+  await press("plan-discard-draft");
+  expect(calls).toEqual(["discard"]);
+  expect(shown().state).toBe("approved");
+  expect(screen.queryByTestId("plan-discard-draft")).toBeNull();
+
+  // An engine that doesn't date its answers: the reopened plan couldn't be told from the draft, so it isn't offered.
+  cleanup();
+  render(<PlanReader client={reader({ ...draft, updated_at: undefined }, (_call, plan) => plan).client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-paused");
+  expect(screen.queryByTestId("plan-discard-draft")).toBeNull();
+});
+
 it("a version updated to the code says what it was checked against, offers no Build, and can be compared again", async () => {
   const approved = atPhase(base(3), "approved", 2);
   const built = { ...approved.version!, as_built: true, as_built_commit: "abc1234def", as_built_by: "boss", approved_by: "person", approved_at: 5 };

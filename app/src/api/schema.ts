@@ -211,6 +211,7 @@ export interface ApiSchema {
   ProviderChoiceDTO: ProviderChoiceDTO;
   ProviderConnectionDTO: ProviderConnectionDTO;
   QueuedChatMessageDTO: QueuedChatMessageDTO;
+  QuotaWaitDTO: QuotaWaitDTO;
   RepoDTO: RepoDTO;
   RoutingAgentDTO: RoutingAgentDTO;
   RoutingConvertedDTO: RoutingConvertedDTO;
@@ -2735,6 +2736,7 @@ export interface PlanDTO {
   };
   threads?: PlanThreadDTO[];
   title: string;
+  updated_at?: number | null;
   verdict?: PlanVerdictDTO | null;
   version?: PlanVersionSummaryDTO | null;
   versions?: PlanVersionSummaryDTO[];
@@ -3375,6 +3377,16 @@ export interface StoppedAgentDTO {
   profile: string;
 }
 /**
+ * A session at its provider's limit that no other provider can take.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "QuotaWaitDTO".
+ */
+export interface QuotaWaitDTO {
+  reset: number;
+  stays?: boolean;
+}
+/**
  * A repo brindle has worked in. ``demo``: brindle's practice repo (under the
  * demo folder), which the app does not offer as a project to start in.
  * ``last_used``: when brindle last worked there (epoch seconds), for the
@@ -3686,6 +3698,7 @@ export interface SessionDTO {
   mode: string;
   name?: string | null;
   profile: string;
+  quota_wait?: QuotaWaitDTO | null;
   request?: string | null;
   status: string;
   status_since?: number | null;
@@ -3788,6 +3801,7 @@ export interface SharedDesignDTO {
   };
   threads?: PlanThreadDTO[];
   title: string;
+  updated_at?: number | null;
   verdict?: PlanVerdictDTO | null;
   version?: PlanVersionSummaryDTO | null;
   versions?: PlanVersionSummaryDTO[];

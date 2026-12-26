@@ -44,6 +44,40 @@ def claim_of(review: Any) -> int | None:
     return at if type(at) is int else None
 
 
+def _in_force(db: DB, plan_id: str) -> dict | None:
+    """The newest version building here (or paused), one updated to as-built included."""
+    versions = [v for v in db.plan_versions(plan_id) if v["state"] in BUILDING]
+    return versions[-1] if versions else None
+
+
+def building(db: DB, plan_id: str) -> dict | None:
+    """The version this copy of the plan builds, which its claim is for, or None when it builds none.
+    One updated to as-built (plan_as_built) is never built: it is the one built before it."""
+    version = _in_force(db, plan_id)
+    if version is None or version["as_built_commit"] is None:
+        return version
+    built = [v for v in db.plan_versions(plan_id) if v["version"] < version["version"]
+             and v["built_at"] is not None and v["as_built_commit"] is None]
+    return built[-1] if built else None
+
+
+def claim_here(db: DB, plan_id: str, review: Any, giving_up: bool = False) -> int | None:
+    """``claim_of``, unless this copy builds nothing (the build is another copy's) or the claim is
+    known to be for another version than the one it builds: an account's claim moves to the plan's
+    next version (another copy built it, or this one's Build hasn't reached the Library yet), and
+    this copy's work is no progress of that.
+    ``giving_up`` a build, a claim of an earlier version counts too: it is the one being released,
+    and its last report has to say the workers stopped."""
+    claim = claim_of(review)
+    version = building(db, plan_id)
+    if claim is None or version is None:
+        return None
+    claimed, ours = review["build"].get("rev"), version["library_rev"]
+    if type(claimed) is not int or type(ours) is not int or claimed == ours:
+        return claim
+    return claim if giving_up and claimed < ours else None
+
+
 def builder_of(review: Any) -> str | None:
     """The account id that holds the stored build claim, or None."""
     build = review.get("build") if isinstance(review, dict) else None
@@ -65,16 +99,17 @@ def _share(db: DB, plan_id: str) -> tuple[str, dict] | None:
 
 def _built_plan(db: DB, p: dict) -> dict:
     """The split of the version being built: a draft opened on a building plan may change the
-    plans row's split, while the Library takes only the built revision's worker ids."""
-    building = [v for v in db.plan_versions(p["id"]) if v["state"] in BUILDING]
-    if building:
+    plans row's split, while the Library takes only the built revision's worker ids. One updated to
+    as-built has the built one's split, and its own rev here: cards finished since count too."""
+    version = _in_force(db, p["id"])
+    if version:
         row = db.conn.execute("SELECT split FROM plan_revisions WHERE plan_id=? AND rev=?",
-                              (p["id"], building[-1]["rev"])).fetchone()
+                              (p["id"], version["rev"])).fetchone()
         if row is not None:
             split = json.loads(row["split"])
             if isinstance(split, list):
                 cards = [w for w in split if isinstance(w, dict) and isinstance(w.get("id"), str)]
-                return {**p, "rev": building[-1]["rev"], "split": cards}
+                return {**p, "rev": version["rev"], "split": cards}
     return p
 
 
@@ -158,14 +193,14 @@ def _send(db: DB, plan_id: str, doc_id: str, item: dict, *, client=None, store=N
     return False
 
 
-def publish_progress(db: DB, plan_id: str, *, client=None, store=None) -> bool:
+def publish_progress(db: DB, plan_id: str, *, giving_up: bool = False, client=None, store=None) -> bool:
     """PUT progress with ``plans._board``'s states, the claim they belong to (``build.at``,
     unchanged) and the supervisor's agent id as ``session``. True once the Library took it;
     False without a build claim, for a claim the Library refused for good, or when this
     attempt didn't land (recorded, and sent again at the next event). Never raises."""
     try:
         share = _share(db, plan_id)
-        claim = claim_of(share[1]) if share else None
+        claim = claim_here(db, plan_id, share[1], giving_up) if share else None
         if share is None or claim is None:
             return False
         row = _row(db, plan_id, claim)
@@ -187,7 +222,7 @@ def publish_stopped(db: DB, plan_id: str, *, client=None, store=None) -> bool:
     the Library took it; False when nothing was due or it didn't land (recorded). Never raises."""
     try:
         share = _share(db, plan_id)
-        claim = claim_of(share[1]) if share else None
+        claim = claim_here(db, plan_id, share[1], giving_up=True) if share else None    # only a release sends it
         row = _row(db, plan_id, claim) if share is not None and claim is not None else None
         if row is None or row["stopped"] or not row["sent"]:
             return False
@@ -211,7 +246,7 @@ def publish_due(db: DB, plan_id: str, *, client=None, store=None) -> bool | None
     nothing was due; else as :func:`publish_progress`. Never raises."""
     try:
         share = _share(db, plan_id)
-        claim = claim_of(share[1]) if share else None
+        claim = claim_here(db, plan_id, share[1]) if share else None
         if share is None or claim is None:
             return None
         row = _row(db, plan_id, claim)
@@ -241,7 +276,7 @@ def built_here(db: DB, sub: str, org_id: str | None = None) -> list[str]:
             review = json.loads(r["review"] or "{}")
         except ValueError:
             continue
-        if builder_of(review) == sub and claim_of(review) is not None:
+        if builder_of(review) == sub and claim_here(db, r["plan_id"], review) is not None:
             out.append(r["plan_id"])
     return out
 

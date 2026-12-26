@@ -309,6 +309,7 @@ export function refusalText(r: Refusal): string {
     case "task_running": return "Refused while a task is running. Stop the workers first.";
     /* The daemon's text names what holds the plan (which brindle process, since when, its last step). */
     case "release_running": return r.message || "This build is already being released or assigned. Wait for that to finish.";
+    case "built_elsewhere": return r.message || "A newer version of this plan is being built from another copy of it.";
     case "conflict":
       if (r.action === "move") return "This card moved since you looked, so nothing was changed. Check it before trying again.";
       if (!r.changedHands) break;
