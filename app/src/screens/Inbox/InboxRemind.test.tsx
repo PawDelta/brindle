@@ -253,3 +253,45 @@ it.each(["the wait ends", "the account changes"] as const)("sends nothing when %
     : screen.getByTestId("remind-status").textContent).toBeTruthy();
   expect(daemon.chatSent).toEqual([]);
 });
+
+it("posts once when the engine accepts a reminder but its reply is lost and the app restarts", async () => {
+  const { daemon, client, open } = setup();
+  const post = client.chatPost.bind(client);
+  vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {
+    await post(...args);
+    throw new DaemonError("unreachable", "No answer from the engine.", 0);
+  });
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  // A fresh process: the in-memory send is gone, the saved reminder is not, and the outbox still has it.
+  clearChatDrafts();
+  open();
+  const shelf = await openShelf();
+  await shelf.findByText("sending…");
+  fireEvent.click(shelf.getByRole("button", { name: "Remind Ana" }));
+  expect(shelf.queryByRole("textbox")).toBeNull();
+
+  expect(daemon.chatSent).toHaveLength(1);
+  await deliver(daemon);
+  expect(daemon.data.chat!.messages.c_dm1.filter((m) => m.text === "Ping")).toHaveLength(1);
+});
+
+it("sends again with the same key when a lost reply means the engine never got the reminder", async () => {
+  const { daemon, client, open } = setup();
+  const post = vi.spyOn(client, "chatPost");
+  post.mockImplementationOnce(() => Promise.reject(new DaemonError("unreachable", "No answer from the engine.", 0)));
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  clearChatDrafts();
+  open();
+  const { shelf, box } = await write("Ping");
+  await press(box);
+
+  expect(post.mock.calls[1][1].client_id).toBe(post.mock.calls[0][1].client_id);
+  expect(daemon.chatSent).toHaveLength(1);
+  expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
+});

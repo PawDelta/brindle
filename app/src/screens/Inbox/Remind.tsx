@@ -1,7 +1,9 @@
 /* Remind, on a "Sent to teammates" row: a direct message to someone the item waits on, written on the row
    with the item's Library link, and sent through Team chat's own send and outbox. One a day for each item and
    person, remembered per organization and account: the day is used once the message is delivered, and until
-   the outbox says so no second one is posted. The reminder is bound to the row it was opened from. */
+   the outbox says so no second one is posted. The reminder is saved with its key before it is posted, so a
+   reply lost on the way is settled from the outbox and conversation rather than posted again. The reminder is
+   bound to the row it was opened from. */
 
 import { useEffect, useState, type ReactNode } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
@@ -9,7 +11,7 @@ import type { InboxItemDTO, PersonDTO } from "../../api/schema";
 import { quiet } from "../../components/ui";
 import { chatAccountFresh, chatCreationFresh, chatServed, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
-import { postChat } from "../Chat/Pending";
+import { newClientId, postChat, refusedBeforeQueue } from "../Chat/Pending";
 import { Composer, useDraftLink, useDraftText, type ComposerSend } from "../Session/Chat/Composer";
 import { readSaved, save, storageKey } from "./inboxDrafts";
 import { isWaitingApproval } from "./items";
@@ -34,8 +36,12 @@ interface Writing {
   session: string | null;
 }
 
-/* The last reminder posted: `at` is when it was posted, then when it arrived. `text` is kept until it does. */
-interface Sent { at: number; conv: string; client_id: string; state: "sending" | "sent" | "refused" | "discarded"; text?: string }
+/* The last reminder: saved with its key just before it is posted (`posting`), so a reply lost on the way can be
+   settled after a restart. `at` is when it was saved. `text` is kept until it arrives, with what it was sent with. */
+interface Sent {
+  at: number; conv: string; client_id: string; state: "posting" | "sending" | "sent" | "refused" | "discarded";
+  text?: string; mentions?: ComposerSend["mentions"]; library?: string;
+}
 
 /* What became of a posted reminder. The outbox lists every message still waiting or refused, so one it no
    longer lists was delivered, whether or not its body is still cached (deleted, swept, or further back than
@@ -48,6 +54,8 @@ async function outcome(client: DaemonClient, account: ChatAccount, record: Sent)
   const found = page.messages?.find((m) => m.client_id === record.client_id);
   // Gone from the outbox is also what a discard looks like, so a discarded one needs the message itself.
   if (discarded && !found) return record;
+  // A reply lost before the outbox listed it: until the outbox or the conversation shows it, it may never have arrived.
+  if (record.state === "posting" && !found) return record;
   // Accepted limit (supervisor): delivered a day after posting and gone from this page, it is dated by the post.
   return { ...record, state: "sent", at: found?.at ? found.at * 1000 : record.at, text: undefined };
 }
@@ -65,6 +73,10 @@ const blocking = (key: string) => {
   const sent = readSaved<Sent>(key);
   return sent && (sent.state === "sending" || (sent.state === "sent" && today(sent.at))) ? sent : undefined;
 };
+
+/* The message a saved reminder was posted with: the same text, mentions and linked item. */
+const sameMessage = (saved: Sent, message: ComposerSend, linked?: string) => saved.text === message.text
+  && JSON.stringify(saved.mentions) === JSON.stringify(message.mentions) && saved.library === linked;
 
 /* The same wait, still on this person. */
 const stillWaiting = (inbox: readonly InboxItemDTO[], { item, person }: Writing) => inbox.some((now) =>
@@ -150,10 +162,10 @@ export function useRemind(client: DaemonClient, session: string | null) {
     };
     check();
     const record = sentKey(to.account, to.item, to.person);
-    // An unsent one may have been sent again from Team chat since: ask before posting another. A failed
-    // question throws, so nothing is posted and the draft stays.
+    // An unsent one may have been sent again from Team chat since, and a posting one may have arrived with its
+    // reply lost: ask before posting another. A failed question throws, so nothing is posted and the draft stays.
     const last = readSaved<Sent>(record);
-    if (last?.state === "refused" || last?.state === "discarded") {
+    if (last?.state === "refused" || last?.state === "discarded" || last?.state === "posting") {
       const now = await outcome(client, to.account, last);
       check();
       const current = readSaved<Sent>(record);
@@ -164,18 +176,42 @@ export function useRemind(client: DaemonClient, session: string | null) {
     if (blocked) throw new Error(blocked.state === "sending"
       ? `Your last reminder to ${fullName(to.person)} is still on its way.`
       : `You already reminded ${fullName(to.person)} today.`);
+    // Still posting: the same message replays its key, which the engine answers with the one message. Any other
+    // text waits until that key is known, so it is not posted under a new one.
+    const latest = readSaved<Sent>(record);
+    const pending = latest?.state === "posting" ? latest : undefined;
+    if (pending && !sameMessage(pending, message, linked)) {
+      throw new Error(`Your last reminder to ${fullName(to.person)} may not have arrived. Send it again unchanged.`);
+    }
     const { rejoins } = store.getState().chat;
-    const made = await client.chatCreate({ type: "dm", members: [{ kind: "person", id: to.person.sub }] }, to.account);
-    check();
-    const current = store.getState().chat;
-    if (!chatCreationFresh(current, rejoins, made.conv)) throw new Error("That conversation changed. Try again.");
-    store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
-    const { client_id, state } = await postChat(store, client,
-      { conv: made.conv, account: to.account, membership: rejoins.get(made.conv), draft: key, library: () => linked ?? null }, message);
-    if (state === "refused") throw new Error("The server refused it.");
-    const sent = state === "sent";
-    save(record, { at: Date.now(), conv: made.conv, client_id, state: sent ? "sent" : "sending",
-      ...(sent ? {} : { text: message.text }) } satisfies Sent);
+    // A replay goes to the conversation it was posted in: the key is only the same message there.
+    let conv = pending?.conv;
+    if (!conv) {
+      const made = await client.chatCreate({ type: "dm", members: [{ kind: "person", id: to.person.sub }] }, to.account);
+      check();
+      const current = store.getState().chat;
+      if (!chatCreationFresh(current, rejoins, made.conv)) throw new Error("That conversation changed. Try again.");
+      store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
+      conv = made.conv;
+    }
+    const target = conv;
+    const client_id = pending?.client_id ?? newClientId();
+    const keep = (state: Sent["state"]): Sent => ({ at: Date.now(), conv: target, client_id, state,
+      ...(state === "sent" ? {} : { text: message.text, mentions: message.mentions, ...(linked ? { library: linked } : {}) }) });
+    let answer: Awaited<ReturnType<typeof postChat>>;
+    try {
+      answer = await postChat(store, client, { conv: target, account: to.account, membership: rejoins.get(target),
+        draft: key, library: () => linked ?? null, clientId: client_id, posting: () => save(record, keep("posting")) }, message);
+    } catch (error) {
+      if (refusedBeforeQueue(error)) save(record, keep("refused"));
+      throw error;
+    }
+    if (answer.state === "refused") {
+      save(record, keep("refused"));
+      throw new Error("The server refused it.");
+    }
+    const sent = answer.state === "sent";
+    save(record, keep(sent ? "sent" : "sending"));
     setSaved((n) => n + 1);
     setWriting((now) => now === to ? undefined : now);
     setNotice({ text: sent ? `Reminder sent to ${fullName(to.person)}` : `Sending your reminder to ${fullName(to.person)}` });
