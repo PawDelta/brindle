@@ -5,6 +5,7 @@ import type { SessionDTO } from "../../api/schema";
 import { FakeDaemon, freshProviders, TOKEN } from "../../test/fakeDaemon";
 import { REPO, root, worker } from "../../test/fixtures";
 import { NewSession } from ".";
+import { createNewDraft, NewDraftContext } from "./draft";
 
 afterEach(cleanup);
 
@@ -86,6 +87,38 @@ describe("NewSession", () => {
     await startButton();
     expect(prompt).toHaveProperty("value", "");
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it.each(["was picked, then another's New session was opened", "was added, and the page left before the list had it"])("comes back to the project that %s", async (which) => {
+    const added = which.startsWith("was added");
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], workspaces: [root], sessions: [] });
+    const fetch = daemon.fetch;
+    let list!: () => void;
+    const held = new Promise<void>((resolve) => (list = resolve));
+    daemon.fetch = async (input, init) => {
+      if (daemon.opened.length && (init?.method ?? "GET") === "GET" && new URL(String(input)).pathname.endsWith("/repos")) await held;
+      return fetch(input, init);
+    };
+    const { client, store } = connectDaemon(daemon);
+    const draft = createNewDraft();
+    // Each visit is a composer of its own, as going elsewhere and back makes it.
+    const visit = (n: number, initialRepo?: string) => inTestContext(
+      <NewDraftContext.Provider value={draft}><NewSession key={n} client={client} onOpen={vi.fn()} initialRepo={initialRepo} pickFolder={() => Promise.resolve("/home/u/site")} /></NewDraftContext.Provider>,
+      { client, store }, { daemon: true, sessions: true });
+    const { rerender } = render(visit(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Project: proj" }));
+    if (added) {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Open a folder…" }));
+      await waitFor(() => expect(daemon.opened).toHaveLength(1));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Add a project" })).toBeNull());
+    } else {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /^other/ }));
+      rerender(visit(2, REPO));
+    }
+    expect(screen.getByRole("button", { name: "Project: proj" })).toBeTruthy();
+    rerender(visit(3));
+    list();
+    expect(await screen.findByRole("button", { name: added ? "Project: site" : "Project: other" })).toBeTruthy();
   });
 
   it("the prompt and files cannot change once the start is sent", async () => {

@@ -13,16 +13,16 @@ export interface NewDraft {
   name: string;
   branch: string;
   chatPrivate: boolean;
-  /* The project it is for: the one the composer shows, or showed last. A start held for another leaves it alone. */
+  /* The project the composer shows, or showed last. A start held for another leaves the draft alone. */
   repo?: string;
-  /* The person picked or added that project: kept like what they write. */
-  picked: boolean;
+  /* The project the person chose, to come back to: the last one picked, added or written for. Not one only shown. */
+  picked?: string;
   /* One start or resume at a time. "waiting": something comes first (a Git identity being saved) or a session is
      being resumed, and the draft can still change. "out": this draft is being sent, and changes no more. */
   start: "waiting" | "out" | null;
 }
 
-const EMPTY: NewDraft = { prompt: "", files: [], reading: [], reads: Promise.resolve(), name: "", branch: "", chatPrivate: false, picked: false, start: null };
+const EMPTY: NewDraft = { prompt: "", files: [], reading: [], reads: Promise.resolve(), name: "", branch: "", chatPrivate: false, start: null };
 
 export function createNewDraft() {
   let now = EMPTY;
@@ -39,9 +39,7 @@ export function createNewDraft() {
       if (now.start !== "out") set(next);
     },
     /* It went through, in `repo`: nothing of it is left to send again. Another project picked meanwhile stays picked. */
-    sent: (repo: string) => set({ ...EMPTY, picked: now.picked && now.repo !== repo }),
-    /* The project to come back to: one picked, or that of a draft with something in it or on its way. */
-    leftFor: () => (now.picked || now.prompt || now.files.length || now.reading.length || now.name || now.branch || now.chatPrivate || now.start ? now.repo : undefined),
+    sent: (repo: string) => set({ ...EMPTY, picked: now.picked === repo ? undefined : now.picked }),
     watch: (tell: () => void) => {
       watchers.add(tell);
       return () => void watchers.delete(tell);

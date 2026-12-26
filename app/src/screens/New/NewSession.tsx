@@ -106,10 +106,10 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   const [attempt, setAttempt] = useState(0);
   const draft = useNewDraft();
   /* The project to start in: as opened, else the one a draft left here was for; or the one just added. */
-  const [chosen, setChosen] = useState(() => initialRepo ?? draft.leftFor());
+  const [chosen, setChosen] = useState(() => initialRepo ?? draft.get().picked);
   const choose = (repo: string) => {
     setChosen(repo);
-    draft.set({ picked: true });
+    draft.set({ picked: repo });
   };
   /* The way of adding a project this screen was opened for, until a project is added: the
      composer that mounts once there is one must not open the picker or the clone form again. */
@@ -197,7 +197,8 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   // A project being added from the project menu: how, and which ask (each one opens afresh).
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
   const { prompt, files, reading, name: sessionName, branch, chatPrivate, start: underWay } = useDraftNow(draft);
-  const edit = (next: Partial<NewDraft>) => draft.edit(next);
+  // Written for the project shown, or the one just added that the list doesn't have yet.
+  const edit = (next: Partial<NewDraft>) => draft.edit({ ...next, picked: chosen ?? repo });
   useLayoutEffect(() => draft.set({ repo }), [draft, repo]);
   // Whether the draft is still for this project: another may be picked, here or in a composer opened since.
   const stillHere = () => draft.get().repo === repo;
