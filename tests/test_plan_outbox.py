@@ -424,7 +424,7 @@ def test_f3_a_chat_send_goes_through_the_plan_outbox(db):
     assert result == {"rows": [], "busy": None}
     assert sent == [("/messages", {"text": "hello", "idempotency_key": "k1"})]
     row = again.conn.execute("SELECT state, payload FROM plan_outbox WHERE client_id='k1'").fetchone()
-    assert (row["state"], row["payload"]) == ("sent", "{}")
+    assert (row["state"], row["payload"]) == ("sent", '{"text": "hello"}')
 
     # The same key written again (a double click) is not a second message.
     plan_outbox.deliver_chat(again, "usr_me", doc, lambda tail, body: sent.append((tail, body)), item=item)
