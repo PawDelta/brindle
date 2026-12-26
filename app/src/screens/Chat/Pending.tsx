@@ -11,6 +11,7 @@ import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
 import { personName, useChatPeople } from "./people";
+import { discardReminder } from "../Inbox/inboxDrafts";
 
 /* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
 export function newClientId(): string {
@@ -188,6 +189,7 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
               if (!conv) throw new Error("Missing conversation.");
               // Gone, or chat off: no account to hold it to. The daemon discards only its own account's rows.
               await client.chatDiscard(conv, pending.client_id, removed ? undefined : requireAccount());
+              discardReminder(pending.client_id);
               if (!fresh()) return;
               store.dispatch({ type: "chat_pending", mode: "discard", pending });
             })}>Discard</button>

@@ -34,8 +34,24 @@ interface Writing {
   session: string | null;
 }
 
-/* The last reminder posted: `at` is when it was posted, then when it arrived. `text` is kept until it does. */
-interface Sent { at: number; conv: string; client_id: string; state: "sending" | "sent" | "refused"; text?: string }
+/* The last reminder posted: `at` is when it was posted, then when it arrived; `after` is the conversation's
+   head when it was posted, so it arrives past it. `text` is kept until it does. */
+interface Sent { at: number; conv: string; client_id: string; after: number; state: "sending" | "sent" | "refused"; text?: string }
+
+/* What became of a posted reminder, found by its key: delivered (every cached message past `after` is read,
+   however many have followed), still in the outbox, or unknown (no state). */
+async function outcome(client: DaemonClient, account: ChatAccount, record: Sent) {
+  for (let after = record.after; ;) {
+    const page = await client.chatMessages(record.conv, { after }, account);
+    const found = page.messages?.find((m) => m.client_id === record.client_id);
+    if (found) return { state: "sent", at: found.at ? found.at * 1000 : Date.now() };
+    const last = page.messages?.at(-1)?.seq;
+    if (last === undefined || last <= after) {
+      return { state: page.pending?.find((p) => p.client_id === record.client_id)?.state, at: record.at };
+    }
+    after = last;
+  }
+}
 
 export const firstName = (name?: string | null) => name?.trim().split(/\s+/)[0] || "teammate";
 const fullName = (person: PersonDTO) => person.name?.trim() || "your teammate";
@@ -93,7 +109,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
     return () => { live = false; };
   }, [asked, served, chat.avatarRevision]);
 
-  // Where each reminder still on its way has got to: the conversation's own page says.
+  // Where each reminder still on its way has got to: the conversation says.
   useEffect(() => {
     if (!account || !served) return;
     let live = true;
@@ -102,16 +118,13 @@ export function useRemind(client: DaemonClient, session: string | null) {
       const key = sentKey(account, item, person);
       const record = readSaved<Sent>(key);
       if (!record || record.state === "sent") continue;
-      client.chatMessages(record.conv, {}, account).then((page) => {
+      outcome(client, account, record).then(({ state, at }) => {
         const now = readSaved<Sent>(key);
         if (!live || !chatAccountFresh(store.getState().chat, account)
           || now?.client_id !== record.client_id || now.state !== record.state) return;
-        const arrived = page.messages?.find((m) => m.client_id === record.client_id);
-        const state = arrived ? "sent" : page.pending?.find((p) => p.client_id === record.client_id)?.state;
-        // Neither cached nor waiting: between the two. Only an earlier day's is given up.
-        const next = state === "sent" ? { ...record, at: arrived?.at ? arrived.at * 1000 : Date.now(), state, text: undefined }
-          : state ? { ...record, state: state === "refused" ? "refused" as const : "sending" as const }
-          : record.state === "sending" && !today(record.at) ? { ...record, state: "refused" as const } : record;
+        // Unknown stays as it was: it may yet arrive, so nothing else is posted.
+        const next: Sent = state === "sent" ? { ...record, at, state, text: undefined }
+          : { ...record, state: state === "refused" ? "refused" : state ? "sending" : record.state };
         if (next.state === record.state) return;
         save(key, next);
         setSaved((n) => n + 1);
@@ -152,7 +165,8 @@ export function useRemind(client: DaemonClient, session: string | null) {
       { conv: made.conv, account: to.account, membership: rejoins.get(made.conv), draft: key, library: () => linked ?? null }, message);
     if (state === "refused") throw new Error("The server refused it.");
     const sent = state === "sent";
-    save(record, { at: Date.now(), conv: made.conv, client_id, state: sent ? "sent" : "sending",
+    save(record, { at: Date.now(), conv: made.conv, client_id, after: current.convs[made.conv]?.head ?? made.head ?? 0,
+      state: sent ? "sent" : "sending",
       ...(sent ? {} : { text: message.text }) } satisfies Sent);
     setSaved((n) => n + 1);
     setWriting((now) => now === to ? undefined : now);

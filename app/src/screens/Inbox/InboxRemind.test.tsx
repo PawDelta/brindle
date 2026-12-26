@@ -4,6 +4,7 @@ import { DaemonError } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { connectDaemon, inTestContext } from "../../test/harness";
+import { PendingRow } from "../Chat/Pending";
 import { clearChatDrafts } from "../Session/Chat/Composer";
 import { InboxScreen } from "./InboxScreen";
 
@@ -97,6 +98,38 @@ it("gives the day back, with the text, when the outbox refuses it later", async 
   expect(again.value).toBe("Ping");
   await press(again);
   expect(daemon.chatSent).toHaveLength(2);
+});
+
+it("finds a delivery that newer messages have pushed off the conversation's last page", async () => {
+  const { daemon, open } = setup();
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+  await deliver(daemon);
+  await act(async () => {
+    for (let seq = 2; seq <= 61; seq++) daemon.chatArrive("c_dm1", { seq, text: "later", at: Date.now() / 1000 });
+  });
+
+  open();
+  const shelf = await openShelf();
+  await shelf.findByRole("button", { name: /Audit log export.*reminded just now/ });
+});
+
+it("gives the day back when the refused message is discarded in Team chat before the Inbox saw it", async () => {
+  const { daemon, client, store, open } = setup();
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+  const [row] = daemon.data.chat!.pending;
+  Object.assign(row, { state: "refused", code: "forbidden" });
+  const thread = render(inTestContext(<PendingRow client={client} pending={row} me="owner" />, { store, client }));
+  await act(async () => { fireEvent.click(thread.getByRole("button", { name: "Discard" })); });
+  thread.unmount();
+
+  open();
+  const shelf = await openShelf();
+  const button = await shelf.findByRole("button", { name: "Remind Ana" });
+  expect(button.getAttribute("aria-disabled")).toBeNull();
 });
 
 it("does not offer someone Team chat can't message", async () => {
