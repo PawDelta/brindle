@@ -250,8 +250,6 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
                 except OSError:
                     break
                 parent = parent.parent
-        if _ignored_files(tree):
-            raise RuntimeError(f"Review checkout changed at {tree}")
 
     if ws is not None:
         def owned() -> None:
