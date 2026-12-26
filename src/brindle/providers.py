@@ -3237,6 +3237,11 @@ class _AgyProbe:
 
 _AGY_PROBES = SingleFlight()
 SIGNED_OUT_TTL = 60     # seconds a definite "agy isn't signed in" is shared; a launch asks again (it invalidates)
+LOGIN_CHECK_TTL = 3     # the same during a sign-in: the app checks 3 s after each answer (ProviderSignIn's CHECK_MS)
+_AGY_NO_KEY = ("Antigravity is set to the Gemini API (modelProvider \"gemini\" in "
+               f"{AGY_SETTINGS}) but GEMINI_API_KEY isn't set: set it in the "
+               "environment or a profile's `env`, or remove modelProvider and run "
+               "`agy` to sign in, then try again")
 
 
 def _agy_login_file() -> Path:
@@ -3244,18 +3249,28 @@ def _agy_login_file() -> Path:
 
 
 def agy_login_opened() -> None:
-    """A sign-in to agy is starting in brindle. It ends in the keychain, which brindle doesn't
-    watch: for SIGNED_IN_TTL no signed-out answer is reused, so its end shows at the next check."""
+    """A sign-in to agy is starting in brindle, for this process's home folder."""
     path = _agy_login_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch()
+    path.write_text(str(Path.home()))
 
 
-def _agy_login_may_end() -> bool:
-    try:
-        return time.time() - _agy_login_file().stat().st_mtime < SIGNED_IN_TTL
-    except OSError:
-        return False
+def _signed_out_fresh(kept: _AgyProbe, env: Mapping[str, str]) -> bool:
+    """Whether a signed-out answer still stands. A sign-in opened in brindle since voids it, and
+    ends in the keychain, which brindle doesn't watch (agy itself stays open): while one may be
+    under way a new answer is shared for less than the app's wait between two checks of it."""
+    age, limit = time.time() - kept.checked_at, SIGNED_OUT_TTL
+    if kept.reason != _AGY_NO_KEY:      # signing in doesn't supply a missing key
+        try:
+            opened = _agy_login_file().stat().st_mtime
+            same_home = _agy_login_file().read_text() == env.get("HOME", str(Path.home()))
+        except OSError:
+            same_home = False
+        if same_home and kept.checked_at <= opened:
+            return False
+        if same_home and time.time() - opened < SIGNED_IN_TTL:
+            limit = LOGIN_CHECK_TTL
+    return 0 <= age < limit
 
 
 # What picks agy's account and models. The rest of an environment (its terminal, its session)
@@ -3337,10 +3352,9 @@ def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
     def reusable(kept: _AgyProbe) -> bool:
         if not sign_in:
             return models_fresh(kept)
-        age = time.time() - kept.checked_at
         if kept.reason:     # definitely signed out (no answer is never reused)
-            return 0 <= age < SIGNED_OUT_TTL and not _agy_login_may_end()
-        return kept.confirmed and 0 <= age < SIGNED_IN_TTL
+            return _signed_out_fresh(kept, env)
+        return kept.confirmed and 0 <= time.time() - kept.checked_at < SIGNED_IN_TTL
 
     def ask() -> _AgyProbe:
         before = _read_agy_probe(path, rev)
@@ -3375,10 +3389,7 @@ def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
             reason = None
             text = res[1].lower()
             if "gemini_api_key" in text and "not set" in text:
-                reason = ("Antigravity is set to the Gemini API (modelProvider \"gemini\" in "
-                          f"{AGY_SETTINGS}) but GEMINI_API_KEY isn't set: set it in the "
-                          "environment or a profile's `env`, or remove modelProvider and run "
-                          "`agy` to sign in, then try again")
+                reason = _AGY_NO_KEY
             elif "please sign in" in text or "not logged in" in text:
                 reason = ("Antigravity isn't signed in: run `agy` and sign in with your Google "
                           "account (or set GEMINI_API_KEY with modelProvider \"gemini\" in "

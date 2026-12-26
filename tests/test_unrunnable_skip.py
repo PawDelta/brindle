@@ -191,7 +191,7 @@ def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatc
     now[0] += providers.SIGNED_OUT_TTL
     assert providers.signed_out("antigravity") == why
     assert len(runs) == 2
-    # A launch's refresh, and a sign-in opened in the app, both make the next check ask agy.
+    # A launch's refresh makes the next check ask agy.
     now[0] += 1
     providers.invalidate_signed_in()
     for provider in (None, "antigravity"):
@@ -199,9 +199,32 @@ def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatc
     now[0] += 1
     assert [providers.signed_out("antigravity") for _ in range(2)] == [why] * 2
     assert len(runs) == 3
+
+    # A sign-in opened in brindle voids that answer, for its own home folder only.
+    signed_in, other, keyless = [], {"HOME": "/other"}, {"GOOGLE_CLOUD_PROJECT": "keyless"}
+
+    def probe(argv, env):
+        runs.append(argv)
+        if env.get("GOOGLE_CLOUD_PROJECT"):
+            return 1, "GEMINI_API_KEY is not set"
+        return (0, "gemini-4-hydrogen\n") if signed_in else (1, "Please sign in to view available models")
+
+    monkeypatch.setattr(providers, "_auth_probe", probe)
+    assert providers.signed_out("antigravity", other) and providers.signed_out("antigravity", keyless)
+    assert len(runs) == 5
+    now[0] += 1
     provider_homes.login_env("antigravity")
-    monkeypatch.setattr(providers, "_auth_probe", lambda *args: (0, "gemini-4-hydrogen\n"))
+    os.utime(providers._agy_login_file(), (now[0], now[0]))
+    now[0] += 1
+    assert providers.signed_out("antigravity", other) and providers.signed_out("antigravity", keyless)
+    assert len(runs) == 5
+    # Left unfinished, checks share its fresh answer; finished, the app's next check sees it.
+    assert [providers.signed_out("antigravity") for _ in range(3)] == [why] * 3
+    assert len(runs) == 6
+    signed_in.append(True)
+    now[0] += providers.LOGIN_CHECK_TTL
     assert providers.signed_out("antigravity") is None
+    assert len(runs) == 7
 
 
 def test_antigravity_login_quiet_catalog_never_waits_or_crosses_projects(account, monkeypatch, tmp_path):
