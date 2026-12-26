@@ -89,6 +89,64 @@ function heardHere(id: number, payload: { seq: number; root?: number; reply?: nu
 const signedIn = (me: object = {}, conv: object = {}): ChatStateDTO => ({ on: true, org: "o_acme",
   me: { sub: "u_me", notify: "mentions", ...me }, conversations: [{ conv: "c_general", name: "general", ...conv }] });
 
+it("keeps missed messages across a quit during a pause", async () => {
+  vi.useFakeTimers();
+  const notify = vi.fn();
+  const sink = tauriSink({ isPermissionGranted: async () => true, requestPermission: async () => "granted",
+    sendNotification: notify, registerActionTypes: async () => {}, onAction: async () => {} }, undefined, null);
+  const message: InboxItemDTO = { kind: "chat_mention", reason: "", created_at: 150, read: false,
+    item_key: "chat:c_general:4", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 } };
+  const launch = (at: number, inbox: InboxItemDTO[], pause = 0) => {
+    vi.setSystemTime(at * 1000);
+    const store = createAppStore();
+    const stop = watchInbox(store, { notify: sink.notify, count: () => {} });
+    store.dispatch({ type: "chat_state", state: signedIn({ pause_until: pause }) });
+    store.dispatch({ type: "snapshot", workspaces: [], inbox });
+    return stop;
+  };
+  try {
+    launch(100, [])();
+    launch(200, [message], 300)();
+    expect(notify).not.toHaveBeenCalled();
+    const stop = launch(400, [message]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notify).toHaveBeenCalledTimes(1);
+    stop();
+    launch(500, [message])();
+    expect(notify).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("delivers the remaining missed row when another is read during permission", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(100_000);
+  const first = createAppStore();
+  const stopFirst = watchInbox(first, { notify: () => {}, count: () => {} });
+  first.dispatch({ type: "chat_state", state: signedIn() });
+  first.dispatch({ type: "snapshot", workspaces: [], inbox: [] });
+  stopFirst();
+  vi.setSystemTime(200_000);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const sent = vi.fn();
+  const sink = tauriSink({ isPermissionGranted: async () => { await pending; return true; },
+    requestPermission: async () => "granted", sendNotification: sent,
+    registerActionTypes: async () => {}, onAction: async () => {} }, undefined, null);
+  const store = createAppStore();
+  const stop = watchInbox(store, { notify: sink.notify, count: () => {} });
+  const message = (seq: number): InboxItemDTO => ({ kind: "chat_mention", reason: "", created_at: 150, read: false,
+    item_key: `chat:c_general:${seq}`, chat: { key: `chat:c_general:${seq}`, org: "o_acme", conv: "c_general", seq } });
+  try {
+    store.dispatch({ type: "chat_state", state: signedIn() });
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [message(4), message(5)] });
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [{ ...message(4), read: true }, message(5)] });
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][0].extra.url).toContain("seq=5");
+  } finally { stop(); vi.useRealTimers(); }
+});
+
 it("chat_reliability announces missed mentions and DMs once on the first owned read", async () => {
   vi.useFakeTimers();
   try {

@@ -456,7 +456,7 @@ export type ChatAction =
   | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
-  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean; unread_messages?: number | null }
+  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean; unread_messages?: number | null; behind?: boolean }
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
@@ -828,7 +828,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const head = row.head ?? 0;
       // The answer saw every event this row has. If the row has moved on since (a refresh came in first), a
       // newer head wins.
-      const covers = (action.head ?? 0) >= head;
+      const covers = (action.head ?? 0) >= head && !(action.behind && !row.behind);
       // Read to the head, nothing is left to count; short of it, what the daemon counted past the new marker.
       // A count from before the row's newest events says nothing of them: it is dropped, and the rows are
       // read again for the daemon's own.
@@ -836,7 +836,8 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const convs = { ...state.convs, [action.conv]: { ...row, read_seq: action.read_seq, mentions: action.mentions,
         // Only the daemon knows if the tail consists entirely of plan notices.
         unread: head > action.read_seq && !(action.unread === false && covers),
-        unread_messages: action.read_seq >= head ? 0 : covers ? action.unread_messages : undefined } };
+        unread_messages: action.read_seq >= head ? 0 : covers ? action.unread_messages
+          : action.behind && !row.behind && action.head === head && action.read_seq === row.read_seq ? row.unread_messages : undefined } };
       return { ...state, convs, reread: stale ? state.reread + 1 : state.reread };
     }
     case "chat_me":

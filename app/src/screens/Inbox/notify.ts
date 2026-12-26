@@ -32,10 +32,12 @@ export interface InboxSink {
   /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action,
      or the chat message (a brindle://chat link) a click on it opens.
      `session`: the session (root id) whose item it is, for a sink whose click shows it. */
-  notify(title: string, body: string, link?: string, session?: string, current?: () => boolean): void;
+  notify(title: string, body: string, link?: string, session?: string, current?: () => boolean | Delivery): void;
   /* The tray / menu-bar badge (src-tauri set_inbox_count). */
   count(n: number): void;
 }
+
+type Delivery = { title: string; body: string; link?: string; session?: string; delivered: () => void };
 
 export const READY_TITLE = "Ready for a pull request";
 const PR_OPENED_HISTORY_KEY = "brindle.inbox.pr-opened-history";
@@ -79,12 +81,12 @@ function savePrHistory(storageKey: string, history: string[]): void {
 }
 
 // Only an Inbox read owned by this person can advance their last-seen time.
-function recordChatRead(org: string, sub: string, first: boolean): number | null {
+function recordChatRead(org: string, sub: string, first: boolean, write = true): number | null {
   const key = `brindle.inbox.chat-last-seen.${JSON.stringify([org, sub])}`;
   const now = Math.floor(Date.now() / 1000);
   try {
     const saved = first ? localStorage.getItem(key) : null;
-    localStorage.setItem(key, JSON.stringify(now));
+    if (write) localStorage.setItem(key, JSON.stringify(now));
     if (!saved) return null;
     const previous = JSON.parse(saved);
     return Number.isSafeInteger(previous) && previous > 0 && previous <= now ? previous : null;
@@ -103,6 +105,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
   const startedAt = Math.floor(Date.now() / 1000);
   let seen: Set<string> | null = null;
   let seenChat = false;
+  let pendingMissed = false;
   const seenPrs = loadPrHistory(PR_OPENED_HISTORY_KEY);
   const seenDecisions = savedPrDecisions();
   let last: InboxItemDTO[] | null = null;
@@ -228,6 +231,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
       heldGen = state.chat.gen;
       held.clear();
       told.clear();
+      pendingMissed = false;
     }
     const prefs = chatPrefs(state);
     const canNotify = (item: InboxItemDTO) => {
@@ -243,7 +247,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
       const keys = new Set(inbox.map(itemKey));
       for (const key of held.keys()) if (!keys.has(key)) held.delete(key);
       const account = state.chatInboxSynced && verifiedChatAccount(chat);
-      const since = account ? recordChatRead(account.org, account.sub, !seenChat) : null;
+      const since = account ? recordChatRead(account.org, account.sub, !seenChat, false) : null;
       const active = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       let prsChanged = false;
       let decisionsChanged = false;
@@ -290,25 +294,53 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
       seen = keys;
       // The first owned read establishes which chat keys were already waiting.
       seenChat = state.chatInboxSynced;
+      if (account && !pendingMissed && ![...held.values()].includes("missed")) recordChatRead(account.org, account.sub, false);
     }
     // The pause over: what arrived meanwhile and still shows, unread, is raised now. While it lasts, the
     // badge and the Inbox still update, and a wake is set for its end.
     if (held.size && !paused) {
       const shown = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       const missed: Notice[] = [];
+      const missedItems: InboxItemDTO[] = [];
       for (const item of inbox) {
         const source = held.get(itemKey(item));
         if (!source || !shown.has(item) || item.read || !canNotify(item)) continue;
         if (source === "live") raise(item);
-        else if (item.chat && !prefs.muted?.has(item.chat.conv)) raise(item, missed);
+        else if (item.chat && !prefs.muted?.has(item.chat.conv)) { raise(item, missed); missedItems.push(item); }
       }
       held.clear();
-      if (missed.length === 1) {
-        const { title, body, link, session, current } = missed[0];
-        sink.notify(title, body, link, session, current);
-      } else if (missed.length > 1) {
-        sink.notify("Team chat", `${missed.length} new messages for you`, INBOX_LINK, undefined,
-          () => missed.every((notice) => notice.current()));
+      if (!missed.length && !pendingMissed) {
+        const account = state.chatInboxSynced && verifiedChatAccount(chat);
+        if (account) recordChatRead(account.org, account.sub, false);
+      }
+      if (missed.length) {
+        const account = verifiedChatAccount(chat);
+        const generation = heldGen;
+        const markAt = Math.floor(Date.now() / 1000);
+        pendingMissed = true;
+        const delivered = () => {
+          if (!account || stopped || heldGen !== generation || !chatAccountFresh(store.getState().chat, account)) return;
+          pendingMissed = false;
+          try { localStorage.setItem(`brindle.inbox.chat-last-seen.${JSON.stringify([account.org, account.sub])}`, JSON.stringify(markAt)); } catch { /* Storage may be unavailable. */ }
+        };
+        const select = (): boolean | Delivery => {
+          if (!stopped && heldGen === generation && account && chatAccountFresh(store.getState().chat, account) && chatPaused(chatPrefs(store.getState()))) {
+            pendingMissed = false;
+            for (const item of missedItems) {
+              if (!item.chat) continue;
+              held.set(itemKey(item), "missed");
+              if (item.chat.seq) told.delete(toldKey(item.chat.org, item.chat.conv, chat.rejoins.get(item.chat.conv), item.chat.seq));
+            }
+            check();
+            return false;
+          }
+          const remaining = missed.filter((notice) => notice.current());
+          if (!remaining.length) { if (!stopped && !chatPaused(chatPrefs(store.getState()))) delivered(); return false; }
+          if (remaining.length === 1) return { ...remaining[0], delivered };
+          return { title: "Team chat", body: `${remaining.length} new messages for you`, link: INBOX_LINK, delivered };
+        };
+        const first = missed[0];
+        sink.notify(first.title, first.body, missed.length === 1 ? first.link : INBOX_LINK, first.session, select);
       }
     }
     const until = paused && (held.size || chat.here.some((e) => !heard.has(e))) ? (prefs.pauseUntil ?? 0) * 1000 : 0;
@@ -405,19 +437,24 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
       void permitted().then(async (ok) => {
         if (!ok) return;
         if (toast) {
-          if (!current()) return;
+          const selected = current();
+          if (!selected) return;
           try {
-            await toast({ title, body, link, session });
+            await toast(typeof selected === "object" ? selected : { title, body, link, session });
+            if (typeof selected === "object") selected.delivered();
             return;
           } catch {
             // The plugin's notification still says it.
           }
         }
         if (link) await listen();
-        if (!current()) return;
+        const selected = current();
+        if (!selected) return;
+        if (typeof selected === "object") ({ title, body, link, session } = selected);
         if (link) {
           api.sendNotification({ title, body, ...(inAppLink(link) ? {} : { actionTypeId: PR_ACTIONS }), extra: { url: link } });
         } else api.sendNotification({ title, body });
+        if (typeof selected === "object") selected.delivered();
       });
     },
     count(n) {
