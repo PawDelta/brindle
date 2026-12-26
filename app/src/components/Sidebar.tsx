@@ -203,8 +203,9 @@ function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark,
 }
 
 /* Team chat's place, while it has one: what its rows' marks add up to. `needs` counts what is for the
-   person (mentions and direct messages), and `says` names it. */
-function useChatPlace(): { shown: boolean; needs: number; unread: boolean; says?: string } {
+   person (mentions and direct messages), `uncounted` is a direct message for them that has no count yet,
+   and `says` names it all. */
+function useChatPlace(): { shown: boolean; needs: number; uncounted: boolean; unread: boolean; says?: string } {
   const shown = useAppState((s) => chatListed(s.chat));
   const order = useAppState((s) => s.chat.order);
   const convs = useAppState((s) => s.chat.convs);
@@ -213,8 +214,10 @@ function useChatPlace(): { shown: boolean; needs: number; unread: boolean; says?
   const mentions = sum("mention");
   const direct = sum("direct");
   const unread = marks.some((m) => m.state !== "none");
-  const says = [mentions > 0 && `${mentions} ${mentions === 1 ? "mention" : "mentions"}`, direct > 0 && `${direct} ${direct === 1 ? "direct message" : "direct messages"}`].filter(Boolean).join(", ");
-  return { shown, needs: mentions + direct, unread, says: says || (unread ? "unread" : undefined) };
+  const uncounted = marks.some((m) => m.state === "direct" && m.count === 0);
+  const says = [mentions > 0 && `${mentions} ${mentions === 1 ? "mention" : "mentions"}`,
+    direct > 0 ? `${direct} ${direct === 1 ? "direct message" : "direct messages"}` : uncounted && "direct message"].filter(Boolean).join(", ");
+  return { shown, needs: mentions + direct, uncounted, unread, says: says || (unread ? "unread" : undefined) };
 }
 
 /* The Library's place: a dot while designs wait on the person. Pressed again, or ⌘L, it goes back to
@@ -852,12 +855,12 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   const row = (r: (typeof rows)[number]) => {
     const current = route.screen === "chat" && route.conv === r.conv;
     // c2's marks (UC-60, UC-61): a bold name for unread messages, and with it a number in the "needs you"
-    // colour for mentions and for a direct conversation's unread messages; a muted conversation shows only
-    // a mention. The button's name says the same.
+    // colour for mentions and for a direct conversation's unread messages (a dot in that colour until they
+    // are counted); a muted conversation shows only a mention. The button's name says the same.
     const mark = convMark(r);
     const people = r.type === "dm" ? peopleFor(r) : undefined;
     const label = convTitle(r, people);
-    const says = [label, mark.state === "mention" ? `${mark.count} ${mark.count === 1 ? "mention" : "mentions"}` : mark.state === "direct" ? `${mark.count} unread` : mark.state === "unread" && "unread", r.muted && "muted"].filter(Boolean).join(", ");
+    const says = [label, mark.state === "mention" ? `${mark.count} ${mark.count === 1 ? "mention" : "mentions"}` : mark.state === "direct" && mark.count > 0 ? `${mark.count} unread` : mark.state !== "none" && "unread", r.muted && "muted"].filter(Boolean).join(", ");
     return (
       <li key={r.conv}>
         <button type="button" aria-label={says} data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
@@ -870,6 +873,7 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
           ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
           <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
           {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-sap px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-on-sap" data-testid="conv-count">{mark.count}</span>}
+          {mark.state === "direct" && mark.count === 0 && <span className="mr-[5.5px] size-[7px] shrink-0 rounded-full bg-sap" data-testid="conv-dot" aria-hidden="true" />}
           {r.muted && <span aria-hidden="true" className="flex shrink-0 text-ink-3"><BellOffIcon size={12} /></span>}
         </button>
       </li>
@@ -1196,7 +1200,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           <PlaceButton place="chat" label="Chat" icon={<ChatPlaceIcon />} on={place === "chat"} unread={chatPlace.unread} aria-expanded={visible === "chat"} onClick={showPanel("chat")}
             says={chatPlace.says}
             mark={chatPlace.needs > 0 ? <span className="place-nb" data-wide={chatPlace.needs > 9 || undefined} data-testid="chat-badge" aria-hidden>{capped(chatPlace.needs)}</span>
-              : chatPlace.unread && <span className="place-dot bg-ink" data-testid="chat-dot" aria-hidden />} />
+              : chatPlace.unread && <span className={`place-dot ${chatPlace.uncounted ? "bg-sap" : "bg-ink"}`} data-needs={chatPlace.uncounted || undefined} data-testid="chat-dot" aria-hidden />} />
         )}
         <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={visible === "sessions"} onClick={showPanel("sessions")} />
         <LibraryPlace open={libraryOpen} on={place === "library"} waiting={plansWaiting} onToggle={toggleLibrary} />
