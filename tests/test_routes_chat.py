@@ -769,7 +769,7 @@ class SearchApi(ThreadApi):
         self.calls.append(("search", args))
         if self.error:
             raise self.error
-        return {"hits": [{"id": i, "snippet": "server", "at": 250, "ids": []} for i in self.hits]}
+        return {"hits": [{"id": i, "snippet": "server", "at": 250, "ids": []} for i in self.hits[:args["limit"]]]}
 
 
 def test_search_finds_unopened_thread(monkeypatch):
@@ -777,13 +777,14 @@ def test_search_finds_unopened_thread(monkeypatch):
     api = SearchApi(convs={conv: [{"t": "message", "seq": 1, "id": f"{conv}:1", "at": 100, "by": ME, "text": "root"}]})
     api.threads[(conv, 1)] = [{"t": "message", "seq": 1, "id": f"{conv}:1:1", "at": 250, "by": BEA,
                                "text": "warm reply"}]
-    api.hits = [f"chat:{conv}:1:1"]
+    api.hits = [f"chat:{conv}:1", f"chat:{conv}:1:1"]        # a post ranked ahead of the reply
     signed_in(monkeypatch, api)
     synced(DB(), conv, api.log[conv])
     client = TestClient(Starlette(routes=CHAT_ROUTES))
+    asked = {"q": "warm", "thread": "only", "limit": 1}
 
-    assert client.get("/v1/chat/search", params={"q": "warm"}).json() == {"hits": [], "source": "device"}
-    got = client.get("/v1/chat/search", params={"q": "warm", "server": "1"}).json()
+    assert client.get("/v1/chat/search", params=asked).json() == {"hits": [], "source": "device"}
+    got = client.get("/v1/chat/search", params={**asked, "server": "1"}).json()
     assert got["source"] == "server"
     assert [(h["root"], h["seq"], h["by"]["sub"]) for h in got["hits"]] == [(1, 1, "usr_bea")]
 
@@ -795,7 +796,8 @@ def test_search_answers_the_device_hits_when_the_server_cannot_be_reached(monkey
     synced(DB(), "c_general", [{"t": "message", "seq": 1, "id": "c_general:1", "at": 100, "by": ME, "text": "warm"}])
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
-    got = client.get("/v1/chat/search", params={"q": "warm", "server": "1"})
+    # A bound past any calendar date is one the cache search takes.
+    got = client.get("/v1/chat/search", params={"q": "warm", "server": "1", "before": 10**12})
     assert got.status_code == 200
     assert (got.json()["source"], [h["seq"] for h in got.json()["hits"]]) == ("device", [1])
 

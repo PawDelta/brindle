@@ -839,12 +839,15 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
         def day(at: float) -> str:
             return datetime.fromtimestamp(at, timezone.utc).date().isoformat()
 
-        # Whole days, a little wider than asked: the cache search below applies the exact bounds.
-        end = time.time() if before is None else before
-        ask: dict = {"area": "chat", "query": query, "limit": min(limit, 20),
-                     "after": day(max(after or 0, end - (SEARCH_DAYS - 1) * 86400))}
+        # Whole days, a little wider than asked: the cache search below applies the exact bounds. Held
+        # between 1970 and now, where the messages are: a bound past the calendar has no date.
+        now = time.time()
+        end = now if before is None else max(0, min(before, now))
+        # A full page whatever ``limit`` is: hits it does not keep (a post, under ``thread=only``) take room.
+        ask: dict = {"area": "chat", "query": query, "limit": 20,
+                     "after": day(min(end, max(after or 0, end - (SEARCH_DAYS - 1) * 86400)))}
         if before is not None:
-            ask["before"] = day(before + 86400)
+            ask["before"] = day(end + 86400)
         if conv:
             ask["channel"] = conv
         if sender:      # the server takes a handle; one the cache has never seen is filtered here only
