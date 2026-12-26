@@ -47,7 +47,7 @@ test.afterAll(async () => {
   for (const who of people) await sessions[who]?.context.close();
 });
 
-test("UC-38 [channel, library-link] attaching an approved plan brings all three parts into both open Plans panels", async () => {
+test("UC-36, UC-38 [channel, library-link] attaching an approved plan brings all three parts into both open Plans panels", async () => {
   for (const who of people) await expect(panel(who).getByText(plan.title, { exact: true })).toHaveCount(0);
   const owner = page("owner");
   await owner.getByRole("button", { name: "Add to message" }).click();
