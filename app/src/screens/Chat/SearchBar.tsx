@@ -37,6 +37,9 @@ const marked = (text: string, words: Set<string>) => text.split(WORD).map((part,
 /* One answer's most (the daemon's own default). */
 const MOST = 20;
 
+/* Once typing has paused this long, the team server is asked for the fuller answer (the device's hits show at once). */
+const SERVER_PAUSE_MS = 300;
+
 /* A hit: who, where and when on one line, the matched words under it. */
 function Hit({ hit, words, where }: { hit: ChatHitDTO; words: Set<string>; where?: string }): ReactElement {
   const name = byName(hit, usePerson(hit.by?.sub));
@@ -122,10 +125,15 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const query = q.trim();
   const request = useMemo(() => ({ client, query, where, sender, since, thread, gen, reread }),
     [client, query, where, sender, since, thread, gen, reread]);
+  // The device's answer at once, then the team server's fuller one (null: the server could not be asked). Each is
+  // kept with the request it answers, so an answer for a query or filters since changed is never shown.
   const [answer, setAnswer] = useState<{ request: typeof request; hits: ChatHitDTO[] | null }>();
+  const [fuller, setFuller] = useState<{ request: typeof request; hits: ChatHitDTO[] | null }>();
   const current = answer?.request === request ? answer : undefined;
-  const failed = current?.hits === null;
-  const hits = current?.hits?.filter((hit) => {
+  const full = fuller?.request === request ? fuller : undefined;
+  const failed = current?.hits === null && !full?.hits;
+  const shown = full?.hits ?? current?.hits;
+  const hits = shown?.filter((hit) => {
     const at = hit.conv && names[hit.conv];
     return at && (hit.root ?? hit.seq ?? 0) >= (at.floor ?? 0);
   });
@@ -146,8 +154,26 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
     return () => { live = false; };
   }, [request, currentAccount]);
 
+  useEffect(() => {
+    const { client, query, where, sender, since, thread } = request;
+    const account = currentAccount();
+    if (!query || !account) return;
+    let live = true;
+    const filters: ChatSearchFilters & { server: 1 } = {
+      conv: where, sender: sender || undefined, thread: thread || undefined,
+      after: since ? Math.floor(Date.now() / 1000) - Number(since) : undefined, server: 1,
+    };
+    const pause = setTimeout(() => {
+      client.chatSearch(query, filters, account).then(
+        (got) => { if (live && currentAccount()) setFuller({ request, hits: got.source === "server" ? got.hits : null }); },
+        () => { if (live && currentAccount()) setFuller({ request, hits: null }); },
+      );
+    }, SERVER_PAUSE_MS);
+    return () => { live = false; clearTimeout(pause); };
+  }, [request, currentAccount]);
+
   const words = new Set(query.split(WORD).filter((_, i) => i % 2).map(plain));
-  const cut = (current?.hits?.length ?? 0) >= MOST;
+  const cut = (shown?.length ?? 0) >= MOST;
 
   /* The four filters, each as its menu shows it and as it reads when in use. */
   const here = conv ? names[conv] : undefined;
@@ -233,7 +259,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
           {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
         {hits && (
           <ul ref={list} className="-mx-2 mt-1 grid max-h-[min(44vh,400px)] grid-cols-[minmax(0,1fr)] gap-px overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
-            {hits.length === 0 && <li className="px-2 pt-1.5 text-sm text-ink-3">Nothing found on this device.</li>}
+            {hits.length === 0 && full && <li className="px-2 pt-1.5 text-sm text-ink-3">{full.hits ? "Nothing found." : "Nothing found on this device."}</li>}
             {hits.map((h) => {
               const at = h.conv ? names[h.conv] : undefined;
               return (

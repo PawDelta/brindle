@@ -343,4 +343,73 @@ describe("search_navigation", () => {
     expect(scrolled).not.toContain(rowIn(channelLog(), 65));
     expect(scrolled).not.toContain(rowIn(channelLog(), 55));
   });
+
+  it("search_fuller shows the device's hits at once, then the team server's fuller answer; a late answer to an older query is ignored", async () => {
+    type Ask = { q: string; answer(hits: ChatHitDTO[]): void };
+    const asks: Ask[] = [];
+    const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
+    client.chatSearch = (q, filters = {}) => {
+      if (!filters.server) return Promise.resolve({ hits: [{ conv: "c_a", seq: 1, snippet: `device ${q}` }], source: "device" as const });
+      return new Promise((resolve) => {
+        asks.push({ q, answer: (hits) => resolve({ hits, source: "server" as const }) });
+      });
+    };
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 2");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const bar = await screen.findByTestId("search-bar");
+    const type = (value: string) => fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value } });
+    const asked = (q: string) => waitFor(() => expect(asks.some((a) => a.q === q)).toBe(true));
+    const pick = (q: string) => asks.find((a) => a.q === q)!;
+    // The snippets' searched words sit in marks, so a snippet's text is read from the bar as a whole.
+    const shows = (text: string) => bar.textContent?.includes(text) ?? false;
+    const until = (text: string) => waitFor(() => expect(shows(text)).toBe(true));
+
+    type("x");
+    await until("device x");
+    await asked("x");
+    await act(async () => { pick("x").answer([{ conv: "c_a", seq: 2, snippet: "fuller x" }]); });
+    await until("fuller x");
+    expect(shows("device x")).toBe(false);
+
+    // A query asked of the server, then changed before the server answers: the late answer is dropped.
+    type("xy");
+    await until("device xy");
+    await asked("xy");
+    type("xz");
+    await until("device xz");
+    await asked("xz");
+    await act(async () => { pick("xy").answer([{ conv: "c_a", seq: 2, snippet: "stale xy" }]); });
+    expect(shows("stale xy")).toBe(false);
+    await act(async () => { pick("xz").answer([{ conv: "c_a", seq: 2, snippet: "fuller xz" }]); });
+    await until("fuller xz");
+    expect(shows("stale xy")).toBe(false);
+  });
+
+  it("search_filter_menu keeps an outline filter menu inside its conversation section, when that is narrower than its clipping pane", async () => {
+    const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 2");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const bar = await screen.findByTestId("search-bar");
+    fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } });
+    await within(bar).findByRole("list", { name: "Results" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
+
+    // The conversation section ends at 500px; its clipping pane is wider (0 to 1000px). The When chip sits at 430px.
+    const section = bar.closest("section")!;
+    const pane = section.parentElement!;
+    pane.style.overflow = "hidden";
+    const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 800, width: right - left, height: 800, x: left, y: 0, toJSON() { return this; } }) as DOMRect;
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(box(0, 1000));
+    vi.spyOn(section, "getBoundingClientRect").mockReturnValue(box(100, 500));
+    const chip = within(bar).getByRole("button", { name: /^When:/ });
+    vi.spyOn(chip, "getBoundingClientRect").mockReturnValue(box(430, 470));
+    fireEvent.click(chip);
+
+    const menu = await within(bar).findByRole("menu", { name: "When" });
+    const at = 430 + parseFloat(menu.style.left);
+    expect(at).toBeGreaterThanOrEqual(100 + 8);
+    expect(at + parseFloat(menu.style.width)).toBeLessThanOrEqual(500 - 8);
+  });
 });
