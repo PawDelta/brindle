@@ -390,8 +390,10 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
       const latest = currentRow();
       if (!latest) return;
       // A thread's marker leaves the conversation's own mark as it was.
-      if (root) s.sent = Math.max(s.sent, seq);
-      else {
+      if (root) {
+        s.sent = Math.max(s.sent, seq);
+        store.dispatch({ type: "chat_read", conv, root, read_seq: seq, mentions: 0 });
+      } else {
         const read_seq = Math.max(next.read_seq ?? seq, seq);
         if (read_seq > (latest.read_seq ?? 0)) {
           const mentions = latest.mentions !== current.mentions && (latest.head ?? 0) > read_seq ? latest.mentions : next.mentions;

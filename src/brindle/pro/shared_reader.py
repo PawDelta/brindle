@@ -230,7 +230,7 @@ def _titled(doc_id: str, view: dict, client, store) -> dict:
     return {**view, "title": title} if title else view
 
 
-def _deliver(db, me, doc_id, client, store, **options):
+def _deliver(db, me, doc_id, client, store, *, org_id, **options):
     from brindle import plan_outbox
 
     def call(path, payload):
@@ -239,7 +239,7 @@ def _deliver(db, me, doc_id, client, store, **options):
     def load():
         return ad.api("GET", sd._path(doc_id), client=client, store=store)
 
-    return plan_outbox.deliver(db, me, doc_id, call, load, **options)
+    return plan_outbox.deliver(db, me, doc_id, call, load, org_id=org_id, **options)
 
 
 def acknowledge_receipts(db, doc_id, owner, client_ids):
@@ -274,18 +274,19 @@ def _spawn_delivery(work) -> None:
     threading.Thread(target=work, name="brindle-plan-delivery", daemon=True).start()
 
 
-def _deliver_after_read(path, owner, doc, client, store, observed) -> None:
+def _deliver_after_read(path, owner, doc, client, store, observed, *, org_id) -> None:
     key = (path, owner, doc)
     if not _claim_drain(key):
         return
 
     def work() -> None:
         try:
-            if ad.require_entitlement(store).sub != owner:
+            ent = ad.require_entitlement(store)
+            if (ent.sub, ent.org_id) != (owner, org_id):
                 return
             db = DB(path)
             try:
-                _deliver(db, owner, doc, client, store, observed=observed)
+                _deliver(db, owner, doc, client, store, org_id=org_id, observed=observed)
             finally:
                 db.conn.close()
         except Exception:
@@ -309,7 +310,7 @@ def drain_pending(db, owner, client, store, *, org_id=None):
         if not _claim_drain(key):
             continue
         try:
-            _deliver(db, owner, row["doc"], client, store)
+            _deliver(db, owner, row["doc"], client, store, org_id=org_id)
         except RuntimeError:
             logging.getLogger(__name__).warning("Library plan delivery is still pending for %s", row["doc"])
         finally:
@@ -345,9 +346,11 @@ def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) 
 
     if method == "POST" and tail in ("/comments", "/suggestions", "/votes", "/sign-offs"):
         client, store = ad._session(client, store)
-        me = ad.require_entitlement(store).sub
+        ent = ad.require_entitlement(store)
+        me = ent.sub
         with plan_outbox.destination() as (db, client_id, repo, legacy):
-            view, items = _deliver(db, me, doc_id, client, store, item=(client_id, tail, body, repo), legacy=legacy)
+            view, items = _deliver(db, me, doc_id, client, store, org_id=ent.org_id,
+                                   item=(client_id, tail, body, repo), legacy=legacy)
         if (body or {}).get("question"):
             return _question_view(doc_id, view, items, me, client, store)
         if view is None:
@@ -436,7 +439,8 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     from brindle import plan_outbox
 
     client, store = ad._session(client, store)
-    me = ad.require_entitlement(store).sub
+    ent = ad.require_entitlement(store)
+    me = ent.sub
 
     def load():
         return ad.api("GET", sd._path(doc_id), client=client, store=store)
@@ -463,8 +467,14 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     if db is not None and any(item["state"] in ("waiting", "unconfirmed") for item in items):
         # The receipt snapshot precedes this Library read. A later change needs its own evidence.
         observed = {item["client_id"]: view for item in items if item["state"] == "unconfirmed"}
-        _deliver_after_read(db.path, me, doc_id, client, store, observed)
+        _deliver_after_read(db.path, me, doc_id, client, store, observed, org_id=ent.org_id)
     return design
+
+
+def read_captured(doc_id: str, client, token) -> tuple[int, dict]:
+    """Read just the Library design with the review feed's captured credential."""
+    status, view = client.call("GET", sd._path(doc_id), None, token=token)
+    return status, view if isinstance(view, dict) else {}
 
 
 def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant",
@@ -611,8 +621,8 @@ def ask_visual(db: DB, doc_id: str, rev: Any, anchor: Any, text: Any, *,
     ent = ad.require_entitlement(store)
     body = {**_comment_body(rev, anchor, text, question=True), "visual": True}
     with plan_outbox.destination() as (_, client_id, repo, legacy):
-        view, items = _deliver(db, ent.sub, doc_id, client, store, item=(client_id, "/comments", body, repo),
-                               legacy=legacy)
+        view, items = _deliver(db, ent.sub, doc_id, client, store, org_id=ent.org_id,
+                               item=(client_id, "/comments", body, repo), legacy=legacy)
     thread_id, finish = plan_outbox.saved_question(db, ent.sub, doc_id, client_id), None
     if view is not None and thread_id is not None:
         view, finish = _answer_visual(db, doc_id, thread_id, view, ent.sub, ent.org_id, client, store)

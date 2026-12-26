@@ -231,8 +231,15 @@ def test_kept_plan_owner_migration_after_agent_removal(db, session, monkeypatch,
         db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner) VALUES (?,?)", (pid, account.sub))
     _shared(db, pid, {"rev": 1, "reviewers": []})
     db.delete_agent(boss.id)
+    # Databases from before plans.owner also predate the Inbox search triggers.
+    trigger_names = "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'inbox_related_*'"
+    triggers = {row[0] for row in db.conn.execute(trigger_names)}
+    for name in triggers:
+        db.conn.execute(f'DROP TRIGGER "{name}"')
+    db.conn.execute("DROP TABLE inbox_related_revision")
     db.conn.execute("ALTER TABLE plans DROP COLUMN owner")
     upgraded = DB(db.path)
+    assert {row[0] for row in upgraded.conn.execute(trigger_names)} == triggers
     upgraded.conn.close()
     db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
 

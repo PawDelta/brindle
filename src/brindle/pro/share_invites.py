@@ -446,7 +446,7 @@ def _outcome(e: BaseException) -> tuple[bool, str]:
             return False, cause.message
         cause = cause.__cause__ or cause.__context__
     if isinstance(e, ServiceError):
-        err, again = e, e.http_status in (429, 502, 503, 504)
+        err, again = e, e.code == "restore_in_progress" or e.http_status in (429, 502, 503, 504)
     elif isinstance(e, (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked)):
         err = actions.upstream_error(e)
         if err.code == "busy" or isinstance(e, (auth.TransportError, sd.CreateInFlight)):

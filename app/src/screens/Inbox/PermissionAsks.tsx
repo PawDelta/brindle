@@ -218,7 +218,7 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
         <span className="whitespace-nowrap pt-0.5 text-xs text-ink-3">{age}</span>
       </div>
       <p className="flex items-center gap-2 text-[13px] text-ink-2" data-testid="permission-why">
-        <StateMark mark="waiting" label="Waiting on you" />
+        <StateMark mark="waiting" label="Needs you" />
         <span className="text-ink">{why}</span>
       </p>
       {note}
@@ -240,7 +240,7 @@ function useSetAside(keys: string[]): [boolean, (aside: boolean) => void] {
 
 function Later({ onClick }: { onClick(): void }) {
   return (
-    <button type="button" className={`${quiet} ml-s2 text-xs`} title="Set it aside. It stays here and in your Inbox, still waiting on you." onClick={onClick}>
+    <button type="button" className={`${quiet} ml-s2 text-xs`} title="Set it aside. It stays here and in your Inbox, still needs you." onClick={onClick}>
       Later
     </button>
   );
@@ -249,7 +249,7 @@ function Later({ onClick }: { onClick(): void }) {
 function SetAside({ who, onBack }: { who: ReactNode; onBack(): void }) {
   return (
     <div className="mt-1 flex flex-wrap items-center justify-end gap-2" data-testid="permission-aside">
-      <span className="text-[13px] text-ink-2">Set aside · still waiting on you</span>
+      <span className="text-[13px] text-ink-2">Set aside · still needs you</span>
       <button type="button" className={`${BTN} ${PLAIN}`} onClick={onBack}>Answer now</button>
       <span className="basis-full text-right text-xs text-ink-3">{who} carries on with what it can. The request stays in your Inbox and stays counted.</span>
     </div>

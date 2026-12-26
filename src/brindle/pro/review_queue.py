@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from time import monotonic
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +18,8 @@ PATH = "/me/analysis-docs/review-requests"
 
 _lock = threading.Lock()
 _seen: dict[str, list[dict]] = {}      # account sub -> the queue as last read
+_verified: dict[str, tuple[str, float]] = {}
+_READABLE_FOR = 180.0
 
 
 def _items(raw: object) -> list[dict]:
@@ -34,7 +37,8 @@ def _items(raw: object) -> list[dict]:
     return out
 
 
-def account(client=None, store=None) -> tuple[object, str, str | None] | None:
+def account(client=None, store=None, *, include_org: bool = False) -> (
+        tuple[object, str, str | None] | tuple[object, str, str | None, str | None] | None):
     """``(client, sub, token)`` for the signed-in account, all from one
     captured credential record, or None when air-gapped or logged out.
     Raises when the record can't be used (not entitled, refresh refused).
@@ -45,18 +49,18 @@ def account(client=None, store=None) -> tuple[object, str, str | None] | None:
     store still holds exactly that record (``auth.refresh_captured``), and the
     account is read again from the refreshed record. No separate read of the
     store or of "who is signed in" can pair one account's answer with
-    another's name."""
+    another's name. With ``include_org``, append that entitlement's org ID."""
     import time
 
     from brindle import airgap
     from brindle.pro import analysis_docs as ad
     from brindle.pro import auth, license
 
-    def owner(record: dict) -> str:
+    def entitlement(record: dict):
         ent = license.verify(record.get("entitlement") or "", issuer=record.get("base_url"), grace=0)
         if ad.FEATURE not in ent.features:
             raise license.NotEntitled("no plan library")
-        return ent.sub
+        return ent
 
     if airgap.enabled():
         return None
@@ -68,24 +72,30 @@ def account(client=None, store=None) -> tuple[object, str, str | None] | None:
     # for a while) is renewed from this record like an expired access token:
     # checked first, it failed every pass and the queue was never asked.
     try:
-        sub = owner(rec)
+        ent = entitlement(rec)
         stale = float(rec.get("access_expires_at") or 0) <= time.time() + auth.ACCESS_SLACK
     except license.Expired:
         stale = True
     if stale:
         rec = auth.refresh_captured(store, rec, client.transport)
-        sub = owner(rec)
-    return client, sub, rec.get("access_token")
+        ent = entitlement(rec)
+    signed = (client, ent.sub, rec.get("access_token"))
+    return (*signed, ent.org_id) if include_org else signed
 
 
-def poll(*, client=None, store=None) -> bool:
+def poll(*, client=None, store=None, signed=None, signin: str | None = None) -> bool:
     """Read the signed-in account's queue (see ``account``) and remember it
-    under that account. True when the queue read differs from the last one
-    (the caller tells the app, which only re-reads its Inbox on an event);
+    under that account. True when the queue read differs from the last one, or
+    its access was just refused or confirmed again after lapsing (the caller tells the app, which only re-reads
+    its Inbox on an event);
     False when it is unchanged, or when logged out, offline, refused, not
     entitled or switched."""
+    from brindle.pro import auth
+
     try:
-        signed = account(client, store)
+        if signed is None:
+            signin = auth.signin_generation_or_none()
+            signed = account(client, store)
         if signed is None:
             return False
         client, sub, token = signed
@@ -94,10 +104,25 @@ def poll(*, client=None, store=None) -> bool:
         log.debug("brindle: couldn't read the review queue", exc_info=True)
         return False
     if status != 200:
+        if status in (401, 403, 404):
+            with _lock:
+                if (verified := _verified.get(sub)) and verified[0] == signin:
+                    _verified.pop(sub, None)
+                    return True         # links shown on this proof have to go
         return False
     items = _items(body)
     with _lock:
+        if signin is not None and signin != auth.signin_generation_or_none():
+            return False
         changed = _seen.get(sub) != items
+        if signin is not None:
+            now = monotonic()
+            was = _verified.get(sub)
+            # Links shown on this proof went when it lapsed, and can come back now.
+            changed |= was is None or was[0] != signin or now - was[1] >= _READABLE_FOR
+            _verified[sub] = (signin, now)
+        else:
+            _verified.pop(sub, None)
         _seen[sub] = items
     return changed
 
@@ -108,6 +133,16 @@ def waiting(sub: str | None) -> list[dict]:
         return list(_seen.get(sub or "", []))
 
 
+def readable_ids(sub: str, signin: str) -> set[str]:
+    """Review requests confirmed under this sign-in and still recent."""
+    with _lock:
+        verified = _verified.get(sub)
+        if verified is None or verified[0] != signin or monotonic() - verified[1] >= _READABLE_FOR:
+            return set()
+        return {row["doc_id"] for row in _seen.get(sub, ())}
+
+
 def clear() -> None:
     with _lock:
         _seen.clear()
+        _verified.clear()

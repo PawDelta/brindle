@@ -57,6 +57,31 @@ const paneWaits = () => screen.queryByTestId("state-card")?.dataset.kind === "re
 
 describe("App", () => {
   beforeEach(() => localStorage.setItem(ONBOARDED_KEY, "1"));
+  it("opens a related local plan from an Inbox question in its plan reader", async () => {
+    const visual = {
+      id: "v_rotation", session: "sup_rotation", title: "Certificate rotation", by: "supervisor",
+      kind: "plan" as const, rev: 1, kept: false, unread: false, created_at: 1,
+    };
+    const passage = "Rotate the staging issuer first.";
+    const plan = {
+      id: visual.id, session: visual.session, title: visual.title, rev: visual.rev, state: "open" as const,
+      markdown: passage, lede: passage, sections: [], decisions: [], split: [], queued: 0, created_at: 1,
+    };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [session],
+      inbox: [{ ...question, detail: "How should we rotate certificates?", related: [{
+        kind: "plan", title: visual.title, snippet: "Staging rotation", target: { kind: "local_plan", id: visual.id, repo: REPO },
+      }] }] });
+    daemon.seedLive(plan.id, { lede: passage }, { plan });
+    const { client, store, sync } = connectDaemon(daemon);
+    vi.spyOn(client, "visuals").mockImplementation(async (session) => session === visual.session ? [visual] : []);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Certificate rotation/ }));
+
+    const reader = await screen.findByTestId("plan-reader");
+    expect(await within(reader).findByText(passage)).toBeTruthy();
+  });
+
   it.each([
     ["not shared", 403, "forbidden"],
     ["deleted", 404, "not_found"],
@@ -122,7 +147,8 @@ describe("App", () => {
       const card = await screen.findByTestId("inbox-row");
       if (!holdRepos) await waitFor(() => expect(treeSession("sup1")).toBeTruthy());
       if (!card.dataset.open) fireEvent.click(within(card).getByTestId("row-summary"));
-      await act(async () => fireEvent.click(card.querySelector<HTMLButtonElement>("button[data-primary]")!));
+      if (!sessionLinked) await within(card).findByText("Workers run here.");
+      fireEvent.click(within(card).getByTestId("review-in-library"));
     }
     if (sessionLinked) await act(async () => releaseRepos());
     const words = (await screen.findByText("Workers run here.")).firstChild!;
@@ -134,7 +160,9 @@ describe("App", () => {
     } else {
       expect(screen.getByRole("region", { name: "Library" })).toBeTruthy();
     }
-    expect(daemon.requests.find((r) => r.path === "/shared-designs/lib-1")?.query.repo).toBe(OTHER);
+    const reads = daemon.requests.filter((r) => r.path === "/shared-designs/lib-1");
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((r) => r.query.repo === OTHER)).toBe(true);
     const range = document.createRange();
     range.setStart(words, 0);
     range.setEnd(words, 7);
@@ -1578,6 +1606,8 @@ describe("App", () => {
     await waitFor(() => expect(row("org_notice")).toBeTruthy());
     const posts = () => daemon.requests.filter((r) => r.method === "POST" && r.path.startsWith("/inbox/")).map((r) => r.path);
     // Mark read, on the notice's row: the request goes at once, no moment to undo, and the row is gone.
+    fireEvent.click(within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i }));
+    fireEvent.click(within(row("org_notice")!).getByTestId("row-summary"));
     fireEvent.click(within(row("org_notice")!).getByTestId("row-go"));
     await waitFor(() => expect(posts()).toEqual(["/inbox/n-18/read"]));
     await waitFor(() => expect(row("org_notice")).toBeNull());
