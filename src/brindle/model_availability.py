@@ -579,6 +579,13 @@ def _antigravity_catalog() -> Catalog:
     return _parse_antigravity(_cli_models(binary()))
 
 
+def antigravity_model_problem(model: str | None, models: frozenset[str]) -> str | None:
+    """For routing, a nonempty account catalog is evidence of which IDs agy accepts."""
+    if model and model != "default" and models and model not in models:
+        return f"Antigravity does not list {model} for this account"
+    return None
+
+
 def _opencode_catalog() -> Catalog:
     from brindle.opencode import binary
 

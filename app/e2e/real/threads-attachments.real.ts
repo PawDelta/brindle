@@ -174,7 +174,7 @@ async function level(who: Who, value: "all" | "mentions") {
 
 /* Settings opens from the account button at the sidebar's foot; its rail takes the sidebar's place. */
 async function openSettings(p: Page, tab: string) {
-  await sidebar(p).getByRole("button", { name: "Open Account › Usage" }).click();
+  await sidebar(p).getByRole("button", { name: /^Open Account Usage/ }).click();
   await p.getByRole("tablist", { name: "Settings" }).getByRole("tab", { name: tab, exact: true }).click();
 }
 

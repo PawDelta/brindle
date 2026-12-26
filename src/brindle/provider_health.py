@@ -237,11 +237,15 @@ def _windows_state(provider: str, model: str | None, now: float, q: quota.Quota)
     # can still absorb work past 100%.
     closing_candidates = list(caps) + ([] if has_overage_buffer else list(serving_plan))
     for w in sorted(closing_candidates, key=lambda w: -w.used):
-        if w.resets_at is None or w.resets_at - now <= CLOSING_MIN_RESET_SECONDS:
-            continue
-        if w.used >= CLOSING_PERCENT:
+        if window_closing(w.used, w.resets_at, now):
             return Health(CLOSING, w.resets_at, f"{label} close to its limit ({w.used:.0f}%)")
     return None
+
+
+def window_closing(used: float, resets_at: float | None, now: float) -> bool:
+    """Whether one window is close enough to its limit, and far enough from its
+    reset, to make its account ``closing``."""
+    return resets_at is not None and resets_at - now > CLOSING_MIN_RESET_SECONDS and used >= CLOSING_PERCENT
 
 
 def closing(provider: str, model: str | None = None, *, now: float | None = None,

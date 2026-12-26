@@ -526,9 +526,23 @@ def verify(repo_root: str | None = None, *, path: Path | None = None, home: Path
         if repo_root is None:
             raise AuditError("verify needs a repo or a path")
         path = log_path(repo_root, home)
-    lines = read_lines(path)
     if pub is None:
         pub = public_key(home, create=False)
+    return _verify_lines(path, read_lines(path), pub)
+
+
+def verified_records(repo_root: str) -> list[dict]:
+    """Authorize consumers to use only events from the exact snapshot checked."""
+    path = log_path(repo_root)
+    with _locked(path):
+        lines = read_lines(path)
+        report = _verify_lines(path, lines, public_key(create=False))
+        if not report.ok:
+            raise AuditError(report.describe())
+        return [json.loads(line) for line in lines]
+
+
+def _verify_lines(path: Path, lines: list[bytes], pub: Ed25519PublicKey | None) -> Report:
     if lines and pub is None:
         return Report(path, 0, 1, "no signing key in this install, so nothing can be verified")
     prev = ZERO_HASH

@@ -15,7 +15,7 @@ def pinned(db, setup):
 def test_conflict_without_light_candidate_skips_off_provider_default(db, pinned, monkeypatch):
     ws, worker, task = pinned
     cfg = RepoConfig(default_agent="developer-sonnet", routing={"light": ["developer-sonnet"]},
-                     routing_locked={"light": True})
+                     routing_locked={"light": True}, routing_rules=False)
     monkeypatch.setattr(autopilot, "load_repo_config", lambda *_: cfg)
     monkeypatch.setattr(agents, "is_alive", lambda agent, **kw: False)
     monkeypatch.setattr(agents, "admission", lambda *_: "busy")

@@ -67,6 +67,9 @@ from brindle.service.dto import (
     AgentDTO,
     CloudOptionsDTO,
     DecisionDTO,
+    DefinitionAuditDTO,
+    DefinitionDTO,
+    DefinitionReadDTO,
     GoalDTO,
     PreflightItemDTO,
     ProfileDTO,
@@ -288,9 +291,11 @@ def _shared_panes(db: DB) -> tuple[Any, dict[str, str]]:
 
 @_read_json
 def list_sessions(db: DB, request: Request) -> Any:
+    from brindle.provider_switch import quota_wait
+
     repo = _need_repo(request)
     panes, owners = _shared_panes(db)
-    live = [SessionDTO.from_agent(s.root, s.goal).to_json() for s in sessions.live(db, repo, panes, owners)]
+    live = [SessionDTO.from_agent(s.root, s.goal, quota_wait(db, s.root.id)).to_json() for s in sessions.live(db, repo, panes, owners)]
     paused = [SessionDTO.from_agent(s.root, sessions.goal_line(db, s.root)).to_json()
               for s in sessions.paused(db, repo, panes, owners) if s.root.dismissed_at is None]
     listed = {row["id"]: row for row in live + paused}
@@ -694,6 +699,35 @@ def get_profile(db: DB, request: Request) -> Any:
 
 
 @_json
+def get_definition(db: DB, request: Request) -> Any:
+    """A personal agent's definition, the version a save must name, the
+    wording suggestions ignored before and the file's own rule packs. Any
+    other agent's comes read-only, with why it can't be changed."""
+    repo, name = _need_repo(request), request.path_params["name"]
+    if why := agents.protection(repo, name):
+        definition, version = agents.view_definition(repo, name)
+        return DefinitionReadDTO(definition=DefinitionDTO(**vars(definition)), version=version,
+                                 protected=why).to_json()
+    definition, version = agents.read_definition(repo, name)
+    return DefinitionReadDTO(definition=DefinitionDTO(**vars(definition)), version=version,
+                             ignored=sorted(agents.ignored_suggestions(repo, name)),
+                             rules=agents.definition_rules(repo, name)).to_json()
+
+
+@_json
+def get_definition_audit(db: DB, request: Request) -> Any:
+    """One definition review from the governance log (Enterprise)."""
+    repo, seq = _need_repo(request), request.path_params["seq"]
+    try:
+        record = agents.definition_audit_record(repo, seq)
+    except PermissionError as e:
+        raise ServiceError("forbidden", str(e), 403) from e
+    except KeyError as e:
+        raise ServiceError("not_found", e.args[0], 404) from e
+    return DefinitionAuditDTO(seq=record["seq"], event=record["event"]).to_json()
+
+
+@_json
 def get_config(db: DB, request: Request) -> Any:
     from brindle import providers
 
@@ -752,6 +786,7 @@ def get_user_settings(db: DB, request: Request) -> Any:
             "opencode_permission_mode": config.opencode_permission_mode(),
             "visuals_enabled": "on" if config.visuals_enabled_setting() else "off",
             "login_shell_env": "on" if config.login_shell_env_setting() else "off",
+            "definition_review": config.definition_review_setting(),
             "paused_session_retention": config.paused_session_retention(),
             **provider_updates.setting_fields()}
 
@@ -820,24 +855,27 @@ def get_routing(db: DB, request: Request) -> Any:
     ``include_repo_orders=1`` also lists saved repo and local orders in the
     order metadata, without changing the user view's effective routing. ``learned=0``
     answers at once, for the app to read the rest after the page is up: no
-    learned picks (each kind's ``learned`` is null; working them out
-    resolves the dispatch for every candidate) and no sign-in probe (each
+    dispatch preview, plan status or learned picks (each kind's ``learned`` is null)
+    and no sign-in probe (each
     ``signed_in`` as an earlier probe found it, else as can't-be-told,
-    true)."""
+    true). Antigravity model skips on this fast read use the cached catalog.
+    It is polled, so it reads no stored model key and runs no model version
+    discovery: the forecast comes from cached quota readings."""
     from brindle import providers
 
     if request.query_params.get("learned") != "0":
         return _routing(db, request, learn=True)
-    with providers.no_sign_in_probes():
+    with providers.no_sign_in_probes(), keystore.no_prompts():
         return _routing(db, request, learn=False)
 
 
 def _routing(db: DB, request: Request, learn: bool) -> Any:
     from concurrent.futures import ThreadPoolExecutor
 
-    from brindle import autopilot, model_catalog, providers
+    from brindle import autopilot, model_access, model_catalog, providers
     from brindle.service.routing import (
-        RoutingPolicy, agent_model_orders, legacy_medium_override, provider_name, saved_routing_orders,
+        RoutingPolicy, RoutingPreview, agent_model_orders, legacy_medium_override, migration_notice,
+        plan_status, provider_name, saved_routing_orders, subscription_forecast,
     )
 
     repo = _need_repo(request)
@@ -850,16 +888,14 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     policy = RoutingPolicy.load(repo, user_library=user, **({"workspace": workspace} if workspace else {}))
     every = profiles.list_profiles(lib)
     refusals = {p.name: policy.refusal(p) for p in every}
+    skips: dict[str, str | None] = {}
     scope_of = {str(path): scope for scope, path in config.scope_paths(repo).items()}
 
     def as_model(name: str) -> RoutingTierModelDTO:
         provider, model = policy.runs(name)
         return RoutingTierModelDTO(profile=name, provider=provider, provider_name=provider_name(provider),
-                                   model=model, allowed=refusals.get(name) is None)
+                                   model=model, allowed=refusals.get(name) is None, skip_reason=skips.get(name))
 
-    tiers = {t: RoutingTierDTO(values=cfg.routing[t], source=scope_of.get(cfg.routing_sources[t], "default"),
-                               models=[as_model(n) for n in cfg.routing[t]])
-             for t in config.WEIGHTS}
     installed = doctor.signin_providers()
     # A provider with no CLI of its own (native) is always there.
     here = {p.name: p.provider not in doctor.CLI_INSTALL or p.provider in installed for p in every}
@@ -889,6 +925,8 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
             _, model = policy.runs(p.name)
         else:
             model = autopilot.effective_profile_model(p, lib) or None
+        if cfg.skip_unrunnable and here[p.name]:
+            skips[p.name] = model_access.profile_unrunnable(p, repo)
         rows.append(RoutingProfileDTO(
             lint_errors=errors, lint_warnings=warnings,
             kind=kind, description=p.description, rules=p.rules,
@@ -897,7 +935,11 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
             role=role, installed=here[p.name],
             signed_in=here[p.name] and signed[(p.provider, tuple(sorted(p.env.items())))],
             excluded=p.provider in cfg.exclude_providers, cost_tier=autopilot.cost_tier(p.name, cfg, lib),
-            allowed=refusals[p.name] is None, refusal=refusals[p.name]))
+            allowed=refusals[p.name] is None, refusal=refusals[p.name], skip_reason=skips.get(p.name)))
+
+    tiers = {t: RoutingTierDTO(values=cfg.routing[t], source=scope_of.get(cfg.routing_sources[t], "default"),
+                               models=[as_model(n) for n in cfg.routing[t]])
+             for t in config.WEIGHTS}
 
     def source(key: str) -> str:
         if user:
@@ -906,8 +948,9 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
 
     # Every candidate's check reads the same stored keys: each from the store once.
     with keystore.reading():
-        context = {"workspace": workspace, "model_fields": policy._model_fields} if workspace else None
-        kinds = _routing_kinds(db, cfg, repo, learn=learn, **({"routing_context": context} if context else {}))
+        sizes, learned_picks = (RoutingPreview(db, cfg, policy, workspace).picks(saving=cfg.make_it_last)
+                                if learn else ({}, {}))
+        kinds = _routing_kinds(db, cfg, repo, learn=learn, learned_picks=learned_picks)
     for row in rows:
         if row.kind == "agent":
             agent_rows[row.name] = RoutingAgentDTO(description=row.description, rules=row.rules, role=row.role,
@@ -917,17 +960,24 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
     for name in ("reviewer", "supervisor"):
         if name in agent_rows and legacy_medium_override(cfg, name, pinned=bool(cfg.review_profile)) is not None:
             kinds[name] = kinds[name].model_copy(update=agent_rows[name].models["medium"].to_json())
+    saving: set[str] = set()
+    forecast = subscription_forecast(repo, user_library=user, model_fields=policy._model_fields, saving=saving)
     return RoutingDTO(
+        migration=migration_notice(cfg),
         tiers=tiers,
         reviewer=RoutingSettingDTO(values=[cfg.reviewer], source=source("reviewer")),
         exclude_providers=RoutingSettingDTO(values=cfg.exclude_providers, source=source("exclude_providers")),
         profiles=rows, policy=policy.to_dto(every), kinds=kinds, agents=agent_rows,
         orders=saved_routing_orders(repo, user_only=user and request.query_params.get("include_repo_orders") != "1"),
+        sizes=sizes, plan_status=plan_status(db, repo) if learn else None,
+        forecast=forecast,
+        saving=sorted(saving) if cfg.make_it_last else [],
     ).to_json()
 
 
 def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True, *,
-                   routing_context: dict | None = None) -> dict[str, RoutingKindDTO]:
+                   routing_context: dict | None = None,
+                   learned_picks: dict[str, str | None] | None = None) -> dict[str, RoutingKindDTO]:
     """Per kind of work: the owner's pick, its ordered fallbacks, whether it
     is locked, and the different profile hosted learning runs for it now
     (``learn=False``: none asked for, each null). A locked kind is never
@@ -937,6 +987,8 @@ def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True
     def learned(kind: str, run) -> str | None:
         if not learn or cfg.routing_locked.get(kind):
             return None
+        if learned_picks is not None:
+            return learned_picks.get(kind)
         try:
             return run()
         except Exception:  # noqa: BLE001 - a read never fails on the learner
@@ -962,8 +1014,9 @@ def _routing_kinds(db: DB, cfg: config.RepoConfig, repo: str, learn: bool = True
     def reviewer_pick() -> str | None:
         if cfg.review_profile:      # the owner's explicit choice, not a learned one
             return None
+        baseline = agents.default_review_profile(cfg, None, repo_root=repo)
         pick = agents.default_review_profile(cfg, None, db, repo)
-        return pick if pick != cfg.reviewer else None
+        return pick if pick != baseline else None
 
     kinds["reviewer"] = RoutingKindDTO(model=cfg.review_profile or cfg.reviewer,
                                        fallbacks=cfg.reviewer_fallbacks,
@@ -984,6 +1037,11 @@ def get_storage(db: DB, request: Request) -> Any:
     from brindle.daemon.storage_reports import REPORTS
 
     return REPORTS.get(_repo(request), fresh=request.query_params.get("fresh") in ("1", "true"))
+
+
+@_heavy_json
+def get_agents_doctor(db: DB, request: Request) -> Any:
+    return doctor.agent_findings(db, _need_repo(request), user_only=request.query_params.get("scope") == "user").to_json()
 
 
 @_json
@@ -1319,10 +1377,10 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
                     plan_repos: bool = False) -> Callable[[set[str]], list[dict]]:
     """The docs kept on this Mac (local_library) with the server's ``ask()``
     answers, each doc once (a kept doc's shared server copy is the kept
-    one), newest first. With the library on this Mac, a server out of reach
-    leaves just the kept docs. ``ask`` answers ``(scope, answer)`` pairs, merged
-    only once the scopes left meanwhile are known, so a removed team's copy
-    cannot displace a retained one."""
+    one, archived if either is), newest first. With the library on this
+    Mac, a server out of reach leaves just the kept docs. ``ask`` answers
+    ``(scope, answer)`` pairs, merged only once the scopes left meanwhile are
+    known, so a removed team's copy cannot displace a retained one."""
     from brindle.pro import local_library
 
     repo = _repo(request)
@@ -1335,7 +1393,7 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
                 seen[r["doc_id"]]["plan_repo"] = r["repo_root"]
                 if r.get("shared"):
                     seen[r["doc_id"]]["shared_with"] = r["shared"]
-    held = {r["server_id"] for r in kept if r.get("server_id")}
+    held = {r["server_id"]: r["doc_id"] for r in kept if r.get("server_id")}
     try:
         got = ask()
     except ServiceError as e:
@@ -1349,8 +1407,12 @@ def _read_with_kept(request: Request, query: dict[str, str], ask: Callable[[], l
             if scope in left:
                 continue
             for d in answer.get("docs") or []:
-                if isinstance(d, dict) and isinstance(d.get("doc_id"), str) and d["doc_id"] not in held:
+                if not (isinstance(d, dict) and isinstance(d.get("doc_id"), str)):
+                    continue
+                if d["doc_id"] not in held:
                     seen.setdefault(d["doc_id"], d)
+                elif d.get("archived_at") is not None and held[d["doc_id"]] in seen:
+                    seen[held[d["doc_id"]]]["archived_at"] = d["archived_at"]
         return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
 
     return merge
@@ -1379,6 +1441,11 @@ def _for_now(request: Request, ask: Callable[[], list]) -> Callable[[], list]:
                 raise _RefusedForNow(e) from e
             raise
     return asked
+
+
+# Asks the server for the docs the person archived too, each marked ``archived_at``: a doc kept on this Mac
+# whose server copy is archived is known to be.
+EVERY_DOC = {"archived": "1"}
 
 
 def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
@@ -1522,14 +1589,14 @@ def _designs_marked(docs: list) -> list:
             for d in docs]
 
 
-def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
-    """Apply this device's archive to local drafts and their filed or shared copies."""
+def _plans_behind(db: DB, listed: list[dict]) -> list:
+    """The local plan behind each of ``listed`` (Library docs or local drafts), in order: its row
+    (``id``; ``archived``: in this device's archive), or None without one of this account's to show."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
-    listed = [d for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
     if not listed:
-        return [] if archived else docs
+        return []
     sources = {d["doc_id"]: (s["ref"], s["session"]) for d in listed
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
@@ -1547,7 +1614,7 @@ def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
         {"docs": json.dumps([d["doc_id"] for d in listed]), "plans": json.dumps(sorted(plan_ids))},
     ).fetchall()
     if not rows:
-        return [] if archived else docs
+        return [None] * len(listed)
     account = shared_docs.account()
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows], account=account)
     by_plan, by_doc = {}, {}
@@ -1562,21 +1629,31 @@ def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
         if row["library_doc_id"] and (row["library_doc_id"] != row["shared_id"] or row["shared_owner"] == account):
             by_doc.setdefault(row["library_doc_id"], row)
 
+    behind = []
+    for doc in listed:
+        doc_id = doc["doc_id"]
+        if isinstance(draft := doc.get("draft"), dict) and isinstance(draft.get("session"), str):
+            behind.append(by_plan.get((doc_id, draft["session"])))
+        else:
+            behind.append(by_doc.get(doc_id) or by_plan.get(sources.get(doc_id)))
+    return behind
+
+
+def _archive_listing(db: DB, docs: list[dict], archived: bool) -> list[dict]:
+    """The Archived view's docs, or the others. A doc is archived if the server says this person
+    archived it (``archived_at``) or its local plan is in this device's archive."""
+    listed = [d for d in docs if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
+    behind = iter(_plans_behind(db, listed))
     out = []
     for doc in docs:
         if not isinstance(doc, dict) or not isinstance(doc.get("doc_id"), str):
             if not archived:
                 out.append(doc)
             continue
-        doc_id = doc["doc_id"]
-        if isinstance(draft := doc.get("draft"), dict) and isinstance(draft.get("session"), str):
-            row = by_plan.get((doc_id, draft["session"]))
-        else:
-            row = by_doc.get(doc_id) or by_plan.get(sources.get(doc_id))
-        if row and bool(row["archived"]) == archived:
-            out.append(dict(doc, local_plan_id=row["id"], **({"archived": True} if archived else {})))
-        elif row is None and not archived:
-            out.append(doc)
+        row = next(behind)
+        if (doc.get("archived_at") is not None or bool(row and row["archived"])) == archived:
+            out.append(dict(doc, **({"local_plan_id": row["id"]} if row else {}),
+                            **({"archived": True} if archived else {})))
     return out
 
 
@@ -1587,7 +1664,7 @@ def _archived_plan_listing(db: DB, docs: list[dict], session: str | None, *, sco
     scope_docs = {d["doc_id"] for d in listed} if scoped else None
     drafts = _local_plan_drafts(db, session, scope_docs, shared, archived=True)
     rows = _archive_listing(db, [*docs, *drafts], True)
-    represented = {d["local_plan_id"] for d in rows if not d.get("draft")}
+    represented = {d.get("local_plan_id") for d in rows if not d.get("draft")}
     return sorted((d for d in rows if not d.get("draft") or d["local_plan_id"] not in represented),
                   key=lambda d: -float(d.get("updated_at") or d.get("created_at") or 0))
 
@@ -1599,16 +1676,19 @@ def analysis_docs(db: DB, request: Request) -> Any:
     team:<id> or org:<id>; none: every scope the person reads, see
     docs_scopes), ``topic``, ``kind`` and ``session``.
     The Library list can also request local plan drafts with ``drafts=true``.
-    ``archived=1`` shows locally archived plans.
+    ``archived=1`` shows what the person archived, on the server or on this device.
     ``expected_org`` and ``expected_sub`` (both or neither) name the account
     the caller is showing: signed in as another, the listing is refused."""
     from brindle.daemon.library_listings import expected_account
     from brindle.daemon.routes_actions import refused_for_now
+    from brindle.pro import local_library
 
     q = request.query_params
     expected = expected_account(q)
     archived = q.get("archived") == "1"
-    query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
+    # Both views read every doc (archived=1) and split here, so a kept listing serves either, and a
+    # plan whose shared copy is archived isn't taken for one the Library doesn't have (a local draft).
+    query = {**{k: q[k] for k in ("topic", "kind", "session") if q.get(k)}, **EVERY_DOC}
     scope = q.get("scope")
     listing = (scope or "", tuple(sorted(query.items())))
     local_drafts_allowed = not query.get("topic") and query.get("kind", "design") == "design"
@@ -1617,7 +1697,7 @@ def analysis_docs(db: DB, request: Request) -> Any:
                                                                    scope=scope, query=query), expected=expected)
         if not isinstance(got.get("docs"), list):
             return got
-        docs = _designs_marked(got["docs"])
+        docs = _designs_marked(local_library.with_archives(got["docs"]))
         if archived and local_drafts_allowed:
             return dict(got, docs=_archived_plan_listing(db, docs, query.get("session"), scoped=True))
         return dict(got, docs=_archive_listing(db, docs, archived))
@@ -1642,6 +1722,9 @@ def analysis_docs(db: DB, request: Request) -> Any:
         listed = {d.get("doc_id") for d in docs if isinstance(d, dict)}
         shared_copies = {d.get("doc_id") for d in docs if isinstance(d, dict) and _listed_plan_shared(d)}
         drafts = _local_plan_drafts(db, query.get("session"), listed, shared_copies)
+        # A draft stands for its private Library copy, so archiving that copy archives the row.
+        copies_archived = {d.get("doc_id") for d in docs if isinstance(d, dict) and d.get("archived_at") is not None}
+        drafts = [d for d in drafts if d.get("private_copy") not in copies_archived]
     if error and not drafts:
         raise error
     docs = _designs_marked(docs)
@@ -1662,6 +1745,8 @@ def analysis_docs(db: DB, request: Request) -> Any:
 def _topic_counts(docs: list[dict]) -> dict:
     counts: dict[str, int] = {}
     for d in docs:
+        if d.get("archived_at") is not None:
+            continue
         for t in d.get("topics") or []:
             counts[t] = counts.get(t, 0) + 1
     return {"topics": [{"topic": t, "count": n} for t, n in sorted(counts.items(), key=lambda x: (-x[1], x[0]))]}
@@ -1705,11 +1790,12 @@ def analysis_doc_map(db: DB, request: Request) -> Any:
     query = {"scope_kind": scope["kind"], "scope_id": scope["id"]}
     if scope["kind"] == "user":         # the person's own: those kept on this Mac too
         listed = {"docs": _with_kept(request, {}, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request),
-                                                                   query=query).get("docs") or [])}
+                                                                   query={**query, **EVERY_DOC}).get("docs") or [])}
     else:
         listed = docs_api("GET", "/analysis-docs", repo=_repo(request), query=query)
     docs = {d["doc_id"]: {**d, "scope": d.get("scope") or scope}
-            for d in listed.get("docs") or [] if isinstance(d, dict) and isinstance(d.get("doc_id"), str)}
+            for d in listed.get("docs") or [] if isinstance(d, dict) and isinstance(d.get("doc_id"), str)
+            and d.get("archived_at") is None}
     # Local documents belong to the repo on this device, never a shared scope.
     local = kb.map_documents(db, _need_repo(request), paths) if scope["kind"] == "user" else []
 
@@ -1762,10 +1848,10 @@ def analysis_doc_topics(db: DB, request: Request) -> Any:
     of :func:`_all_docs` without one."""
     scope = request.query_params.get("scope")
     if scope:
-        return _kept_listing(request, (scope, "topics"), lambda: _topic_counts(_own_docs(request, {})) if scope == "user"
+        return _kept_listing(request, (scope, "topics"), lambda: _topic_counts(_own_docs(request, EVERY_DOC)) if scope == "user"
                              else docs_api("GET", "/analysis-docs/topics", repo=_repo(request), scope=scope))
     def read() -> Callable[[set[str]], dict]:
-        docs = _all_docs(request, {})
+        docs = _all_docs(request, EVERY_DOC)
         return lambda left: _topic_counts(docs(left))
 
     return _kept_listing(request, ("", "topics"), read)
@@ -2171,6 +2257,7 @@ ROUTES = [
     Route("/v1/snapshot", _local_read(snapshot, kind=LocalReadLane.RENDER)),
     Route("/v1/goal", _local_read(goal)),
     Route("/v1/inbox", _local_read(inbox_, kind=LocalReadLane.RENDER)),    # shares the snapshot's rendering
+    Route("/v1/agents/doctor", get_agents_doctor),
     Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
     Route("/v1/agents/{id}/events", agent_events),
@@ -2204,6 +2291,8 @@ ROUTES = [
     Route("/v1/library/folders", library_folders),
     Route("/v1/profiles", list_profiles),
     Route("/v1/profiles/{name}", get_profile),
+    Route("/v1/profiles/{name}/definition", get_definition),
+    Route("/v1/definitions/audit/{seq:int}", get_definition_audit),
     Route("/v1/rules", list_rules),
     Route("/v1/config", get_config),
     Route("/v1/doc-format", doc_format),
