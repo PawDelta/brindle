@@ -501,10 +501,10 @@ describe("inbox", () => {
     // The older read's own event, later still and with an Inbox read out, takes neither the card nor its row in that read.
     const reads: ((items: InboxItemDTO[]) => void)[] = [];
     const held = vi.spyOn(client, "inbox").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
-    const readEvent = (rev?: number) => daemon.publish("visual.read", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev, pending: false } });
-    // Nor does one recorded before events named a revision, or an older plan verdict whose plan had edits of its own.
-    const verdict = () => daemon.publish("visual.answered", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev: 3, visual_rev: 1, option: "redirected" } });
-    await act(async () => { void sync.refresh(); readEvent(1); readEvent(); verdict(); });
+    const readEvent = (rev?: number) => daemon.publish("visual.read", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, visual_rev: rev, pending: false } });
+    // Nor does an older plan verdict whose plan had edits of its own, or either one recorded before events named the card's revision.
+    const verdict = (visual_rev?: number) => daemon.publish("visual.answered", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev: 3, visual_rev, option: "redirected" } });
+    await act(async () => { void sync.refresh(); readEvent(1); readEvent(); verdict(1); verdict(); });
     expect(waits()).toBe(true);
     await act(async () => reads[0]!(daemon.data.inbox));
     expect(waits()).toBe(true);

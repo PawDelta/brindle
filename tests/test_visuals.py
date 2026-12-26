@@ -256,8 +256,8 @@ def test_person_message_closes_only_earlier_prompts_in_its_session(db, session, 
     assert visuals.to_dto(db, closed)["answered_in_chat"] is True
     events = db.conn.execute("SELECT payload FROM events WHERE kind='visual.dismissed' AND root_id=?",
                              (boss.id,)).fetchall()
-    assert any(json.loads(event["payload"]) == {"visual": prompt["id"], "rev": closed["rev"]}
-               for event in events)
+    assert {"visual": prompt["id"], "rev": closed["rev"], "visual_rev": closed["rev"]} in [
+        json.loads(event["payload"]) for event in events]
     assert [v["id"] for v in visuals.inbox_pending(db, None)] == [untouched["id"]]
     assert db.conn.execute("SELECT body FROM inbox WHERE agent_id=? ORDER BY id DESC", (boss.id,)).fetchone()[0] \
         == "Tag first"
@@ -509,7 +509,7 @@ def test_visual_ready_notice_and_answers_for_the_revision_on_screen(db, session,
     assert client.post(f"/v1/visuals/{v['id']}/read").json()["unread"] is False
     assert [i.visual_id for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [v["id"]]
     # Each read says whether its visual still waits in the Inbox: the app drops the card at once if not.
-    assert [(e["payload"]["rev"], e["payload"]["pending"]) for e in bus.tail(db, kinds=("visual.read",))] == [
+    assert [(e["payload"]["visual_rev"], e["payload"]["pending"]) for e in bus.tail(db, kinds=("visual.read",))] == [
         (1, False), (2, False), (2, True), (2, False), (1, True)]
     assert client.post(f"/v1/visuals/{v['id']}/keep").json()["kept"] is True     # r1 is kept
 

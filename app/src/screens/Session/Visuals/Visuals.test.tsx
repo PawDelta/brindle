@@ -1111,7 +1111,7 @@ describe("visuals", () => {
     // it still waits) in the payload. Elsewhere: another window or the CLI, nothing this app asked for.
     const engine = async (kind: string, id: string, pending?: boolean) => {
       if (!pending) daemon.data.inbox = daemon.data.inbox.filter((i) => i.visual_id !== id);
-      await act(async () => { daemon.publish(kind, { repo_root: REPO, root_id: "sup1", payload: { visual: id, rev: 1, ...(pending === undefined ? {} : { pending }) } }); });
+      await act(async () => { daemon.publish(kind, { repo_root: REPO, root_id: "sup1", payload: { visual: id, visual_rev: 1, ...(pending === undefined ? {} : { pending }) } }); });
     };
     const cards = () => screen.queryAllByTestId("inbox-row").map((c) => c.textContent?.includes("Flow notice") ? "notice" : "prompt");
     const badge = () => screen.queryByTestId("inbox-badge")?.textContent ?? null;
