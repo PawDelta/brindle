@@ -420,8 +420,9 @@ test.describe("threads and the Inbox", () => {
 
     // Unfollow, from the Inbox: the row says so.
     await toInbox(member);
-    await member.getByTestId("threads-summary").click();
-    await row.getByTestId("row-summary").click();
+    // The Inbox comes back as it was left: the section and the row still open.
+    await expect(member.getByTestId("inbox-quiet-threads")).toHaveAttribute("open");
+    await expect(row).toHaveAttribute("data-open");
     await row.getByTestId("row-unfollow").click();
     await expect(row.locator('[data-state="unfollowed"]')).toBeVisible();
 

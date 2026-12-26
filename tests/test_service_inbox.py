@@ -213,6 +213,12 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
             assert read_losing_access_after_the_match(unshare) == []
             assert read() == [("local_plan", "plan")]
         if access == "queue":
+            refused = (SimpleNamespace(call=lambda *a, **kw: (403, {})), owner, None)
+            polls = [review_queue.poll(signed=refused, signin=auth.signin_generation()) for _ in range(2)]
+            assert polls == [True, False]       # told once, so the app drops the links it shows
+            assert read() == [("local_plan", "plan")]
+            review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation())
+            assert read() == [target]
             # Keep the same account, but replace its sign-in and the associated access proof.
             auth._write_marker()
             assert read() == [("local_plan", "plan")]
