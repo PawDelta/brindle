@@ -1,7 +1,8 @@
 """An agent's CLI in its pane on native Windows, which has neither the /bin/sh
 that pauses a chat once its CLI exits (agents._pause_when_done) nor the ``env
 -u`` that keeps the launcher's inbox from it (inbox.without_launcher_inbox).
-``brindle _run-agent <agent id, or "-"> -- <command>`` does both."""
+It also sets what a command puts in its environment with a leading ``env NAME=value``
+(OpenCode's). ``brindle _run-agent <agent id, or "-"> -- <command>`` does it all."""
 
 from __future__ import annotations
 
@@ -31,6 +32,12 @@ def main(agent_id: str, command: list[str]) -> int:
 
     for name in (inbox.SOCKET_VAR, inbox.TOKEN_VAR):
         os.environ.pop(name, None)
+    if command[:1] == ["env"]:
+        command = command[1:]
+        while command and "=" in command[0]:
+            name, _, value = command[0].partition("=")
+            os.environ[name] = value
+            command = command[1:]
     code = spawn.in_console(command)
     if agent_id != NO_PAUSE:
         from brindle.config import brindle_home

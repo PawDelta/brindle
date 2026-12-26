@@ -354,7 +354,7 @@ def test_a_claude_code_that_would_skip_the_hooks_is_not_launched(ws, monkeypatch
         ClaudeCode().command(ctx)
 
 
-def test_an_agent_starts_and_ends_with_no_posix_shell(db, ws, monkeypatch):
+def test_an_agent_starts_and_ends_with_no_posix_shell(db, ws, tmp_path, monkeypatch):
     opened, orphans = {}, []
     monkeypatch.setattr(git, "identity_env", lambda path, env=None: {})
     monkeypatch.setattr(git, "pane_git_config", lambda gh=True: None)
@@ -380,6 +380,12 @@ def test_an_agent_starts_and_ends_with_no_posix_shell(db, ws, monkeypatch):
     command = argv[argv.index("_run-agent") + 1:]
     assert pane_run.main(command[0], command[2:]) == 7
     assert orphans == [["_ended", "w1"]]
+
+    # OpenCode's settings come in front of it, as `env NAME=value`: Windows has no `env` to run.
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("SETTINGS", "")
+    reads = "import os, sys; sys.exit(5 if os.environ['SETTINGS'] == '{\"a\": \"b=c\"}' else 6)"
+    assert pane_run.main("-", ["env", 'SETTINGS={"a": "b=c"}', sys.executable, "-c", reads]) == 5
 
 
 @pytest.fixture

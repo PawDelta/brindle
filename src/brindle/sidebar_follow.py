@@ -166,6 +166,8 @@ def _repaint(pane: str) -> None:
 def _sidebar_position(ws: Workspace) -> str:
     from brindle.config import load_repo_config
 
+    if not tmux.DIALECT.hooks:
+        return "left"       # psmux: the app's view makes room beside a chat, not under it (pty_view)
     try:
         return "bottom" if load_repo_config(ws.repo_root).sidebar == "bottom" else "left"
     except ValueError:
