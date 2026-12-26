@@ -3297,6 +3297,9 @@ export interface PlanPartWaitDTO {
  */
 export interface PlanOwnershipReplyDTO {
   ownership: PlanOwnershipDTO;
+  client_id?: string;
+  conv?: string;
+  state?: "waiting" | "sent";
   plan_id?: string | null;
   session?: string | null;
   work_saved?: string[];

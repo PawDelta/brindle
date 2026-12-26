@@ -123,7 +123,7 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
     setPartsAvailable(false);
     if (!capable) return;
     let live = true;
-    full.meta().then((meta) => { if (live) { setSpeaks(speaksOwnership(meta?.api_version)); setPartsAvailable(speaksPlanParts(meta?.api_version)); } }, () => {});
+    full.meta().then((meta) => { if (live) { setSpeaks(speaksOwnership(meta?.api_version)); setPartsAvailable(speaksPlanParts(meta)); } }, () => {});
     return () => { live = false; };
   }, [full, capable]);
   // Who is looking, read again with every change to the Library (an account or org switch included).

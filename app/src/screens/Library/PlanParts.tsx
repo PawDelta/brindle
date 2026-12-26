@@ -57,10 +57,13 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
   const titles = new Map(items.map((part) => [part.id, part.title]));
   const merged = items.filter((part) => part.state === "merged").length;
   const offerable = ask && (!conversation || ask.convs.some((conv) => conv.conv === conversation)) ? ask : null;
-  const offer = (part: string) => (conv: string, to: string) => new Promise<void>((resolve, reject) => {
+  const offer = (part: string) => (conv: string, to: string) => new Promise<{ client_id: string; conv: string; state: "waiting" | "sent" }>((resolve, reject) => {
     const sent = run("offer_part", () => {
       const call = client!.offerParts!(docId, [part], to, conv);
-      call.then(() => resolve(), reject);
+      call.then((reply) => {
+        if (reply.client_id && reply.conv && reply.state) resolve({ client_id: reply.client_id, conv: reply.conv, state: reply.state });
+        else reject(new Error("offer_missing_request"));
+      }, reject);
       return call;
     }, { part });
     if (!sent) reject(new Error("busy"));

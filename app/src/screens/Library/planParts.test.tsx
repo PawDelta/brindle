@@ -34,7 +34,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVersion = "1.2", canBuild = false }: { items?: PlanPartDTO[]; features?: string[]; parts?: Partial<PlanPartsDTO> | null; apiVersion?: string; canBuild?: boolean } = {}) {
+function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVersion = "1.1", planParts = true, canBuild = false }: { items?: PlanPartDTO[]; features?: string[]; parts?: Partial<PlanPartsDTO> | null; apiVersion?: string; planParts?: boolean; canBuild?: boolean } = {}) {
   const server = { items };
   const block = (): PlanOwnershipDTO => ({
     author: SAM, owner: SAM, can: { build: canBuild },
@@ -44,7 +44,7 @@ function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVers
   const state = { on: true, org: "acme", me: { sub: "me" }, conversations: [channel] };
   const client = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } }).client();
   const meta = client.meta.bind(client);
-  vi.spyOn(client, "meta").mockImplementation(async () => ({ ...await meta(), api_version: apiVersion }));
+  vi.spyOn(client, "meta").mockImplementation(async () => ({ ...await meta(), api_version: apiVersion, plan_parts: planParts }));
   vi.spyOn(client, "account").mockResolvedValue({ signed_in: true, subject: "me", org_id: "acme" } as Awaited<ReturnType<DaemonClient["account"]>>);
   vi.spyOn(client, "docs").mockImplementation(async () => ({ docs: [{ ...plan }] }));
   vi.spyOn(client, "doc").mockImplementation(async (): Promise<AnalysisDocDetail> => ({
@@ -66,7 +66,9 @@ function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVers
     if (!stop) throw new DaemonError("task_running", "running", 409);
     return change(id, { holder: null, since: null, state: "free", can: { take: true } });
   });
-  const offerParts = vi.spyOn(client, "offerParts").mockImplementation(async (_doc, [id]) => change(id, { state: "queued" }));
+  const offerParts = vi.spyOn(client, "offerParts").mockImplementation(async (_doc, [id]) => ({
+    ...change(id, { state: "queued" }), client_id: "request-1", conv: channel.conv, state: "waiting",
+  }));
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state });
   return { client, store, change, takeParts, putBackParts, offerParts, buildFromBoard };
@@ -190,8 +192,8 @@ it.each(both)("on the %s, shows who has each part and what it waits on, and Take
   expect(actions("index")).toEqual(["put-back"]);
 });
 
-it("keeps the whole-plan Build action when the engine predates part routes", async () => {
-  const got = library({ apiVersion: "1.1", canBuild: true });
+it("keeps the whole-plan Build action when the engine lacks part routes", async () => {
+  const got = library({ planParts: false, canBuild: true });
   await places.panel(got);
   fireEvent.click(await found(() => screen.getByTestId("plans-panel"), '[data-action="build"]'));
   await waitFor(() => expect(got.buildFromBoard).toHaveBeenCalled());
@@ -253,7 +255,7 @@ it("keeps a part merged when the answer to an earlier offer arrives after the li
   await waitFor(() => expect(actions("page")).toContain("ask-teammate"));
   let answer = () => {};
   got.offerParts.mockImplementationOnce((_doc, [id]) => {
-    const reply = got.change(id, { state: "queued" });
+    const reply = { ...got.change(id, { state: "queued" }), client_id: "request-2", conv: channel.conv, state: "waiting" as const };
     return new Promise((resolve) => { answer = () => resolve(reply); });
   });
   press("page", "ask-teammate");

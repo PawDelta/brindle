@@ -31,7 +31,7 @@ export interface AskTeammateProps {
   onShare?(): void;
   /* One part of the plan, held by this person, in place of the whole plan: `offer` sends the request, and
      says itself (in the part's row) why one was refused. `running`: its worker stops for it. */
-  part?: { id: string; running?: boolean; offer(conv: string, to: string): Promise<void> };
+  part?: { id: string; running?: boolean; offer(conv: string, to: string): Promise<{ client_id: string; conv: string; state: "waiting" | "sent" }> };
   partTitleId?: string;
 }
 
@@ -75,7 +75,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
   useEffect(() => {
     if (open) {
       wasOpen.current = true;
-      form.current?.querySelector<HTMLElement>("select, input:not(:disabled), textarea")?.focus();
+      (form.current?.querySelector<HTMLElement>("select, input:not(:disabled), textarea") ?? form.current)?.focus();
     } else if (wasOpen.current) {
       wasOpen.current = false;
       trigger.current?.focus();
@@ -221,11 +221,12 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
         refreshOffers.current?.();
       };
       if (part) {
-        const refused = await part.offer(conv, to).then(() => false, () => true);
+        let result: { client_id: string; conv: string; state: "waiting" | "sent" };
+        try { result = await part.offer(conv, to); }
+        catch { if (fresh()) setState("idle"); return; }
         if (!fresh()) return;
-        if (refused) return setState("idle");
         setOpen(false);
-        return offered(newKey(), true);
+        return offered(result.client_id, result.state === "sent");
       }
       const subject = title.slice(0, 200);
       const text = note;
@@ -257,7 +258,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
     }
   };
   return (
-    <div ref={form} role="group" aria-label="Ask a teammate to take it" className={`grid basis-full gap-2 text-xs${panel
+    <div ref={form} tabIndex={-1} role="group" aria-label="Ask a teammate to take it" className={`grid basis-full gap-2 text-xs${panel
       ? " mt-2 rounded-md bg-[color-mix(in_srgb,var(--here)_50%,var(--canvas-2))] p-3" : ""}`} data-field="ask-teammate-form">
       {panel && <h3 className="text-sm font-semibold text-ink">Ask a teammate to take it</h3>}
       {!conversation && <select aria-label="Conversation to ask in" className={field} value={conv} disabled={state === "sending"} onChange={(e) => {
