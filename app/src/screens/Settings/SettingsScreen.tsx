@@ -90,6 +90,7 @@ import { ProgressCard } from "../../components/ProgressCard";
 import { ago, ApiKeyPaste, CLOUD_NAME, CloudSetup, KEYS, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, RenewLogin, useLock, type Lock, type Method } from "../../components/ProviderConnect";
 import { ProviderSignIn } from "../../components/ProviderSignIn";
 import { ThemeToggle } from "../../components/ThemeToggle";
+import { Toggle } from "../../components/Toggle";
 import { About } from "./About";
 import { DocFormat } from "./DocFormat";
 import { DocSwitches } from "./DocSwitches";
@@ -304,24 +305,6 @@ function GithubRow({ client }: { client: DaemonClient }) {
 }
 
 const Edited = () => <span className={`${pill} text-ink-2`}>edited</span>;
-
-/* On or off, as a switch. */
-function Toggle({ id, label: name, checked, disabled, onChange }: { id: string; label: string; checked: boolean; disabled: boolean; onChange(on: boolean): void }) {
-  return (
-    <button
-      id={id}
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={name}
-      disabled={disabled}
-      className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${checked ? "border-pass bg-pass" : "border-line-strong bg-surface-2"}`}
-      onClick={() => onChange(!checked)}
-    >
-      <span aria-hidden className={`absolute top-0.5 size-3.5 rounded-full transition-[left] ${checked ? "left-[18px] bg-canvas" : "left-0.5 bg-ink-3"}`} />
-    </button>
-  );
-}
 
 /* One entry per line, kept as typed (spaces, a trailing newline) and read
    as the engine's list on each change; the text follows the draft only

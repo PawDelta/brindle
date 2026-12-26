@@ -6,7 +6,9 @@
    there); the supervisor's menu hands the session over (POST
    /sessions/{root}/handover: a new supervisor on another branch or
    worktree, this one paused) and, for a scratch session, moves its work
-   into a real repo (POST /sessions/{root}/transfer, a job). Each opens a
+   into a real repo (POST /sessions/{root}/transfer, a job), and keeps the
+   session private from the team (privacy.tsx), a switch in the menu
+   itself. Each of the others opens a
    small card under the ⋯ saying what it does before anything goes; the
    provider's session itself is never touched. The one place these live
    now that there is no panel beside the surface. Last, whichever agent is
@@ -30,6 +32,7 @@ import { button, chip, danger, field, main, panel, quiet } from "../../component
 import { SessionsContext } from "../../store/sessions";
 import { useJob } from "../Branch/useJob";
 import { failure, type Notice } from "./notice";
+import { PrivateItem, useSessionPrivacy } from "./privacy";
 import { repoOfWorkspace } from "./tree";
 
 type Action = "close" | "kill" | "rewind" | "handover" | "transfer";
@@ -105,9 +108,11 @@ function useNarrowMenuStyle(host: RefObject<HTMLDivElement | null>, visible: boo
 }
 
 /* The session's ⋯ when no agent of it is in the snapshot (a paused or
-   failed session's root isn't): Close session alone, one click. */
-export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }) {
+   failed session's root isn't): its Private switch, and Close session,
+   one click. */
+export function SessionMenu({ client, root, inChannel = false, closeSession }: { client: DaemonClient; root: string; inChannel?: boolean; closeSession: CloseSessionItem }) {
   const [menu, setMenu] = useState(false);
+  const privacy = useSessionPrivacy(client, inChannel ? root : null);
   const host = useRef<HTMLDivElement>(null);
   const menuStyle = useNarrowMenuStyle(host, menu);
   useEffect(() => {
@@ -124,7 +129,8 @@ export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }
         ⋯
       </button>
       {menu && (
-        <div role="menu" style={menuStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 flex min-w-32 flex-col py-1 shadow-lg`}>
+        <div role="menu" style={menuStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 flex ${privacy ? "min-w-60" : "min-w-32"} flex-col py-1 shadow-lg`}>
+          {privacy && <PrivateItem privacy={privacy} />}
           <button
             type="button"
             role="menuitem"
@@ -140,7 +146,9 @@ export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }
   );
 }
 
-export function AgentMenu({ client, agent, workspace, gone = false, root, repo, refresh, onAgent, onSession, closeSession, raw }: {
+export function AgentMenu({ client, agent, workspace, gone = false, root, repo, refresh, onAgent, onSession, closeSession, raw, inChannel = false }: {
+  /* A channel links the session's repo, so its teammates could see it: the supervisor's menu has Private. */
+  inChannel?: boolean;
   /* A drawn agent's "Show raw": its terminal pane in place of the conversation (checked while shown). */
   raw?: { shown: boolean; toggle(): void };
   client: DaemonClient;
@@ -173,6 +181,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   const follow = useRef<string | null>(null);
   const supervisor = agent.id === root;
   const pending = busy || job.busy;
+  const privacy = useSessionPrivacy(client, supervisor && inChannel ? root : null);
   const switching = supervisor && switchRoot === root;
   const popupStyle = useNarrowMenuStyle(host, Boolean((menu && !gone) || open || note));
   const closeMenu = () => (setMenu(false), setSwitchRoot(null));
@@ -250,7 +259,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
       )}
       {/* The old root can leave the feed before the switch reply reaches the app. */}
       {menu && (!gone || (switching && busy)) && (
-        <div role="menu" style={popupStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : "min-w-32"} flex-col py-1 shadow-lg`}>
+        <div role="menu" style={popupStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : privacy ? "min-w-60" : "min-w-32"} flex-col py-1 shadow-lg`}>
           {raw && (
             <button
               type="button"
@@ -296,6 +305,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
                   Move to a repo…
                 </button>
               )}
+              {privacy && <PrivateItem privacy={privacy} />}
             </>
           ) : (
             <button type="button" role="menuitem" className={item} disabled={pending} onClick={start("rewind")}>

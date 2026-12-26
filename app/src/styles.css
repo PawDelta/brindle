@@ -127,12 +127,12 @@
 :root[data-theme="light"] ::selection { background: #dcebe5; color: #0e1716; }
 
 /* The session's message box (screens/Session/Chat): its field, a step under the canvas in dark and
-   white in light. */
-:root { --field: #090e0c; }
+   white in light. And the sidebar's frame: a rail count that isn't the Inbox's, and the page card's lift. */
+:root { --field: #090e0c; --place-count: #3b4a44; --page-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 20px 48px -24px rgba(0, 0, 0, 0.75); }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) { --field: #ffffff; }
+  :root:not([data-theme="dark"]) { --field: #ffffff; --place-count: #c6d1cd; --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
 }
-:root[data-theme="light"] { --field: #ffffff; }
+:root[data-theme="light"] { --field: #ffffff; --place-count: #c6d1cd; --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
 
 @theme inline {
   /* Ground, lines, text */
@@ -381,20 +381,42 @@ body {
 .logo .lm-in { stroke: var(--thread-in); } .logo .lm-top { stroke: var(--thread-top); } .logo .lm-mid { stroke: var(--thread-mid); } .logo .lm-bot { stroke: var(--thread-out); }
 
 /* The sidebar (components/Sidebar.tsx, SessionContext.tsx) uses canvas-2,
-   with StateMark for session and milestone status. The handle resizes the
-   split between the context and the tree. */
+   with StateMark for session and milestone status: a rail of places, the
+   panel of the one picked, and the foot under both. The page beside it is a
+   raised card. */
+.side { position: relative; z-index: 10; }
+.side-panel { width: 308px; }
+.page-card { margin: 8px 8px 8px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--canvas); box-shadow: var(--page-shadow); }
+/* A place in the rail, its icon's box carrying the count or the dot at its top right. */
+.place { --seat: var(--canvas-2); position: relative; flex: none; display: flex; flex-direction: column; align-items: center; width: 64px; height: 62px; margin-top: 4px; border-radius: var(--r); color: var(--ink-2); font-size: 13px; line-height: 16px; font-weight: 500; }
+.place:hover { --seat: var(--surface-2); background: var(--surface-2); }
+.place:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.place[data-unread] { color: var(--ink); font-weight: 650; }
+.place[data-on] { --seat: var(--here); background: var(--here); color: var(--ink); font-weight: 600; }
+.place[data-on][data-unread] { font-weight: 650; }
+.place-icon { position: relative; width: 28px; height: 28px; margin: 8px 0 3px; }
+.place:not([data-on]) .place-icon { color: var(--ink-2); }
+.place-nb, .place-dot { position: absolute; box-shadow: 0 0 0 2px var(--seat); }
+.place-nb { left: 19px; top: -5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--place-count); color: var(--ink); font-size: 11px; line-height: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
+.place-nb[data-inbox] { background: var(--sap); color: var(--on-sap); }
+.place-dot { left: 22px; top: -1px; width: 8px; height: 8px; border-radius: 50%; }
+/* Under 1100px the panel narrows; under 860px the lists go too, and a place opens its list over the page.
+   Settings' and the Library's own navigation stays beside their pages. */
+@media (max-width: 1099px) { .side-panel { width: 276px; } }
+@media (max-width: 859px) {
+  .side-panel[data-peek] { display: none; }
+  .side-panel[data-peek="open"] { display: flex; position: absolute; top: 0; bottom: 0; left: 76px; border-right: 1px solid var(--line-strong); background: var(--canvas-2); box-shadow: 24px 0 48px -24px rgba(0, 0, 0, 0.6); }
+}
+/* The handle resizes the split between the context and the tree. */
 .side-handle { cursor: row-resize; }
 .side-context { flex-shrink: 4; min-height: 100px; max-height: 55%; }
-/* The context, then Team chat's list, gives way when the window is short, however tall the split was dragged,
-   so the sessions keep a few rows and the foot stays in view. */
-.side-chat { flex-shrink: 1; min-height: 0; }
+/* The context gives way when the window is short, however tall the split was dragged,
+   so the sessions keep a few rows. */
 .side-sessions { flex-basis: 148px; flex-shrink: 0; }
 @media (max-height: 640px) { .side-sessions { flex-basis: 80px; } }
-.side > .contents > [data-testid="inbox-link"] { flex-shrink: 0; }
 @media (max-height: 500px) {
-  .side { gap: 4px; padding-top: 8px; padding-bottom: 8px; }
+  .side-panel { gap: 4px; }
   .side-context { min-height: 88px; }
-  .side .side-h { padding-top: 2px; padding-bottom: 2px; }
 }
 .side-handle i { display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line-strong); }
 .side-handle:hover i, .side-handle[data-dragging="true"] i, .side-handle:focus-visible i { background: var(--ink); }
@@ -417,7 +439,6 @@ body {
 .side-dot[data-tone="done"] { background: var(--pass); }
 .side-dot[data-tone="fail"] { background: var(--fail); }
 .side-dot[data-tone="paused"] { background: transparent; border: 1.5px solid var(--ink-3); width: 7px; height: 7px; }
-.side-h { display: flex; align-items: center; gap: 8px; padding: 6px 8px 4px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-3); }
 .side-nb { color: var(--on-sap); background: var(--sap); border-radius: 999px; min-width: 20px; padding: 0 6px; text-align: center; font-family: var(--mono); font-size: 11px; font-weight: 700; line-height: 20px; }
 /* A new inbox item: the pill (sidebar) or the card (Inbox page) glows once. */
 @keyframes inbox-pulse {
@@ -428,10 +449,10 @@ body {
   from { background-color: var(--here); }
   to { background-color: var(--here-block); }
 }
-.side-nb[data-pulse] { animation: inbox-pulse 900ms var(--ease) 2; }
+.place-nb[data-pulse] { animation: inbox-pulse 900ms var(--ease) 2; }
 .inbox-new { animation: inbox-fade 2400ms var(--ease); }
 @media (prefers-reduced-motion: reduce) {
-  .side-nb[data-pulse], .inbox-new { animation: none; }
+  .place-nb[data-pulse], .inbox-new { animation: none; }
 }
 /* A message opened from search, the Inbox or a notification is marked for a moment: a fade, or with
    reduced motion a flat mark that goes at once. */

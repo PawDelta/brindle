@@ -53,7 +53,7 @@ import Logo from "./components/Logo";
 import { PrivacyNotice } from "./components/PrivacyNotice";
 import { AppCovered, ReconnectOverlay, useReconnect } from "./components/ReconnectOverlay";
 import type { LibraryCounts } from "./components/LibraryRail";
-import { Sidebar } from "./components/Sidebar";
+import { firstRunRail, Sidebar } from "./components/Sidebar";
 import { readWalkthroughDone, Walkthrough, type WalkthroughStep } from "./components/Walkthrough";
 import { TerminalPanel, TerminalProvider, shellPlace } from "./components/TerminalPanel";
 import { alert, button } from "./components/ui";
@@ -487,6 +487,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // A session visual or a plan opened from the Inbox takes the whole window.
   // The sidebar stays mounted so Back restores its folds, scroll and split.
   const reading = shown.screen === "shared-design" || shown.screen === "doc-link" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryReading) || (shown.screen === "session" && shown.sheet?.kind === "visual");
+  const carded = !reading && !mediaOpen && !firstRunRail(repos, shown);
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
   const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "chat" || shown.screen === "channels" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
   // Where a shell of the person's own starts: the open session's worktree, else the repo's root.
@@ -498,7 +499,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
       <AppCovered.Provider value={held}>
       <DirectPeopleProvider client={client}>
-      <div className="relative flex h-full bg-canvas text-ink">
+      <div className={`relative flex h-full text-ink ${carded ? "bg-canvas-2" : "bg-canvas"}`}>
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
         <div className="contents" hidden={reading || mediaOpen} inert={held}>
           <Sidebar route={shown} navigate={navigate} onBackFromSettings={backFromSettings} onToggleLibrary={toggleLibrary} libraryCounts={libraryCounts} refresh={refresh ?? noop} openUrl={openUrl} />
@@ -508,7 +509,8 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
             <MediaSidebar key={mediaSession} client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
           </div>
         )}
-        <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>
+        {/* Beside the sidebar the page is a raised card; with nothing beside it (or the first run's slim rail) it is the window. */}
+        <div className={`relative flex min-w-0 flex-1 flex-col ${carded ? "page-card" : ""}`} inert={held}>
           {/* The sidebar is hidden over a full-window visual: its logo keeps a row of its own above the reader, and still goes Home. */}
           {reading && (
             <div className="flex shrink-0 items-center px-s3 pt-s2">

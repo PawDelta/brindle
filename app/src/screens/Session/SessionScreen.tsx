@@ -412,6 +412,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         hidePause={starting || practice?.done}
         name={shownName}
         noChannel={channelLink === "none"}
+        inChannel={channelLink === "linked"}
         raw={drawnAgent ? { shown: raw, toggle: () => setRawFor(raw ? null : drawnAgent.id) } : undefined}
       />
       {practice && !showChanges && <PracticeSteps step={practice.step} done={practice.done} />}
@@ -530,8 +531,10 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 }
 
 /* The selected agent's status and controls. */
-function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw, noChannel = false }: {
+function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw, noChannel = false, inChannel = false }: {
   client: DaemonClient;
+  /* A channel links its repository. */
+  inChannel?: boolean;
   /* Its repository is linked to no channel. */
   noChannel?: boolean;
   /* What the drawn view's header calls the agent shown ("developer"). */
@@ -622,10 +625,10 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
       {/* Not keyed by the agent, and kept when no agent is left to show (a transfer pauses the scratch
           session's root, which leaves the snapshot): a card it opened stays while its job runs and says how it ended. */}
       {!resuming && menuNode && (
-        <AgentMenu client={client} agent={menuNode.agent} workspace={menuNode.workspace} gone={!node} root={root} repo={repo} refresh={refresh} onAgent={onAgent} onSession={onOpen} closeSession={closeSession} raw={raw} />
+        <AgentMenu client={client} agent={menuNode.agent} workspace={menuNode.workspace} gone={!node} root={root} repo={repo} refresh={refresh} onAgent={onAgent} onSession={onOpen} closeSession={closeSession} raw={raw} inChannel={inChannel} />
       )}
       {/* No agent shown (a paused session's root is in no snapshot): the session's own ⋯, so it can still be closed. */}
-      {!resuming && !node && closeSession && <SessionMenu closeSession={closeSession} />}
+      {!resuming && !node && closeSession && <SessionMenu client={client} root={root} inChannel={inChannel} closeSession={closeSession} />}
     </>
   );
   // A drawn agent: the drawn view's header (agent, model, state; route, tokens, estimated cost), the same actions.
