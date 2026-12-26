@@ -58,7 +58,7 @@ def review(db, repo, tmp_path, monkeypatch):
             cache.mkdir()
             (cache / "lastfailed").write_text("{}")
         if seen["mode"] != "silent":
-            agents.submit_review(db_, rid, seen["mode"] == "approve", "saw " + " ".join(files))
+            agents.submit_review(db_, rid, seen["mode"] in ("approve", "ignored-cache"), "saw " + " ".join(files))
         return db_.get_agent(rid)
 
     monkeypatch.setattr(agents, "spawn", spawn)
