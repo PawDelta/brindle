@@ -69,7 +69,7 @@ from brindle.service.dto import (  # s2
 from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO, ChatLibraryLinksDTO, ChatLibraryReviewDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
 from brindle.service.dto import ChatDecidedDTO, ChatDecideDTO, ChatOrderDTO, ChatTeamRuleDTO, ChatTeamRulesDTO  # r2
-from brindle.service.dto import ChatSuggestionDTO  # r2
+from brindle.service.dto import ChatSuggestionsDTO  # r2
 from brindle.service.dto import ChatProposalDTO, ChatProposalsDTO  # UC-84
 from brindle.service.errors import ServiceError
 
@@ -1588,13 +1588,15 @@ def _rule_field(field: str) -> str:
     return f"CASE WHEN deleted=0 AND json_valid(message) THEN json_extract(message, '$.rule.{field}') END"
 
 
-def _suggestion_rule(db: DB, org: str, conv: str, suggestion: str, field: str = "suggestion") -> dict:
+def _suggestion_rule(db: DB, org: str, conv: str | None, suggestion: str, field: str = "suggestion") -> dict:
     """The cached suggestion card's ``rule`` (``{suggestion, text, repo, branches, people}``), or {}. With
     ``field`` "proposal", an outside agent's proposal card (``{proposal, area, title, text, proposed_by,
-    scope?, repo?, what?}``, server.md "The propose body per area")."""
-    row = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND "
+    scope?, repo?, what?}``, server.md "The propose body per area"). ``conv`` None searches the org's
+    cached cards: a team suggestion is decided without naming its channel."""
+    where, args = ("org=?", (org,)) if conv is None else ("org=? AND conv=?", (org, conv))
+    row = db.conn.execute("SELECT message FROM chat_messages WHERE " + where + " AND "
                           f"{_rule_field(field)}=? LIMIT 1",
-                          (org, conv, suggestion)).fetchone()
+                          (*args, suggestion)).fetchone()
     rule = (json.loads(row[0]) if row and row[0] else {}).get("rule")
     return rule if isinstance(rule, dict) else {}
 
@@ -1816,22 +1818,19 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
     return ChatProposalsDTO(proposals=found, next_cursor=next_cursor).to_json()
 
 
-def chat_suggestion(db: DB, params: Params, body: Body) -> dict:
-    """What was decided on a rule suggestion's card in a channel: the server's answer, which every card
-    shows, with ``committed`` where this machine's checkout holds the rule of a repository add."""
-    from brindle import learned_rules
+def chat_suggestions(db: DB, params: Params, body: Body) -> dict:
+    """The team's undecided rule suggestions, for the Library's Suggested group. A server without the list
+    (404) has none to show, not an error."""
+    from brindle.pro.chat_link import ChatError
 
-    org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, {"conv": params.get("conv", "")})["conv"]
-    suggestion = params.get("suggestion", "")
-    got = _server(link.api.suggestion, suggestion, conv)
-    written = None
-    if got.get("decision") == "add:repo":
-        address = _suggestion_rule(db, org, conv, suggestion).get("repo")
-        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
-        written = learned_rules.written_team_rule(root, suggestion) if root else None
-    return ChatSuggestionDTO(decision=got.get("decision"), rule=got.get("rule"), waiting=bool(got.get("waiting")),
-                             committed=str(written) if written else None).to_json()
+    _org, _sub, link = _expected_account(db, params)
+    try:
+        got = link.api.suggestions()
+    except ChatError as e:
+        if e.status == 404:
+            return ChatSuggestionsDTO().to_json()
+        raise _refusal(e) from None
+    return ChatSuggestionsDTO.model_validate(got).to_json()
 
 
 def chat_decide(db: DB, params: Params, body: Body) -> dict:
@@ -1841,7 +1840,7 @@ def chat_decide(db: DB, params: Params, body: Body) -> dict:
     decided the same way (Add accepts it, Not now rejects it): :func:`_decide_proposal`."""
     org, sub, link = _expected_account(db, params)
     want = ChatDecideDTO.model_validate(body)
-    conv = _conv(db, org, {"conv": want.conv})["conv"]
+    conv = _conv(db, org, {"conv": want.conv})["conv"] if want.conv else None
     suggestion = params.get("suggestion", "")
     # One decision on a card at a time, from the first look at what it owes to its last write: a second
     # one that began meanwhile would see the first's record half made and could settle or delete it.
@@ -1856,7 +1855,7 @@ def _decision_lock(key: tuple[str, str, str]) -> threading.Lock:
     return _decision_locks[hash(key) % len(_decision_locks)]
 
 
-def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, suggestion: str) -> dict:
+def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str | None, suggestion: str) -> dict:
     from brindle import learned_rules
 
     card = _suggestion_rule(db, org, conv, suggestion, "proposal")
@@ -1873,7 +1872,8 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, 
         if root is None:
             raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
                                               "or choose the channel or org scope", 409)
-    got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
+    # A team suggestion is decided without a conversation: the server answers one with a 409.
+    got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
     committed = None
     apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
     if apply and root:
@@ -2727,7 +2727,7 @@ CHAT_ROUTES = [
     # r2
     _r(f"{CONV}/order", chat_order, "GET"),
     _r(f"{CONV}/order", chat_put_order, "PUT"),
-    _r("/suggestions/{suggestion}", chat_suggestion, "GET"),
+    _r("/suggestions", chat_suggestions, "GET"),
     _r("/suggestions/{suggestion}/decide", chat_decide, "POST"),
     _r("/proposals", chat_proposals, "GET"),
     _r("/rules", chat_rules, "GET"),

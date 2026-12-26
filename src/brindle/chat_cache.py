@@ -255,15 +255,18 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
 def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
     """Whether the complete tail consists of plan notices and the account's own message activity, and how
     many live messages by someone else the tail contains. While the cache is short of ``head`` that
-    count is a minimum."""
+    count is a minimum. brindle's own rule-suggestion cards are quiet: the Library decides them, not chat."""
     row = conv_row(db, org, conv)
     after = max(after, int(row["floor"]) - 1) if row else after
     me = person(db, org, "me")
     sub = me.get("sub") if isinstance(me, dict) else None
+    # A message that is a team suggestion (not an outside agent's proposal): json_valid guards a deleted row's empty text.
+    suggestion = ("(CASE WHEN json_valid(message) THEN json_extract(message, '$.rule.suggestion') IS NOT NULL "
+                  "AND json_extract(message, '$.rule.proposal') IS NULL ELSE 0 END)")
     quiet, messages = db.conn.execute(
         "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
-        "AND by_kind IN ('person', 'supervisor') AND by_sub=?)), 0), "
-        "COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=?), 0) "
+        "AND by_kind IN ('person', 'supervisor') AND by_sub=?) OR (kind='message' AND " + suggestion + ")), 0), "
+        "COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=? AND NOT " + suggestion + "), 0) "
         "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",
         (sub, sub or "", org, conv, after, head)).fetchone()
     return quiet == head - after, int(messages) if sub else 0

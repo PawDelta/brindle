@@ -7,6 +7,7 @@ import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactElement, t
 import { quiet } from "../../components/ui";
 import type { ChatBy, ChatPendingDTO, ChatPostDTO } from "../../store/chat";
 import { dayLabel } from "./messageTime";
+import { isTeamSuggestion } from "./RuleSuggestion";
 
 export interface MessageListProps {
   visible?: boolean;
@@ -57,7 +58,9 @@ function sameSender(a?: ChatBy, b?: ChatBy) {
 /* Use proximity for a tail that has no measurable message row. */
 const NEAR = 48;
 
-export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
+export function MessageList({ messages: stored, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
+  // brindle's own rule suggestions are decided under Team rules, so the channel shows none of them.
+  const messages = stored.filter((m) => !isTeamSuggestion(m));
   const host = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const lastEntry = useRef<HTMLDivElement>(null);

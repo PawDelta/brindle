@@ -677,13 +677,14 @@ class ChatApi:
         """A review's grouped findings (at most 50): ``{"counted", "suggested"}`` (section 5.17)."""
         return self._call("POST", "/findings", {"repo": repo, "findings": list(findings)[:50]})
 
-    def suggestion(self, suggestion: str, conv: str) -> dict:
-        """What a channel decided on a suggestion card: ``{"decision", "rule", "waiting"}``."""
-        path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}"
-        return self._call("GET", f"{path}?{urllib.parse.urlencode({'conv': conv})}")
+    def suggestions(self) -> dict:
+        """The team's undecided rule suggestions: ``{"suggestions": [{"suggestion", "text", "repo", "branches",
+        "people", "at"}]}``. A server without the list answers 404."""
+        return self._call("GET", "/suggestions")
 
     def decide(self, suggestion: str, body: dict) -> dict:
-        """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
+        """A person's decision on a suggestion: ``{"decided", "rule"?, "apply_in_repo"?}``. Never sent a ``conv``
+        for a team suggestion (the server refuses one); an outside agent's proposal still takes its ``conv``."""
         path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide"
         fields = ("action", "scope", "text", "conv", "expect_undecided", "expect")
         return self._call("POST", path, {k: body[k] for k in fields if body.get(k) is not None})
