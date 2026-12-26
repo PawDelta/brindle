@@ -179,7 +179,7 @@ def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, m
         argv = providers.get_provider("codex").command(
             providers.LaunchContext(reviewer.id, launch_profile, prompt, cwd=ws.path, mode="review"))
         _, script = tmux._short(tmux.scrubbed(argv, ["LAUNCHER_ONLY"]), {"REVIEW_ENV": "ready"})
-        command = shlex.split(Path(script).read_text().split("exec ", 1)[1])
+        command = shlex.split(Path(script).read_text(encoding="utf-8").split("exec ", 1)[1])
         # The script avoids tmux's command limit but still passes the prompt as
         # a single argument, subject to OS limits (128 KiB on typical Linux).
         prompt_bytes = len(os.fsencode(command[-1]))

@@ -522,7 +522,9 @@ def test_author_cannot_claim_an_older_version_over_a_local_draft(db, session, li
     assert library.sent("parts/take") == [] and library.claims == {}
 
 
-@pytest.mark.parametrize("took", [["schema"], pytest.param(["schema", "api", "docs"], marks=pytest.mark.variant(
+@pytest.mark.parametrize("took", [pytest.param(["schema"], marks=pytest.mark.variant(
+    "the only part held of a build already split: with it gone, the rest must not start as a whole build")),
+    pytest.param(["schema", "api", "docs"], marks=pytest.mark.variant(
     "a build held whole and put back at once never looked split: only the claim that went says so"))])
 def test_the_owners_last_part_put_back_leaves_nothing_to_start_until_a_take(db, session, library, took):  # noqa: F811
     boss, started = session

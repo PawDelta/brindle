@@ -458,6 +458,8 @@ def test_lift_evidence_a_cancelled_opencode_prompt_lifts_no_limit(db, repo, heal
     assert health.limit("opencode", None).state == "limited"
 
 
+@pytest.mark.variant("the fix is in the OpenCode plugin's JavaScript, which coverage doesn't see: a worker held at its "
+                     "limit looked busy for hours (2026-12-26)")
 def test_an_opencode_turn_held_at_a_usage_limit_ends_and_records_it(db, repo, health, monkeypatch):
     """At a usage limit OpenCode holds the turn open and sends a status, never an error, so the
     worker showed as working and the limit was never recorded."""

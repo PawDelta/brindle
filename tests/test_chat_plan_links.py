@@ -39,6 +39,8 @@ def test_plan_events_refresh_once_without_unread(db, monkeypatch):
     assert _conv_dto(chat_cache.conv_row(db, ORG, CONV), db=db)["unread"]
 
 
+@pytest.mark.variant("retention raised the floor past the last read: only plan notices were left, and the channel "
+                     "stayed unread with nothing in it to read")
 def test_retained_plan_notices_do_not_leave_channel_unread(db, monkeypatch):
     api = LibraryApi(convs={CONV: []})
     link = signed_in(monkeypatch, api)
