@@ -12388,6 +12388,18 @@
           "default": null,
           "title": "Set Aside"
         },
+        "set_aside_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set Aside At"
+        },
         "set_aside_note": {
           "anyOf": [
             {

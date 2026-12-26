@@ -1,5 +1,6 @@
 /* Demo data and scene setup for the real Inbox screen. */
 
+import { flushSync } from "react-dom";
 import type { DaemonClient } from "../src/api/client";
 import type { InboxItemDTO, SharedDesignDTO } from "../src/api/schema";
 import type { ChatRequestDTO } from "../src/store/chat";
@@ -7,7 +8,8 @@ import { dismissChatHint } from "../src/store/storage";
 import { seenAt } from "../src/screens/Inbox/items";
 import type { FakeDaemon } from "../src/test/fakeDaemon";
 import { REPO } from "./fixtures";
-import { need, type Step } from "./sceneReady";
+import { need, press, type Step } from "./sceneReady";
+import { typeInto } from "./sceneSteps";
 import { teamChatScene } from "./teamChat";
 
 const person = (sub: string, name: string) => ({ sub, name });
@@ -80,7 +82,7 @@ const revisionWait: InboxItemDTO = {
     asked_at: Date.now() / 1000 - 86400, requested: "Show how an admin can restore an archived document." },
 };
 
-export function prepareInboxDesign(daemon: FakeDaemon): void {
+export function prepareInboxDesign(daemon: FakeDaemon, setAside = false, linkRequest = false): void {
   const { chat, inbox } = teamChatScene();
   const from = { kind: "person" as const, ...sam };
   const direct = { id: "dm-sam:1", seq: 1, at: Date.now() / 1000 - 900, by: from,
@@ -91,6 +93,7 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
     request: "wr_export_docs", kind: "work", state: "submitted", conv: "c_general", mine: "sender",
     from: { kind: "person", sub: "u_david" }, to: { sub: sam.sub },
     title: "Tidy the export docs", created_at: shelfNow - 2 * 86400,
+    ...(linkRequest && { about: { plan: "d_export_docs" } }),
   };
   const incomingRequests: ChatRequestDTO[] = [
     { request: "wr_flag", kind: "work", state: "submitted", conv: "c_general", from, to: { sub: "u_david" },
@@ -100,6 +103,15 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
   ];
   chat.requests = [...incomingRequests, exportDocs];
   chat.people.push(...[ana, sam].map((who) => ({ kind: "person" as const, ...who })));
+  if (setAside) {
+    chat.members.c_general = [ana, chen, sam];
+    chat.members["dm-sam"] = [sam, person("u_david", "David")];
+    chat.people.push(...[chen, person("u_daniel", "Daniel Osei"), person("u_joanna", "Joanna Lindqvist")]
+      .map((who) => ({ kind: "person" as const, ...who })));
+  }
+  const monday = new Date();
+  monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
+  monday.setHours(12, 0, 0, 0);
   daemon.data.chat = chat;
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
   daemon.data.libraryDocs = [csv, offeredPlan].map((plan) => ({ doc_id: plan.id, title: plan.title, kind: "design" }));
@@ -120,8 +132,10 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
     ...shelfItems.slice(0, 2),
     { kind: "sent_work_request", reason: "Work requested", detail: exportDocs.title, read: true, inbox_group: "from_team",
       request_id: exportDocs.request, item_key: `chat-req:${exportDocs.request}`, to_person: sam,
-      created_at: exportDocs.created_at, set_aside: false },
-    ...shelfItems.slice(2),
+      created_at: exportDocs.created_at, set_aside: setAside,
+      ...(setAside && { set_aside_at: new Date(shelfNow * 1000).toISOString(),
+        set_aside_until: monday.toISOString(), set_aside_note: "Finishing the billing fix first, then this." }) },
+    ...(setAside ? [] : shelfItems.slice(2)),
     revisionWait,
   ];
   const minutes = [12, 2880, 180, 28, 15, 60, 1440];
@@ -141,6 +155,23 @@ const shelfHeading = '.inbox-shelf-heading';
 const offerRow = '[data-request="wr_plan"][data-testid="chat-row"]';
 const closeOpenRow = () => {
   document.querySelector<HTMLElement>('[data-open][data-key] [data-testid="row-summary"]')?.click();
+};
+const aside = (selector: string) => document.querySelector<HTMLElement>(`.inbox-shelf-list [data-alert] ${selector}`);
+const askAside = () => flushSync(() => press("Ask someone else"));
+const searchAside = (query: string, onDaniel?: (option: HTMLElement) => void) => {
+  askAside();
+  const field = need(aside('[role="combobox"]') as HTMLInputElement | null, "people search");
+  if (onDaniel) {
+    const observer = new MutationObserver(() => {
+      const daniel = [...document.querySelectorAll<HTMLElement>('.inbox-shelf-ask [role="option"]')]
+        .find((option) => option.textContent?.includes("Daniel Osei"));
+      if (!daniel) return;
+      observer.disconnect();
+      onDaniel(daniel);
+    });
+    observer.observe(need(field.closest(".inbox-shelf-ask"), "set-aside picker"), { childList: true, subtree: true });
+  }
+  typeInto(field, query);
 };
 export const inboxDesignSteps: Record<string, Step> = {
   "inbox-rest": {
@@ -170,6 +201,31 @@ export const inboxDesignSteps: Record<string, Step> = {
     open: `css:${shelfHeading}`,
     then: () => need(document.querySelector<HTMLButtonElement>('.inbox-shelf-list [data-shelf-key]'), "first shelf row").click(),
     shows: () => { need(document.querySelector('.inbox-shelf-list [data-shelf-key][aria-expanded="true"]'), "expanded shelf row"); },
+  },
+  "inbox-set-aside": {
+    open: `css:${shelfHeading}`,
+    shows: () => { need(document.querySelector('.inbox-shelf-list [data-alert="true"]'), "set-aside alert"); },
+  },
+  "inbox-set-aside-picker": {
+    open: `css:${shelfHeading}`, then: askAside,
+    shows: () => { need(aside('[role="option"]'), "people in the conversation"); },
+  },
+  "inbox-set-aside-search": {
+    open: `css:${shelfHeading}`,
+    then: () => searchAside("an", () => aside('[role="combobox"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))),
+    shows: () => { need(aside('[role="option"][aria-selected="true"]'), "highlighted match"); },
+  },
+  "inbox-set-aside-chosen": {
+    open: `css:${shelfHeading}`, then: () => searchAside("an", (daniel) => daniel.click()),
+    shows: () => { need(aside(".inbox-shelf-choice"), "chosen person"); },
+  },
+  "inbox-set-aside-nobody": {
+    open: `css:${shelfHeading}`, then: () => searchAside("mor"),
+    shows: () => { need(aside('.inbox-shelf-ask [role="status"]'), "no match"); },
+  },
+  "inbox-set-aside-message": {
+    open: `css:${shelfHeading}`, then: () => press("Message Sam"),
+    shows: () => { need(document.querySelector('[data-testid="channel-view"][data-state="open"]'), "direct message"); },
   },
   "inbox-empty": {
     shows: () => { need(document.querySelector('[data-testid="all-clear"]'), "empty Inbox"); },
