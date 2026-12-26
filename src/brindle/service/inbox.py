@@ -649,10 +649,14 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
                 root = Path(repo).resolve()
                 entries = status_cache.config_entries(root, read=False)
                 if entries is None:
-                    origin = status_cache.local_origin(root)
+                    try:
+                        origin = status_cache.local_origin(root)
+                    except (OSError, ValueError):
+                        origin = None
                     entries = None if origin is None else f"remote.origin.url\n{origin}"
                 repo_keys[repo] = None if entries is None else knowledge.repo_key_from_config(root, entries)
             if repo_keys[repo] is None:
+                found[index] = []       # which project this is can't be told, so no earlier link stays
                 continue
             results = inbox_related.related(db, question, repo_root=repo, repo_key=repo_keys[repo], person=me,
                                             source=source, deadline=deadline, claude_identity=claude_identity,

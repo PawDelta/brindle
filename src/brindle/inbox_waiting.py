@@ -241,7 +241,10 @@ def items(db: DB, sub: str | None, *, can_open_session: Callable[[str], bool]) -
         ):
             if not can_open_session(row["root_id"]):
                 continue
-            review = json.loads(row["review"])
+            try:
+                review = json.loads(row["review"])
+            except ValueError:
+                continue        # one damaged row; the next sync writes it again
             if (not isinstance(review, dict) or review.get(review_policies.REFUSED)
                     or row["text_refused"] is not None
                     or row["unconfirmed"] in (plans.OTHER_ACCOUNT, plans.OTHER_ORG, plans.ACCESS_REFUSED)):

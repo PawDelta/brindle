@@ -67,6 +67,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       const notice = (text: string, draft: string) => store.dispatch({
         type: "inbox_draft_notice", key: noticeKey, notice: { owner, text, draft },
       });
+      // One item takes one answer, whichever account is signed in: its buttons are off (`busy`) until this one lands.
       if (state.inboxActions.get(key)?.phase === "pending") return;
       if (draft !== undefined && [...state.inboxActions.values()].some((entry) => entry.phase === "pending" && entry.editor?.owner === owner)) return;
       setNotes((n) => {

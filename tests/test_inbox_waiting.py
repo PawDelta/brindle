@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -98,8 +99,10 @@ def test_per_plan_review_gaps_leave_other_rows_available(db, add_plan, monkeypat
     healthy, _ = add_plan(1)
     offline, _ = add_plan(2, signers=(("maya", 7),))
     unknown, _ = add_plan(3)
+    damaged, _ = add_plan(4)
     db.conn.execute("UPDATE plan_shares SET unconfirmed='offline' WHERE plan_id=?", (offline,))
     db.conn.execute("UPDATE plan_shares SET review='{}' WHERE plan_id=?", (unknown,))
+    db.conn.execute("UPDATE plan_shares SET review='{' WHERE plan_id=?", (damaged,))
 
     rows = {r.plan: r for r in inbox_waiting.items(db, "me", can_open_session=lambda _: True)}
 
@@ -109,10 +112,9 @@ def test_per_plan_review_gaps_leave_other_rows_available(db, add_plan, monkeypat
 
 def test_waiting_plan_read_failure_is_distinct_from_no_account(db, add_plan):
     add_plan(1)
-    broken, _ = add_plan(2)
-    db.conn.execute("UPDATE plan_shares SET review='{' WHERE plan_id=?", (broken,))
     assert inbox_waiting.items(db, None, can_open_session=lambda _: True) == []
-    with pytest.raises(json.JSONDecodeError):
+    db.conn.execute("DROP TABLE plan_history_events")
+    with pytest.raises(sqlite3.OperationalError):
         inbox_waiting.items(db, "me", can_open_session=lambda _: True)
 
 

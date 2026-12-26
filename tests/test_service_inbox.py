@@ -74,8 +74,8 @@ def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     assert result["target"]["section"] == "Runbook > Certificates"
     assert result["snippet"] == "Certificate rotation uses the issuer."
     git_config.write_text(config_text + '[include]\n\tpath = elsewhere.config\n')
-    incomplete, = read()
-    assert "related" not in incomplete.to_json()
+    unknown, = read()       # its project can't be told: links shown before may be another project's
+    assert unknown.to_json()["related"] == []
     git_config.write_text(config_text)
 
     document = kb.document

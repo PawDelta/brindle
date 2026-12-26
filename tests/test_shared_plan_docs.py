@@ -1846,7 +1846,7 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
         lib.reviewers = [r for r in lib.reviewers if r["sub"] != sub]
         return 200, lib.view()
 
-    for sub in ("u_a", "u_b", "u_c", "u_d", "u_e", "u_new"):
+    for sub in ("u_a", "u_b", "u_c", "u_d", "u_e", "u_f", "u_new"):
         backend.routes[f"PUT {DESIGN}/permissions/{sub}"] = lambda f, h, sub=sub: put_person(sub, f)
         backend.routes[f"DELETE {DESIGN}/reviewers/{sub}"] = lambda f, h, sub=sub: delete_reviewer(sub)
 
@@ -1914,6 +1914,30 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
             assert (answered.status_code, len(write_calls())) == (409, before_writes), answer
         lib.threads.pop()
 
+        # A second window replacing the same reviewer, and an approval landing while the replacement is added.
+        roster = list(lib.reviewers)
+        swap = {"expected_version": version, "expected_reviewers": roster}
+        others = [r for r in roster if r["sub"] != "u_c"]
+        put_replacement = backend.routes[f"PUT {DESIGN}/permissions/u_a"]
+        second = []
+
+        def meanwhile(form, headers):
+            second.append(app.post(f"/v1/plans/{pid}/reviewers", json={
+                "reviewers": [*others, {"sub": "u_f", "required": True}], **swap}))
+            lib.sign_offs.append({"sub": "u_c", "rev": lib.rev, "at": 7.0})
+            return put_replacement(form, headers)
+
+        backend.routes[f"PUT {DESIGN}/permissions/u_a"] = meanwhile
+        before_writes = len(write_calls())
+        overtaken = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": [*others, {"sub": "u_a", "required": True}], **swap})
+        backend.routes[f"PUT {DESIGN}/permissions/u_a"] = put_replacement
+        assert [r.status_code for r in second] == [409]
+        assert overtaken.status_code == 409
+        assert write_calls()[before_writes:] == [f"PUT {DESIGN}/permissions/u_a"]
+        assert "u_c" in [r["sub"] for r in lib.reviewers]
+        lib.reviewers, lib.sign_offs = roster, []
+
         # 3. Owner withdraws the ask locally between read and write: refused before staging on the draft or writing.
         current_roster = list(lib.reviewers)
         plans.withdraw_ask(db, pid, version, by=plan_docs.PERSON)
@@ -1941,7 +1965,7 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
         assert sd.link(db, pid)["reviewers_wanted"] is None
         assert len(write_calls()) == before_writes
 
-        # 5. A new draft opens between the version check and the quiet-draft check: refused without staging.
+        # 5. A new draft can't open between the version check and the write: the replacement holds the plan.
         sd.sync(db, pid, **net)
         lib.freeze()
         sd.sync(db, pid, **net)
@@ -1955,8 +1979,8 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
             nonlocal opened
             if not opened and check_pid == pid:
                 opened = True
-                started = plans.start_draft(check_db, pid, author=plan_docs.PERSON)
-                assert started["started"] is True
+                with pytest.raises(ServiceError):
+                    plans.start_draft(check_db, pid, author=plan_docs.PERSON)
             return real_is_quiet(check_db, check_pid)
 
         monkeypatch.setattr(plans, "is_quiet", open_draft_before_quiet)
@@ -1966,10 +1990,9 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
         })
         monkeypatch.setattr(plans, "is_quiet", real_is_quiet)
         assert opened
-        assert draft_opened.status_code == 409, draft_opened.text
-        assert draft_opened.json()["error"]["code"] == "stale"
-        assert sd.link(db, pid)["reviewers_wanted"] is None
-        assert len(write_calls()) == before_writes
+        assert draft_opened.status_code == 200, draft_opened.text
+        assert not plans.is_quiet(db, pid)
+        assert len(write_calls()) > before_writes
 
 
 def test_an_interrupted_share_or_send_keeps_one_document_and_one_revision(db, parts, backend):
