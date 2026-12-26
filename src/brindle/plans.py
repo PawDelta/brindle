@@ -1827,7 +1827,8 @@ def _picks(raw: Any, decisions: list[dict], allowed: dict[str, set[str]] | None 
     if raw is None:
         return {}
     by_id = allowed if allowed is not None else {d["id"]: {o["id"] for o in d["options"]} for d in decisions}
-    if not isinstance(raw, dict) or any(k not in by_id or v not in by_id[k] for k, v in raw.items()):
+    if not isinstance(raw, dict) or any(
+            k not in by_id or not isinstance(v, str) or v not in by_id[k] for k, v in raw.items()):
         raise ServiceError("invalid", "a pick names one of this revision's decisions and one of its options", 400)
     return dict(raw)
 
@@ -1853,12 +1854,36 @@ def _comments(raw: Any, section_ids: set[str]) -> list[dict]:
         raise ServiceError("invalid", f"comments must be a list of at most {MAX_COMMENTS}", 400)
     out = []
     for c in raw:
-        if not isinstance(c, dict) or c.get("section") not in section_ids:
+        if not isinstance(c, dict) or not isinstance(c.get("section"), str) or c["section"] not in section_ids:
             raise ServiceError("invalid", "a comment names one of this revision's sections", 400)
         text = visuals._text(c.get("text"), "a comment", visuals.MAX_NOTE)
         if text:
             out.append({"section": c["section"], "text": text})
     return out
+
+
+def _feedback(db: DB, p: dict, picks: Any, comments: Any, note: Any) -> tuple[dict, dict, dict, list[dict], str | None]:
+    """What the person sends with a verdict on plan ``p``, checked: the section titles, their picks
+    (over the ones confirmed on the doc), the own answers those name, their comments and note."""
+    from brindle import plan_answers, plan_docs
+
+    titles = anchors(p)
+    picks = {**plan_docs.confirmed(db, p), **_picks(picks, p["decisions"], plan_answers.choices(db.conn, p))}
+    own = plan_answers.chosen(db.conn, p, picks)     # picks that name an own answer: the verdict quotes its words
+    comments = _comments(comments, set(titles))
+    note = visuals._text(note, "note", visuals.MAX_NOTE)
+    visuals._refuse_secrets([("your note", note), *((f"your comment on {titles[c['section']]}", c["text"])
+                                                    for c in comments)])
+    return titles, picks, own, comments, note
+
+
+def _unanswered(c, plan_id: str) -> dict | None:
+    """The verdict that sent the plan back before and that nobody acted on. A revision clears the verdict it answers (propose), so one still
+    there on an open plan went to a session that stopped (plan_reattach reopened the plan), whether
+    or not the send back that reopened it was recorded."""
+    row = c.execute("SELECT decision FROM plans WHERE id=? AND state='open'", (plan_id,)).fetchone()
+    earlier = json.loads(row["decision"]) if row and row["decision"] else {}
+    return earlier if earlier.get("approved") is False else None
 
 
 def _own_answer(a: dict, teammates: dict[str, str]) -> str:
@@ -1887,14 +1912,18 @@ def _pick_lines(p: dict, picks: dict, answers: dict, teammates: dict[str, str]) 
     return lines
 
 
+def _verdict_header(plan_id: str, approved: bool) -> str:
+    return f"The person {'approved' if approved else 'redirected'} plan {plan_id} "
+
+
 def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: str | None, titles: dict,
              doc: list[str] = (), files: list[str] = (), drafting: bool = False, answers: dict | None = None,
              teammates: dict[str, str] | None = None) -> str:
-    verb = "approved" if approved else "redirected"
-    header = f"The person {verb} plan {p['id']} (r{p['rev']})."
+    header = f"{_verdict_header(p['id'], approved)}(r{p['rev']})."
     lines = [header, *_pick_lines(p, picks, answers or {}, teammates or {})]
     for c in comments:
-        lines.append(f"On \"{titles[c['section']]}\": {c['text']}")
+        # A comment sent before can be on a section removed since: its id still says which.
+        lines.append(f"On \"{titles.get(c['section'], c['section'])}\": {c['text']}")
     lines.extend(doc)
     if note:
         lines.append(f"Their note: {note}")
@@ -2192,8 +2221,9 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     heard from the Library, and the gate is still read in the verdict's own
     transaction. Once the Library has answered, the verdict is on the plan as
     that answer left it (:func:`caught_up`): on a live doc, ``version`` (the
-    frozen version on screen) approves the revision it came in as."""
-    from brindle import agents, approval_sources, inbox_team, plan_docs
+    frozen version on screen) approves the revision it came in as. A plan sent back before
+    that nobody revised since (:func:`_unanswered`) keeps that feedback beside this verdict's."""
+    from brindle import agents, approval_sources, inbox_team, plan_answers, plan_docs, plan_followup
 
     visuals.require_enabled()
     if not isinstance(approval, approval_sources.Approval):
@@ -2249,15 +2279,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     if approved and version is not None and unconfirmed is None:
         # A frozen version is approved as its own text, as it came in here, never the draft's cached one.
         doc_templates.require(db, p["id"], doc_templates.SIGN_OFF, plan_docs.revision(db, p["id"])["sections"])
-    titles = anchors(p)
-    from brindle import plan_answers
-
-    picks = {**plan_docs.confirmed(db, p), **_picks(picks, p["decisions"], plan_answers.choices(db.conn, p))}
-    own = plan_answers.chosen(db.conn, p, picks)     # picks that name an own answer: the verdict quotes its words
-    comments = _comments(comments, set(titles))
-    note = visuals._text(note, "note", visuals.MAX_NOTE)
-    visuals._refuse_secrets([("your note", note), *((f"your comment on {titles[c['section']]}", c["text"])
-                                                    for c in comments)])
+    titles, picks, own, comments, note = _feedback(db, p, picks, comments, note)
     if unconfirmed is not None:
         held = _hold_approval(db, p, unconfirmed, was_ready, {"rev": rev, "version": version, "picks": picks,
                                                               "comments": comments, "note": note,
@@ -2274,12 +2296,14 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     files = plan_docs._attachments(db, p, attachments)
     at = time.time()
     verdict = {"approved": bool(approved), "picks": picks, "comments": comments, "note": note, "at": at, "rev": rev,
-               "attachments": [f["name"] for f in files], "answers": {d: a["text"] for d, a in own.items()}}
+               "attachments": [f["name"] for f in files], "files": plan_docs._file_paths(db, p, files),
+               "answers": {d: a["text"] for d, a in own.items()}}
     record = json.dumps(verdict)
     answer = json.dumps({"option": "approve" if approved else "redirect", "note": note, "at": at, "rev": rev})
     state = "approved" if approved else "redirected"
     drafting = not approved and plan_docs.draft(db, p) is not None
     held_for_signoffs = False
+    earlier = None          # what it was sent back with before, still to be acted on
     approves = None         # the version this approval approves
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         if approved:
@@ -2320,6 +2344,19 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         else:
             # Again, under this write: a request withdrawn since the check above leaves a shared plan's rev as it was.
             _check_version_on_screen(c, p, on_screen_version)
+            earlier = _unanswered(c, p["id"])
+            if earlier:
+                allowed = plan_answers.choices(c, p)
+                picks = {**{d: o for d, o in earlier["picks"].items() if o in allowed.get(d, ())}, **picks}
+                own = plan_answers.chosen(c, p, picks)
+                files = [*plan_docs._attachments_again(db, p, earlier.get("files", [])), *files]
+                verdict |= {"picks": picks, "answers": {d: a["text"] for d, a in own.items()},
+                            "comments": [*earlier["comments"], *comments],
+                            "note": "\n\n".join(n for n in (earlier["note"], note) if n) or None,
+                            "attachments": [*earlier.get("attachments", []), *verdict["attachments"]],
+                            "files": plan_docs._file_paths(db, p, files)}
+                record = json.dumps(verdict)
+                comments, note = verdict["comments"], verdict["note"]
             claimed = c.execute(
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
                 " AND NOT EXISTS (SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND state<>?)",
@@ -2327,7 +2364,12 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         if claimed:
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
-            doc, doc_record, threads = plan_docs.pending(db, p)
+            doc, doc_record, threads = plan_docs.pending(db, p, again=earlier["rev"] if earlier else None)
+            if earlier:
+                doc.insert(0, "They sent it back before, and it wasn't revised. All they asked for, then and now, "
+                              "is here.")
+                if "files" in earlier:      # else recorded before files were kept: only its message names them
+                    plan_followup.drop_unread(c, p["id"])
             if not approved and not doc and not comments and not note:
                 # Questions take a separate delivery path. A redirect can follow the
                 # question immediately, before its background delivery has finished.
@@ -2693,13 +2735,14 @@ def _record_ask(db: DB, plan_id: str, rev: int, library_rev: int | None, asked_b
         version = _next_version(c, plan_id)
         plan_docs.keep(c, plan_docs.revision(db, plan_id))      # a version points at a stored revision
         _insert_ask(c, plan_id, version, rev, asked_by, at, library_rev)
-        c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=? WHERE id=? AND state='redirected'",
-                  (at, plan_id))
         return version, True
 
 
 def _insert_ask(c, plan_id: str, version: int, rev: int, asked_by: str, at: float,
                 library_rev: int | None) -> None:
+    # Asking ends the feedback nobody acted on; an approval given before stays on record.
+    c.execute("UPDATE plans SET state='open', updated_at=?, decision=CASE WHEN json_extract(decision, '$.approved')"
+              " THEN decision END WHERE id=? AND state IN ('open','redirected')", (at, plan_id))
     c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
               " VALUES (?,?,?,?,?,?,?)", (plan_id, version, rev, V_ASKING, asked_by, at, library_rev))
     _retire_asks(c, plan_id, version, at)

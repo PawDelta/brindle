@@ -818,6 +818,26 @@ def _attachments(db: DB, p: dict, raw: Any) -> list[dict]:
     return [{"name": n, "ref": r} for n, r in zip(names, refs, strict=True)]
 
 
+def _file_paths(db: DB, p: dict, files: list[dict]) -> list[str]:
+    """Where :func:`_attachments` found or put ``files``: the folder of the plan's session."""
+    if not files:
+        return []
+    ws = db.get_workspace(db.get_agent(p["root_id"]).workspace_id)
+    return [str(Path(ws.path).resolve() / ".brindle" / "attachments" / f["name"]) for f in files]
+
+
+def _attachments_again(db: DB, p: dict, paths: list[str]) -> list[dict]:
+    """Files sent with an earlier verdict, for the session that has the plan now. One that is gone,
+    or that this session can't take, is left out: it must not hold up the feedback it came with."""
+    found = []
+    for path in paths:
+        try:
+            found += _attachments(db, p, [path])
+        except ServiceError:
+            logging.getLogger(__name__).info("brindle: a file sent before with plan %s can't be passed on", p["id"])
+    return found
+
+
 def _changed(db: DB, p: dict, rev: int) -> None:
     bus.publish(db, "visual.plan_changed", repo_root=p["visual"]["repo_root"], root_id=p["root_id"],
                 visual=p["id"], rev=rev)
@@ -1433,10 +1453,11 @@ def _title(p: dict, cur: dict, anchor: dict) -> str:
     return f"the diagram in {title}" if anchor["kind"] == "diagram" else title
 
 
-def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], list[str], list[int]]:
+def pending(db: DB, p: dict, *, for_build: bool = False, again: int | None = None) -> tuple[list[str], list[str], list[int]]:
     """Feedback on the doc that hasn't reached the supervisor. Build carries
     the person's own open comments, suggestions and replies. A verdict also
-    carries teammates' threads and edits since the supervisor's last revision. Returns the
+    carries teammates' threads and edits since the supervisor's last revision. ``again``: the
+    revision whose feedback went to a session that stopped before acting on it, carried once more. Returns the
     message's lines (with attachment references), the library record's lines
     (with file names) and the threads to mark sent with the verdict."""
     cur = revision(db, p["id"])
@@ -1445,10 +1466,10 @@ def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], lis
         # Questions go directly to the supervisor. System notes about failed delivery stay on the doc.
         # Resolving a comment hides its replies until reopened. Accepting a suggestion doesn't.
         "SELECT * FROM plan_threads AS t WHERE plan_id=? AND (author=? OR (? AND author LIKE ?))"
-        " AND sent_rev IS NULL AND status='open' AND question=0 AND failed_question_id IS NULL"
+        " AND (sent_rev IS NULL OR sent_rev=?) AND status='open' AND question=0 AND failed_question_id IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM plan_threads AS parent WHERE parent.id=t.parent_id"
         " AND (parent.question=1 OR parent.status='resolved'))"
-        " ORDER BY id", (p["id"], PERSON, not for_build, TEAMMATE + "%"))]
+        " ORDER BY id", (p["id"], PERSON, not for_build, TEAMMATE + "%", again))]
     for t in rows:
         files = json.loads(t["attachments"])
         teammate = _shown_name(t) if t["author"].startswith(TEAMMATE) else None
@@ -1490,10 +1511,10 @@ def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], lis
 
 
 def mark_sent(c, ids: list[int], rev: int) -> None:
-    """In the verdict's transaction: these threads went to the supervisor with it."""
+    """In the verdict's transaction: these threads went to the supervisor with it, ones sent
+    before included, so a later verdict finds them all at the latest one's revision (pending's ``again``)."""
     if ids:
-        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))}) AND sent_rev IS NULL",
-                  (rev, *ids))
+        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))})", (rev, *ids))
 
 
 # -- what the app shows -----------------------------------------------------------------
