@@ -3316,7 +3316,7 @@ def _agy_turn(path: Path):
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)  # mode-ok: an empty lock file, no secret
     except OSError:
         yield True
         return

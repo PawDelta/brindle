@@ -246,9 +246,9 @@ def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, 
     row["behind"] = bool(cached) and head > int(cached["have"])
     row["unread"] = head > read
     if db is not None and cached:
-        plans_only, row["unread_messages"] = (
+        quiet_tail, row["unread_messages"] = (
             chat_cache.unread_tail(db, cached["org"], cached["conv"], read, head) if head > read else (False, 0))
-        row["unread"] = head > read and (row["behind"] or not plans_only)
+        row["unread"] = head > read and (row["behind"] or not quiet_tail)
     return ChatConvDTO.model_validate(row).to_json()
 
 
@@ -274,9 +274,12 @@ def _post(row: dict, sub: str) -> dict:
 
 def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[dict]:
     """Pending posts and teammate requests, plus the edits and deletes on this page still waiting or refused."""
-    rows = [r for r in plan_outbox.chat_rows(db, sub, f"{org}/{conv}")
+    doc = f"{org}/{conv}"
+    rows = [r for r in (plan_outbox.chat_rows(db, sub, doc)
+                        + plan_outbox.recent_sent_messages(db, sub, doc, plan_outbox.time.time() - 120))
             if (r["kind"] == "chat" and (r["body"].get("root") or None) == root)
             or (root is None and r["kind"] == "request" and r["tail"] == "/requests")]
+    rows.sort(key=lambda row: row["seq"])
     arrived = chat_cache.mine(db, org, conv, sub, [r["client_id"] for r in rows if r["tail"] == "/messages"])
     pending = []
     for row in rows:
@@ -298,6 +301,17 @@ def _pending_dto(conv: str, row: dict) -> dict:
 
 
 def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 0, stale: bool = False) -> dict:
+    with db.snapshot():
+        page = _page_snapshot(db, org, sub, conv, params, thread, stale)
+    cached = [message["client_id"] for message in page["messages"]
+              if message.get("mine") and message.get("client_id")]
+    if cached:
+        plan_outbox.clear_cached_messages(db, sub, f"{org}/{conv['conv']}", cached)
+    return page
+
+
+def _page_snapshot(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 0,
+                   stale: bool = False) -> dict:
     limit = max(1, min(_int(params, "limit", PAGE) or PAGE, PAGE_MAX))
     rows, more = chat_cache.window(db, org, conv["conv"], before=_int(params, "before"), after=_int(params, "after"),
                                    limit=limit, thread=thread)
