@@ -370,19 +370,19 @@ _SYSTEM_ENVELOPES = ("[brindle", "<details><summary>Message from", "<task-notifi
 
 
 def _from_person(who: str, text: str) -> bool:
-    """Whether a message may be the person's own. Direct input and the explicit
-    person line (agents.message_lead) are eligible alike. A legacy line with no
-    sender is eligible as a retention fallback, except known system envelopes.
-    A line naming another sender is not. Sender identity comes only from the
-    delivery line, never the body."""
+    """Whether a message may be the person's own. The explicit person line
+    (agents.message_lead) and direct input are eligible alike. A legacy line with
+    no sender is eligible as a retention fallback. A line naming another sender
+    is not. Known system envelopes never are, with or without a delivery line.
+    Sender identity comes only from the delivery line, never the body."""
     if who != "message":
         return False
-    match = prompt_answer.DELIVERY_LEAD.match(text)
-    if match is None:
-        return True
-    if match.group(1) is None:
-        return not text[match.end():].startswith(_SYSTEM_ENVELOPES)
-    return match.group(1) == "the person running brindle"
+    body, match = text, prompt_answer.DELIVERY_LEAD.match(text)
+    if match is not None:
+        if match.group(1) is not None:
+            return match.group(1) == "the person running brindle"
+        body = text[match.end():]
+    return not body.startswith(_SYSTEM_ENVELOPES)
 
 
 def _line(who: str, text: str) -> str:

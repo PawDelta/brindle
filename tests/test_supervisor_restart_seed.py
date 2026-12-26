@@ -98,6 +98,20 @@ def test_seed_keeps_the_persons_named_line_whole_and_pinned(db, session, tmp_pat
     assert request in latest and answer in latest
 
 
+@pytest.mark.variant("a system envelope with no delivery line must not pin over the person's real request")
+def test_seed_keeps_the_real_request_over_a_later_unprefixed_system_entry(db, session, tmp_path):
+    session(supervisor_state=True)
+    request = "Please change the restart seed. " + "Here is the detail of it. " * 120 + "REQUEST-ENDS-HERE"
+    path = chat(tmp_path, [
+        *[said("message", f"older-{i} " + "filler " * 50) for i in range(20)],
+        said("message", request),
+        *[said("message", f"<task-notification> worker output {i} " + "log line " * 120) for i in range(10)],
+    ])
+    seed = supervisor_state.seed_prompt(db, "boss", path)
+    assert len(seed.encode()) <= supervisor_state.SEED_BYTES
+    assert request in seed.split("## Latest messages")[1]
+
+
 def test_seed_shows_an_open_branch_as_its_worker_row_stands(db, session, tmp_path):
     session(supervisor_state=True)
     root_ws = db.get_workspace(db.get_agent("boss").workspace_id)
