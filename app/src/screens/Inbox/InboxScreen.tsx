@@ -77,7 +77,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const chat = useAppState((s) => s.chat);
   const accountGeneration = useAppState((s) => s.chatAccount.generation);
   const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
-  const account = JSON.stringify(verifiedChatAccount(chat));
+  const chatAccount = verifiedChatAccount(chat);
+  const account = JSON.stringify(chatAccount);
   const { setHost, folded } = useRailWidth(740);
   const [lastVisit, setLastVisit] = useState(visit);
   if (lastVisit !== visit) {
@@ -346,7 +347,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       </div>
       <p aria-live="polite" data-testid="remind-status" className={remind.notice.stopped ? "text-xs text-sap" : "sr-only"}>{remind.notice.text}</p>
       {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue}
-        account={verifiedChatAccount(chat)}
+        chat={chatAccount ? { client, account: chatAccount, refresh, navigate: onNavigate } : undefined}
         unavailable={eligible.some((item) => item.kind === "team_waits_unavailable")}
         openWork={onNavigate && ((request) => onNavigate({ screen: "chat-request", request }))}
         renderDetail={(item) => <ShelfDetail item={item} ctx={ctx} />} remind={remind.shelf} />}

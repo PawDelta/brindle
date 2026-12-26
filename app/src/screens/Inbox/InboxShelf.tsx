@@ -1,11 +1,10 @@
 import { Component, createRef, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { PersonAvatar } from "../../components/PersonAvatar";
-import type { ChatAccount } from "../../store/chatAccount";
 import { formatAgo } from "../Session/GoalPanel";
 import { isSentWork, itemKey, type SentWorkItem } from "./items";
 import type { ShelfRemind } from "./Remind";
 import type { ShelfItem } from "./ShelfDetail";
-import { SetAsideActions, useSetAside } from "./SetAside";
+import { SetAsideActions, useSetAside, type SetAsideChat } from "./SetAside";
 import "./InboxShelf.css";
 
 type ShelfRow = ShelfItem | SentWorkItem;
@@ -17,7 +16,7 @@ export interface InboxShelfProps {
   remind?: ShelfRemind;
   openWork?(request: string): void;
   unavailable?: boolean;
-  account?: ChatAccount | null;
+  chat?: SetAsideChat;
 }
 
 const askedAt = (item: ShelfRow) => isSentWork(item) ? item.created_at : item.waiting_approval.asked_at;
@@ -94,7 +93,7 @@ export class InboxShelf extends Component<InboxShelfProps> {
 }
 
 /** The bottom shelf owns expansion and selection. The screen supplies session-scoped rows. */
-function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unavailable, account }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
+function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unavailable, chat }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
   const [open, setOpen] = useState(false);
   const [shelfWidth, setShelfWidth] = useState(0);
   const [selected, setSelected] = useState<ShelfItem>();
@@ -105,7 +104,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
   const savedScroll = useRef(0);
   const focusRow = useRef(false);
   const id = useId();
-  const setAside = useSetAside(account);
+  const setAside = useSetAside(chat?.account);
   const selectedKey = selected && versionKey(selected);
   const liveSelection = selectedKey && items.find((item): item is ShelfItem => !isSentWork(item) && versionKey(item) === selectedKey);
   const writingKey = remind?.writing && versionKey(remind.writing);
@@ -265,7 +264,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
           data-alert={alert ? true : undefined}
           data-remind-state={offer ? sent ? "sent" : "ready" : undefined}>
           {row(item)}
-          {alert && isSentWork(item) && <SetAsideActions key={item.set_aside_at} item={item}
+          {alert && chat && isSentWork(item) && <SetAsideActions key={item.set_aside_at} item={item} chat={chat}
             noteId={`${id}-aside-${key}`} {...alert} />}
           {offer && plan && <span className="inbox-shelf-remind">
             <button type="button" className="btn btn-quiet text-xs" data-remind={key} aria-disabled={sent || undefined}

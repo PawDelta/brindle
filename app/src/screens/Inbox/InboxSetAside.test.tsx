@@ -1,11 +1,17 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
+import type { Route } from "../../routes";
+import { chatDraftKey } from "../../store/chat";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { connectDaemon, inTestContext } from "../../test/harness";
+import { clearChatDrafts, useDraftText } from "../Session/Chat/Composer";
 import { InboxScreen } from "./InboxScreen";
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  clearChatDrafts();
+});
 afterEach(cleanup);
 
 const request: InboxItemDTO = {
@@ -16,15 +22,21 @@ const request: InboxItemDTO = {
 };
 
 function setup(org = "org", sub = "owner") {
-  const state = { on: true, org, me: { sub }, conversations: [] };
-  const daemon = new FakeDaemon({ inbox: [request], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+  const daniel = { kind: "person" as const, sub: "daniel", name: "Daniel Osei" };
+  const ana = { kind: "person" as const, sub: "ana", name: "Ana Ruiz" };
+  const state = { on: true, org, me: { sub }, conversations: [{ conv: "general", type: "channel" as const, name: "general" }] };
+  const daemon = new FakeDaemon({ inbox: [request], chat: {
+    state, messages: {}, threads: {}, pending: [], members: { general: [ana] }, people: [daniel, ana],
+    requests: [{ request: request.request_id!, title: request.detail!, text: "Include CSV.", conv: "general",
+      state: "submitted", from: { kind: "person", sub }, to: { sub: "sam", name: "Sam Ortiz" } }],
+  } });
   const client = daemon.client();
   const { store, sync } = connectDaemon(daemon, client);
   onTestFinished(() => sync.stop());
   store.dispatch({ type: "chat_state", state });
-  const open = () => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} />,
+  const open = (onNavigate?: (route: Route) => void) => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={onNavigate} />,
     { store, client }, { daemon: true, sessions: true }));
-  return { daemon, sync, open };
+  return { client, daemon, store, sync, open };
 }
 
 async function openShelf() {
@@ -68,4 +80,91 @@ it("alerts on a new set-aside with the same note and date", async () => {
   daemon.data.inbox = [{ ...request, set_aside_at: "2026-12-26T13:00:00Z" }];
   await act(() => sync.refresh());
   expect(shelf.getByRole("button", { name: /Tidy the export docs/ }).closest("[data-alert]")).toBeTruthy();
+});
+
+it("confirms a keyboard-selected replacement once and can finish a failed withdrawal after reopening", async () => {
+  const { client, daemon, open } = setup();
+  const pending = open();
+  const shelf = await openShelf();
+  fireEvent.click(await shelf.findByRole("button", { name: "Ask someone else" }));
+  const input = shelf.getByRole("combobox");
+  await shelf.findByRole("option", { name: /Ana Ruiz/ });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(shelf.queryByRole("button", { name: /Ask Ana/ })).toBeNull();
+  fireEvent.change(input, { target: { value: "dan" } });
+  await shelf.findByRole("option", { name: /Daniel Osei/ });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(daemon.data.chat!.requests).toHaveLength(1);
+  expect(daemon.data.chat!.state.conversations).toHaveLength(1);
+
+  const realAsk = client.chatAskTeammate.bind(client);
+  vi.spyOn(client, "chatAskTeammate").mockImplementationOnce(async (...args) => {
+    await realAsk(...args);
+    throw new Error("The reply was lost");
+  });
+  vi.spyOn(client, "chatAct").mockRejectedValueOnce(new Error("Withdrawal failed"));
+  fireEvent.click(shelf.getByRole("button", { name: "Ask Daniel" }));
+  await shelf.findByRole("alert");
+  expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["submitted", "submitted"]);
+  expect(daemon.data.chat!.requests?.[1]).toMatchObject({ to: { sub: "daniel" }, title: request.detail, text: "Include CSV." });
+
+  pending.unmount();
+  const resumed = open();
+  const checking = await openShelf();
+  fireEvent.click(checking.getByRole("button", { name: "Check and finish" }));
+  const finish = await checking.findByRole("button", { name: "Finish withdrawal" });
+  await waitFor(() => expect((finish as HTMLButtonElement).disabled).toBe(false));
+  expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["submitted", "submitted"]);
+  resumed.unmount();
+  open();
+  const reopened = await openShelf();
+  fireEvent.click(reopened.getByRole("button", { name: "Finish withdrawal" }));
+  await waitFor(() => expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["canceled", "submitted"]));
+});
+
+it("opens the assignee’s direct message with a draft about the request", async () => {
+  const { daemon, store, open } = setup();
+  let route: Route | undefined;
+  open((next) => { route = next; });
+  const shelf = await openShelf();
+  fireEvent.click(shelf.getByRole("button", { name: "Message Sam" }));
+  await waitFor(() => expect(route?.screen).toBe("chat"));
+  if (route?.screen !== "chat") throw new Error("No direct message opened");
+  const { conv } = route;
+  expect(daemon.data.chat!.members[conv].map((p) => p.sub)).toEqual(["owner", "sam"]);
+  const key = chatDraftKey(store.getState().chat, conv);
+  function Draft() {
+    const [text] = useDraftText(key);
+    return <output>{text}</output>;
+  }
+  const draft = render(<Draft />);
+  expect(within(draft.container).getByRole("status").textContent).toBe(request.detail);
+  expect(daemon.chatSent).toEqual([]);
+});
+
+it("keeps the original when the selected person cannot take the plan in their conversation", async () => {
+  const { daemon, open } = setup();
+  Object.assign(daemon.data.chat!.requests![0], { offer: "plan", about: { plan: "d_export" } });
+  open();
+  const shelf = await openShelf();
+  fireEvent.click(await shelf.findByRole("button", { name: "Ask someone else" }));
+  fireEvent.click(await shelf.findByRole("option", { name: /Ana Ruiz/ }));
+  fireEvent.click(shelf.getByRole("button", { name: "Ask Ana" }));
+  expect(await shelf.findByRole("alert")).toBeTruthy();
+  expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["submitted"]);
+});
+
+it("keeps the original while the new ask is only queued", async () => {
+  const { client, daemon, open } = setup();
+  vi.spyOn(client, "chatAskTeammate").mockImplementationOnce(async (conv, ask) => ({
+    conv, client_id: ask.client_id, state: "waiting",
+  }));
+  open();
+  const shelf = await openShelf();
+  fireEvent.click(await shelf.findByRole("button", { name: "Ask someone else" }));
+  fireEvent.click(await shelf.findByRole("option", { name: /Ana Ruiz/ }));
+  fireEvent.click(shelf.getByRole("button", { name: "Ask Ana" }));
+  await shelf.findByRole("alert");
+  expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["submitted"]);
+  expect(shelf.getByRole("button", { name: "Check and finish" })).toBeTruthy();
 });

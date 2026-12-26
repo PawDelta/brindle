@@ -377,6 +377,34 @@ def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatc
     assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
 
 
+def test_ask_else_copies_the_sender_request_once_without_a_local_session(monkeypatch):
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
+    api = ThreadApi(convs={"c_general": [first]})
+    signed_in(monkeypatch, api)
+    api.members = lambda conv: {"members": [{"sub": "usr_jon"}]}
+    original = {"request": "original", "state": "submitted", "from": {"sub": api.sub}, "to": {"sub": "usr_sam"},
+                "title": "Export docs", "text": "Cover CSV.", "about": {"repo": "github.com/team/project", "session": "local"}}
+    api.request = lambda request: {"request": original}
+    delivered = []
+
+    def send(conv, tail, body):
+        delivered.append(body)
+        return {"request": {"request": "replacement"}}
+
+    api.outbox_send = send
+    synced(DB(), "c_general", [first])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/ask-teammate"
+    body = {"request": "original", "to": "usr_jon", "client_id": K1}
+    assert client.post(path, json=body).json()["state"] == "sent"
+    assert client.post(path, json=body).json()["state"] == "sent"
+    assert delivered == [{"idempotency_key": K1, "to": {"sub": "usr_jon"}, "title": original["title"],
+                          "text": original["text"], "about": {"repo": "github.com/team/project"}}]
+    original["from"] = {"sub": "someone-else"}
+    assert client.post(path, json={**body, "client_id": K2}).status_code == 403
+    assert len(delivered) == 1
+
+
 def test_ask_resend_keeps_refused_request_until_recipient_returns_or_request_is_discarded(monkeypatch):
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
     api = ThreadApi(convs={"c_general": [first]})

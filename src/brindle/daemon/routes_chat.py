@@ -1286,12 +1286,34 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
     title = str(body.get("title") or "").strip()[:200]
     client_id = str(body.get("client_id") or "")
-    if not to or not doc or len(doc) > 128 or not title:
-        raise ServiceError("invalid", "to, doc and title are required")
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", client_id):
         raise ServiceError("invalid", "client_id is 8 to 64 letters, digits, _ or -")
-    payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384],
-               "about": {"plan": doc}, "offer": "plan"}
+    if source := body.get("request"):
+        if not isinstance(source, str) or len(source) > 128 or not to or to == sub:
+            raise ServiceError("invalid", "a source request and another teammate are required")
+        original = _server(link.api.request, source).get("request") or {}
+        if original.get("request") != source or (original.get("from") or {}).get("sub") != sub:
+            raise ServiceError("forbidden", "only the sender can ask someone else", 403)
+        if original.get("via") or original.get("offer") not in (None, "plan") or (original.get("to") or {}).get("sub") == to:
+            raise ServiceError("invalid", "this request can't be sent to that teammate")
+        previous = plan_outbox.chat_row_in_doc(db, sub, f"{org}/{conv}", client_id)
+        if previous is None and original.get("state") != "submitted":
+            raise ServiceError("request_settled", "the original request is no longer waiting", 409)
+        about = {key: value for key, value in (original.get("about") or {}).items() if key != "session"}
+        payload = {"to": {"sub": to}, "title": original["title"], "text": original.get("text") or ""}
+        if about:
+            payload["about"] = about
+        if original.get("offer") == "plan":
+            payload["offer"] = "plan"
+        if previous is None and (plan := about.get("plan")):
+            members = _server(link.api.members, conv, plan).get("members") or []
+            if not any(m.get("sub") == to and not m.get("former") and m.get("can_take_plan") is True for m in members):
+                raise ServiceError("cannot_take_request", "that teammate can't take this request", 403)
+    else:
+        if not to or not doc or len(doc) > 128 or not title:
+            raise ServiceError("invalid", "to, doc and title are required")
+        payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384],
+                   "about": {"plan": doc}, "offer": "plan"}
     return _send_offer(db, org, sub, link, conv, live, client_id, payload)
 
 

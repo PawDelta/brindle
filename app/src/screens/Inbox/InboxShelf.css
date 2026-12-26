@@ -119,6 +119,31 @@
   font-size: 13.5px;
   overflow-wrap: anywhere;
 }
+.inbox-shelf-ask { display: grid; justify-items: start; gap: 8px; }
+.inbox-shelf-ask-field { display: flex; align-items: center; gap: 8px; width: min(100%, 390px); }
+.inbox-shelf-ask-field > input { flex: 1; min-width: 0; }
+.inbox-shelf-ask > ul { width: min(100%, 326px); }
+.inbox-shelf-person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  margin-inline-start: -6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.inbox-shelf-person small { margin-inline-start: auto; color: var(--ink-3); }
+.inbox-shelf-person:hover,
+.inbox-shelf-person[aria-selected="true"] { background: var(--here); color: var(--ink); }
+.inbox-shelf-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px 4px 4px;
+  background: var(--surface-2);
+}
 .inbox-shelf-item:hover > button.inbox-shelf-row { background: var(--surface-2); }
 .inbox-shelf-item[data-remind-state="ready"] > .inbox-shelf-row { padding-inline-end: 130px; }
 .inbox-shelf-item[data-remind-state="sent"] > .inbox-shelf-row { padding-inline-end: 230px; }
