@@ -763,7 +763,8 @@ def settle_resolver(db: DB, task: Task) -> str | None:
     else:
         return None
     with db.tx() as c:
-        if state == "cancelled" and any(tasks._refers_to(d, task, t.repo_root) for t in tasks.queued(db)
+        waiting = db.list_tasks(state=(tasks.UNANSWERED, *tasks.QUEUED))
+        if state == "cancelled" and any(tasks._refers_to(d, task, t.repo_root) for t in waiting
                                         for d in json.loads(t.depends_on or "[]")):
             return None
         if not c.execute("UPDATE tasks SET state=? WHERE id=? AND state='pending'", (state, task.id)).rowcount:

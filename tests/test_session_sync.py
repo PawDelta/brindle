@@ -1024,8 +1024,11 @@ def test_a_waiting_sync_resolver_no_longer_needed_never_starts(db, repo, sess, o
     assert db.get_task(first.id).state == "pending"     # the only one left to resolve it
     db.update_task(second.id, state="pending")
     after = [tasks.enqueue(db, db.get_agent("lead"), sess, "developer", "next", "assign", isolate=True, branch=None,
-                           done_when=None, files=None, depends_on=[f"task:{t.id}"]) for t in (first, second)]
-    tasks.sweep(db)     # cancelling the first would cancel what waits on it
+                           done_when=None, files=None, depends_on=[f"task:{t.id}"], unanswered=True)
+             for t in (first, second)]
+    tasks.sweep(db)     # cancelling the first would cancel what waits on it, even one just assigned
+    tasks.answered(db, [t.id for t in after], start=set())
+    tasks.sweep(db)
     assert [db.get_task(t.id).state for t in (first, second, *after)] == ["pending"] * 4
     tasks.set_dependencies(db, after[0].id, [f"task:{second.id}"], [f"task:{first.id}"])
     tasks.sweep(db)
