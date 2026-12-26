@@ -1425,7 +1425,7 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
     with (plan_docs.revision_guard(db, p["id"]) if guarded else nullcontext()):
         if guarded:
             p = plan_docs._plan(db, plan_id)
-            _review_open(p)
+            _review_open(db, p)
             latest = _check_local_version(db, p, want_version) if want_version is not None else None
         if plans.is_quiet(db, p["id"]):
             if want_version is not None:
@@ -1462,7 +1462,7 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
 
         # Re-check local state after the Library read: start_draft or build can land while GET is in flight.
         p = plan_docs._plan(db, plan_id)
-        _review_open(p)
+        _review_open(db, p)
         if want_version is not None:
             _check_local_version(db, p, want_version)
         elif plans.is_quiet(db, p["id"]):
