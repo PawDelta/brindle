@@ -79,6 +79,7 @@ def clear() -> None:
     _status_cache.clear()
     _reported.clear()
     _failed.clear()
+    _seen.clear()
     _sources.clear()
     _tracked_names.clear()
     _config_keys.clear()
@@ -901,11 +902,13 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
         wt_gitdir = _worktree_gitdir(path)
         common = _common_gitdir(wt_gitdir)
     except OSError:
+        _record(path, None, now)
         return git.status(path, base)
     ref = _cached_base_ref(path, base, common)
     try:
         fp = _fingerprint(path, wt_gitdir, common, ref)
     except OSError:
+        _record(path, None, now)
         return _compute_status(path, base, ref)
     key = str(path)
     hit = _status_cache.get(key)
@@ -913,10 +916,12 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     refs = _refs_key(wt_gitdir, common, ref, used)
     if hit is not None and hit.fp == fp and hit.refs == refs:
         if now - hit.checked_at < TTL:
+            _record(path, (key, fp, refs), now)
             return hit.status
         # The safety look is due: below the root, by stat, before any git.
         if hit.deep is not None and _deep_fingerprint(path, wt_gitdir, common, hit.ignored) == hit.deep:
             _status_cache[key] = hit._replace(checked_at=now)
+            _record(path, (key, fp, refs), now)
             return hit.status
     # What git is about to look at, stat'ed just before it does, so that a
     # change made while it looks shows next time. Only what the last look
@@ -939,10 +944,16 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     # even when nothing changed, so re-fingerprint *after* computing: caching
     # the pre-call fingerprint would make every call look stale.
     try:
-        fp = _fingerprint(path, wt_gitdir, common, ref)
+        after = _fingerprint(path, wt_gitdir, common, ref)
     except OSError:
+        _record(path, _PENDING, now)
         return st
-    _status_cache[key] = _Entry(fp, refs, now, st, deep, upstream, ignored)
+    # A change between the count and this fingerprint would pair the count with
+    # a state it never saw: then the entry keeps the pre-count fingerprint, so the
+    # next lookup finds the state moved and counts again. (Git's own index refresh
+    # can also move it: that costs one more count, then the fingerprint settles.)
+    _status_cache[key] = _Entry(after if after == fp else fp, refs, now, st, deep, upstream, ignored)
+    _record(path, _PENDING if after != fp else (key, after, refs), now)
     return st
 
 
@@ -969,8 +980,10 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
     if not base:
         return _cached_status(path, base, now)
     path = Path(path)
+    now = time.time() if now is None else now
     failed = _failed.get(str(path))
     if failed is not None and (seen := _failure_key(path, base)) is not None and failed[:2] == seen[1:]:
+        _record(path, seen, now)
         raise git.GitError(failed[2])
     try:
         st = _cached_status(path, base, now)
@@ -980,6 +993,7 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
         if after is not None and after[2][0] and not after[2][1]:
             # HEAD reads from the files and the base names nothing there.
             _failed[after[0]] = (after[1], after[2], str(e))
+        _record(path, after, now)
         raise
     _failed.pop(str(path), None)
     return st
@@ -999,9 +1013,10 @@ def known(path: str | Path, base: str | None, now: float | None = None) -> tuple
     path = Path(path)
     key = str(path)
     hit, failed = _status_cache.get(key), _failed.get(key)
-    if hit is None and failed is None:
-        return None, False
     now = time.time() if now is None else now
+    if hit is None and failed is None:
+        _record(path, _PENDING, now)
+        return None, False
     try:
         wt_gitdir = _worktree_gitdir(path)
         common = _common_gitdir(wt_gitdir)
@@ -1017,7 +1032,9 @@ def known(path: str | Path, base: str | None, now: float | None = None) -> tuple
     except OSError:
         fp = refs = None
     if failed is not None and fp is not None and failed[:2] == (fp, refs):
+        _record(path, (key, fp, refs), now)
         return None, True       # it failed since its last count, and would again (cached_status checks it first too)
+    _record(path, _PENDING if fp is None else (key, fp, refs), now)
     if hit is not None:
         return hit.status, fp is not None and hit.fp == fp and hit.refs == refs and now - hit.checked_at < TTL
     return None, False
@@ -1038,6 +1055,45 @@ def commits(path: str | Path, base: str) -> tuple[str, str | None, str | None] |
         return None
     return (head, _resolve(private, common, f"ref: refs/heads/{base}"),
             _resolve(private, common, f"ref: refs/remotes/origin/{base}"))
+
+
+def stamp(path: str | Path, base: str, now: float | None = None) -> tuple | None:
+    """What ``cached_status`` would fingerprint for ``path`` against ``base``:
+    its git files and its top level, stat'ed, with no git run and no tree walk
+    once the base ref is cached, and whether its safety look was due at ``now``
+    (TTL since its last count): that look goes below the top level, which the
+    stamp can't see, so it is due with a change nothing else shows. None when
+    its git files can't be read."""
+    key = _failure_key(Path(path), base)
+    if key is None:
+        return None
+    now = time.time() if now is None else now
+    hit = _status_cache.get(str(Path(path)))
+    return key, hit is None or now - hit.checked_at >= TTL
+
+
+_PENDING = ()  # an unvalidated count, distinct from an unreadable checkout (None)
+_seen: dict[str, tuple | None] = {}   # path -> baseline from its last status read
+
+
+def _record(path: str | Path, key: tuple | None, now: float) -> None:
+    """Record the values the read compared and whether the safety look was due
+    at ``now``, in ``stamp``'s format. An unreadable or pending read has no key."""
+    p = str(Path(path))
+    if not key:
+        _seen[p] = key
+        return
+    hit = _status_cache.get(p)
+    _seen[p] = (key, hit is None or now - hit.checked_at >= TTL)
+
+
+def observed(path: str | Path) -> tuple | None:
+    """The stamp, as ``stamp`` gives it, that the last status read of ``path``
+    (``known`` or ``cached_status``) validated its entry with, at that read's own
+    time. A baseline for the next look: a git file that moved since, or a safety
+    look that came due after that read, reads as a change. None for an unreadable
+    checkout, and _PENDING when there is no validated observation."""
+    return _seen.get(str(Path(path)), _PENDING)
 
 
 def counted(path: str | Path, base: str) -> tuple[tuple[str, str | None, str | None], git.Status] | None:

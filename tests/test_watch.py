@@ -319,3 +319,210 @@ def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
     assert n["db"] == 1 and n["paint"] == 2  # one open; first frame + minute rollover
     assert max(n["snapshot"], n["spend"], n["render"], n["viewer"]) <= 8  # each was 31 before
     assert seen[2] == seen[1] and seen[3] == seen[2] + 1  # idle: nothing; the commit: a refresh
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
+def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brindle_home, tmp_path, monkeypatch):
+    """A quiet sidebar reads the view once, not on every 10 s tick, and the tmux look
+    is out of reach here, so only what can change reads. Over a minute of ticks
+    with a minute rollover, and a first idle check before the event: a new event
+    brings a read at once; a file staged in a shown worktree (git's own files move)
+    within an idle check; an unstaged edit deep in a tracked folder, which no
+    stamp shows, within the status cache's safety look (TTL after its last count).
+    Losing and restoring the .git pointer each brings one read."""
+    import time as t
+    from types import SimpleNamespace
+
+    from brindle import git, status_cache, watch_costs
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    git.run(["init", "-q", "-b", "main", "--separate-git-dir", str(tmp_path / "gitdir")], repo)
+    (repo / "a.txt").write_text("a\n")
+    (repo / "sub" / "deep").mkdir(parents=True)
+    (repo / "sub" / "deep" / "x.txt").write_text("x\n")
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "init"], repo)
+    dotgit = repo / ".git"
+    pointer = dotgit.read_text()
+    shown = [{"path": str(repo), "base_branch": "main", "agents": []}]
+    start = 1_700_000_000 - 1_700_000_000 % 60 + 29.0
+    now, reads, marks, db = [start], [], {}, DB()
+    ticks = [0]
+
+    class Scr:
+        timeout = clear = lambda *a: None
+        getmaxyx = lambda self: (30, 60)  # noqa: E731
+
+        def getch(self):
+            ticks[0] += 1
+            now[0] += watch.REFRESH_SECONDS
+            if ticks[0] == 8:  # another process records an event, after the first idle check
+                with sqlite3.connect(db.path) as other:
+                    other.execute("INSERT INTO events (ts, kind) VALUES (?, 'test')", (now[0],))
+                marks["event"] = now[0]
+            if ticks[0] == 20:  # the person stages a file in the shown worktree
+                (repo / "b.txt").write_text("b\n")
+                git.run(["add", "b.txt"], repo)
+                marks["git"] = now[0]
+            if ticks[0] == 100:  # an unstaged edit two folders down: the stamps don't move
+                (repo / "sub" / "deep" / "x.txt").write_text("changed\n")
+                marks["nested"] = now[0]
+            if ticks[0] == 185:
+                dotgit.unlink()
+                marks["unreadable"] = now[0]
+            if ticks[0] == 210:
+                dotgit.write_text(pointer)
+                marks["restored"] = now[0]
+            return ord("q") if ticks[0] > 235 else -1
+
+    def snapshot(*a, **k):
+        try:
+            dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
+        except git.GitError:
+            dirty = None
+        reads.append((now[0], dirty))
+        return shown
+
+    for target, value in {
+        "curses.curs_set": lambda *a: None, "curses.mousemask": lambda *a: None,
+        "brindle.watch._styles": lambda bg=None: {}, "brindle.watch._start_status": lambda: None,
+        "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
+        "brindle.watch_costs.local": lambda *a: watch_costs.Local(), "brindle.watch.render": lambda *a, **k: [],
+        "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
+        "brindle.tmux.list_panes": dict, "brindle.tmux.shared_panes": dict,
+        "brindle.watch.TMUX_LOOK_SECONDS": 10 ** 9,
+        "brindle.view.snapshot": snapshot,
+        "brindle.view.autopilot_entry": lambda *a, **k: None,
+        "brindle.sidebar_logo.viewer": lambda: "tty", "brindle.watch._paint": lambda *a: None,
+        "brindle.status_cache.time": SimpleNamespace(time=lambda: now[0], time_ns=lambda: int(now[0] * 1e9),
+                                                     monotonic=t.monotonic),
+        "brindle.watch.time": SimpleNamespace(time=lambda: now[0], localtime=t.localtime,
+                                              strftime=lambda f, s=None: t.strftime(f, s or t.localtime(now[0]))),
+    }.items():
+        monkeypatch.setattr(target, value)
+    watch._loop(Scr(), None)
+    times = [at for at, _ in reads]
+    assert len([at for at in times if at < marks["unreadable"]]) == 4
+    assert times[0] == start and times[1] == marks["event"]          # no read at the first idle check
+    assert 0 <= times[2] - marks["git"] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+    assert status_cache.TTL <= times[3] - times[2] <= status_cache.TTL + watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+    assert reads[3][1] == reads[2][1] + 1        # the unstaged edit is in the count it reads
+    assert [dirty for at, dirty in reads if marks["unreadable"] <= at < marks["restored"]] == [None]
+    assert [dirty for at, dirty in reads if at >= marks["restored"]] == [reads[3][1]]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
+def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_path, monkeypatch):
+    """A file staged after the view counted its worktree, but before the sidebar
+    takes its baseline, is a change the view did not show: the first idle check
+    reads it, rather than taking the count's stamp for the current one."""
+    import time as t
+    from types import SimpleNamespace
+
+    from brindle import git, status_cache, watch_costs
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    git.run(["init", "-q", "-b", "main"], repo)
+    (repo / "a.txt").write_text("a\n")
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "init"], repo)
+    shown = [{"path": str(repo), "base_branch": "main", "agents": []}]
+    start = 1_700_000_000 - 1_700_000_000 % 60 + 29.0
+    now, reads, db, ticks = [start], [], DB(), [0]
+
+    real_compute = status_cache._compute_status
+    staged = []
+
+    def compute(*a, **k):                        # a stage right after git counted, before the fingerprint
+        st = real_compute(*a, **k)
+        if not staged:
+            staged.append(True)
+            (repo / "b.txt").write_text("b\n")
+            git.run(["add", "b.txt"], repo)
+        return st
+
+    monkeypatch.setattr(status_cache, "_compute_status", compute)
+
+    def snapshot(*a, **k):
+        dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
+        reads.append((now[0], dirty))
+        return shown
+
+    class Scr:
+        timeout = clear = lambda *a: None
+        getmaxyx = lambda self: (30, 60)  # noqa: E731
+
+        def getch(self):
+            ticks[0] += 1
+            now[0] += watch.REFRESH_SECONDS
+            return ord("q") if ticks[0] > 8 else -1
+
+    for target, value in {
+        "curses.curs_set": lambda *a: None, "curses.mousemask": lambda *a: None,
+        "brindle.watch._styles": lambda bg=None: {}, "brindle.watch._start_status": lambda: None,
+        "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
+        "brindle.watch_costs.local": lambda *a: watch_costs.Local(), "brindle.watch.render": lambda *a, **k: [],
+        "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
+        "brindle.tmux.list_panes": dict, "brindle.tmux.shared_panes": dict,
+        "brindle.watch.TMUX_LOOK_SECONDS": 10 ** 9,
+        "brindle.view.snapshot": snapshot,
+        "brindle.view.autopilot_entry": lambda *a, **k: None,
+        "brindle.sidebar_logo.viewer": lambda: "tty", "brindle.watch._paint": lambda *a: None,
+        "brindle.status_cache.time": SimpleNamespace(time=lambda: now[0], time_ns=lambda: int(now[0] * 1e9),
+                                                     monotonic=t.monotonic),
+        "brindle.watch.time": SimpleNamespace(time=lambda: now[0], localtime=t.localtime,
+                                              strftime=lambda f, s=None: t.strftime(f, s or t.localtime(now[0]))),
+    }.items():
+        monkeypatch.setattr(target, value)
+    watch._loop(Scr(), None)
+    assert len(reads) == 2                       # the count the stage raced with is unbaselined: read at the first idle check
+    assert reads[1][0] - reads[0][0] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+    assert reads[1][1] == reads[0][1] + 1        # the first count had nothing staged; the next read has it
+
+
+def _repo_on_main(tmp_path, monkeypatch):
+    from brindle import git
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    git.run(["init", "-q", "-b", "main"], repo)
+    (repo / "a.txt").write_text("a\n")
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "init"], repo)
+    return repo
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")
+def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_path, monkeypatch):
+    """A worktree whose base names no commit fails without git: the baseline its
+    read showed is the live stamp, so the next idle check (same stamp) stays quiet
+    and a ref move (a new stamp) reads again."""
+    from brindle import git, status_cache
+    repo = _repo_on_main(tmp_path, monkeypatch)
+    try:
+        status_cache.cached_status(repo, "gone", now=1_700_000_000.0)
+    except git.GitError:
+        pass
+    assert status_cache.observed(repo) == status_cache.stamp(repo, "gone", now=1_700_000_000.0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")
+def test_a_safety_look_due_after_the_view_read_is_a_change(brindle_home, tmp_path, monkeypatch):
+    """A count that was fresh when the view read it, and came due before the idle
+    check, differs from that read's baseline: the nested edit is read then."""
+    from brindle import status_cache
+    repo = _repo_on_main(tmp_path, monkeypatch)
+    t0 = 1_700_000_000.0
+    status_cache.cached_status(repo, "main", now=t0)
+    status_cache.cached_status(repo, "main", now=t0 + 1)     # a fresh entry, read by the view
+    assert status_cache.observed(repo) == status_cache.stamp(repo, "main", now=t0 + 1)
+    assert status_cache.stamp(repo, "main", now=t0 + status_cache.TTL + 1) != status_cache.observed(repo)
+
