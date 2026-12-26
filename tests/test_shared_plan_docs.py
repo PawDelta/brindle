@@ -1944,7 +1944,10 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
             "reviewers": [*others, {"sub": "u_a", "required": True}], **swap})
         backend.routes[f"PUT {DESIGN}/permissions/u_a"] = put_replacement
         assert [r.status_code for r in second] == [409] * 7
-        assert overtaken.status_code == 409
+        # The one added stays asked beside the one who answered: said so, and kept here as the Library has it.
+        assert (overtaken.status_code, overtaken.json()["error"]["code"]) == (409, "partly_changed")
+        review = db.conn.execute("SELECT review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()["review"]
+        assert sd._roster_key(sd._listed(review)) == sd._roster_key([*roster, {"sub": "u_a", "required": True}])
         assert write_calls()[before_writes:] == [f"PUT {DESIGN}/permissions/u_a"]
         assert sd.link(db, pid)["reviewers_wanted"] is not None
         with db.tx() as c:

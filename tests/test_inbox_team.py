@@ -495,7 +495,12 @@ def test_answered_work_request_only_returns_with_news(db, library, daemon, actio
     assert bus.tail(db, last_change, kinds=(inbox_team.CHANGED,))
     assert all(i["item_key"] != key for i in _inbox(daemon))
 
-    library.items[0]["waiting"] = False
+    # Asked in the very second it was answered, the feed not yet caught up: still the ask, not news.
+    library.items[0]["created_at"] = 60
+    lifecycle._poll_review_queue()
+    assert all(i["item_key"] != key for i in _inbox(daemon))
+
+    library.items[0].update(waiting=False, created_at=50)
     lifecycle._poll_review_queue()
     assert all(i["item_key"] != key for i in _inbox(daemon))
 

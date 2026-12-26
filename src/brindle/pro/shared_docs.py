@@ -312,6 +312,10 @@ def _review_open(db: DB, p: dict) -> None:
 STALE_REVIEWERS = "The reviewer list or its approvals changed. Check the current request before trying again."
 
 
+PARTLY_CHANGED = ("This change stopped partway. Anyone you added has been asked too, and the person you were "
+                  "replacing may still be an approver. Check the approvers in Share.")
+
+
 def _stale_reviewers(p: dict) -> ServiceError:
     return ServiceError("stale", STALE_REVIEWERS, 409, rev=p["rev"])
 
@@ -1507,10 +1511,13 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
                 check_current(final_view, to_remove[i:])
                 final_view = call("DELETE", f"/reviewers/{quote(sub, safe='')}")
                 want_reviewer(db, p, sub, None, notify=False)
-        except Exception:
-            if final_view is not view and _remember(db, p["id"], final_view):
+        except Exception as e:
+            if final_view is view:
+                raise
+            if _remember(db, p["id"], final_view):
                 plan_docs._changed(db, p, p["rev"])
-            raise
+            # Not undone: whoever was added may have answered by now.
+            raise ServiceError("partly_changed", PARTLY_CHANGED, 409, rev=p["rev"]) from e
         if _remember(db, p["id"], final_view):
             plan_docs._changed(db, p, p["rev"])
         return link(db, p["id"])
