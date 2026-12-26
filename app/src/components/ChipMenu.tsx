@@ -6,7 +6,7 @@
    search box that narrows the choices as you type (actions stay listed);
    ↓ goes into the list and Enter picks the first choice left. */
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, SearchIcon } from "./icons";
 
 export interface ChipMenuItem {
@@ -44,18 +44,18 @@ const TINTED = {
    anywhere; lines and the text's own weight carry what is open, focused or picked). */
 const SHAPES = {
   app: {
-    chip: "rounded-[var(--r)]", focus: "focus-visible:outline-2 focus-visible:outline-ink", menu: "rounded-[var(--r)]", row: "rounded-[var(--r)]", footer: "",
+    chip: "rounded-[var(--r)]", focus: "focus-visible:outline-2 focus-visible:outline-ink", menu: "rounded-[var(--r)]", scroll: "", row: "rounded-[var(--r)]", footer: "",
     chipAt: TINTED.chipAt, search: TINTED.search,
     item: (checked?: boolean) => `text-ink hover:bg-ink/6 focus-visible:bg-ink/6 ${checked ? "bg-here" : ""}`,
   },
   soft: {
-    chip: "rounded-[6px]", focus: "focus-visible:outline-2 focus-visible:outline-ink", menu: "rounded-[10px]", row: "rounded-[6px]", footer: "leading-[17px]",
+    chip: "rounded-[6px]", focus: "focus-visible:outline-2 focus-visible:outline-ink", menu: "rounded-[10px]", scroll: "", row: "rounded-[6px]", footer: "leading-[17px]",
     chipAt: TINTED.chipAt, search: TINTED.search,
     item: (checked?: boolean) =>
       `text-ink focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink ${checked ? "bg-here" : "hover:bg-ink/6 focus-visible:bg-ink/6"}`,
   },
   outline: {
-    chip: "rounded-[var(--r)]", focus: "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong", menu: "rounded-[var(--r-ctl)]", row: "rounded-[var(--r)]", footer: "leading-[17px]",
+    chip: "rounded-[var(--r)]", focus: "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong", menu: "rounded-[var(--r-ctl)]", scroll: "max-h-[min(44vh,320px)] max-w-[calc(100vw-2rem)] overflow-y-auto", row: "rounded-[var(--r)]", footer: "leading-[17px]",
     chipAt: (open: boolean) => `border-line-strong bg-transparent ${open ? "text-ink" : "text-ink-2 hover:text-ink"}`,
     search: "border-line bg-[var(--search-field,var(--field))] focus-within:border-line-strong",
     item: (checked?: boolean) =>
@@ -100,6 +100,15 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
   const menu = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const id = useId();
+  // An outline menu opened from a chip near the pane's right edge hangs from its right side instead, when its
+  // left-hung box would run past the window. Measured before paint, so it never shows in the wrong place.
+  const [hangRight, setHangRight] = useState(false);
+  useLayoutEffect(() => {
+    if (!open) { setHangRight(false); return; }
+    if (!outline) return;
+    const r = menu.current?.getBoundingClientRect();
+    if (r && r.right > window.innerWidth - 8) setHangRight(true);
+  }, [open, outline]);
 
   useEffect(() => {
     if (!open) {
@@ -184,7 +193,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
           id={id}
           role="menu"
           aria-label={label}
-          className={`absolute left-0 top-[calc(100%+8px)] z-20 flex flex-col ${shape.menu} border border-line-strong bg-surface-2 p-1.5 shadow-xl`}
+          className={`absolute ${hangRight ? "right-0" : "left-0"} top-[calc(100%+8px)] z-20 flex flex-col ${shape.menu} ${shape.scroll} border border-line-strong bg-surface-2 p-1.5 shadow-xl`}
           style={{ width }}
           onKeyDown={keys}
         >
