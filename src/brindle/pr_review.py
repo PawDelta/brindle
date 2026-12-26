@@ -241,8 +241,29 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
         ignored = _ignored_files(tree)
         if ignored - ignored_review:
             raise RuntimeError(f"Review checkout changed at {tree}")
-        if ignored:
-            git.run(["clean", "-f", "-d", "-X"], tree)
+        batch: list[str] = []
+        batch_size = 0
+
+        def clean_batch() -> None:
+            if not batch:
+                return
+            if _ignored_files(tree) - ignored:
+                raise RuntimeError(f"Review checkout changed at {tree}")
+            owned()
+            git.run(["--literal-pathspecs", "clean", "-f", "-d", "-X", "--", *batch], tree)
+            if _ignored_files(tree) - ignored:
+                raise RuntimeError(f"Review checkout changed at {tree}")
+
+        for path in sorted(ignored):
+            pathspec = path
+            size = len(os.fsencode(pathspec)) + 1
+            if batch and batch_size + size > 64 * 1024:
+                clean_batch()
+                batch = []
+                batch_size = 0
+            batch.append(pathspec)
+            batch_size += size
+        clean_batch()
 
     if ws is not None:
         def owned() -> None:
