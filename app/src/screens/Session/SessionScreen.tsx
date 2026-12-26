@@ -20,7 +20,7 @@ import { LoadingButton } from "../../components/LoadingButton";
 import { TokenSavingSwitch } from "../../components/SessionHeader/TokenSavingSwitch";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
-import { agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
+import { agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName, shownStatus } from "../../store/overview";
 import { StateMark } from "../../components/StateMark";
 import { roleOf } from "../../components/Sidebar";
 import { OpenSessionContext, PanesReadyContext, panesReadyFor } from "../../store/panes";
@@ -588,7 +588,7 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
     : !node && sessionStatus === "starting" ? { glyph: "◌", label: "Starting…", style: "dim" as const, needs: false }
     : node ? cliStatus(node.agent, node.workspace, alive) : { glyph: "‖", label: sessionStatus ?? "paused", style: "dim" as const, needs: false };
   const state = resuming ? "resuming" : node?.agent.status ?? sessionStatus ?? "paused";
-  const appearance = sessionAppearance(status, state, node?.workspace.review_state, node?.agent.mode);
+  const appearance = sessionAppearance(status, !resuming && node ? shownStatus(node.agent) : state, node?.workspace.review_state, node?.agent.mode);
   const role = node ? roleOf(node.agent, root) : "Session";
   const isBrindle = role === "supervisor";
   const model = node?.agent.model_display ?? "";

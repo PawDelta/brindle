@@ -58,7 +58,7 @@ import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
-import { cliStatus, formatAge, isFinished, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
+import { cliStatus, formatAge, isFinished, isPastWorker, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
 import { nowSeconds, planWindows, providerName, when, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
@@ -461,7 +461,7 @@ export function dotTone(status: CliStatus, agentStatus: string): DotTone {
 
 /* The agent's state in plain words (C2b: the tree says what the agent is
    doing, never that it needs a person; that is the Inbox's): a worker
-   stopped at a prompt is "waiting", one whose sign-in lapsed "stopped". */
+   stopped at a prompt or on a lapsed sign-in is "waiting", any other failure "stopped". */
 export function plainLabel(status: CliStatus, agentStatus: string): string {
   if (status.style !== "alert") return status.label;
   if (agentStatus === "waiting") return "waiting";
@@ -507,9 +507,10 @@ function stageOf(tone: DotTone, a: { mode: string }, reviewState?: string | null
 /* How an agent's row reads: its stage or state, the word for it, and its mark. */
 function agentLook(a: AgentDTO, workspace: WorkspaceDTO, alive: boolean | undefined) {
   const status = cliStatus(a, workspace, alive);
-  const tone = dotTone(status, a.status);
+  const shown = shownStatus(a);
+  const tone = dotTone(status, shown);
   const stage = stageOf(tone, a, workspace.review_state);
-  const word = stage ?? (tone === "paused" ? "paused" : plainLabel(status, a.status));
+  const word = stage ?? (tone === "paused" ? "paused" : plainLabel(status, shown));
   const state = stage ?? (a.status === "pending" && tone === "idle" ? "pending" : STATE_BY_TONE[tone]);
   return { status, word, state, appearance: stateAppearance(state) };
 }
@@ -838,7 +839,8 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
   const { hidden } = useSessions();
-  const members = agentIds(sessionTree(workspaces, root, hidden));
+  const tree = sessionTree(workspaces, root, hidden);
+  const members = agentIds(tree);
   const mine = workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id));
   const client = useContext(DaemonContext);
   const open = route.screen === "session" && route.root === root;
@@ -851,7 +853,8 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
   const goal = useRowGoal(repo, root);
   const done = goalDone(goal);
   const word = sessionStatusWord(session, goal);
-  const { appearance, says } = sessionLook(word, null, alive);
+  // A failed one may be the person's to fix (its sign-in lapsed), and its workers may run on.
+  const { appearance, says } = sessionLook(word, word === "Failed" ? tree : null, alive);
   return (
     <li className="group flex flex-wrap items-start gap-0.5 pr-[18px]">
       <button

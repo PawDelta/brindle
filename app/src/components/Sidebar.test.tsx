@@ -351,12 +351,20 @@ describe("Sidebar", () => {
     }
   });
 
+  it("a session at rest on its supervisor's lapsed sign-in needs the person", async () => {
+    const failed = { ...root, agents: [{ ...root.agents![0], status: "failed", failed_why: "auth" }] };
+    mount({ workspaces: [failed], sessions: [{ ...live, status: "failed" }] }, { screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+    await waitFor(() => expect(sessionRow("sup1")?.querySelector<HTMLElement>("[data-mark]")?.dataset.mark).toBe("needs"));
+  });
+
   // A session's mark: a person's turn, then what stopped, then what works, from any agent in it.
   const dead = { status: "idle", alive: false };
   const waits = { status: "waiting" };
   const works = { status: "processing" };
   const reported = { status: "idle", reported: true };
-  it.each<[string, { status: string; asking?: boolean }, { status: string; reported?: boolean; alive?: boolean; ws?: Partial<WorkspaceDTO> }[], string]>([
+  it.each<[string, { status: string; asking?: boolean }, { status: string; failed_why?: string; reported?: boolean; alive?: boolean; ws?: Partial<WorkspaceDTO> }[], string]>([
+    ["a lapsed sign-in is the person's to fix", works, [{ status: "failed", failed_why: "auth" }], "needs"],
+    ["any other failure is stopped", works, [{ status: "failed", failed_why: "model" }], "stopped"],
     ["a prompt outranks a stopped and a working worker", works, [works, dead, waits], "needs"],
     ["the supervisor's own question counts", { status: "idle", asking: true }, [works], "needs"],
     ["a report nobody else reviews is the person's", works, [reported], "needs"],

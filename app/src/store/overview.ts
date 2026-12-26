@@ -131,6 +131,11 @@ export function needsYouReason(a: AgentDTO, ws: ReviewFields): string | null {
   return !ws.autopilot || review.startsWith("needs you:") ? review : null;
 }
 
+/* The status its row reads by: stopped on a refused sign-in, it waits on the person like one at a prompt.
+   Any other failure, or one with no reason given (an older brindle), stays stopped. */
+export const shownStatus = (a: Pick<AgentDTO, "status" | "failed_why">): string =>
+  a.status === "failed" && a.failed_why === "auth" ? "waiting" : a.status;
+
 /* Reported, with nothing left to review: whatever its process does now, its work is over. */
 export const isFinished = (a: AgentDTO, ws: ReviewFields): boolean =>
   a.status === "done" || (!!a.reported && !["processing", "starting", "waiting"].includes(a.status) && ws.asking !== a.id && !awaitingReview(a, ws));
