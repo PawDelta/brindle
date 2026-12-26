@@ -323,14 +323,14 @@ export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
 
 export const filterOf = (item: InboxItemDTO) => FILTERS.find((f) => f.kinds.includes(item.kind))?.key ?? "other";
 
-/* When each item was first seen by this window (the daemon serves no time):
-   the age shown is how long it has been waiting here. */
+/* Keep a first-seen time for rows without a daemon timestamp. */
 const firstSeen = new Map<string, number>();
 
 export function seenAt(item: InboxItemDTO, now = Date.now()): number {
+  if (item.created_at != null) return Math.min(item.created_at * 1000, now);
   const key = itemKey(item);
   const at = firstSeen.get(key);
-  if (at !== undefined) return at;
+  if (at !== undefined) return Math.min(at, now);
   firstSeen.set(key, now);
   return now;
 }

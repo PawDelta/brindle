@@ -12012,6 +12012,18 @@
           "default": null,
           "title": "Choices"
         },
+        "created_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
         "decision_count": {
           "anyOf": [
             {
