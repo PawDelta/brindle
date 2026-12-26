@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -27,12 +28,12 @@ log = logging.getLogger(__name__)
 
 KIND = "github_review"
 GH_SECONDS = 20.0
-# Direct requests only (not a team's). One page: the newest 100 across GitHub, whatever the
-# number of repositories open here.
-QUERY = """query { viewer { login } search(type: ISSUE, first: 100,
-  query: "is:pr is:open draft:false archived:false user-review-requested:@me sort:updated-desc") {
+# Direct requests only (not a team's), in the repositories open here: one page of the newest 100.
+SEARCH = "is:pr is:open draft:false archived:false user-review-requested:@me sort:updated-desc"
+QUERY = """query { viewer { login } search(type: ISSUE, first: 100, query: %s) {
+  pageInfo { hasNextPage }
   nodes { ... on PullRequest { id url title isDraft state repository { nameWithOwner }
-    timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 30) { nodes { ... on ReviewRequestedEvent {
+    timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 100) { nodes { ... on ReviewRequestedEvent {
       id createdAt actor { login } requestedReviewer { ... on User { login } } } } } } } } }"""
 _GITHUB_ORIGIN = re.compile(r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?:ssh\.)?github\.com(?::\d+)?/|(?:[^@/]+@)?github\.com:)"
                             r"([^/]+/[^/]+?)(?:\.git)?/?", re.IGNORECASE)
@@ -40,8 +41,8 @@ _GITHUB_ORIGIN = re.compile(r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?:ssh\.)?gith
 
 @dataclass
 class Reading:
-    """One answer from GitHub: whose it is, and the requests in it. ``partial``: GitHub
-    left some out (say, an organization's single sign-on), so it can't settle what's gone."""
+    """One answer from GitHub: whose it is, and the requests in it. ``partial``: it left
+    some out (past the page, or an organization's single sign-on), so it can't settle what's gone."""
 
     login: str
     rows: list[dict]
@@ -53,6 +54,7 @@ def parse(body: dict) -> Reading | None:
     try:
         login = body["data"]["viewer"]["login"]
         rows = []
+        more = (body["data"]["search"].get("pageInfo") or {}).get("hasNextPage")
         for pr in body["data"]["search"]["nodes"]:
             if not pr or pr["isDraft"] or pr["state"] != "OPEN":
                 continue
@@ -69,22 +71,25 @@ def parse(body: dict) -> Reading | None:
             })
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
-    return Reading(login, rows, partial=bool(body.get("errors")))
+    return Reading(login, rows, partial=bool(body.get("errors") or more))
 
 
-def read_github() -> Reading | None:
-    """Ask GitHub; None when it couldn't be asked or didn't answer (offline, signed out)."""
+def read_github(repos: list[str]) -> Reading | None:
+    """Ask GitHub about ``repos``; None when it couldn't be asked or didn't answer (offline, signed out)."""
+    query = QUERY % json.dumps(" ".join([SEARCH, *(f"repo:{name}" for name in repos)]))
     try:
         airgap.guard(f"{github_connect.API}/graphql", "GitHub review requests")
         if github_connect.connected():
             # Never gh's in its place: that could be another account.
-            body = github_connect.graphql(QUERY)
+            body = github_connect.graphql(query)
         else:
             exe = shutil.which("gh")
             if exe is None:
                 return None
-            out = spawn.read([exe, "api", "graphql", "--hostname", "github.com", "-f", f"query={QUERY}"],
-                             timeout=GH_SECONDS)
+            # gh's stored sign-in, the one local_account names, not a token from this process's environment.
+            env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+            out = spawn.read([exe, "api", "graphql", "--hostname", "github.com", "-f", f"query={query}"],
+                             env=env, timeout=GH_SECONDS)
             body = json.loads(out.stdout)    # gh exits 1 on a partial answer and still prints it
     except (airgap.AirGapError, github_connect.ConnectError, OSError, subprocess.SubprocessError, spawn.Busy,
             ValueError):
@@ -124,33 +129,41 @@ def _load(db: DB) -> dict:
 
 def _visible(state: dict, account: str | None) -> list[dict]:
     """The kept rows, unless the computer is now signed in as someone else."""
-    owner = state.get("local") or state.get("account")
+    owner = state.get("account")
     if account and owner and account.casefold() != owner.casefold():
         return []
     return state.get("rows", [])
 
 
-def refresh(db: DB, *, reader: Callable[[], Reading | None] = read_github) -> None:
+def refresh(db: DB, *, reader: Callable[[list[str]], Reading | None] = read_github) -> None:
     """Read GitHub once for every open repository and keep the answer; publishes
     ``inbox.changed`` when the rows the Inbox shows changed."""
     state = _load(db)
     repos = open_repos(db)
     if not repos and not state:
         return
+    reading = reader(sorted(repos)) if repos else None
     account = local_account()
-    reading = reader() if repos else None
-    if (now := local_account()) != account:
-        account, reading = now, None     # switched during the read: whose answer it is isn't known
-    new = dict(state)
-    if not repos:
-        new["rows"] = []
-    elif reading:
-        rows = [{**r, "roots": repos[r["repository"].lower()]} for r in reading.rows
-                if r["repository"].lower() in repos]
-        if reading.partial and (state.get("account") or "").casefold() == reading.login.casefold():
+    if reading and (account or "").casefold() != reading.login.casefold():
+        reading = None      # not the account this computer says it is signed in as (or switched mid-read)
+
+    def still_open(rows: list[dict]) -> list[dict]:
+        return [{**r, "roots": repos[r["repository"].lower()]} for r in rows if r["repository"].lower() in repos]
+
+    # A repository closed here leaves with its rows, whether or not GitHub answers.
+    new = {**state, "rows": still_open(state.get("rows", []))}
+    if reading:
+        known = {r["url"]: r for r in new["rows"]} \
+            if (state.get("account") or "").casefold() == reading.login.casefold() else {}
+        rows = still_open(reading.rows)
+        for r in rows:
+            # The request's event is further back than the timeline read: it is still the one known.
+            if r["asked_at"] is None and (before := known.get(r["url"])):
+                r.update({k: before[k] for k in ("request_id", "asked_by", "asked_at")})
+        if reading.partial:
             seen = {r["url"] for r in rows}
-            rows += [r for r in state["rows"] if r["url"] not in seen and r["repository"].lower() in repos]
-        new.update(account=reading.login, local=account, rows=rows)
+            rows += [r for url, r in known.items() if url not in seen]
+        new.update(account=reading.login, rows=rows)
     shown = json.dumps(_visible(new, account), sort_keys=True)
     changed = shown != state.get("shown", "[]")
     new["shown"] = shown
