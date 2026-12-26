@@ -44,7 +44,7 @@ it("shows related results on the question and opens the document section", async
   expect(onNavigate).toHaveBeenCalledWith({ screen: "knowledge", view: "docs", doc: 12, repo: REPO, section: "Teams > Consent" });
 });
 
-it("keeps related results through an incomplete refresh and preserves the focused answer", async () => {
+it("drops related results a refresh did not confirm and preserves the focused answer", async () => {
   const { daemon, client, store, sync } = mount();
   const answer = await screen.findByTestId<HTMLTextAreaElement>("answer-box");
   expect(screen.queryByRole("heading", { name: "Related" })).toBeNull();
@@ -57,16 +57,10 @@ it("keeps related results through an incomplete refresh and preserves the focuse
   expect(await screen.findByText(snippet)).toBeTruthy();
   for (const { snippet: text } of guarded) expect(screen.getByText(text)).toBeTruthy();
 
-  // Access to a plan or session may be gone, and an incomplete refresh can't say.
+  // The file, or access to the plan or session, may be gone, and an incomplete refresh can't say.
   daemon.data.inbox = [asked];
   await act(async () => { await sync.refresh(); });
-  expect(screen.getByText(snippet)).toBeTruthy();
-  for (const { snippet: text } of guarded) expect(screen.queryByText(text)).toBeNull();
-  expect(answer.value).toBe("The unfinished answer");
-
-  daemon.data.inbox = [{ ...asked, related: [] }];
-  await act(async () => { await sync.refresh(); });
-  expect(screen.queryByText(snippet)).toBeNull();
+  for (const { snippet: text } of [result, ...guarded]) expect(screen.queryByText(text)).toBeNull();
   expect(screen.getByTestId("answer-box")).toBe(answer);
   expect(document.activeElement).toBe(answer);
   expect(answer.value).toBe("The unfinished answer");
