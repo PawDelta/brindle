@@ -162,9 +162,8 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     if msg is None:
         return None
     person = msg.sender_id == PERSON_SENDER
-    # Plan actions speak for the person but their generated summaries are
-    # not chat input and must not answer unrelated prompts.
-    if person and not db.conn.execute("SELECT 1 FROM plan_messages WHERE message_id=?", (msg.id,)).fetchone():
+    # Plan actions already recorded the person's decision at the source.
+    if person and db.conn.execute("SELECT 1 FROM plan_messages WHERE message_id=?", (msg.id,)).fetchone() is None:
         agent = db.get_agent(agent_id)
         if agent is not None:
             from brindle import autopilot, visual_offers
