@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { AgentDTO } from "../api/client";
+import type { AgentDTO } from "../api/schema";
 import { rootOf } from "./overview";
 
 it("finds every agent's session without going over the whole list again for each one", () => {
