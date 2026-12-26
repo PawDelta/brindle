@@ -816,14 +816,16 @@ def chat_repos(db: DB, params: Params, body: Body) -> dict:
 
 SEARCH_THREADS = 5      # the most threads one search loads from the server
 SEARCH_DAYS = 90        # the widest span the server searches; with no dates it covers only 30
+SEARCH_PAGES = 3        # the server allows 120 search calls per member per minute
 
 
 def chat_search(db: DB, params: Params, body: Body) -> dict:
     """Search the cache (spec.md 5.4), with the search bar's filters (UC-15): ``conv``, ``sender``,
-    ``after`` and ``before`` (epoch seconds) and ``thread``. With ``server=1`` the server is asked first
-    and the threads of replies the cache lacks are read (``SEARCH_THREADS`` at most).
-    ``source`` is ``server`` if the lookup and all attempted thread reads succeed, and ``device``
-    otherwise. Hits come from the cache. The query is not logged."""
+    ``after`` and ``before`` (epoch seconds) and ``thread``. With ``server=1`` discovery covers the
+    server's 90-day window ending at the requested upper date or now. The server walks threads by
+    root date, so replies to older roots can only be found if already cached. Hits come from the
+    cache. ``source`` is ``server`` when discovery completes and the cache covers its results.
+    The query is not logged."""
     org, sub, link = _expected_account(db, params)
     limit = max(1, min(_int(params, "limit", 20) or 20, 100))
     thread = params.get("thread") or None
@@ -840,56 +842,90 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
         def day(at: float) -> str:
             return datetime.fromtimestamp(at, timezone.utc).date().isoformat()
 
-        # Whole days, a little wider than asked: the cache search below applies the exact bounds. Held
-        # between 1970 and now, where the messages are: a bound past the calendar has no date.
+        # An older root can contain a recent reply. Use the full window and let the cache apply
+        # exact dates. The server includes the whole UTC day named by before.
         now = time.time()
         end = now if before is None else max(0, min(before, now))
         # A full page whatever ``limit`` is: hits it does not keep (a post, under ``thread=only``) take room.
         ask: dict = {"area": "chat", "query": query, "limit": 20,
-                     "after": day(min(end, max(after or 0, end - (SEARCH_DAYS - 1) * 86400)))}
+                     "after": day(max(0, end - SEARCH_DAYS * 86400))}
         if before is not None:
-            ask["before"] = day(end + 86400)
+            ask["before"] = day(end)
         if conv:
             ask["channel"] = conv
-        if sender:      # the server takes a handle; one the cache has never seen is filtered here only
-            row = db.conn.execute(
-                "SELECT json_extract(NULLIF(message, ''), '$.by.handle') AS handle FROM chat_messages "
-                "WHERE org=? AND by_sub=? AND handle IS NOT NULL ORDER BY at DESC LIMIT 1", (org, sender)).fetchone()
-            if row:
-                ask["sender"] = row[0]
-        try:
-            found = link.api.search(ask).get("hits") or []
-            source = "server"
-        except Exception:  # noqa: BLE001 - offline, refused or rate limited: the device's hits, unlogged
-            found = []
-        missing: dict[tuple[str, int], int] = {}       # (conv, root) -> the last reply wanted
-        for hit in found:
+        if conv and sender:
+            # The server requires a current handle and membership in a searched channel.
             try:
-                ident, seq, root = _parse(str(hit.get("id") or ""))
-            except VerbError:
-                continue
-            row = chat_cache.conv_row(db, org, ident)
-            if (root is None or row is None or row.get("ended_at") or root < int(row.get("floor") or 0)
-                    or (conv and ident != conv)):
-                continue
+                roster = link.api.members(conv).get("members") or []
+            except Exception:  # noqa: BLE001 - without a verified handle, filter by subject in the cache
+                roster = []
+            for person in roster:
+                if (isinstance(person, dict) and person.get("sub") == sender and not person.get("former")
+                        and not person.get("ai") and isinstance(person.get("handle"), str) and person["handle"]):
+                    ask["sender"] = person["handle"]
+                    break
+
+        def cached_hit(ident: str, root: int, seq: int) -> bool:
             cached, _ = chat_cache.window(db, org, ident, thread=root, after=seq - 1, limit=1)
-            if any(m["seq"] == seq for m in cached):
-                continue
-            if (ident, root) in missing or len(missing) < SEARCH_THREADS:
-                missing[ident, root] = max(seq, missing.get((ident, root), 0))
-        for (ident, root), seq in missing.items():
+            return any(m["seq"] == seq for m in cached)
+
+        missing: dict[tuple[str, int], set[int]] = {}
+        cursors: set[str] = set()
+        complete = True
+        for _ in range(SEARCH_PAGES):
             try:
-                failed = _load_thread(db, org, sub, link, ident, root, through=seq)
+                page = link.api.search(dict(ask))
+            except Exception:  # noqa: BLE001 - offline, refused or rate limited; keep discoveries so far
+                complete = False
+                break
+            found, more = page.get("hits"), page.get("more")
+            if not isinstance(found, list) or not isinstance(more, bool):
+                complete = False
+                break
+            for hit in found:
+                try:
+                    ident, seq, root = _parse(str(hit.get("id") or "") if isinstance(hit, dict) else "")
+                except VerbError:
+                    complete = False
+                    continue
+                if (conv and ident != conv) or (root is None and thread == "only"):
+                    continue
+                row = chat_cache.conv_row(db, org, ident)
+                if row is not None and (row.get("ended_at") or (root or seq) < int(row.get("floor") or 0)):
+                    continue
+                if cached_hit(ident, root or 0, seq):
+                    continue
+                if row is None or root is None or ((ident, root) not in missing and len(missing) >= SEARCH_THREADS):
+                    complete = False
+                    continue
+                missing.setdefault((ident, root), set()).add(seq)
+            if not more:
+                break
+            cursor = page.get("cursor")
+            if len(missing) >= SEARCH_THREADS or not isinstance(cursor, str) or not cursor or cursor in cursors:
+                complete = False
+                break
+            cursors.add(cursor)
+            ask["cursor"] = cursor
+        else:
+            complete = False
+
+        for (ident, root), seqs in missing.items():
+            try:
+                failed = _load_thread(db, org, sub, link, ident, root, through=max(seqs))
             except ServiceError:
                 raise
             except Exception as exc:  # noqa: BLE001 - fall back to the cache as for a failed read
                 failed = exc
             if failed is None:
+                complete = complete and all(cached_hit(ident, root, seq) for seq in seqs)
                 continue
-            source = "device"
+            complete = False
             # A refusal of one thread leaves the others; a rate limit or no server ends the reading.
             if not isinstance(failed, ChatError) or failed.status == 429 or failed.status >= 500:
                 break
+        if complete:
+            source = "server"
     with _cache_read(db, sub, link):
         hits = chat_cache.search(db, org, query, conv, sender, limit, after=after, before=before, thread=thread)
     return {"hits": [ChatHitDTO.model_validate(h).to_json() for h in hits], "source": source}
