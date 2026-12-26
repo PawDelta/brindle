@@ -171,6 +171,8 @@ it("waits on the original again when a discard fails and Team chat sends it agai
 
   expect(daemon.chatSent).toHaveLength(1);
   expect((box as HTMLTextAreaElement).value).toBe("Second");
+  // Queued is not delivered: the refusal must not call it a reminder they got.
+  expect(shelf.getByRole("alert").textContent).not.toContain("already reminded");
   fireEvent.click(shelf.getByRole("button", { name: "Cancel" }));
   expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
   expect(rowText(shelf)).not.toContain("reminded");

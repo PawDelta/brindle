@@ -160,7 +160,10 @@ export function useRemind(client: DaemonClient, session: string | null) {
       if (current?.client_id === last.client_id && current.state === last.state) save(record, now);
       setSaved((n) => n + 1);
     }
-    if (blocking(record)) throw new Error(`You already reminded ${fullName(to.person)}.`);
+    const blocked = blocking(record);
+    if (blocked) throw new Error(blocked.state === "sending"
+      ? `Your last reminder to ${fullName(to.person)} is still on its way.`
+      : `You already reminded ${fullName(to.person)} today.`);
     const { rejoins } = store.getState().chat;
     const made = await client.chatCreate({ type: "dm", members: [{ kind: "person", id: to.person.sub }] }, to.account);
     check();
