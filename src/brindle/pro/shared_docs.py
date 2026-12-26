@@ -857,7 +857,7 @@ def _find(owner: str, p: dict, client, store, *, design: bool = True) -> str | N
 
 
 def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *,
-            private_copy: str | None = None) -> str:
+            private_copy: str | None = None) -> str | None:
     """Link the plan to ``doc_id`` under ``claim`` (the row its share claimed).
     ``private_copy``: the document the plan was saved to before it went into its task's (``doc_id``), to be
     deleted now that this one has its text (_drop_private_copy).
@@ -867,6 +867,11 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
     here, before anything is granted on it."""
     plan_id = claim["plan_id"]
     with db.tx() as c:
+        state = c.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()
+        if state is not None and state["state"] == plans.CANCELLED:
+            c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
+                      (plan_id, claim["owner"], claim["claimed_at"]))
+            return None
         mine = c.execute("UPDATE plan_shares SET doc_id=?, remote_rev=?, local_rev=?, claimed_at=NULL"
                          " WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
                          (doc_id, remote_rev, local_rev, plan_id, claim["owner"], claim["claimed_at"])).rowcount
@@ -999,17 +1004,10 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: 
             c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
                       (plan_id, claim["owner"], claim["claimed_at"]))
 
-    def done(rev: int, local_rev: int) -> str:
-        # Cancellation may have committed while the Library request was in flight. Its
-        # claim is the recovery record until this answer (or a later recovery read) is known.
-        state = db.conn.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()
-        if state is not None and state["state"] == plans.CANCELLED:
-            with db.tx() as c:
-                c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
-                          (plan_id, claim["owner"], claim["claimed_at"]))
-            _drop_private_copy(db, plan_id, client, store)
-            return doc_id
-        _linked(db, claim, doc_id, rev, local_rev, private_copy=copy)
+    def done(rev: int, local_rev: int) -> str | None:
+        linked = _linked(db, claim, doc_id, rev, local_rev, private_copy=copy)
+        if linked is None:
+            return None
         _drop_private_copy(db, plan_id, client, store)
         return doc_id
 
@@ -1035,11 +1033,16 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: 
         raise
     base = doc["design"]["rev"]
     with db.tx() as c:
+        state = c.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()
+        if state is not None and state["state"] == plans.CANCELLED:
+            c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
+                      (plan_id, claim["owner"], claim["claimed_at"]))
+            return None
         if not c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=? AND doc_id IS NULL"
                          " AND owner=? AND claimed_at IS ?",
                          (base, cur["rev"], plan_id, claim["owner"], claim["claimed_at"])).rowcount:
             raise RuntimeError("this plan's share changed while it was being saved: share it again")
-        c.execute("UPDATE plan_task_links SET task_scopes=COALESCE(task_scopes, ?) WHERE plan_id=? AND task_doc=? "
+        c.execute("UPDATE plan_task_links SET task_scopes=? WHERE plan_id=? AND task_doc=? "
                   "AND account=? AND state='paired'", (json.dumps(doc.get("scopes") or []), plan_id, doc_id, claim["owner"]))
     try:
         rev = _publish_into_task(doc_id, base, _title(p) or doc["title"], content, client, store)
@@ -1450,6 +1453,20 @@ def _scope_exists(db: DB, p: dict, doc_id: str, scope: dict, client, store) -> b
     return any(isinstance(s, dict) and s.get("kind") == scope["kind"] and s.get("id") == scope["id"] for s in scopes)
 
 
+def _remember_task_scope(db: DB, plan_id: str, scope: dict) -> None:
+    """Remember only scopes this plan actually added to its task's document."""
+    with db.tx() as c:
+        row = c.execute("SELECT added_scopes FROM plan_task_links WHERE plan_id=? AND state='published'",
+                        (plan_id,)).fetchone()
+        if row is None:
+            return
+        scopes = json.loads(row["added_scopes"] or "[]")
+        if scope not in scopes:
+            scopes.append(scope)
+            c.execute("UPDATE plan_task_links SET added_scopes=? WHERE plan_id=? AND state='published'",
+                      (json.dumps(scopes), plan_id))
+
+
 def _doc_with_scope(db: DB, p: dict, scope: dict, client, store) -> str | None:
     """Find an existing scope on the plan's Library document."""
     current = link(db, p["id"])
@@ -1496,6 +1513,10 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now)
     if doc_id is None:
         return None
+    task_link = db.conn.execute("SELECT 1 FROM plan_task_links WHERE plan_id=? AND task_doc=? AND state='published'",
+                                (p["id"], doc_id)).fetchone()
+    added_task_scope = (task_link is not None and
+                        _scope_exists(db, p, doc_id, scope, client, store) is False)
 
     def send() -> None:
         try:
@@ -1518,6 +1539,8 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
             raise
         send()
+    if added_task_scope:
+        _remember_task_scope(db, p["id"], scope)
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
     with plan_docs.revision_guard(db, p["id"]) if people is not None else nullcontext():
@@ -3116,7 +3139,9 @@ def drop_share(c, row) -> None:
     """Take a plan's share out in ``c``'s transaction (the caller's): its Library doc
     is queued to be unshared (:func:`_send_unshares`, at the next pass that reaches
     the Library), and its threads and link go. Whatever the review state."""
-    if row["doc_id"] is None and row["claimed_at"] is not None:
+    task_link = c.execute("SELECT 1 FROM plan_task_links WHERE plan_id=? AND account=? AND state='paired'",
+                          (row["plan_id"], row["owner"])).fetchone()
+    if row["doc_id"] is None and row["claimed_at"] is not None and task_link is not None:
         # The Library may still commit a first publish. Keep its existing claim as
         # the recovery record; _into_task removes it when that answer is known.
         c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (row["plan_id"],))
@@ -3183,7 +3208,7 @@ def _gone(e: Exception) -> bool:
     return isinstance(e, ad.Refused) and e.status == 404
 
 
-def _unshare(doc_id: str, client, store, *, keep_scopes: list[dict] | None = None) -> None:
+def _unshare(doc_id: str, client, store, *, remove_scopes: list[dict] | None = None) -> None:
     """Take a document out of every scope but its owner's. Already gone counts as done."""
     from urllib.parse import quote
 
@@ -3197,7 +3222,7 @@ def _unshare(doc_id: str, client, store, *, keep_scopes: list[dict] | None = Non
     if not isinstance(owner, dict):
         raise RuntimeError("the Library didn't say who owns this plan")
     for scope in doc.get("scopes") or []:
-        if scope == owner or (keep_scopes is not None and scope in keep_scopes):
+        if scope == owner or (remove_scopes is not None and scope not in remove_scopes):
             continue
         path = ad._doc_path(doc_id, f"/share/{quote(scope['kind'], safe='')}/{quote(scope['id'], safe='')}")
         try:
@@ -3209,35 +3234,30 @@ def _unshare(doc_id: str, client, store, *, keep_scopes: list[dict] | None = Non
 
 def _send_unshares(db: DB, owner: str, client, store) -> None:
     """Unshare what this account stopped sharing. One failure leaves that one for the next pass."""
-    for row in db.conn.execute("SELECT u.doc_id,l.task_scopes FROM plan_unshares u LEFT JOIN plan_task_links l "
+    for row in db.conn.execute("SELECT u.doc_id,l.plan_id AS task_plan_id,l.added_scopes FROM plan_unshares u "
+                               "LEFT JOIN plan_task_links l "
                                "ON l.task_doc=u.doc_id AND l.state='published' WHERE u.owner=?", (owner,)).fetchall():
         try:
             _unshare(row["doc_id"], client, store,
-                     keep_scopes=json.loads(row["task_scopes"]) if row["task_scopes"] is not None else None)
+                     remove_scopes=(json.loads(row["added_scopes"] or "[]")
+                                    if row["task_plan_id"] is not None else None))
         except Exception:  # noqa: BLE001 - offline, the org's key revoked: the next pass tries again
             log.debug("brindle: couldn't unshare %s yet", row["doc_id"], exc_info=True)
             continue
         with db.tx() as c:
             c.execute("DELETE FROM plan_unshares WHERE doc_id=?", (row["doc_id"],))
+            c.execute("UPDATE plan_task_links SET added_scopes='[]' WHERE task_doc=? AND state='published'",
+                      (row["doc_id"],))
 
 
-def _recover_cancelled_task_shares(db: DB, owner: str, client, store, now: float) -> None:
-    """Retire stale first-publish claims for cancelled plans once their outcome is known."""
+def _recover_cancelled_task_shares(db: DB, owner: str, now: float) -> None:
+    """Retire stale first-publish claims; cancelled work must not be retried forever."""
     rows = db.conn.execute(
-        "SELECT s.plan_id,s.owner,s.claimed_at,s.remote_rev,s.local_rev,l.task_doc FROM plan_shares s "
+        "SELECT s.plan_id,s.owner,s.claimed_at FROM plan_shares s "
         "JOIN plans p ON p.id=s.plan_id JOIN plan_task_links l ON l.plan_id=s.plan_id AND l.account=s.owner "
         "WHERE p.state=? AND s.doc_id IS NULL AND s.owner=? AND s.claimed_at IS NOT NULL "
         "AND s.claimed_at<? AND l.state='paired'", (plans.CANCELLED, owner, now - CLAIM_FOR)).fetchall()
     for row in rows:
-        try:
-            if row["remote_rev"]:
-                _landed_in_task(db, row["plan_id"], row["task_doc"], row["remote_rev"], row["local_rev"],
-                                client, store)
-        except ServiceError as e:
-            if e.code != "task_changed":
-                continue
-        except Exception:
-            continue
         with db.tx() as c:
             c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
                       (row["plan_id"], row["owner"], row["claimed_at"]))
@@ -3279,7 +3299,7 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
         unavailable = e
     else:
         shared_reader.drain_pending(db, ent.sub, client, store, org_id=ent.org_id)
-        _recover_cancelled_task_shares(db, ent.sub, client, store, time.time() if now is None else now)
+        _recover_cancelled_task_shares(db, ent.sub, time.time() if now is None else now)
         # Every plan is saved to the Library, private until shared: a Library without Team keeps them too.
         save_owed(db, client=client, store=store, now=now)
         _drop_private_copies(db, ent.sub, client, store)

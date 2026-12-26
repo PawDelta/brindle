@@ -3,6 +3,7 @@
 share writes it into the task's own document (shared_docs._into_task)."""
 
 import copy
+import json
 
 import pytest
 from starlette.testclient import TestClient
@@ -186,15 +187,24 @@ def test_a_share_whose_answer_was_lost_finishes_in_the_same_document(db, plan, t
 def test_stopping_a_task_linked_share_preserves_the_task_scopes(db, plan, tasks):
     plan_ownership.attach_task(db, plan, TASK)
     added = {"kind": "group", "id": "t_2"}
+    later = {"kind": "group", "id": "t_3"}
+    newest = {"kind": "group", "id": "t_4"}
+    tasks.docs[TASK]["refuses"] = (409, {"error": "live_draft"})
+    refused("live_draft", shared_docs.share, db, plan, added, now=NOW)
+    tasks.docs[TASK].pop("refuses")
+    tasks.docs[TASK]["scopes"].append(later)
     shared_docs.share(db, plan, added, now=NOW)
-    assert tasks.docs[TASK]["scopes"] == [TEAM, added]
+    scopes_before_stop = [TEAM, later, added]
+    assert tasks.docs[TASK]["scopes"] == scopes_before_stop
+    assert json.loads(db.conn.execute("SELECT task_scopes FROM plan_task_links WHERE plan_id=?", (plan,)).fetchone()[0]) == [TEAM, later]
+    tasks.docs[TASK]["scopes"].append(newest)
 
     row = shared_docs.link(db, plan)
     with db.tx() as c:
         shared_docs.drop_share(c, row)
     shared_docs._send_unshares(db, "me", None, None)
 
-    assert tasks.docs[TASK]["scopes"] == [TEAM]
+    assert tasks.docs[TASK]["scopes"] == [TEAM, later, newest]
 
 
 def test_cancel_during_first_task_publish_does_not_share_the_task(db, plan, tasks, monkeypatch):
@@ -220,6 +230,41 @@ def test_cancel_during_first_task_publish_does_not_share_the_task(db, plan, task
     assert tasks.text(TASK) == "Answer from the snapshot."
     assert tasks.docs[TASK]["scopes"] == [TEAM]
     assert not any("/share/" in path for _, path in tasks.writes())
+
+
+def test_cancel_while_reading_task_stops_before_publish(db, plan, tasks, monkeypatch):
+    from brindle import plans
+
+    plan_ownership.attach_task(db, plan, TASK)
+    read_task = plan_ownership.read_task
+
+    def cancel_during_read(*args, **kwargs):
+        plans.cancel(db, plan, 1, person=True)
+        return read_task(*args, **kwargs)
+
+    monkeypatch.setattr(plan_ownership, "read_task", cancel_during_read)
+    assert shared_docs.share(db, plan, TEAM, now=NOW) is None
+    assert not any(path.endswith("/task/publish") for _, path in tasks.writes())
+    assert tasks.docs[TASK]["scopes"] == [TEAM]
+    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
+
+
+def test_cancel_an_unlinked_first_create_does_not_share_it(db, session, tasks, monkeypatch):  # noqa: F811
+    from brindle import plans
+    from brindle.pro import analysis_docs
+
+    plan = new_plan(db, "v_00000000000c", "Unshared first upload.")
+    create = tasks.__call__
+
+    def cancel_during_create(method, path, body=None, **kw):
+        if method == "POST" and path == "/analysis-docs":
+            plans.cancel(db, plan, 1, person=True)
+        return create(method, path, body, **kw)
+
+    monkeypatch.setattr(analysis_docs, "_call", cancel_during_create)
+    assert shared_docs.share(db, plan, TEAM, now=NOW) is None
+    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
+    assert not any("/share" in path for _, path in tasks.writes())
 
 
 @pytest.mark.parametrize("landed", [
