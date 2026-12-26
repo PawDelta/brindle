@@ -20,30 +20,8 @@ export type Hidden = Record<string, string | null>;
 
 type Entry = { agent: AgentDTO; workspace: WorkspaceDTO };
 
-type Parents = ReadonlyMap<string, string | undefined>;
-type SnapshotIndex = {
-  every: Entry[];
-  all: Entry[];
-  shown: Set<string>;
-  omitted: Hidden;
-  parents: WeakMap<Hidden, Parents>;
-};
-
-// The store replaces the workspaces array when snapshot rows change.
-const snapshots = new WeakMap<WorkspaceDTO[], SnapshotIndex>();
-const noHidden: Hidden = {};
-
-function snapshotIndex(workspaces: WorkspaceDTO[]): SnapshotIndex {
-  const cached = snapshots.get(workspaces);
-  if (cached) return cached;
-  const every = workspaces.flatMap((workspace) => (workspace.agents ?? []).map((agent) => ({ agent, workspace })));
-  const all = every.filter(({ agent }) => !isPastWorker(agent));
-  const omitted = Object.fromEntries(every.filter(({ agent }) => isPastWorker(agent))
-    .map(({ agent }) => [agent.id, agent.parent_id ?? null]));
-  const index: SnapshotIndex = { every, all, shown: new Set(all.map(({ agent }) => agent.id)), omitted, parents: new WeakMap() };
-  snapshots.set(workspaces, index);
-  return index;
-}
+const entries = (workspaces: WorkspaceDTO[]): Entry[] =>
+  workspaces.flatMap((workspace) => (workspace.agents ?? []).map((agent) => ({ agent, workspace })));
 
 /* Up `agent`'s parent chain: its nearest ancestor in the snapshot (`shown`),
    or the left-out ancestor whose parent isn't known yet (`unknown`). */
@@ -59,12 +37,15 @@ function climb(agent: AgentDTO, shown: Set<string>, hidden: Hidden): { shown?: s
   return {};
 }
 
-function snapshotParents({ all, shown, omitted, parents }: SnapshotIndex, hidden: Hidden): Parents {
-  // The feed replaces hidden when a lookup resolves, even with the same snapshot.
-  const cached = parents.get(hidden);
-  if (cached) return cached;
-  const ancestors = { ...omitted, ...hidden };
-  const parent = new Map(all.map((e) => [e.agent.id, climb(e.agent, shown, ancestors).shown]));
+export function sessionTree(workspaces: WorkspaceDTO[], root: string, hidden: Hidden = {}): AgentNode | null {
+  const every = entries(workspaces);
+  hidden = {
+    ...Object.fromEntries(every.filter((e) => isPastWorker(e.agent)).map(({ agent }) => [agent.id, agent.parent_id ?? null])),
+    ...hidden,
+  };
+  const all = every.filter((e) => !isPastWorker(e.agent));
+  const shown = new Set(all.map((e) => e.agent.id));
+  const parent = new Map(all.map((e) => [e.agent.id, climb(e.agent, shown, hidden).shown]));
   // A pipeline reviewer is started with its developer's parent, so the two are siblings: show it under the
   // developer working in the workspace it reviews (presentation only; who owns whom is the engine's).
   // Only an unambiguous candidate counts: an assigned worker in that workspace with the reviewer's own parent
@@ -79,16 +60,6 @@ function snapshotParents({ all, shown, omitted, parents }: SnapshotIndex, hidden
     const devs = all.filter((e) => e.workspace.id === workspace.id && !NOT_WORKERS.has(e.agent.mode) && e.agent.id !== agent.id && original.get(e.agent.id) === mine);
     if (devs.length === 1) parent.set(agent.id, devs[0].agent.id);
   }
-  parents.set(hidden, parent);
-  return parent;
-}
-
-export function sessionTree(workspaces: WorkspaceDTO[], root: string, hidden: Hidden = noHidden): AgentNode | null {
-  const index = snapshotIndex(workspaces);
-  const { all } = index;
-  const top = all.find((e) => e.agent.id === root);
-  if (!top) return null;
-  const parent = snapshotParents(index, hidden);
   const seen = new Set<string>();
   const build = (entry: Entry): AgentNode => {
     seen.add(entry.agent.id);
@@ -97,12 +68,13 @@ export function sessionTree(workspaces: WorkspaceDTO[], root: string, hidden: Hi
       children: all.filter((e) => parent.get(e.agent.id) === entry.agent.id && !seen.has(e.agent.id)).map(build),
     };
   };
-  return build(top);
+  const top = all.find((e) => e.agent.id === root);
+  return top ? build(top) : null;
 }
 
 /* Left-out ancestors whose own parent has to be looked up before the tree is whole. */
 export function unknownAncestors(workspaces: WorkspaceDTO[], hidden: Hidden): string[] {
-  const { every: all } = snapshotIndex(workspaces);
+  const all = entries(workspaces);
   const shown = new Set(all.map((e) => e.agent.id));
   const out = new Set<string>();
   for (const { agent } of all) {
@@ -151,7 +123,7 @@ export function repoOfWorkspace(ws: WorkspaceDTO, repos: { repo_root: string; na
    row's (`rootWorkspace`), kept even when no agent is left in it. Each
    workspace once, the root's first. */
 export function sessionWork(workspaces: WorkspaceDTO[], root: string, rootWorkspace: string | null, hidden: Hidden = {}): { agents: AgentDTO[]; workspaces: WorkspaceDTO[] } {
-  const { every: all } = snapshotIndex(workspaces);
+  const all = entries(workspaces);
   const parentOf = new Map(all.map(({ agent }) => [agent.id, agent.parent_id ?? null]));
   const reaches = (id: string): boolean => {
     const seen = new Set<string>();
