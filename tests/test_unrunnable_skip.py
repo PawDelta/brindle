@@ -1,8 +1,10 @@
 import base64
+import io
 import json
 import os
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
@@ -179,12 +181,13 @@ def test_antigravity_login_quiet_processes_share_one_models_run(account, monkeyp
     assert runs[2:] == ["other"]
 
 
-@pytest.mark.parametrize("dialect, client", [
-    pytest.param(tmux.Dialect(), "%1\tbrindle-view-1-1", id="tmux"),
-    pytest.param(tmux.Psmux(), "1\tbrindle-app", id="psmux"),
+@pytest.mark.parametrize("dialect", [
+    pytest.param(tmux.Dialect(), id="tmux"),
+    pytest.param(tmux.Psmux(), id="psmux"),
 ])
-def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatch, dialect, client):
+def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatch, tmp_path, dialect):
     from brindle import provider_homes
+    from brindle.daemon import pty_view
 
     now = [time.time()]
     monkeypatch.setattr(providers.time, "time", lambda: now[0])
@@ -225,29 +228,48 @@ def test_antigravity_login_quiet_signed_out_answer_is_shared(account, monkeypatc
     assert providers.signed_out("antigravity", other) and providers.signed_out("antigravity", keyless)
     assert len(runs) == 5
     # Left unfinished with its card gone, though agy still runs, checks go on sharing one answer.
+    psmux = isinstance(dialect, tmux.Psmux)
     shown = []
 
     def server(*args, **kw):
+        pane = args[args.index("-t") + 1] if "-t" in args else ""
         if args[0] == "list-panes":
-            out = "%1\tlogin antigravity\t0\tt-1"
+            out = "%300001\tlogin antigravity\t0\tt-1\n%300002\tlogin codex\t0\tt-2"
         elif args[0] == "list-clients":
-            out = "\n".join(shown)
+            out = "\n".join("1\tbrindle-app" if psmux else f"{pane}\tbrindle-view-1-1" for pane in shown)
+        elif "window_id" in args[-1]:
+            out = f"@300001\t{pane}\t90\tbrindle-app"
         else:       # psmux keeps when the pane was last typed in after its view has gone
-            out = "%1\t1800000000" if tmux.Psmux.TYPED in args[-1] else "%1\tbrindle-app"
+            out = f"{pane}\t1800000000" if tmux.Psmux.TYPED in args[-1] else f"{pane}\tbrindle-app"
         return subprocess.CompletedProcess(args, 0, out, "")
 
     monkeypatch.setattr(tmux, "DIALECT", dialect)
     monkeypatch.setattr(tmux, "_tmux", server)
     monkeypatch.setattr(tmux, "pane_input", PANE_INPUT)
+    monkeypatch.setenv("PSMUX_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(pty_view, "own_servers", lambda: {None})
+    monkeypatch.setattr(spawn, "start", lambda *args, **kw: SimpleNamespace(
+        pid=1, stdin=io.BytesIO(), kill=lambda: None, wait=lambda: 0))
+
+    def card(pane):
+        """The app opens a card showing ``pane``; call the result to close it."""
+        shown.append(pane)
+        view = pty_view.ControlView.open(dialect, None, pane, 90, 25) if psmux else None
+        return lambda: (shown.remove(pane), view and view.close())
+
+    card("%300001")()
+    close_other = card("%300002")       # another provider's sign-in, on screen
     for _ in range(5):
         assert providers.signed_out("antigravity") == why
         now[0] += providers.LOGIN_CHECK_TTL
     assert len(runs) == 6
     # With the card on screen, the app's next check sees a finished sign-in.
-    shown.append(client)
+    close_other()
+    close = card("%300001")
     signed_in.append(True)
     assert providers.signed_out("antigravity") is None
     assert len(runs) == 7
+    close()
 
 
 def test_antigravity_login_quiet_catalog_never_waits_or_crosses_projects(account, monkeypatch, tmp_path):
