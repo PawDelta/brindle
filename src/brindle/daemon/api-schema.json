@@ -22675,16 +22675,24 @@
       "properties": {
         "client_id": {
           "anyOf": [
-            { "type": "string" },
-            { "type": "null" }
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
           "default": null,
           "title": "Client Id"
         },
         "conv": {
           "anyOf": [
-            { "type": "string" },
-            { "type": "null" }
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
           "default": null,
           "title": "Conv"
@@ -22718,8 +22726,16 @@
         },
         "state": {
           "anyOf": [
-            { "enum": ["waiting", "sent"], "type": "string" },
-            { "type": "null" }
+            {
+              "enum": [
+                "waiting",
+                "sent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
           "default": null,
           "title": "State"

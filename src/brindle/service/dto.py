@@ -1156,6 +1156,11 @@ class PlanOwnershipReplyDTO(_DTO):
     work_trashed_entries: list[dict[str, str]] = Field(default_factory=list)
     worktrees_left: list[str] = Field(default_factory=list)
 
+    def to_json(self) -> dict[str, Any]:
+        # Only an offer of parts names its chat request (``client_id``, ``conv``, ``state``).
+        return {k: v for k, v in super().to_json().items()
+                if v is not None or k not in ("client_id", "conv", "state")}
+
 
 class PlanDeliveryItemDTO(_DTO):
     client_id: str
