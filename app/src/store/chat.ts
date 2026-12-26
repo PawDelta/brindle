@@ -415,6 +415,7 @@ export interface ChatState {
   gen: number;                               // bumped on sign-out, org switch and chat off
   opened: number;                            // windows opened so far: each new window's `opened`
   reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
+  swept: number;                             // bumped when cached rows may be gone (a retention sweep, a lost-events resnapshot)
   avatarRevision: number;                    // profile or connection state changed
   libraryDelivery: number;
   here: readonly ChatHere[];                 // the newest @here messages heard live, for their notifications
@@ -457,7 +458,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, avatarRevision: 0, libraryDelivery: 0, here: [],
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, here: [],
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -803,7 +804,7 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   if (m.type === "resnapshot") {
     if (m.reason === "reads_free") return state;
     const refreshed = m.reason === "events_lost" ? replaceWindows(state) : markStale(state, null, 0);
-    return { ...refreshed, reread: state.reread + 1, avatarRevision: state.avatarRevision + 1 };
+    return { ...refreshed, reread: state.reread + 1, swept: state.swept + 1, avatarRevision: state.avatarRevision + 1 };
   }
   if (m.type !== "event") return state;
   const e = chatChanged(m);
@@ -825,7 +826,7 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   }
   // A `message` with no conversation is the offline retention sweep: it deleted rows from any conversation and
   // moved no floor, so a window cannot learn which of its rows went by reading past its newest one.
-  if (!e.conv && e.what === "message") return replaceWindows(reread);
+  if (!e.conv && e.what === "message") return { ...replaceWindows(reread), swept: state.swept + 1 };
   if (!e.conv || (e.what !== "message" && e.what !== "pending")) return reread;
   return markStale(reread, e.conv, e.what === "message" && !e.root ? e.seq ?? 0 : 0);
 }

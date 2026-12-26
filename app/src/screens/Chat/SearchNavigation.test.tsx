@@ -17,6 +17,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   Element.prototype.scrollIntoView = original;
 });
@@ -342,5 +343,127 @@ describe("search_navigation", () => {
     expect(rowIn(channelLog(), 65)).not.toBeNull();
     expect(scrolled).not.toContain(rowIn(channelLog(), 65));
     expect(scrolled).not.toContain(rowIn(channelLog(), 55));
+  });
+
+  it("search_fuller shows the device's hits at once, then the team server's fuller answer; a newer answer is kept when an older one arrives late", async () => {
+    type Ask = { q: string; answer(hits: ChatHitDTO[]): void };
+    const asks: Ask[] = [];
+    const { client, emit } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
+    client.chatSearch = (q, filters = {}) => {
+      if (!filters.server) return Promise.resolve({ hits: [{ conv: "c_a", seq: 1, snippet: `device ${q}` }], source: "device" as const });
+      return new Promise((resolve) => {
+        asks.push({ q, answer: (hits) => resolve({ hits, source: "server" as const }) });
+      });
+    };
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 2");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const bar = await screen.findByTestId("search-bar");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const type = (value: string) => fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value } });
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    // Past the typing pause: the server is asked for the query in flight.
+    const pause = () => act(async () => { vi.advanceTimersByTime(1000); });
+    const pick = (q: string) => asks.find((a) => a.q === q)!;
+    // The snippets' searched words sit in marks, so a snippet's text is read from the bar as a whole.
+    const shows = (text: string) => bar.textContent?.includes(text) ?? false;
+
+    type("x");
+    await flush();
+    expect(shows("device x")).toBe(true);
+    await pause();
+    expect(asks.map((a) => a.q)).toEqual(["x"]);
+
+    // A message event while the fuller answer is on its way refreshes the device's hits only: no second ask.
+    await act(async () => { emit({ what: "message", conv: "c_a", seq: 2 }); });
+    await flush();
+    await pause();
+    expect(asks.map((a) => a.q)).toEqual(["x"]);
+    await act(async () => { pick("x").answer([{ conv: "c_a", seq: 2, snippet: "fuller x" }]); });
+    await flush();
+    expect(shows("fuller x")).toBe(true);
+    expect(shows("device x")).toBe(false);
+
+    // The query changes: its server answer is asked after the pause. The newer one arrives first, then the older
+    // one for the query before it: the older must not replace the newer.
+    type("xy");
+    await flush();
+    await pause();
+    type("xz");
+    await flush();
+    await pause();
+    await act(async () => { pick("xz").answer([{ conv: "c_a", seq: 2, snippet: "fuller xz" }]); });
+    await flush();
+    expect(shows("fuller xz")).toBe(true);
+    await act(async () => { pick("xy").answer([{ conv: "c_a", seq: 2, snippet: "stale xy" }]); });
+    await flush();
+    expect(shows("stale xy")).toBe(false);
+    expect(shows("fuller xz")).toBe(true);
+  });
+
+  it("search_fuller a retention sweep drops a fuller answer in flight and one already shown, so a deleted snippet never stays", async () => {
+    type Ask = { q: string; answer(hits: ChatHitDTO[]): void };
+    const asks: Ask[] = [];
+    const { client, emit } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
+    client.chatSearch = (q, filters = {}) => {
+      if (!filters.server) return Promise.resolve({ hits: [{ conv: "c_a", seq: 1, snippet: `device ${q}` }], source: "device" as const });
+      return new Promise((resolve) => {
+        asks.push({ q, answer: (hits) => resolve({ hits, source: "server" as const }) });
+      });
+    };
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 2");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const bar = await screen.findByTestId("search-bar");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const pause = () => act(async () => { vi.advanceTimersByTime(1000); });
+    const shows = (text: string) => bar.textContent?.includes(text) ?? false;
+    const sweep = async () => { await act(async () => { emit({ what: "message" }); }); await flush(); };
+
+    fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "xy" } });
+    await flush();
+    await pause();
+    expect(asks).toHaveLength(1);                      // asked before the sweep, still in flight
+    await sweep();                                     // the sweep lands while it is on its way
+    await pause();
+    expect(asks).toHaveLength(2);                      // asked again, for the cache as swept
+    await act(async () => { asks[0].answer([{ conv: "c_a", seq: 2, snippet: "pre-sweep xy" }]); });
+    await flush();
+    expect(shows("pre-sweep xy")).toBe(false);         // a pre-sweep answer arriving late is dropped
+    await act(async () => { asks[1].answer([{ conv: "c_a", seq: 2, snippet: "fresh xy deleted" }]); });
+    await flush();
+    expect(shows("fresh xy deleted")).toBe(true);
+
+    await sweep();                                     // a second sweep drops the answer already shown
+    expect(shows("fresh xy deleted")).toBe(false);
+    expect(shows("device xy")).toBe(true);
+  });
+
+  it("search_filter_menu keeps an outline filter menu inside its conversation section, when that is narrower than its clipping pane", async () => {
+    const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 2");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const bar = await screen.findByTestId("search-bar");
+    fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } });
+    await within(bar).findByRole("list", { name: "Results" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
+
+    // The conversation section ends at 500px; its clipping pane is wider (0 to 1000px). The When chip sits at 430px.
+    const section = bar.closest("section")!;
+    const pane = section.parentElement!;
+    pane.style.overflow = "hidden";
+    const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 800, width: right - left, height: 800, x: left, y: 0, toJSON() { return this; } }) as DOMRect;
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(box(0, 1000));
+    vi.spyOn(section, "getBoundingClientRect").mockReturnValue(box(100, 500));
+    const chip = within(bar).getByRole("button", { name: /^When:/ });
+    vi.spyOn(chip, "getBoundingClientRect").mockReturnValue(box(430, 470));
+    fireEvent.click(chip);
+
+    const menu = await within(bar).findByRole("menu", { name: "When" });
+    const at = 430 + parseFloat(menu.style.left);
+    expect(at).toBeGreaterThanOrEqual(100 + 8);
+    expect(at + parseFloat(menu.style.width)).toBeLessThanOrEqual(500 - 8);
   });
 });

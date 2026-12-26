@@ -4769,7 +4769,8 @@ export class FakeDaemon {
       return json({ repos: (this.data.repos ?? []).map((r) => ({ repo_root: r.repo_root, address: chatAddress(chat, r.repo_root) })) });
     }
     if (path === "/chat/search" && method === "GET") {
-      // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15).
+      // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15). With `server=1`
+      // the team server is asked first: this fake reaches it, so `source` says "server" (the same cache answers).
       const words = (query.q ?? "").toLowerCase().match(/\w+/g) ?? [];
       const kept = (conv: string, m: ChatPostDTO) => (!query.conv || query.conv === conv)
         && (!query.sender || m.by?.sub === query.sender)
@@ -4778,7 +4779,7 @@ export class FakeDaemon {
       const hits = Object.entries(chat.messages).flatMap(([conv, rows]) => rows
         .filter((m) => kept(conv, m) && words.some((w) => (m.text ?? "").toLowerCase().includes(w)))
         .map((m) => ({ conv, seq: m.seq, root: m.root ?? null, snippet: m.text ?? "", at: m.at ?? null, by: m.by ? chatByOut(m.by) : null })));
-      return json({ hits, source: "device" });
+      return json({ hits, source: query.server === "1" ? "server" : "device" });
     }
     const outbox = path.match(/^\/chat\/outbox\/([^/]+)(\/send)?$/);
     if (outbox) {
