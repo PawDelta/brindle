@@ -70,3 +70,19 @@ it("coalesces in-flight changes and discards responses after changing roots", as
   await act(async () => pending[2].resolve(diff("current")));
   expect(second.result.current.diff?.head).toBe("current");
 });
+
+it("reloads the session diff when the event stream reports a replay gap", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const client = new DaemonClient({ baseUrl: "http://daemon", token: "test" });
+  const initial = { root_id: "s", head: "a", base: "main", base_sha: "base", branch: "s", files: [] };
+  const read = vi.spyOn(client, "sessionDiff").mockResolvedValueOnce(initial).mockResolvedValue({ ...initial, head: "b" });
+  const store = createAppStore();
+  store.dispatch({ type: "stream", message: { type: "event", id: 10, ts: 10, kind: "session.changed",
+    root_id: "s", agent_id: null, repo_root: null, workspace_id: null, task_id: null, payload: {} } });
+  const view = renderHook(() => useSessionDiff(client, "s", store));
+  await act(async () => {});
+  expect(view.result.current.diff?.head).toBe("a");
+  await act(async () => { store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } }); });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(view.result.current.diff?.head).toBe("b");
+});
