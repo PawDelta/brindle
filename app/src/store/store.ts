@@ -47,11 +47,13 @@ export interface AppState {
   connectionOpens: number;
   /* The connection that last reported an unreplayable gap. */
   eventLossGeneration: number | null;
+  /* The cursor at the last replay gap. Replaced for every gap, even on one connection. */
+  eventGap: { cursor: number } | null;
   /* Per read lane ("one", "render", "list"), how many times the daemon has said it is free again
      (its "reads_free" resnapshots): a read it answered busy reads again when its lane's count moves
      (BusyReads). */
   readsFree: Record<string, number>;
-  /* Invalidates pending reads after a close, rewind or gap in the event stream. */
+  /* Invalidates pending reads after a close or rewind. */
   lifecycleVersion: number;
   /* Shared identity and the ticket of the newest account read applied. */
   account: AccountInfo | null;
@@ -142,6 +144,7 @@ export const initialState: AppState = {
   connectionGeneration: 0,
   connectionOpens: 0,
   eventLossGeneration: null,
+  eventGap: null,
   readsFree: {},
   lifecycleVersion: 0,
   account: null,
@@ -366,11 +369,13 @@ function reduceApp(state: AppState, action: Action): AppState {
       const panes = Object.fromEntries(Object.entries(state.panes).filter(([, p]) => p.event > announcedSince));
       const workspaces = withPanes(
         Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces), panes);
-      // Sync supplies the bus cursor. Recovery reads begin on the same
-      // local ticket sequence but carry no cursor.
+      // Sync supplies the bus cursor. Use local tickets for recovery reads
+      // and for fresh status events numbered below the previous daemon's cursor.
       const { since, began } = action;
+      const gapCursor = state.eventGap?.cursor;
       const agentStatuses = new Map([...state.agentStatuses].filter(([, status]) =>
-        since !== undefined ? status.event > since : began !== undefined && status.began > began));
+        since !== undefined && (gapCursor === undefined || status.event > gapCursor)
+          ? status.event > since : began !== undefined && status.began > began));
       const patches = new Map([...agentStatuses].filter(([id, status]) => status.began > (sessionViews[id]?.began ?? 0)));
       const live = liveSnapshot(withAgentStatuses(workspaces, patches), inbox, state.pastWorkers);
       return { ...state, ...live, stale: false,
@@ -517,10 +522,10 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
       // Reads free: only the reads busy in those lanes read again (BusyReads), not the whole store.
       if (m.reason === "reads_free") return { ...state, readsFree: freedLanes(state.readsFree, m.lanes ?? []) };
       if (m.reason !== "events_lost") return { ...state, stale: true, agentStatuses: new Map() };
-      // A new daemon can start its event ids below the previous cursor.
-      // Reads from before the gap cannot settle patches in this stream.
-      return { ...state, stale: true, eventLossGeneration: state.connectionGeneration, lastEventId: 0,
-        lifecycleVersion: state.lifecycleVersion + 1, recent: [], agentStatuses: new Map(), panes: {}, settledVisuals: {} };
+      // A replay gap calls for another read. The one already out can still
+      // supply the first rows, and the unchanged cursor lets observers see the gap.
+      return { ...state, stale: true, eventLossGeneration: state.connectionGeneration,
+        eventGap: { cursor: state.lastEventId }, agentStatuses: new Map() };
     case "liveness": {
       const liveness = state.liveness + 1;
       const said = Object.fromEntries(Object.keys(m.agents).map((id) => [id, liveness]));

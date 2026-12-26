@@ -4,7 +4,7 @@ import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
 import { useSessions } from "../../store/sessions";
 import { createAppStore, snapshotTicket } from "../../store/store";
-import { connectDaemon, inTestContext, renderApp } from "../../test/harness";
+import { connectDaemon, inTestContext, renderApp, trackedSync } from "../../test/harness";
 import { FakeDaemon, flush } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
 import { clearChatDrafts } from "./Chat/Composer";
@@ -157,6 +157,52 @@ it("keeps the sessions feed stable through job progress and an equivalent list r
   }
 });
 
+it("applies the first startup snapshot while a replay-gap refresh is queued", async () => {
+  const daemon = fakeSessions(2);
+  const removed = daemon.publish("session.changed").id;
+  daemon.publish("session.changed");
+  daemon.prune(removed);
+  const store = createAppStore();
+  const client = daemon.client();
+  const read = client.snapshot.bind(client);
+  const reads = Array.from({ length: 2 }, () => {
+    let captured!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { captured = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    return { captured, release, started, held };
+  });
+  const gap = new Promise<void>((resolve) => {
+    const unsubscribe = store.subscribe(() => {
+      if (store.getState().eventLossGeneration === null) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+  let began = 0;
+  vi.spyOn(client, "snapshot").mockImplementation(async (repo) => {
+    const pending = reads[began++];
+    const rows = await read(repo);
+    pending?.captured();
+    await pending?.held;
+    return rows;
+  });
+  const sync = trackedSync({ client, store, connect: daemon.connect });
+  try {
+    await Promise.all([reads[0].started, gap]);
+    expect(store.getState().eventLossGeneration).toBe(store.getState().connectionGeneration);
+    expect(began).toBe(1);
+    reads[0].release();
+    await reads[1].started;
+    expect(began).toBe(2);
+    expect(store.getState().synced).toBe(true);
+    expect(store.getState().workspaces).toHaveLength(2);
+  } finally {
+    for (const pending of reads) pending.release();
+    await sync.idle();
+  }
+});
+
 it("never applies an older status while a burst has one snapshot in flight", async () => {
   const daemon = fakeSessions(100);
   const { client, store, sync } = connectDaemon(daemon);
@@ -232,11 +278,12 @@ it("never applies an older status while a burst has one snapshot in flight", asy
       next.dispatch({ type: "snapshot", workspaces: [root], began, since: 0 });
       expect(next.getState().workspaces[0].agents![0].status, boundary).toBe("idle");
       if (boundary === "gap") {
+        const beforeEvent = snapshotTicket();
         next.dispatch({ type: "stream", message: { ...old, id: 1 } });
-        expect(next.getState().lastEventId).toBe(1);
-        // A response whose cursor already includes the status may supersede
-        // it, even when its local ticket predates delivery.
-        next.dispatch({ type: "snapshot", workspaces: [root], began, since: 1 });
+        // The new daemon can number events below the retained bus cursor.
+        next.dispatch({ type: "snapshot", workspaces: [root], began: beforeEvent, since: 100 });
+        expect(next.getState().workspaces[0].agents![0].status).toBe("processing");
+        next.dispatch({ type: "snapshot", workspaces: [root], began: snapshotTicket(), since: 100 });
         expect(next.getState().workspaces[0].agents![0].status).toBe("idle");
       }
     }

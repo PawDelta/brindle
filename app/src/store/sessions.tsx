@@ -198,15 +198,14 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   // Listen at dispatch so a list-changing event still counts when a large
   // batch of later messages arrives before React renders.
   useEffect(() => {
-    let recent = store.getState().recent;
+    let { recent, eventGap } = store.getState();
     return store.subscribe(() => {
-      const next = store.getState().recent;
-      if (recent === next) return;
-      recent = next;
-      const event = recent.at(-1);
-      // Every replay gap replaces the recent events with a fresh empty list,
-      // including another gap on the same connection.
-      if ((!event || affectsSessionLists(event)) && !busy.current.holding) void reload();
+      const next = store.getState();
+      const event = recent === next.recent ? undefined : next.recent.at(-1);
+      const gap = eventGap !== next.eventGap;
+      recent = next.recent;
+      eventGap = next.eventGap;
+      if ((gap || (event && affectsSessionLists(event))) && !busy.current.holding) void reload();
     });
   }, [store, reload]);
 
