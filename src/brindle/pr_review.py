@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import sys
 import uuid
 from dataclasses import dataclass
@@ -72,7 +73,13 @@ def resolve_target(path: str, number: int | None = None, base: str | None = None
 
 def run_reviewer(target: Target) -> Review:
     """Use the normal reviewer in a temporary checkout with no piped worker."""
-    db = DB()
+    try:
+        db = DB()
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            "Review incomplete: cannot open Brindle's database. In a sandboxed supervisor session, "
+            "use the review_pr MCP tool. Otherwise check database access and run the command again."
+        ) from exc
     base, head = target.base_sha, target.head_sha
     if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) for sha in (base, head)):
         raise ValueError("Review requires full commit IDs")

@@ -2872,6 +2872,40 @@ async def check_milestone(milestone: int | None = None) -> str:
 
 
 @mcp.tool()
+async def review_pr(number: int | None = None, base: str | None = None) -> dict:
+    """Review the committed diff in this supervisor's checkout with the configured PR reviewer.
+    Equivalent to brindle review pr [NUMBER] [--base REF]. Omit number for local HEAD.
+    Returns the pinned base and head, approval and findings. An error is an incomplete review.
+    """
+    from brindle import paths, pr_review
+    from brindle.redact import mask
+
+    def run() -> dict:
+        db = DB()
+        caller = db.get_agent(os.environ.get("BRINDLE_AGENT_ID", ""))
+        if not caller or caller.parent_id is not None or caller.mode != "interactive":
+            raise ToolError("Only a session supervisor can run an integrated PR review.")
+        ws = db.get_workspace(caller.workspace_id)
+        if not ws or not ws.path:
+            raise ToolError("Review incomplete: the session checkout is unavailable.")
+        if number is not None and number < 1:
+            raise ToolError("PR numbers must be positive.")
+        try:
+            if not paths.same(git.toplevel(ws.path), ws.path) or not paths.same(
+                git.main_repo_root(ws.path), ws.repo_root
+            ):
+                raise ToolError("Review incomplete: the session checkout has changed.")
+            target = pr_review.resolve_target(ws.path, number, base)
+            verdict = pr_review.run_reviewer(target)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ToolError(mask(str(exc))) from None
+        return {"base": target.base_sha, "head": target.head_sha,
+                "approved": bool(verdict.approved), "summary": verdict.summary}
+
+    return await asyncio.to_thread(run)
+
+
+@mcp.tool()
 async def pr_check(path: str) -> str:
     """Supervisors: run the pre-PR verification in the checkout at path (cut from
     origin/main): the full suite with per-test coverage, the serial pass, then

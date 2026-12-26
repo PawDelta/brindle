@@ -1,5 +1,6 @@
 """The PR review launch (brindle.pr_review) through brindle's real
 review dispatch, with a fake reviewer in place of the provider CLI."""
+import asyncio
 import json
 import os
 import shlex
@@ -88,6 +89,26 @@ def review(db, repo, tmp_path, monkeypatch):
 
     run.seen, run.pin = seen, pin
     return run
+
+
+def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review, monkeypatch):
+    from brindle import mcp_server
+    from test_merge_order import add
+
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "boss", "interactive", "supervisor")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    review.seen["mode"] = "approve"
+    result = asyncio.run(mcp_server.mcp.call_tool("review_pr", {"base": review.pin.base_sha}))
+    verdict = json.loads(result.content[0].text)
+    assert verdict["approved"] is True and "on-pr" in verdict["summary"]
+    assert (verdict["base"], verdict["head"]) == (review.pin.base_sha, review.pin.head_sha)
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+
+    add(db, ws, "child", "assign", parent="boss")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "child")
+    with pytest.raises(mcp_server.ToolError):
+        asyncio.run(mcp_server.review_pr(base=review.pin.base_sha))
 
 
 def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review):
