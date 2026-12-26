@@ -12,11 +12,11 @@
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { UNOWNED, type AnalysisDocDetail, type DaemonClient, type Job, type Plan, type PlanHandOver } from "../../api/client";
 import { DaemonError } from "../../api/errors";
-import { speaksOwnership } from "../../api/engine";
+import { speaksOwnership, speaksPlanParts } from "../../api/engine";
 import type { DesignTaskDTO, PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, PlanPartsDTO, SharePersonDTO } from "../../api/schema";
 import { ReasonForm } from "../../components/ReasonForm";
 import { button, field, main, quiet } from "../../components/ui";
-import { libraryChanged, useLibraryChanges } from "../../store/libraryReader";
+import { libraryChanged, useLibraryChanges, useLibraryPlanChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { CloudLoginStatus, useCloudLogin } from "../Inbox/CloudSignIn";
 import { stageOf } from "./libraryStages";
@@ -88,6 +88,7 @@ export interface Ownership {
   request(docId: string): CardRequest;
   /* False when nothing was sent: another request about the plan is still out. */
   run(docId: string, action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent?: Sent): boolean;
+  partsAvailable: boolean;
 }
 
 const viewerKey = (v: Viewer | null) => JSON.stringify(v ? [v.id, v.org] : null);
@@ -99,6 +100,7 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
   const capable = METHODS.every((m) => typeof client[m] === "function");
   const full = client as OwnershipClient & ViewerClient;
   const [speaks, setSpeaks] = useState(false);
+  const [partsAvailable, setPartsAvailable] = useState(false);
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [applied, setApplied] = useState<Applied>(() => new Map());
   const [requests, setRequests] = useState<Map<string, CardRequest>>(() => new Map());
@@ -118,9 +120,10 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
 
   useEffect(() => {
     setSpeaks(false);
+    setPartsAvailable(false);
     if (!capable) return;
     let live = true;
-    full.meta().then((meta) => { if (live) setSpeaks(speaksOwnership(meta?.api_version)); }, () => {});
+    full.meta().then((meta) => { if (live) { setSpeaks(speaksOwnership(meta?.api_version)); setPartsAvailable(speaksPlanParts(meta)); } }, () => {});
     return () => { live = false; };
   }, [full, capable]);
   // Who is looking, read again with every change to the Library (an account or org switch included).
@@ -219,8 +222,9 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
     effective: (docId: string, rec?: PlanOwnershipDTO | null) => effectiveOwnership(applied, docId, rec),
     request: (docId: string) => requests.get(docId) ?? IDLE,
     run,
+    partsAvailable,
   // `run` reads the records and replies through refs, and its viewer reads through `full` and `repo`.
-  }, [capable, speaks, viewer, full, repo, applied, requests]);
+  }, [capable, speaks, partsAvailable, viewer, full, repo, applied, requests]);
 }
 
 /* What a change of ownership looks like: who owns it, how they got it, the claim, the last release,
@@ -392,7 +396,7 @@ export function OwnershipActions({ docId, ownership, parts, rev, means, approved
   const run = (action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent?: Sent) => means.run(docId, action, call, sent);
 
   const take = () => run("take", () => client.takePlan(docId));
-  const free = canBuildParts(parts) && client.takeParts ? parts : null;
+  const free = means.partsAvailable && canBuildParts(parts) && client.takeParts ? parts : null;
   const build = () => {
     if (free) run("build", () => client.takeParts!(docId, free.rev));
     else if (buildRev != null) run("build", () => client.buildFromBoard(docId, buildRev));
@@ -568,16 +572,17 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   const means = useOwnership(client, repo, () => recorded);
   // An action here asks the Library again (libraryChanged): this strip reads the plan again with it.
   const changes = useLibraryChanges();
+  const planChanges = useLibraryPlanChanges(true);
   useEffect(() => {
     if (!means) return;
     let live = true;
     client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, features: d.design?.features, rev: d.design?.rev ?? null, stage: stageOfDetail(docId, d), tasks: d.tasks }), () => {});
     return () => { live = false; };
     // Read again when the gate opens or the Library changes, not on every new `means`.
-  }, [client, docId, repo, !!means, changes]);
+  }, [client, docId, repo, !!means, changes, planChanges]);
   const ownership = means?.effective(docId, recorded);
   // Active only while this strip offers a Build itself (as OwnershipActions does): otherwise the reader keeps its own.
-  const parts = partsOf({ features: read?.features, ownership });
+  const parts = means?.partsAvailable ? partsOf({ features: read?.features, ownership }) : null;
   const active = !!means && !!ownership && !!read
     && (canBuildParts(parts) || (!!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null));
   // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.

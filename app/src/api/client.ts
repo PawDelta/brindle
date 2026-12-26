@@ -561,6 +561,8 @@ export interface GoalEnabledAck {
 }
 
 export interface Meta {
+  /* This daemon has the library plan-parts routes; absent on older API-compatible engines. */
+  plan_parts?: boolean;
   visuals?: boolean;
   model_choice_input_terms?: string[];
   /* The engine takes the session message box's messages (the /agents/{id}/chat routes): the app shows

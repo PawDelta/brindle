@@ -790,7 +790,7 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
     """The person's Offer of parts they hold to a teammate, whose Accept moves them on the Library.
     Their workers are stopped and their code pushed first. ``send(doc_id, parts, title)`` sends the chat
     request; whether it can be sent was checked by the caller (``routes_chat.part_offer``)."""
-    parts, stopped, asked = checked(parts), {}, False
+    parts, stopped, asked, offer_result = checked(parts), {}, False, None
     with po._building(db, doc_id):
         account, block = _read(doc_id, client=client, store=store)
         _refuse(block, parts, account, True)
@@ -799,7 +799,7 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
                              store=store)
             titles = [items(block)[i].get("title") or i for i in parts]
             asked = True
-            send(doc_id, parts, ("Take this part: " if len(parts) == 1 else "Take these parts: ") + ", ".join(titles))
+            offer_result = send(doc_id, parts, ("Take this part: " if len(parts) == 1 else "Take these parts: ") + ", ".join(titles))
         except Exception as e:
             refused = isinstance(e, ServiceError) and e.http_status < 500     # else the offer may be there to accept
             _go_on(db, doc_id, "offered", stopped, e, unknown=asked and not refused, client=client, store=store)
@@ -813,7 +813,15 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
             block = _read(doc_id, client=client, store=store)[1]
         except ServiceError:        # the offer went out: the card reads the plan again
             log.info("brindle: couldn't read plan %s after its offer", doc_id, exc_info=True)
-    return po._reply(block, plan_id)
+    reply = po._reply(block, plan_id)
+    if isinstance(offer_result, dict):
+        reply.update({key: offer_result[key] for key in ("client_id", "conv", "state") if key in offer_result})
+    elif getattr(offer_result, "body", None):
+        import json
+        queued = json.loads(offer_result.body)
+        if isinstance(queued, dict):
+            reply.update({key: queued[key] for key in ("client_id", "conv", "state") if key in queued})
+    return reply
 
 
 def settle_now(db: DB, plan_id: str, *, client=None, store=None) -> None:

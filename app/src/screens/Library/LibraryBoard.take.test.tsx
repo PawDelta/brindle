@@ -65,7 +65,7 @@ function daemon(start: PlanOwnershipDTO, api = "1.1", design: Record<string, unk
       design: { rev: 3, ...design, ownership: state.ownership } })),
     docScopes: async () => ({ scopes: [] }),
     docResults: async () => ({ days: 30, minimum: 5, enough: false, briefed: 0, large: 0, compared: 0, similar: 0, with_brief: null, without_brief: null }),
-    meta: vi.fn(async () => ({ api_version: api })),
+    meta: vi.fn(async () => ({ api_version: api, plan_parts: true })),
     account: async () => ({ signed_in: true, ...state.account }),
     takePlan: vi.fn(async () => answer(reply(takeReply))),
     buildFromBoard: vi.fn(async () => answer(reply(buildReply))),

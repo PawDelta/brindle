@@ -267,6 +267,19 @@ def test_a_refused_take_starts_nothing(db, session, library):  # noqa: F811
     assert messages(db) == []
 
 
+def test_queued_part_offer_returns_its_chat_request_identity(db, session, library):  # noqa: F811
+    from starlette.responses import JSONResponse
+    from brindle.daemon.routes_visuals import _ownership_reply
+
+    library.held_by("me", "docs")
+    reply = po.offer_parts(db, DOC, ["docs"],
+                           lambda _doc, _parts, _title: JSONResponse(
+                               {"client_id": "request-1", "conv": "c_team", "state": "waiting"}, 202))
+    serialized = _ownership_reply(reply)
+    assert {key: serialized[key] for key in ("client_id", "conv", "state")} == {
+        "client_id": "request-1", "conv": "c_team", "state": "waiting"}
+
+
 def give(db, how, lib, parts=("docs",), **kw):
     """Put ``parts`` back, or offer them: ``send`` then stands for the chat request."""
     if how == "put back":

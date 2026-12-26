@@ -641,7 +641,9 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         setListing({ state: "loaded", docs: got.docs });
         learn(got.docs.flatMap((d) => (d.scope ? [d.scope] : [])));
       },
-      (e: unknown) => live && signIn.current() && setListing({ state: notEntitled(e) ? "unavailable" : "failed", error: message(e) }),
+      (e: unknown) => live && signIn.current() && setListing((last) => notEntitled(e)
+        ? { state: "unavailable", error: message(e) }
+        : last.state === "loaded" ? last : { state: "failed", error: message(e) }),
     );
     return () => {
       live = false;
@@ -650,10 +652,9 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
-  useEffect(() => setListing({ state: "loading" }), [load]);
+  useEffect(() => setListing({ state: "loading" }), [client, repo, signIn.key, listingScope, session, includeDrafts, archived]);
   useEffect(load, [load, changes, planChanges]);
   const reload = () => {
-    setListing({ state: "loading" });
     libraryChanged();
   };
   const [folderGroups, setFolderGroups] = useState<FolderGroup[]>(NO_FOLDERS);

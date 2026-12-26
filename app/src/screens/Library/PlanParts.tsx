@@ -50,16 +50,20 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
   useEffect(() => { if (shown) lit.current?.scrollIntoView?.({ block: "nearest" }); }, [focus, shown]);
   const { busy, refused } = means?.request(docId) ?? { busy: null, refused: null };
   const client = means?.client;
+  const routes = means?.partsAvailable ?? false;
   const run = (action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent?: Sent) => means!.run(docId, action, call, sent);
   const person = (holder: PlanPartDTO["holder"]) => nameOf(holder, means?.viewer,
     (id) => personName(people?.rows.get(id)) || who(id));
   const titles = new Map(items.map((part) => [part.id, part.title]));
   const merged = items.filter((part) => part.state === "merged").length;
   const offerable = ask && (!conversation || ask.convs.some((conv) => conv.conv === conversation)) ? ask : null;
-  const offer = (part: string) => (conv: string, to: string) => new Promise<void>((resolve, reject) => {
+  const offer = (part: string) => (conv: string, to: string) => new Promise<{ client_id: string; conv: string; state: "waiting" | "sent" }>((resolve, reject) => {
     const sent = run("offer_part", () => {
       const call = client!.offerParts!(docId, [part], to, conv);
-      call.then(() => resolve(), reject);
+      call.then((reply) => {
+        if (reply.client_id && reply.conv && reply.state) resolve({ client_id: reply.client_id, conv: reply.conv, state: reply.state });
+        else reject(new Error("offer_missing_request"));
+      }, reject);
       return call;
     }, { part });
     if (!sent) reject(new Error("busy"));
@@ -80,14 +84,14 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
         const mark = stateAppearance(needsAnswer ? "waiting" : part.state === "in review" ? "review" : part.state ?? "");
         const word = needsAnswer ? "Needs you" : stateWord(part);
         const refusal = refused?.sent.part === part.id ? refused : null;
-        const take = part.can?.take && client?.takeParts;
-        const back = part.can?.put_back && client?.putBackParts;
-        const handOver = part.can?.offer && client?.offerParts && offerable;
+        const take = routes && part.can?.take && client?.takeParts;
+        const back = routes && part.can?.put_back && client?.putBackParts;
+        const handOver = routes && part.can?.offer && client?.offerParts && offerable;
         return <li key={part.id} ref={part.id === focus ? lit : undefined} data-part={part.id} data-state={part.state}
           data-holder={part.holder?.id} data-focused={part.id === focus || undefined}
           className="-mx-1 grid grid-cols-[12px_minmax(0,1fr)_auto] items-baseline gap-x-2 rounded px-1 py-0.5 data-[focused]:bg-here">
           <StateMark mark={mark.mark} fraction={mark.fraction} className="mt-[5px] self-start" />
-          <span className="text-ink">{part.title}</span>
+          <span id={`part-title-${part.id}`} className="text-ink">{part.title}</span>
           {word && <span data-field="part-state" className={`text-xs ${mark.wordClass}`}>{word}</span>}
           <div className="col-start-2 col-end-4 text-xs text-ink-3">
             <p data-field="part-holder">{!part.holder ? "Nobody has it"
@@ -97,22 +101,22 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
             </p>)}
             {refusal && <p role="alert" data-state="refused" data-code={refusal.code} className="text-ink-2">{refusalText(refusal)}</p>}
             {(take || back || handOver) && <div className="mt-0.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              {take && <button type="button" data-action="take-part" className={partLink} disabled={!!busy}
+              {take && <button type="button" aria-describedby={`part-title-${part.id}`} data-action="take-part" className={partLink} disabled={!!busy}
                 onClick={() => run("take_part", () => client.takeParts!(docId, parts.rev, [part.id]), { part: part.id })}>Take it</button>}
-              {back && <button type="button" data-action="put-back" className={partLink} disabled={!!busy}
+              {back && <button type="button" aria-describedby={`part-title-${part.id}`} data-action="put-back" className={partLink} disabled={!!busy}
                 onClick={() => run("put_back", () => client.putBackParts!(docId, [part.id]), { part: part.id })}>Put it back</button>}
               {/* Only its holder's own worker can be stopped from here; someone else's part waits until it isn't running. */}
               {back && mine && refusal?.action === "put_back" && refusal.code === "task_running" && <button type="button"
                 data-action="put-back-stop" className={partLink} disabled={!!busy}
                 onClick={() => run("put_back", () => client.putBackParts!(docId, [part.id], true), { part: part.id })}>Stop its worker and put it back</button>}
-              {handOver && <AskTeammate {...handOver} docId={docId} title={title} conversation={conversation} panel onShare={onOpen}
+              {handOver && <AskTeammate {...handOver} docId={docId} title={title} conversation={conversation} panel onShare={onOpen} partTitleId={`part-title-${part.id}`}
                 part={{ id: part.id, running: part.state === "working" || part.state === "in review", offer: offer(part.id) }} />}
             </div>}
           </div>
         </li>;
       })}
     </ul>
-    {build && client?.takeParts && canBuildParts(parts) && <button type="button" data-action="build" className={`${button} mt-3`} disabled={!!busy}
+    {build && routes && client?.takeParts && canBuildParts(parts) && <button type="button" data-action="build" className={`${button} mt-3`} disabled={!!busy}
       onClick={() => run("build", () => client.takeParts!(docId, parts.rev))}>{buildLabel(parts, means!.viewer)}</button>}
     {build && refused?.action === "build" && <p role="alert" data-state="refused" data-code={refused.code} className="mt-2 text-xs text-ink-2">{refusalText(refused)}</p>}
   </section>;
