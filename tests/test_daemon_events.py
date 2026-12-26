@@ -457,3 +457,188 @@ def test_since_replays_then_tails(db, since, first):
             bus.publish(db, "note", n=3)
             live = next(m for m in iter(ws.receive_json, None) if m["type"] == "event")
             assert live["payload"] == {"n": 3}
+
+
+def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
+    import sqlite3
+    import threading
+    from brindle import git, status_cache, tmux
+    from brindle.daemon import events as events_mod
+    from brindle.db import Workspace
+
+    private = tmp_path / ".git"
+    private.mkdir()
+    (private / "HEAD").write_text("a" * 40)
+    db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(tmp_path), None, "s", 0))
+
+    entered = threading.Event()
+    release = threading.Event()
+    in_sweep = False
+    sweep_calls = 0
+    sweep_threads: list[int] = []
+    opened: dict[object, int] = {}
+    closed: dict[object, int] = {}
+    connect = sqlite3.connect
+
+    class TrackedConnection(sqlite3.Connection):
+        def close(self):
+            closed[self] = threading.get_ident()
+            super().close()
+
+    def tracked_connect(*args, **kwargs):
+        conn = connect(*args, **{**kwargs, "factory": TrackedConnection})
+        opened[conn] = threading.get_ident()
+        return conn
+
+    def slow_git(path, base):
+        nonlocal in_sweep, sweep_calls
+        sweep_calls += 1
+        sweep_threads.append(threading.get_ident())
+        in_sweep = True
+        entered.set()
+        try:
+            release.wait(5)
+        finally:
+            in_sweep = False
+        return git.Status("s", "main", 1, 0, [], 0)
+
+    monkeypatch.setattr(events_mod, "TAIL_SECONDS", 0.02)
+    monkeypatch.setattr(tmux, "shared_panes", lambda *a, **kw: tmux.PaneSnapshot(tmux.current_server()))
+    monkeypatch.setattr(status_cache, "cached_any_status", slow_git)
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+
+    def next_matching(ws, predicate):
+        seen = []
+        while True:
+            msg = ws.receive_json()
+            seen.append(msg)
+            if predicate(msg):
+                return msg, seen
+
+    with TestClient(build_app(TOKEN)) as client:
+        ws1_cm = client.websocket_connect("/v1/events?since=0")
+        ws1 = ws1_cm.__enter__()
+        ws1_open = True
+        try:
+            ws1.send_text(TOKEN)
+            first1 = ws1.receive_json()
+            assert first1["type"] == "event" and first1["kind"] == "workspace.created"
+            assert entered.wait(5)
+
+            with client.websocket_connect("/v1/events?since=0") as ws2:
+                ws2.send_text(TOKEN)
+                first2 = ws2.receive_json()
+                assert first2["type"] == "event" and first2["kind"] == "workspace.created"
+
+                bus.publish(db, "visual.read", visual_id="v1")
+                ev1, seen1 = next_matching(ws1, lambda m: m["type"] == "event" and m["kind"] == "visual.read")
+                assert ev1["payload"] == {"visual_id": "v1"}
+                assert in_sweep and not release.is_set()
+                assert not any(m["type"] == "git" for m in seen1)
+
+                ev2, seen2 = next_matching(ws2, lambda m: m["type"] == "event" and m["kind"] == "visual.read")
+                assert ev2["payload"] == {"visual_id": "v1"}
+                assert in_sweep and not release.is_set()
+                assert sweep_calls == 1
+                assert not any(m["type"] == "git" for m in seen2)
+
+                # Disconnect the first client mid-sweep: shutdown must not hang.
+                ws1_cm.__exit__(None, None, None)
+                ws1_open = False
+                assert in_sweep and not release.is_set()
+
+                release.set()
+                git_msg, _ = next_matching(ws2, lambda m: m["type"] == "git" and m["workspace_id"] == "w")
+                assert git_msg["status"]["ahead"] == 1
+        finally:
+            release.set()
+            if ws1_open:
+                ws1_cm.__exit__(None, None, None)
+
+    assert sweep_calls == 1
+    assert opened and set(opened) == set(closed)
+    assert all(opened[c] == closed[c] for c in opened)
+    assert sweep_threads[0] in opened.values()
+    assert len(set(opened.values())) >= 3
+
+
+def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, monkeypatch):
+    import os
+    import sqlite3
+    import threading
+    from brindle import git, status_cache, tmux
+    from brindle.daemon import events as events_mod
+    from brindle.db import Agent, Workspace
+
+    private = tmp_path / ".git"
+    private.mkdir()
+    head = private / "HEAD"
+    head.write_text("a" * 40)
+    db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(tmp_path), None, "s", 0))
+    db.add_agent(Agent("s", "w", "supervisor", "claude", None, "interactive", "paused", "", None, 0))
+
+    head_moved = threading.Event()
+    sweep_closed = threading.Event()
+    last_sweep_tid = None
+    calls = 0
+    opened: dict[object, int] = {}
+    closed: dict[object, int] = {}
+    connect = sqlite3.connect
+
+    class TrackedConnection(sqlite3.Connection):
+        def close(self):
+            tid = threading.get_ident()
+            closed[self] = tid
+            super().close()
+            if tid == last_sweep_tid:
+                sweep_closed.set()
+
+    def tracked_connect(*args, **kwargs):
+        conn = connect(*args, **{**kwargs, "factory": TrackedConnection})
+        opened[conn] = threading.get_ident()
+        return conn
+
+    def upstream(path):
+        nonlocal calls, last_sweep_tid
+        calls += 1
+        if calls == 1:
+            raise ValueError("boom")
+        if calls == 4:
+            head_moved.wait(5)
+            last_sweep_tid = threading.get_ident()
+            events_mod.GIT_SECONDS = 60.0
+        return ()
+
+    monkeypatch.setattr(events_mod, "TAIL_SECONDS", 0.02)
+    monkeypatch.setattr(events_mod, "GIT_SECONDS", 0.0)
+    monkeypatch.setattr(tmux, "shared_panes", lambda *a, **kw: tmux.PaneSnapshot(tmux.current_server()))
+    monkeypatch.setattr(status_cache, "upstream_ref_names", upstream)
+    monkeypatch.setattr(status_cache, "cached_any_status", lambda *_: git.Status("s", "main", 1, 0, [], 0))
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+
+    try:
+        with TestClient(build_app(TOKEN)) as client, \
+                client.websocket_connect("/v1/events?since=0") as ws:
+            ws.send_text(TOKEN)
+            while True:
+                msg = ws.receive_json()
+                if msg["type"] == "git" and msg["workspace_id"] == "w":
+                    break
+            stamp = head.stat()
+            head.write_text("b" * 40)
+            os.utime(head, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
+            head_moved.set()
+            while True:
+                msg = ws.receive_json()
+                if msg["type"] == "event" and msg.get("kind") == "session.changed":
+                    assert msg["root_id"] == "s" and msg["workspace_id"] == "w"
+                    break
+    finally:
+        head_moved.set()
+
+    assert sweep_closed.wait(5)
+    assert calls >= 4
+    assert opened and set(opened) == set(closed)
+    assert all(opened[c] == closed[c] for c in opened)
+
+
