@@ -23,6 +23,8 @@ describe("startSync", () => {
   const signedOut = { on: false, why_off: "signed_out" };
   const account = { signed_in: true, subject: original.me.sub, org_id: original.org };
   const remote = { kind: "shared_doc_comment", doc: "ad_7", reason: "Comment", excerpt: "private excerpt" };
+  const approval = { kind: "waiting_approval", reason: "Approval requested", doc: "ad_8",
+    waiting_approval: { plan: "v_8", version: 1, waiting_on: [{ sub: "u_other" }], approved_by: [] } };
   const mention = {
     kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
     excerpt: "private excerpt", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 },
@@ -80,7 +82,7 @@ describe("startSync", () => {
     const { daemon, client, store, sync } = setup();
     if (change === "connecting to known account") {
       store.dispatch({ type: "account", account });
-      daemon.data.inbox = [waiting, remote];
+      daemon.data.inbox = [waiting, remote, approval];
     }
     if (start) store.dispatch({ type: "chat_state", state: start });
     await flush();
@@ -94,17 +96,17 @@ describe("startSync", () => {
     const fresh = { ...mention, excerpt: "current account" };
     daemon.data.inbox = [fresh];
     const read = sync.refresh();
-    if (change === "connecting to known account") expect(store.getState().inbox).toEqual([waiting, remote]);
+    if (change === "connecting to known account") expect(store.getState().inbox).toEqual([waiting, remote, approval]);
     if (change === "rejoin") store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
     store.dispatch({ type: "chat_state", state: next });
     if (change === "connecting to known account") expect.soft(store.getState().inbox).toEqual([waiting]);
     let first: ReturnType<typeof store.getState> | undefined;
     onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
-    finish([waiting, mention, remote]);
+    finish([waiting, mention, remote, approval]);
     await read;
     expect.soft(bodies.join(" ")).not.toContain("private excerpt");
     expect.soft(badge).toBe(1);
-    expect.soft(first).toMatchObject({ workspaces: [root], inbox: change === "rejoin" ? [waiting, remote] : [waiting] });
+    expect.soft(first).toMatchObject({ workspaces: [root], inbox: change === "rejoin" ? [waiting, remote, approval] : [waiting] });
     if (!next.on) store.dispatch({ type: "chat_state", state: other });
     await sync.idle();
     expect(store.getState().inbox).toEqual([fresh]);

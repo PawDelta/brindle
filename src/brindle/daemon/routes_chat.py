@@ -1044,8 +1044,11 @@ def chat_read(db: DB, params: Params, body: Body) -> dict:
         result = _conv_dto(chat_cache.conv_row(db, org, conv))
     if seq is not None:
         link.wake(conv)
-        if not read.root:
+        if read.root:
+            inbox_team.note_thread_read(db, sub, org, conv, read.root, seq)
+        else:
             _publish(db, org, "read", conv=conv)
+            inbox_team.note_conv_read(db, sub, org, conv, seq)
     return result
 
 
@@ -2481,13 +2484,14 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             # Before local launch choices were stored, the person supplied them again on Accept.
             # Only upgrade a matching legacy receipt, never a failed or completed launch.
             if (sent and sent["doc"] == doc and sent["kind"] == "request"
-                    and sent["tail"] == f"/requests/{request}/act" and not sent["body"]
+                    and sent["tail"] == f"/requests/{request}/act" and sent["body"].keys() <= {"acted_at"}
                     and not _confirmed_launch(db, sub, doc, request)):
                 repo = _repo_for(db, view, act.repo)
                 choices = {"request": request, "repo": repo, "provider": _provider_for(repo)}
-                db.conn.execute("UPDATE plan_outbox SET launch=?, payload=? WHERE owner=? AND doc=? "
+                db.conn.execute("UPDATE plan_outbox SET launch=?, payload=json_set(payload, '$.launch_recorded', json('true')) "
+                                "WHERE owner=? AND doc=? "
                                 "AND client_id=? AND state='sent' AND launch IS NULL",
-                                (json.dumps(choices), json.dumps({"launch_recorded": True}), sub, doc, client_id))
+                                (json.dumps(choices), sub, doc, client_id))
             after = view
         else:
             repo = _repo_for(db, view, act.repo)

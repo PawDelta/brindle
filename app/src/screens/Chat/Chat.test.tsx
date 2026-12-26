@@ -80,6 +80,17 @@ describe("Chat", () => {
   it.each(["chat", "inbox"] as const)("returns to the narrow %s when its sidebar row is picked with a plan preview open", async (surface) => {
     localStorage.setItem(ONBOARDED_KEY, "1");
     vi.stubGlobal("innerWidth", 959);
+    const layoutReads = new Map<Element, (width: number) => void>();
+    if (surface === "inbox") vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        const measure = (width: number) => this.callback(
+          [{ target, contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+        layoutReads.set(target, measure);
+        measure(460);
+      }
+      disconnect() {}
+    });
     try {
       const channel = { conv: "c_general", type: "channel", name: "general", head: 1 };
       const offer = { request: "wr_offer", kind: "work" as const, offer: "plan" as const, state: "submitted", conv: channel.conv,
@@ -109,6 +120,7 @@ describe("Chat", () => {
 
       vi.stubGlobal("innerWidth", 1024);
       act(() => window.dispatchEvent(new Event("resize")));
+      if (surface === "inbox") act(() => layoutReads.get(screen.getByTestId("inbox-layout"))?.(840));
       fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
       const widePreview = screen.getByTestId("request-plan-panel");
       expect(section.hidden).toBe(false);

@@ -13,14 +13,28 @@ import type { BusEvent, OrgNotice, StreamMessage, StreamState } from "../api/eve
 import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
-import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
+import { type ChatAction, type ChatState, chatMessageRead, initialChat, reduceChat } from "./chat";
 import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
+export interface PendingInboxEditor {
+  item: InboxItemDTO;
+  owner: string | null;
+  before: string[];
+  after: string[];
+}
+
 type InboxActionState =
-  | { decision: string; phase: "pending"; hide: boolean }
-  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed" | "read" };
+  | { decision: string; phase: "pending"; hide: boolean; editor?: PendingInboxEditor }
+  /* `created`: the time of the comment replied to. A newer one on the same thread shows, even in the same words. */
+  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed"; created?: number | null };
+
+interface InboxDraftNotice {
+  owner: string | null;
+  text: string;
+  draft: string;
+}
 
 export interface AppState {
   connection: StreamState | "idle";
@@ -54,6 +68,7 @@ export interface AppState {
   inbox: InboxItemDTO[];
   /* Inbox decisions in flight or acknowledged since the last relevant read. */
   inboxActions: ReadonlyMap<string, InboxActionState>;
+  inboxDraftNotices: Record<string, InboxDraftNotice>;
   /* Past ids also suppress independently fetched permission groups. A live
      snapshot of the same id clears it when a session is continued. */
   pastWorkers: string[];
@@ -105,10 +120,11 @@ export type Action =
   | { type: "account"; account: AccountInfo; began?: number }
   | { type: "app_update"; status: AppUpdateStatus }
   | { type: "inbox_action"; key: string; entry: InboxActionState | null }
+  | { type: "inbox_draft_notice"; key: string; notice: InboxDraftNotice | null }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
   | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
-      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number }
+      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number; relatedAccount?: string }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
@@ -134,6 +150,7 @@ export const initialState: AppState = {
   workspaces: [],
   inbox: [],
   inboxActions: new Map(),
+  inboxDraftNotices: {},
   pastWorkers: [],
   alive: {},
   liveness: 0,
@@ -169,13 +186,22 @@ export function snapshotTicket(): number {
 // service.inbox scopes notices, reviews, plan approvals and the team feed to
 // the account. Group alone can't distinguish these from local permission blocks.
 const accountKinds = new Set([
-  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved",
+  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved", "waiting_approval",
   "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
-  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released",
+  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built",
 ]);
 
 function localInboxItem(item: InboxItemDTO): boolean {
   return !item.chat && !accountKinds.has(item.kind);
+}
+
+export function inboxRelatedAccount({ account, chat, chatAccount }: AppState): string {
+  return JSON.stringify([chatAccount.generation, chat.gen, chat.me?.sub ?? chatAccount.sub ?? account?.email,
+    chat.org ?? chatAccount.org]);
+}
+
+function clearQuestionLinks(item: InboxItemDTO): InboxItemDTO {
+  return item.kind === "question" && item.related != null ? { ...item, related: undefined } : item;
 }
 
 // Work requests and permission prompts have their own access rules. Message excerpts
@@ -191,9 +217,24 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet
   return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
 }
 
+function applyChatRead(inbox: InboxItemDTO[], chat: ChatState): InboxItemDTO[] {
+  let changed = false;
+  const next = inbox.map((item) => {
+    if (item.read === true || !chatMessageRead(item, chat)) return item;
+    changed = true;
+    return { ...item, read: true };
+  });
+  return changed ? next : inbox;
+}
+
 export function reduce(state: AppState, action: Action): AppState {
-  const next = reduceApp(state, action);
+  let next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
+  // Local questions survive an account switch, but their suggestions were read for the old account.
+  if ((chat !== state.chat || next.account !== state.account) &&
+      inboxRelatedAccount(state) !== inboxRelatedAccount({ ...next, chat })) {
+    next = { ...next, inbox: next.inbox.map(clearQuestionLinks) };
+  }
   // Connecting chat has no subject to compare, so verification can reveal a
   // different owner without bumping gen. Only keep a known matching feed.
   const verified = chat !== state.chat && !verifiedChatAccount(state.chat) && verifiedChatAccount(chat);
@@ -207,7 +248,11 @@ export function reduce(state: AppState, action: Action): AppState {
   }
   if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
     const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
-    if (inbox.length !== next.inbox.length) return { ...next, chat, inbox };
+    if (inbox.length !== next.inbox.length) next = { ...next, inbox };
+  }
+  if (next.inbox !== state.inbox || chat.convs !== state.chat.convs || chat.threadReads !== state.chat.threadReads) {
+    const inbox = applyChatRead(next.inbox, chat);
+    if (inbox !== next.inbox) next = { ...next, inbox };
   }
   return chat === next.chat ? next : { ...next, chat };
 }
@@ -260,6 +305,12 @@ function reduceApp(state: AppState, action: Action): AppState {
       else inboxActions.delete(action.key);
       return { ...state, inboxActions };
     }
+    case "inbox_draft_notice": {
+      const inboxDraftNotices = { ...state.inboxDraftNotices };
+      if (action.notice) inboxDraftNotices[action.key] = action.notice;
+      else delete inboxDraftNotices[action.key];
+      return { ...state, inboxDraftNotices };
+    }
     case "connection":
       return { ...state, connection: action.state,
         connectionGeneration: state.connectionGeneration + Number(state.connection !== action.state),
@@ -292,6 +343,9 @@ function reduceApp(state: AppState, action: Action): AppState {
           if (i.chat) return (currentChat || (i.kind === "chat_unsent" && currentAccount)) && visibleInChat(i, chat, state.deletedMessages);
           return currentAccount || localInboxItem(i);
         });
+        if (action.relatedAccount !== undefined && action.relatedAccount !== inboxRelatedAccount(state)) {
+          inbox = inbox.map(clearQuestionLinks);
+        }
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, s]) => s.event > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
@@ -333,7 +387,7 @@ function reduceApp(state: AppState, action: Action): AppState {
 function reconcileInboxActions(actions: AppState["inboxActions"], inbox: InboxItemDTO[], began?: number): AppState["inboxActions"] {
   if (actions.size === 0) return actions;
   // A read begun before acknowledgment can still carry the original item.
-  // A current read can also confirm a dismissal or mark a replied comment read.
+  // A current read can also confirm a dismissal or removal.
   const next = new Map([...actions].filter(([key, entry]) =>
     entry.phase === "pending" || (began !== undefined && began <= entry.after) ||
     (entry.until !== "snapshot" && inbox.some((item) => itemKey(item) === key && hidesInboxItem(entry, item))),
@@ -348,7 +402,7 @@ export function inboxActionHidden(actions: AppState["inboxActions"], item: Inbox
 
 function hidesInboxItem(entry: InboxActionState, item: InboxItemDTO): boolean {
   return entry.decision === itemDecision(item) &&
-    (entry.phase === "pending" ? entry.hide : entry.until !== "read" || item.read === false);
+    (entry.phase === "pending" ? entry.hide : entry.created == null || entry.created === item.created_at);
 }
 
 /* `rows` with a chat read alone (`row`: its workspace with that agent only) in its place: its agent put

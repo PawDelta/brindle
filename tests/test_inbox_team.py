@@ -70,8 +70,9 @@ def library(db, monkeypatch):
     lib = Library()
     inbox_team.clear()
     review_queue.clear()
-    monkeypatch.setattr(review_queue, "account", lambda client=None, store=None: (lib, ME, "tok"))
-    monkeypatch.setattr(inbox, "_my_sub", lambda: ME)
+    monkeypatch.setattr(review_queue, "account",
+                        lambda *_, include_org=False: (lib, ME, "tok", None) if include_org else (lib, ME, "tok"))
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (ME, None))
     monkeypatch.setattr(inbox, "_setup_items", lambda: [])
     monkeypatch.setattr(inbox, "_org_notices", lambda: [])
     yield lib
@@ -111,6 +112,7 @@ def test_each_row_kind_carries_its_fields(db, repo, library, daemon):
         "ad_2", "needs_you", "review:ad_2", False)
     assert asked["from_person"] == {"sub": "u_ana", "name": "Ana"}
     assert asked["decision_count"] == 3
+    assert asked["created_at"] == 30
     # A request the feed doesn't carry yet: the queue's author stands in for the sender.
     assert (fallback["doc"], fallback["from_person"]["sub"], fallback["item_key"]) == ("ad_3", "u_sam", None)
     assert fallback["decision_count"] == 0
@@ -120,12 +122,14 @@ def test_each_row_kind_carries_its_fields(db, repo, library, daemon):
     assert (progress["doc"], progress["detail"], progress["item_key"], progress["inbox_group"]) == (
         "ad_1", "Engine plan", "signoffs:ad_1", "from_team")
     assert progress["from_person"] == {"sub": "u_chen", "name": "Chen"}
+    assert progress["created_at"] == 20
     assert progress["signoff"] == {"rev": 2, "signed": 2, "required": 3, "waiting": [{"sub": "u_bo", "name": None}]}
 
     [comment] = _inbox(daemon, "shared_doc_comment")
     assert (comment["item_key"], comment["thread_id"], comment["excerpt"], comment["from_person"]["sub"]) == (
         "thread:ad_1:7", 7, "Does a rented VM count?", "u_chen")
     assert (comment["reason"], comment["read"]) == ("2 comments", False)
+    assert comment["created_at"] == 15
 
 
 def _kept(kind, owner, group):
@@ -361,7 +365,8 @@ def test_read_marks_use_the_library_json_contract(db, library, monkeypatch):
 
     monkeypatch.setattr(transport.opener, "open", respond)
     http_client = auth.Client(transport=transport)
-    monkeypatch.setattr(review_queue, "account", lambda client=None, store=None: (http_client, ME, "tok"))
+    monkeypatch.setattr(review_queue, "account", lambda *_, include_org=False:
+                        (http_client, ME, "tok", None) if include_org else (http_client, ME, "tok"))
     keys = [item.item_key for item in inbox_team.items(ME)]
     assert set(inbox_team.mark_read(db, keys)) == set(keys)
     assert library.read == {i["item_key"] for i in library.items if i["kind"] != "review_requested"}
@@ -434,8 +439,10 @@ def test_a_dismissal_stored_before_the_team_inbox_still_hides_its_card(db, libra
         c.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (_legacy_key(old),))
     assert [i["doc"] for i in _inbox(daemon, "review_requested")] == ["ad_3"]
 
-    # A team row dismissed as the app shows it stays dismissed once it is read.
+    # A team row dismissed with related context stays dismissed when read and served without it.
     [comment] = _inbox(daemon, "shared_doc_comment")
+    comment["related"] = [{"kind": "document", "title": "Privacy", "snippet": "Ask before adding members",
+                           "target": {"kind": "document", "id": 12}}]
     assert daemon.post("/v1/inbox/x/dismiss", json={"item": comment}).status_code == 200
     daemon.post("/v1/inbox/read", json={"item_keys": [comment["item_key"]]})
     lifecycle._poll_review_queue()
@@ -460,6 +467,66 @@ def _chat_item(key, kind, *, org="o_acme", waiting=False, **fields):
             "from": {"kind": "person", "sub": "u_jon", "handle": "jon", "tag": None}, "sender_kind": "person",
             "excerpt": "@david can you look?", "at": 50, "count": 1, "waiting": waiting,
             "request": None, "session": None, "id": None, **fields}
+
+
+@pytest.mark.parametrize("action", [
+    pytest.param("reject", marks=pytest.mark.variant("settled news from the sender survives a local receipt")),
+    pytest.param("accept", marks=pytest.mark.variant("new activity after an accept survives the local receipt")),
+])
+def test_answered_work_request_only_returns_with_news(db, library, daemon, action):
+    from brindle import plan_outbox
+
+    request = "r_9"
+    doc = "o_acme/c_general"
+    key = f"chat-req:{request}"
+    library.items = [_chat_item(key, "work_request", waiting=True, request=request, request_role="assignee")]
+    lifecycle._poll_review_queue()
+    assert next(i for i in _inbox(daemon) if i["item_key"] == key)["inbox_group"] == "needs_you"
+    last_change = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+
+    launch = {"request": request} if action == "accept" else None
+    plan_outbox.queue_chat(db, ME, doc, (f"act-{action}-{request}", f"/requests/{request}/act", {"action": action}),
+                           kind="request", launch=launch)
+    state, entry = ("working", "accepted") if launch else ("rejected", "rejected")
+    plan_outbox.deliver_chat(db, ME, doc, lambda tail, body: {
+        "request": {"request": request, "state": state, "conv": "c_general", "to": {"sub": ME},
+                    "exchange": [{"type": entry, "by": {"kind": "person", "sub": ME}, "at": 60}]},
+    })
+    assert bus.tail(db, last_change, kinds=(inbox_team.CHANGED,))
+    if launch:      # its session has yet to start
+        assert next(i for i in _inbox(daemon) if i["item_key"] == key)["inbox_group"] == "needs_you"
+        db.conn.execute("UPDATE plan_outbox SET launch=NULL, payload=json_set(payload, '$.launch_finished', 1)")
+    assert all(i["item_key"] != key for i in _inbox(daemon))
+
+    # Asked in the very second it was answered, the feed not yet caught up: still the ask, not news.
+    library.items[0]["created_at"] = 60
+    lifecycle._poll_review_queue()
+    assert all(i["item_key"] != key for i in _inbox(daemon))
+
+    library.items[0].update(waiting=False, created_at=50)
+    lifecycle._poll_review_queue()
+    assert all(i["item_key"] != key for i in _inbox(daemon))
+
+    library.items[0].update(waiting=action == "accept", created_at=61 if action == "accept" else 60)
+    lifecycle._poll_review_queue()
+    [news] = [i for i in _inbox(daemon) if i["item_key"] == key]
+    assert (news["inbox_group"], news["read"], news["chat"]["waiting"]) == ("from_team", False, False)
+    assert news["created_at"] == library.items[0]["created_at"]
+
+
+@pytest.mark.variant("the sender's own receipt must not hide what the other person asked")
+def test_deleting_a_work_request_preserves_the_other_persons_question(db, library, daemon):
+    from brindle import plan_outbox
+
+    key = "chat-req:r_9"
+    library.items = [_chat_item(key, "work_request", request="r_9", request_role="sender", waiting=True)]
+    lifecycle._poll_review_queue()
+    doc = "o_acme/c_general"
+    plan_outbox.queue_chat(db, ME, doc, ("act-delete-r_9", "/requests/r_9/act", {"action": "delete"}), kind="request")
+    plan_outbox.deliver_chat(db, ME, doc, lambda tail, body: {})
+
+    [row] = [i for i in _inbox(daemon) if i["item_key"] == key]
+    assert (row["inbox_group"], row["read"], row["chat"]["waiting"]) == ("from_team", False, False)
 
 
 @pytest.mark.parametrize("bootstrap", [
@@ -625,7 +692,8 @@ def test_read_actor_must_match_the_account_supplying_the_token(db, library, daem
     key = "chat:c_general:4"
     library.items = [_chat_item(key, "mention")]
     # The app still shows ME's Inbox, but the daemon now has Bo's credentials.
-    monkeypatch.setattr(review_queue, "account", lambda client=None, store=None: (library, BO["sub"], "tok"))
+    monkeypatch.setattr(review_queue, "account", lambda *_, include_org=False:
+                        (library, BO["sub"], "tok", None) if include_org else (library, BO["sub"], "tok"))
     inbox_team.poll(db)
 
     stale = daemon.post("/v1/inbox/read", json={"item_keys": [key], "expected_sub": ME})
@@ -641,7 +709,7 @@ def test_read_actor_must_match_the_account_supplying_the_token(db, library, daem
 
 def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     library.items = [
-        _chat_item("chat:c_general:4", "mention"),
+        _chat_item("chat:c_general:4", "mention", at=49),
         _chat_item("chat-req:r_9", "work_request", waiting=True, request="r_9", offer="plan"),
         _chat_item("chat-perm:s_1:p_2", "permission", waiting=True, session="s_1", id="p_2"),
         _chat_item("chat:c_general:5", "question", waiting=False, seq=5),   # answered: news, not waiting
@@ -663,6 +731,7 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     assert rows["chat:c_general:6"]["chat"]["via"] == "brindle"
     assert rows["chat:c_general:6"]["chat"]["thread_seq"] == 3
     mention = rows["chat:c_general:4"]
+    assert mention["created_at"] == 49
     assert (mention["kind"], mention["inbox_group"], mention["read"], mention["excerpt"]) == (
         "chat_mention", "from_team", False, "@david can you look?")
     assert {k: mention["chat"][k] for k in ("org", "conv", "seq", "waiting")} == {
@@ -679,3 +748,89 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     assert daemon.post("/v1/inbox/read", json={"item_keys": ["chat:c_general:4"]}).json() == {"read": ["chat:c_general:4"]}
     assert library.asked == [["chat:c_general:4"]]
     assert next(i for i in _inbox(daemon) if i["item_key"] == "chat:c_general:4")["read"] is True
+
+    # Reading in chat clears unread mention and DM rows without an Inbox click, scoped to the signed-in account.
+    from brindle import chat_cache, plan_outbox
+    from test_chat_link import ChatLink, FakeApi, FakeTransport
+
+    library.items = [
+        _chat_item("chat:c_general:8", "mention", seq=8),
+        _chat_item("chat-dm:c_dm", "direct", conv="c_dm", conv_name=None, seq=3),
+        _chat_item("chat-dm:c_dm_noseq", "direct", conv="c_dm_noseq", conv_name=None, seq=None, at=50, excerpt="hi"),
+        _chat_item("chat:c_general:9", "mention", seq=9, root=2, thread_seq=3),
+        # Older-server thread mentions with no thread_seq: seq 10 resolves from thread=0 pointer,
+        # seq 11 resolves from cached thread=2 reply (apply_thread), seq 12 is a total cache miss.
+        _chat_item("chat:c_general:10", "mention", seq=10, root=2, thread_seq=None),
+        _chat_item("chat:c_general:11", "mention", seq=11, root=2, thread_seq=None, at=60, excerpt="@david thread reply"),
+        _chat_item("chat:c_general:12", "mention", seq=12, root=2, thread_seq=None, at=70, excerpt="@david uncached"),
+    ]
+    inbox_team.poll(db)
+    chat_cache.set_person(db, "o_acme", "me", {"sub": "u_other"})
+    with db.tx() as c:
+        c.execute("INSERT INTO chat_convs (org, conv, head, read_seq) VALUES "
+                  "('o_acme', 'c_general', 12, 12), ('o_acme', 'c_dm', 3, 3), ('o_acme', 'c_dm_noseq', 4, 3)")
+        c.execute("INSERT INTO chat_messages (org, conv, thread, seq, root, thread_seq, kind) "
+                  "VALUES ('o_acme', 'c_general', 0, 10, 2, 3, 'thread')")
+    chat_cache.apply_thread(db, "o_acme", "c_general", 2, {"replies": [
+        {"seq": 1, "at": 40, "by": {"kind": "person", "sub": "u_jon"}, "text": "earlier"},
+        {"seq": 3, "at": 60, "by": {"kind": "person", "sub": "u_jon"}, "text": "@david thread reply"},
+    ]})
+    assert all(not i["read"] for i in _inbox(daemon) if i.get("chat"))
+
+    chat_cache.set_person(db, "o_acme", "me", {"sub": ME})
+
+    def by_key():
+        return {i["item_key"]: i["read"] for i in _inbox(daemon) if i.get("chat")}
+
+    assert by_key() == {
+        "chat:c_general:8": True, "chat-dm:c_dm": True, "chat-dm:c_dm_noseq": False,
+        "chat:c_general:9": False, "chat:c_general:10": False, "chat:c_general:11": False, "chat:c_general:12": False,
+    }
+    # Reading the old cached head (4) when a newer sequence-less DM (message 5) arrived before head refreshed
+    # must NOT clear the sequence-less DM: only authoritative server read state at message 5 clears it.
+    with db.tx() as c:
+        c.execute("UPDATE chat_convs SET read_seq=4 WHERE org='o_acme' AND conv='c_dm_noseq'")
+    inbox_team.note_conv_read(db, ME, "o_acme", "c_dm_noseq", 4)
+    assert by_key()["chat-dm:c_dm_noseq"] is False
+    # A partial thread read (reply 1) clears none of the reply-3 or uncached thread mentions.
+    inbox_team.note_thread_read(db, ME, "o_acme", "c_general", 2, 1)
+    assert [by_key()[f"chat:c_general:{n}"] for n in (9, 10, 11, 12)] == [False, False, False, False]
+    # Reading reply 3 clears explicit (9), pointer-resolved (10), and thread-cache-resolved (11) mentions.
+    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+    inbox_team.note_thread_read(db, ME, "o_acme", "c_general", 2, 3)
+    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    assert [by_key()[f"chat:c_general:{n}"] for n in (9, 10, 11, 12)] == [True, True, True, False]
+    # For both a sequence-less DM and an uncached legacy thread mention, delivering /read refreshes the
+    # authoritative Inbox feed: reading old head 4 keeps the DM unread, reading message 5 / reply 3 clears them.
+    api = FakeApi(org="o_acme", convs={"c_general": [], "c_dm_noseq": []})
+    api.sub = ME
+
+    def server_outbox_send(conv, tail, body):
+        if tail == "/read":
+            if conv == "c_general" and body.get("root") == 2 and body.get("read_seq", 0) >= 3:
+                library.read.add("chat:c_general:12")
+            if conv == "c_dm_noseq" and not body.get("root") and body.get("read_seq", 0) >= 5:
+                library.read.add("chat-dm:c_dm_noseq")
+        return {"read_seq": body.get("read_seq", 0), "mentions": 0}
+
+    api.outbox_send = server_outbox_send
+    link = ChatLink(api, FakeTransport())
+    link.expected_sub = ME
+
+    async def deliver(conv):
+        await link.deliver(conv)
+        await asyncio.gather(*link._inbox_reads.values())   # in the background: it would end with this loop
+
+    plan_outbox.queue_chat(db, ME, "o_acme/c_dm_noseq", ("read-dm-4", "/read", {"read_seq": 4}))
+    asyncio.run(deliver("c_dm_noseq"))
+    assert by_key()["chat-dm:c_dm_noseq"] is False
+    plan_outbox.queue_chat(db, ME, "o_acme/c_dm_noseq", ("read-dm-5", "/read", {"read_seq": 5}))
+    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+    asyncio.run(deliver("c_dm_noseq"))
+    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    assert by_key()["chat-dm:c_dm_noseq"] is True
+    plan_outbox.queue_chat(db, ME, "o_acme/c_general", ("read-thread-2", "/read", {"read_seq": 3, "root": 2}))
+    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+    asyncio.run(deliver("c_general"))
+    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    assert by_key()["chat:c_general:12"] is True

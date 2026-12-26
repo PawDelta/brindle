@@ -412,6 +412,7 @@ export interface ChatState {
   order: string[];                           // sidebar order: channels by name, then DMs by newest
   open: Record<string, ChatWindow>;          // conversations with a loaded window, by conv id
   threads: Record<string, ChatWindow>;       // by `${conv}:${root}`
+  threadReads: Record<string, number>;       // highest read thread_seq by `${conv}:${root}`
   gen: number;                               // bumped on sign-out, org switch and chat off
   opened: number;                            // windows opened so far: each new window's `opened`
   reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
@@ -453,12 +454,12 @@ export type ChatAction =
   | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
-  | { type: "chat_read"; conv: string; read_seq: number; mentions: number }
+  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number }
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
   stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, here: [],
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, threadReads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, here: [],
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -498,6 +499,26 @@ export function convMark(row: ChatConvDTO): ConvMark {
   if (mentions > 0) return { state: "mention", count: mentions };
   if (!unread || row.muted) return { state: "none", count: 0 };
   return { state: "unread", count: 0 };
+}
+
+/* Whether a chat-only Inbox row (a mention or direct message) has been read in chat,
+   according to the conversation's read position (or the thread's, for a mention in a thread).
+   A row without its own sequence (a sequence-less DM or a legacy thread mention missing thread_seq)
+   is never marked read from an already-existing read position here, so a newly arriving row cannot
+   be swallowed before the conversation cache catches up. */
+export function chatMessageRead(
+  item: { kind: string; chat?: { org?: string; conv: string; seq?: number | null; root?: number | null; thread_seq?: number | null; waiting?: boolean | null } | null },
+  chat: Pick<ChatState, "org" | "convs" | "threadReads">,
+): boolean {
+  const c = item.chat;
+  if (!c || c.waiting || c.org !== chat.org) return false;
+  if (item.kind !== "chat_mention" && item.kind !== "chat_direct") return false;
+  if (c.root) {
+    if (!c.thread_seq) return false;
+    return (chat.threadReads[threadKey(c.conv, c.root)] ?? 0) >= c.thread_seq;
+  }
+  const read = chat.convs[c.conv]?.read_seq ?? 0;
+  return !!c.seq && read >= c.seq;
 }
 
 /* The company channel, then channels by name, then the rest (direct messages) in the daemon's order,
@@ -548,11 +569,12 @@ function replaceWindows(state: ChatState, previous?: ChatState["convs"]): ChatSt
 }
 
 /* `conv`'s window and its threads dropped. */
-function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "threads"> {
+function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "threads" | "threadReads"> {
   const open = { ...state.open };
   delete open[conv];
   const threads = Object.fromEntries(Object.entries(state.threads).filter(([k]) => !k.startsWith(`${conv}:`)));
-  return { open, threads };
+  const threadReads = Object.fromEntries(Object.entries(state.threadReads).filter(([k]) => !k.startsWith(`${conv}:`)));
+  return { open, threads, threadReads };
 }
 
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
@@ -715,11 +737,11 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       }
       // A connecting response may still have no org. Once known, keep only its losses.
       const removed = org ? new Map([[org, lost]]) : reset ? initialChat.removed : state.removed;
-      const keep = (table: Record<string, ChatWindow>) => reset ? {}
+      const keep = <T,>(table: Record<string, T>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return replaceWindows({ ...state, stateRead: "ready", on: s.on, whyOff: s.on ? null : s.why_off ?? null, wasOn: !s.on && !!s.was_on, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, features: s.features ?? [], convs, removed, rejoins, order: sidebarOrder(rows),
-        open: keep(state.open), threads: keep(state.threads), here: reset ? initialChat.here : state.here,
+        open: keep(state.open), threads: keep(state.threads), threadReads: keep(state.threadReads), here: reset ? initialChat.here : state.here,
         gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_state_failed":
@@ -772,7 +794,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
         delete threads[key];
         return { ...state, threads };
       }
-      return state.open[action.conv] ? { ...state, ...withoutConv(state, action.conv) } : state;
+      return state.open[action.conv] ? { ...state, ...withoutConv(state, action.conv), threadReads: state.threadReads } : state;
     }
     case "chat_pending": {
       const p = action.pending;
@@ -786,6 +808,12 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
         : { ...state, open: { ...state.open, [p.conv]: next } };
     }
     case "chat_read": {
+      if (action.root) {
+        const key = threadKey(action.conv, action.root);
+        const prev = state.threadReads[key] ?? 0;
+        if (!state.convs[action.conv] || action.read_seq <= prev) return state;
+        return { ...state, threadReads: { ...state.threadReads, [key]: action.read_seq } };
+      }
       const row = state.convs[action.conv];
       if (!row) return state;
       const convs = { ...state.convs, [action.conv]: { ...row, read_seq: action.read_seq, mentions: action.mentions,

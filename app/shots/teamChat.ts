@@ -36,7 +36,7 @@ export function teamChatScene(): { chat: FakeChat; inbox: InboxItemDTO[] } {
     },
     inbox: [{
       kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
-      excerpt: general[3].text, from_person: true,
+      excerpt: general[3].text, from_person: { sub: JON.sub, name: "Jon" },
       chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: JON, sender_kind: "person" },
     }],
   };

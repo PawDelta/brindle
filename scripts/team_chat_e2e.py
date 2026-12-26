@@ -2073,8 +2073,7 @@ ELSEWHERE.update({
     "UC-35": [SCREENS + "c1 a direct conversation becomes a group conversation when a third person is added from Members"],
     "UC-38": [SCREENS + "l2 the composer links a Library document and resolves mentions before sentence punctuation"],
     "UC-70": SUGGESTED,
-    "UC-83": ["app/src/screens/Inbox/InboxQueue.test.tsx::c2 the Inbox remembers the filter last chosen, per person on "
-              "this device"],
+    "UC-83": [INBOX_KINDS],
 })
 NOTES.insert(-1,
     "**c1, found and built.** UC-35: a direct conversation's people are fixed on the server (adding to one answers "

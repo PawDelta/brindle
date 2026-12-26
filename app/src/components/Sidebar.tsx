@@ -50,7 +50,7 @@ import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
-import { subscribeInboxAttention, waitingCount } from "../store/appUpdates";
+import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
 import { cliStatus, formatAge, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
 import { nowSeconds, planWindows, providerName, when, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
@@ -303,15 +303,17 @@ function useInboxAttention<T>(select: (state: AppState) => T): T {
    first project or practice run. */
 const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 
+const needYou = (n: number) => `${n} ${n === 1 ? "item needs" : "items need"} you`;
+
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  const total = useInboxAttention(waitingCount);
+  const total = useInboxAttention(sidebarWaitingCount);
   const terminals = useTerminals();
   const media = useMediaEnabled();
   return (
     <aside className="side flex w-16 shrink-0 flex-col items-center gap-[10px] border-r border-line bg-canvas-2 pb-3.5 pt-[18px]" aria-label="Sidebar" data-testid="slim-rail">
       {media ? <div className="mb-3"><ProductSwitch compact current="dev" onSwitch={() => navigate({ screen: "media" })} /></div>
         : <Logo mark className="mb-3 text-[18px]" onHome={() => navigate({ screen: "new" })} />}
-      <button type="button" className={RAIL_BUTTON} aria-label={total > 0 ? `Inbox, ${total} needing you` : "Inbox"} title="Inbox" data-testid="inbox-link" data-walkthrough="inbox" onClick={() => navigate({ screen: "inbox" })}>
+      <button type="button" className={RAIL_BUTTON} aria-label={total > 0 ? `Inbox, ${needYou(total)}` : "Inbox"} title="Inbox" data-testid="inbox-link" data-walkthrough="inbox" onClick={() => navigate({ screen: "inbox" })}>
         <InboxIcon size={18} />
         {total > 0 && <span className="side-nb absolute -right-1 -top-1 scale-75">{total}</span>}
       </button>
@@ -397,7 +399,7 @@ const clampSplit = (h: number) => Math.max(SPLIT_MIN, Math.min(h, Math.max(SPLIT
 export function NeedsYou({ count, className = "" }: { count: number; className?: string }) {
   if (count === 0) return null;
   return (
-    <span className={`side-nb ${className}`} aria-label={`${count} needing you`} data-testid="needs-you">
+    <span className={`side-nb ${className}`} aria-label={needYou(count)} data-testid="needs-you">
       {count}
     </span>
   );
@@ -803,7 +805,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
    the Inbox page's. "empty" when nothing waits. The app's own update item
    counts too (store/appUpdates.ts). */
 function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  const total = useInboxAttention(waitingCount);
+  const total = useInboxAttention(sidebarWaitingCount);
   const on = route.screen === "inbox";
   // A count that rose since last drawn: the pill glows once (a new key restarts the animation).
   // The sidebar is always there: an item that leaves the inbox while the page is closed is new when it returns.
@@ -824,7 +826,7 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
     <button
       type="button"
       className={`mx-1 flex items-center gap-s1 rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] ${on ? "bg-here text-ink" : "hover:bg-surface-2"} ${total > 0 ? "font-semibold text-ink" : on ? "font-medium" : "font-medium text-ink-3"}`}
-      aria-label={total > 0 ? `Inbox, ${total} needing you` : "Inbox"}
+      aria-label={total > 0 ? `Inbox, ${needYou(total)}` : "Inbox"}
       aria-current={on ? "page" : undefined}
       data-testid="inbox-link"
       data-walkthrough="inbox"
