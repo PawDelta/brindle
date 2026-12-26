@@ -163,7 +163,7 @@ def _library_matches(query: str, owner: str, root_id: str) -> tuple[int, list[di
 
     kept = local_library.records()
     rows = {d["doc_id"]: {**d, "local": True, "shared_id": d.get("server_id")} for d in kept}
-    params = urlencode({"scope_kind": "user", "scope_id": owner})
+    params = urlencode({"scope_kind": "user", "scope_id": owner, "archived": "1"})    # archived plans are found too
     try:
         docs = analysis_docs.api("GET", f"/analysis-docs?{params}").get("docs") or []
     except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:

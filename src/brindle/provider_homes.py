@@ -108,6 +108,8 @@ def _confirm(provider: str, where: Path, *, force: bool = False) -> bool:
     CONFIRM_EVERY; an explicit completion check can force a fresh answer."""
     from brindle import providers
 
+    if not force and not providers.probing():
+        return False
     now = time.monotonic()
     if not force and now - _confirmed_at.get(provider, -CONFIRM_EVERY) < CONFIRM_EVERY:
         return False

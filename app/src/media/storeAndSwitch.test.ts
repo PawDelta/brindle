@@ -235,6 +235,42 @@ it.each(["before", "after"] as const)("frees the sign-in at once when it is canc
   expect(mediaStoreChanging(client)).toBe(false);
 });
 
+it("lets the next sign-in start once one is cancelled mid-exchange, and saves it after that one", async () => {
+  const exchanging = gate();
+  const reply = gate();
+  const browser = gate();
+  const events: string[] = [];
+  const daemon = engine("local", { local: false, "team-1": true, "team-2": true }, async ({ method }) => {
+    if (method === "WAIT" && events.length) { events.push("browser 2"); browser.open(); }
+    if (method !== "POST") return;
+    if (events.length) { events.push("exchange 2"); daemon.store = "team-2"; return; }
+    events.push("exchange 1");
+    exchanging.open();
+    await reply.opened;
+    events.push("saved 1");
+    daemon.store = "team-1";
+  });
+  const client = tauriClient();
+  await syncMediaStore(client);
+  const cancel = new AbortController();
+  const first = signInToMediaServer(client, cancel.signal);
+  await exchanging.opened;
+  cancel.abort();
+  const second = signInToMediaServer(client, new AbortController().signal);
+  try {
+    await Promise.race([browser.opened, second]);
+    // The cancelled one's end doesn't free the sign-in now under way.
+    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    reply.open();
+    await first;
+  }
+  await expect(signInToMediaServer(client, new AbortController().signal)).rejects.toThrow();
+  expect((await second).session.store).toBe("team-2");
+  expect(events).toEqual(["exchange 1", "browser 2", "saved 1", "exchange 2"]);
+  expect([heldMediaStore(client), mediaStoreChanging(client)]).toEqual(["team-2", false]);
+});
+
 it.each(["before", "during"] as const)("doesn't send an Off pressed %s an exchange that overtakes the first check to the team it connects", async (when) => {
   const check = gate();
   const exchanging = gate();

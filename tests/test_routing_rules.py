@@ -1,0 +1,144 @@
+import json
+from pathlib import Path
+from shutil import copyfile
+
+import pytest
+
+from brindle import agents, autopilot, cascade, learning
+from brindle.config import RepoConfig, load_repo_config
+from brindle.db import Workspace
+from brindle.routing_rules import validate_rule
+from test_unrunnable_skip import account, free_codex  # noqa: F401 - account fixture
+
+
+SCENARIOS = Path(__file__).parent / "fixtures" / "agents_routing"
+
+
+@pytest.mark.variant("an installed custom model absent from every tier list must enter the automatic ranking")
+def test_no_rule_ranks_every_runnable_model(brindle_home, tmp_path):
+    library = tmp_path / ".brindle" / "agents"
+    library.mkdir(parents=True)
+    copyfile(SCENARIOS / "dev.hydrogen.md", library / "dev.hydrogen.md")
+    copyfile(SCENARIOS / "new-user/config.json", library.parent / "config.json")
+    runnable = {"dev.claude-sonnet", "dev.gpt", "dev.hydrogen"}
+    found = cascade.workers(load_repo_config(tmp_path), str(tmp_path), "medium",
+                            availability=lambda n: None if n in runnable else "offline")
+    assert set(found.order) == runnable
+    assert found.order == cascade.order([n for n in found.pool if n in runnable], "medium")
+
+
+@pytest.mark.variant("a learner preferring the third model must yield until both explicit choices are busy")
+def test_always_uses_backup_then_ranked_remainder(db, tmp_path, monkeypatch):
+    from test_routing import Picker
+
+    settings = json.loads((SCENARIOS / "upgrade/config.json").read_text())
+    rule = settings["routing_rules"]["medium"]
+    cfg = RepoConfig(routing_rules={"medium": rule})
+    available = {"dev.gpt", rule["always"], rule["if_busy"]}
+    picker = Picker(prefer="dev.gpt")
+    monkeypatch.setattr(learning, "plugin", lambda *args: picker)
+    monkeypatch.setattr(autopilot, "_unavailable", lambda n, *args: None if n in available else "busy")
+    for expected in (rule["always"], rule["if_busy"], "dev.gpt"):
+        pick, _, _ = autopilot._route_by_weight(db, cfg, str(tmp_path), "medium", "task", None)
+        assert pick == expected
+        available.remove(expected)
+
+
+@pytest.mark.variant("a conflicting pin already on disk cannot bypass Avoid during dispatch")
+def test_avoid_excludes_even_a_previously_saved_pin(brindle_home, tmp_path):
+    cfg = RepoConfig(agent_models={"qa": {"heavy": ["dev.gemini"]}},
+                     routing_rules={"heavy": {"avoid": ["dev.gemini"]}})
+    found = cascade.workers(cfg, str(tmp_path), "heavy", agent="qa", availability=lambda n: None)
+    assert found.first and "dev.gemini" not in found.order
+    assert dict(found.skipped)["dev.gemini"]
+
+
+@pytest.mark.variant("an Avoid rule that empties the pool or contradicts a pin must be refused")
+def test_refuse_avoid_that_would_remove_last_model_or_conflict_with_pin():
+    pool = ["dev.gpt", "dev.gemini"]
+    validate_rule("heavy", {"avoid": [pool[0]]}, pool, pins=[pool[1]])
+    for avoided, pins in [(pool, []), ([pool[0]], [pool[0]])]:
+        with pytest.raises(ValueError) as refused:
+            validate_rule("heavy", {"avoid": avoided}, pool, pins=pins)
+        assert str(refused.value)
+
+
+@pytest.mark.variant("when a pin becomes busy the size preference must still run")
+def test_agent_pin_precedes_always_only_while_runnable(brindle_home, tmp_path):
+    cfg = RepoConfig(agent_models={"qa": {"medium": ["dev.claude-sonnet"]}},
+                     routing_rules={"medium": {"always": "dev.gpt"}})
+    blocked = {}
+    for expected in ("dev.claude-sonnet", "dev.gpt"):
+        found = cascade.workers(cfg, str(tmp_path), "medium", agent="qa", availability=blocked.get)
+        assert found.first == expected
+        assert dict(found.skipped).items() >= blocked.items()
+        blocked[expected] = "busy"
+
+
+@pytest.mark.variant("a Codex Free reviewer pin must fall back to Sonnet even when its CLI is installed")
+def test_free_codex_reviewer_pin_uses_scenario_fallback(account, tmp_path, db, monkeypatch):
+    scenario = SCENARIOS / "unavailable-reviewer"
+    library = tmp_path / ".brindle" / "agents"
+    library.mkdir(parents=True)
+    copyfile(SCENARIOS / "review.gpt-luna.md", library / "review.gpt-luna.md")
+    copyfile(scenario / "config.json", library.parent / "config.json")
+    expected = json.loads((scenario / "routing.json").read_text())["sizes"]["reviewer"]
+    cfg = load_repo_config(tmp_path)
+    cfg.review_sizing = False
+    ws = Workspace("ws", str(tmp_path), "feat", "branch", "feat", "main", str(tmp_path), None, "", 0)
+
+    free_codex(account)
+    monkeypatch.setattr(agents, "unusable", lambda provider, env: None if provider in ("claude", "codex") else "offline")
+    cfg.skip_unrunnable = False
+    assert agents._review_choice(db, ws, None, cfg)[0] == "review.gpt-luna"
+    cfg.skip_unrunnable = True
+    choice, reason = agents._review_choice(db, ws, None, cfg)
+    assert choice == expected["pick"] and reason
+
+
+@pytest.mark.variant("upgrading a legacy lock must allow fallback beyond its list and preserve the independent reviewer pin")
+def test_upgrade_migrates_locked_list_and_preserves_reviewer_pin(brindle_home, tmp_path):
+    settings = json.loads((SCENARIOS / "upgrade/config.json").read_text())
+    expected = settings.pop("routing_rules")
+    directory = tmp_path / ".brindle"
+    directory.mkdir()
+    (directory / "config.json").write_text(json.dumps(settings))
+    cfg = load_repo_config(tmp_path)
+    assert cfg.routing_rules == expected and cfg.agent_models == settings["agent_models"]
+    available = lambda n: None if n == "dev.claude-haiku" else "busy"
+    assert cascade.workers(cfg, str(tmp_path), "medium", availability=available).first == "dev.claude-haiku"
+    # A higher scope unlocking the list takes its Always rule out of the notice too.
+    (directory / "config.local.json").write_text('{"routing_locked": {"medium": false}}')
+    assert "medium" not in load_repo_config(tmp_path).migrated_lists
+    (directory / "config.local.json").write_text('{"routing_rules": false}')
+    assert not cascade.workers(load_repo_config(tmp_path), str(tmp_path), "medium", availability=available).order
+
+
+@pytest.mark.variant("every model of a locked list runs before one that was never on it")
+def test_upgrade_keeps_a_locked_lists_later_backups(brindle_home, tmp_path):
+    names = ["dev.claude-opus", "developer", "dev.claude-sonnet", "dev.claude-haiku"]
+    directory = tmp_path / ".brindle"
+    directory.mkdir()
+    (directory / "config.json").write_text(json.dumps({"routing": {"medium": names}, "routing_locked": {"medium": True}}))
+    cfg = load_repo_config(tmp_path)
+    order = cascade.workers(cfg, str(tmp_path), "medium",
+                            availability=lambda n: "busy" if n in names[:2] else None).order
+    assert order[:2] == names[2:] and len(order) > 2
+
+
+@pytest.mark.variant("removed and over-ceiling pins must be skipped with a reason rather than silently dropped")
+def test_removed_and_over_ceiling_worker_pins_have_skip_reasons(brindle_home, tmp_path):
+    pins = ["removed-pin", "dev.claude-opus"]
+    cfg = RepoConfig(agent_models={"qa": {"light": pins}})
+    found = cascade.workers(cfg, str(tmp_path), "light", agent="qa", ceiling="light", availability=lambda n: None)
+    assert found.first and not set(pins).intersection(found.order)
+    assert all(dict(found.skipped).get(pin) for pin in pins)
+
+
+def test_invalid_scoped_rule_rejected_at_load(brindle_home, tmp_path):
+    directory = tmp_path / ".brindle"
+    directory.mkdir()
+    for rule in ({"avoid": None}, {"always": ["dev.gpt"]}, {"always": "dev.gpt", "then": ["developer"]}):
+        (directory / "config.json").write_text(json.dumps({"routing_rules": {"heavy": rule}}))
+        with pytest.raises(ValueError):
+            load_repo_config(tmp_path)

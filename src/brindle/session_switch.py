@@ -144,8 +144,8 @@ def _paid_workers(db: DB, root_id: str, provider: str) -> set[str] | None:
 def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
              selected: str | None = None, recovery: bool = False) -> list[tuple[Target, set[str], ApprovedBilling]]:
     from brindle import (
-        agents, autopilot, cloud_login, pane_auth, preflight, provider_health, provider_homes, provider_switch,
-        providers, quota,
+        agents, cloud_login, pane_auth, preflight, provider_health, provider_homes, provider_switch, providers,
+        quota,
     )
 
     cfg, gate, allowed = provider_switch.target_policy(ws.repo_root)
@@ -168,8 +168,7 @@ def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
         agent = root if current else replace(root, id="", profile=profile.name, agent=None,
                                              provider=provider, config_home=home)
         with provider_homes.using(provider, home), agents.reading_launch_environment():
-            model = gate.access.launch_model(
-                provider, autopilot.effective_profile_model(profile, ws.repo_root) or None)
+            model = provider_switch.target_model(profile, ws, gate)
             if not provider_switch.target_model_allowed(profile, model, ws.repo_root, cfg, gate):
                 continue
             env, org_key, denied = agents.launch_identity(agent, ws, profile, gate.managed)

@@ -189,3 +189,24 @@ it("a version's text is frozen: choosing Editing starts a new draft, no suggesti
   expect(shown().state).toBe("asking");
   expect(editing().getAttribute("aria-checked")).toBe("false");
 });
+
+it("a version updated to the code says what it was checked against, offers no Build, and can be compared again", async () => {
+  const approved = atPhase(base(3), "approved", 2);
+  const built = { ...approved.version!, as_built: true, as_built_commit: "abc1234def", as_built_by: "boss", approved_by: "person", approved_at: 5 };
+  let plan: Plan = { ...approved, version: built, versions: [built] };
+  const asked: unknown[][] = [];
+  const comparePlan = async (_id: string, version: number, turn: number) => {
+    asked.push([version, turn]);
+    plan = { ...plan, comparison: { version, turn: 1, state: "comparing", asked_at: 6 } };
+    return versionReply(plan);
+  };
+  const { client } = reader(plan, undefined, { plan: async () => plan, comparePlan, choosePlanDifferences: comparePlan, updatePlanAsBuilt: comparePlan,
+    planAsBuiltChanges: comparePlan, approvePlanAsBuilt: comparePlan });
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  expect((await screen.findByTestId("plan-as-built-record")).textContent).toContain("abc1234");
+  expect(screen.getByTestId("plan-version").textContent).toContain("abc1234");
+  expect(screen.queryByTestId("plan-build")).toBeNull();
+  await press("plan-compare");
+  expect(asked).toEqual([[2, 0]]);
+  expect(screen.getByTestId("plan-as-built").dataset.state).toBe("comparing");
+});

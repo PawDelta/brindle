@@ -6,8 +6,8 @@ candidates in the order to try them:
 
 1. Pool: every profile the role may use under the ceiling. For a worker tier
    that is its own tier first, then the heavier tiers up to the ceiling, then
-   the lighter ones, then any other built-in profile for the role; a tier the
-   owner pinned (``routing_locked``) is that tier only.
+   the lighter ones, then other model profiles for the role. In legacy mode
+   (``routing_rules: false``), a locked tier is its own list only.
 2. Drop what can't run now (the role's own check: provider_health, policy,
    budget and exclusion gates, the same checks as a fresh assign) and any
    provider this task already ran on (``after``).
@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from brindle.model_names import canonical
+from brindle.routing_rules import apply_rule, preferences
 
 log = logging.getLogger(__name__)
 
@@ -245,6 +246,7 @@ class Result:
     skipped: list[tuple[str, str]] = field(default_factory=list)   # (candidate, why it can't)
     # Candidates that could run but the assignment policy refused (they are in ``skipped`` too).
     policy_refused: list[str] = field(default_factory=list)
+    preferred: bool = False  # a runnable pin or explicit preference chose first
 
     @property
     def first(self) -> str | None:
@@ -298,6 +300,20 @@ def _provider(name: str, repo_root: str | None) -> str | None:
 # -- pools -------------------------------------------------------------------------------------------
 
 
+def role_models(repo_root: str, role: str, known: Iterable[str]) -> list[str]:
+    """Additional model profiles installed for this role, including local definitions."""
+    from brindle.profiles import ProfileError, base_role, kind_of, profile_names
+
+    additional = []
+    for name in sorted(set(profile_names(repo_root)).difference(known)):
+        try:
+            if base_role(name, repo_root) == role and kind_of(name, repo_root) in ("model", "pinned"):
+                additional.append(name)
+        except (KeyError, ProfileError):
+            continue  # an incomplete local profile cannot run
+    return additional
+
+
 def on_provider(names: list[str], repo_root: str | None, provider: str | None) -> list[str]:
     return [name for name in names if _provider(name, repo_root) == provider] if provider else names
 
@@ -306,21 +322,24 @@ def worker_pool(cfg, repo_root: str, tier: str, ceiling: str | None = None) -> l
     """Every profile a ``tier`` task may use under ``ceiling`` (else the
     repo's ``max_weight``), in tier order: the tier, heavier tiers to the
     ceiling, lighter tiers, then the other built-in developers. A pinned
-    tier is its own list only."""
+    tier is its own list only in legacy routing mode."""
     from brindle import autopilot
+    from brindle.profiles import current_name, existing_profiles
 
     rank = {t: i for i, t in enumerate(TIERS)}
     ceiling = ceiling or (cfg.max_weight if cfg.max_weight in rank else None)
     top = rank[ceiling] if ceiling in rank else len(TIERS) - 1
     own = autopilot.tier_order(cfg, tier)
-    if cfg.routing_locked.get(tier) or tier not in rank:
+    legacy = cfg.routing_rules is False
+    if (legacy and cfg.routing_locked.get(tier)) or tier not in rank:
         names = own
     else:
         i = rank[tier]
         heavier = [t for t in TIERS[i + 1:top + 1]]
         lighter = list(reversed(TIERS[:i]))
         names = own + [n for t in heavier + lighter for n in autopilot.tier_order(cfg, t)] + list(DEVELOPERS)
-    from brindle.profiles import current_name, existing_profiles
+        if not legacy:
+            names.extend(role_models(repo_root, "developer", names))
 
     names = existing_profiles(dict.fromkeys(current_name(n, repo_root) for n in names), repo_root)
     if ceiling in rank:
@@ -333,11 +352,11 @@ def _weight(w: str) -> str:
     return {"reasoning": "advanced", "complex": "advanced"}.get(w, w)
 
 
-def agent_pool(cfg, repo_root: str, agent: str | None, tier: str, ceiling: str | None = None) -> list[str] | None:
+def agent_pool(cfg, repo_root: str, agent: str | None, tier: str, ceiling: str | None = None, *,
+               skipped: list[tuple[str, str]] | None = None) -> list[str] | None:
     """``agent``'s own model order for a ``tier`` task (``agent_models``)
     under ``ceiling`` (else the repo's ``max_weight``), or None when it has
-    none and the shared table applies. Its own order is locked: it is the
-    whole pool, never reordered and never overridden by the learner."""
+    none and the shared table applies. In legacy mode this is the whole pool."""
     names = (cfg.agent_models.get(agent) or {}).get(tier) if agent else None
     if not names:
         return None
@@ -346,10 +365,17 @@ def agent_pool(cfg, repo_root: str, agent: str | None, tier: str, ceiling: str |
 
     rank = {t: i for i, t in enumerate(TIERS)}
     ceiling = ceiling or (cfg.max_weight if cfg.max_weight in rank else None)
-    names = existing_profiles(dict.fromkeys(current_name(n, repo_root) for n in names), repo_root)
+    configured = list(dict.fromkeys(current_name(n, repo_root) for n in names))
+    existing = existing_profiles(configured, repo_root)
+    names = existing
     if ceiling in rank:
         names = [n for n in names if rank.get(_weight(autopilot.profile_weight(n, cfg, repo_root)), 3)
                  <= rank[ceiling]]
+    if skipped is not None:
+        for n in configured:
+            if n not in names:
+                why = "profile no longer exists" if n not in existing else f"above the {ceiling} ceiling"
+                skipped.append((n, f"Pinned profile {n}: {why}"))
     return names
 
 
@@ -367,13 +393,17 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
     caller can refuse the delegation as policy does. ``full``: check every
     replacement even while the tier has a candidate (for a learner that
     weighs them all). ``agent``: who does the task; its own ``agent_models``
-    order for ``tier`` (``agent_pool``), when set, is the pool instead.
+    order for ``tier`` (``agent_pool``), when set, takes precedence.
     ``availability`` checks a candidate in a known launch context."""
     from brindle import autopilot
 
     refused: list[str] = []
+    legacy = cfg.routing_rules is False
+    rule = {} if legacy else cfg.routing_rules.get(tier, {})
 
     def why_not(name: str) -> str | None:
+        if name in rule.get("avoid", []):
+            return f"Avoid rule for {tier}, skipped {name}"
         if not cfg.routing_allows(name, design_heavy):
             return f"Fable is reserved for design-heavy tasks, skipped {name}"
         why = availability(name) if availability is not None else autopilot._unavailable(name, cfg, repo_root, gate, tier)
@@ -382,16 +412,27 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
             return f"refused by policy ({no}), skipped {name}"
         return why
 
-    own_order = agent_pool(cfg, repo_root, agent, tier, ceiling)
-    if own_order is not None:
+    rejected_pins = []
+    own_order = agent_pool(cfg, repo_root, agent, tier, ceiling, skipped=rejected_pins)
+    if legacy and own_order is not None:
         found = run(tier, on_provider(own_order, repo_root, provider), why_not, repo_root=repo_root,
                     kind=kind, after=after, pinned=True)
         found.policy_refused = refused
         return found
-    pool = on_provider(worker_pool(cfg, repo_root, tier, ceiling), repo_root, provider)
+    pool = worker_pool(cfg, repo_root, tier, ceiling)
+    pins = own_order or []
     own = set(autopilot.tier_order(cfg, tier))
+    if pins:
+        pool = list(dict.fromkeys([*pins, *pool]))
+    pool = on_provider(pool, repo_root, provider)
     found = run(tier, pool, why_not, repo_root=repo_root, kind=kind, after=after, weights=weights,
-                pinned=bool(cfg.routing_locked.get(tier)),
-                beyond=None if full else sum(1 for n in pool if n in own))
+                pinned=legacy and bool(cfg.routing_locked.get(tier)),
+                beyond=None if full or not legacy else sum(1 for n in pool if n in own))
+    if not legacy:
+        found.skipped[:0] = rejected_pins
+        # found.order is the automatic ranking after eligibility and Avoid.
+        # Keep the explicit choices ahead of any further automatic ordering.
+        found.order = apply_rule(tier, rule, found.order, pins=pins)
+        found.preferred = found.first in preferences(rule, pins)
     found.policy_refused = refused
     return found

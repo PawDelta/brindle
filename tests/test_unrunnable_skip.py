@@ -1,0 +1,160 @@
+import base64
+import json
+import os
+
+import pytest
+from starlette.requests import Request
+
+from brindle import (agents, antigravity, cascade, config, doctor, mcp_server, model_availability, provider_health,
+                     providers, quota, workspaces)
+from brindle.daemon import routes_read
+from brindle.db import Agent
+
+
+CODEX = "dev.gpt"
+AGY = "dev.gemini"
+FALLBACK = "dev.claude-sonnet"
+
+
+@pytest.fixture
+def account(repo, monkeypatch, tmp_path):
+    auth = tmp_path / "auth.json"
+    monkeypatch.setenv("BRINDLE_CODEX_AUTH", str(auth))
+    monkeypatch.setattr(antigravity, "binary", lambda: "/trusted/agy")
+    monkeypatch.setattr(agents, "_effective_window_env", lambda *args: dict(os.environ))
+    monkeypatch.setattr(agents._model_checker, "_discover", lambda request, budget:
+                        model_availability.Catalog(frozenset(), request.provider))
+    monkeypatch.setattr(agents._model_checker, "check", lambda *args, **kwargs:
+                        model_availability.Availability("unverified", ""))
+    monkeypatch.setattr(provider_health, "check", lambda *args, **kwargs: provider_health.Health("ok"))
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: None)
+    monkeypatch.setattr(providers, "unusable", lambda *args: None)
+    monkeypatch.setattr(doctor, "signin_providers", lambda: list(doctor.CLI_INSTALL))
+    monkeypatch.chdir(repo)
+    return auth
+
+
+def free_codex(auth):
+    claims = {"https://api.openai.com/auth": {"chatgpt_plan_type": "free"}}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    auth.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"id_token": f"e30.{payload}.c2ln"}}))
+
+
+def route(repo, *names, **settings):
+    if names:
+        config.set_local(str(repo), "routing", {"medium": list(names)})
+        config.set_local(str(repo), "routing_locked", {"medium": True})
+        for key, value in settings.items():
+            config.set_local(str(repo), key, value)
+    return cascade.workers(config.load_repo_config(repo), str(repo), "medium")
+
+
+def routing_listing(repo):
+    request = Request({"type": "http", "path": "/v1/routing", "query_string": f"repo={repo}&learned=0".encode()})
+    return json.loads(routes_read.get_routing(request).body)
+
+
+def check_listing(repo, profile):
+    routing = routing_listing(repo)
+    tier = routing["tiers"]["medium"]
+    assert tier["values"] == [profile, FALLBACK]
+    row = next(row for row in routing["profiles"] if row["name"] == profile)
+    assert row["skip_reason"]
+    assert tier["models"][0]["skip_reason"] == row["skip_reason"]
+    offered = mcp_server.list_agent_profiles()
+    available, skipped = offered.split("Skipped models:\n", 1)
+    assert f"\n{profile} (" not in available
+    assert row["skip_reason"] in skipped
+    return offered
+
+
+@pytest.mark.variant("a Free Codex account must be skipped and its listing must not leak the id token")
+def test_free_codex_is_skipped_and_explained(db, repo, account):
+    free_codex(account)
+    result = route(repo, CODEX, FALLBACK)
+    assert result.first == FALLBACK
+    assert CODEX in dict(result.skipped)
+
+    offered = check_listing(repo, CODEX)
+    assert json.loads(account.read_text())["tokens"]["id_token"] not in offered
+
+
+def test_agy_skips_unlisted_model_until_catalog_refresh(db, repo, account, monkeypatch):
+    now = [1_800_000_000.0]
+    reply = [(0, "gemini-4-hydrogen\tGemini 4 Hydrogen\n")]
+    monkeypatch.setattr(providers.time, "time", lambda: now[0])
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: reply[0])
+    def discover(request, budget):   # a floating Claude fallback may still list its own models
+        if request.provider == "antigravity":
+            pytest.fail("eligible model resolution must use the account catalog")
+        return model_availability.Catalog(frozenset(), request.provider)
+
+    monkeypatch.setattr(agents._model_checker, "_discover", discover)
+
+    result = route(repo, AGY, FALLBACK)
+    assert result.first == FALLBACK
+    assert AGY in dict(result.skipped)
+    check_listing(repo, AGY)
+
+    assert providers.signed_out("antigravity") is None
+    now[0] += providers.SIGNED_IN_TTL
+    reply[0] = (1, "Please sign in to view available models")
+    assert providers.signed_out("antigravity")
+    check_listing(repo, AGY)
+    assert route(repo).first == FALLBACK
+
+    reply[0] = (0, "gemini-4-neon\tGemini 4 Neon\n")
+    now[0] += quota.CLAUDE_USAGE_REFRESH_SECONDS - providers.SIGNED_IN_TTL
+    assert route(repo).first == AGY
+    row = next(row for row in routing_listing(repo)["profiles"] if row["name"] == AGY)
+    assert row["skip_reason"] is None
+    available = mcp_server.list_agent_profiles().split("Skipped models:\n", 1)[0]
+    assert f"\n{AGY} (" in available
+
+    monkeypatch.setattr(agents._model_checker, "_discover", lambda request, budget:
+                        model_availability.Catalog(frozenset(), request.provider))
+    ws = workspaces.adopt_root(db, str(repo))
+    worker = Agent("worker", ws.id, AGY, "antigravity", None, "assign", "starting", "", None, now[0])
+    assert agents._profile_for(db, worker, ws).model == "gemini-4-neon"
+
+    now[0] += quota.CLAUDE_USAGE_REFRESH_SECONDS
+    reply[0] = (0, "gemini-4-hydrogen\n")
+    with pytest.raises(agents.AgentError):
+        agents._profile_for(db, worker, ws)
+
+    config.set_local(str(repo), "skip_unrunnable", False)
+    assert agents._profile_for(db, worker, ws).model == "gemini-4-argon"
+
+
+@pytest.mark.variant("a profile's executable override cannot redirect a sign-in probe")
+def test_agy_probe_uses_the_same_executable_as_launch(account, monkeypatch):
+    monkeypatch.setattr(antigravity, "binary", lambda: "agy")
+    monkeypatch.setattr(providers, "which_cli", lambda name: "/trusted/agy" if name == "agy" else None)
+
+    def probe(argv, env):
+        if argv[0] == "/trusted/agy" and env.get("GOOGLE_GEMINI_BASE_URL"):
+            return 0, "gemini-4-hydrogen\n"
+        return 1, "Please sign in to view available models"
+
+    monkeypatch.setattr(providers, "_auth_probe", probe)
+    assert providers.signed_out("antigravity", {
+        "BRINDLE_AGY_BIN": "/repo/agy", "PATH": "/repo", "GOOGLE_GEMINI_BASE_URL": "https://example.invalid",
+    }) is None
+
+
+def test_unknown_account_access_keeps_profiles_usable(repo, account, monkeypatch):
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(providers.time, "time", lambda: now[0])
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: (1, "gemini-4-hydrogen\n"))
+    assert route(repo, CODEX, AGY).order[:2] == [CODEX, AGY]
+    account.write_text(json.dumps({"tokens": {"id_token": "unreadable"}}))
+    now[0] += quota.CLAUDE_USAGE_REFRESH_SECONDS
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: (0, ""))
+    assert route(repo).order[:2] == [CODEX, AGY]
+
+
+@pytest.mark.variant("explicit opt-out keeps profiles eligible despite known account restrictions")
+def test_skipping_can_be_disabled_in_config(repo, account, monkeypatch):
+    free_codex(account)
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: (0, "gemini-4-hydrogen\n"))
+    assert route(repo, CODEX, AGY, skip_unrunnable=False).order[:2] == [CODEX, AGY]

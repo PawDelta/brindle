@@ -2,7 +2,8 @@
    queued tasks pinned on top, then the open ones, newest first, and the decided ones folded under
    "Decided · N". Picking one opens it in the chat's place. The dot stays while a plan holds work,
    and otherwise shows an unread doc. No docs (or an engine without them): no button.
-   While the list is read, a session known to have docs (`expected`) has the button already. */
+   While the list is read, a session known to have docs, or whose read failed (`expected`), has the
+   button already. */
 
 import { useEffect, useRef, useState } from "react";
 import type { VisualDTO } from "../../../api/client";
@@ -17,6 +18,11 @@ export function VisualsButton({ visuals: read, expected = false, failed = false,
   const [open, setOpen] = useState(false);
   const [foldOpen, setFoldOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const hidden = read ? read.length === 0 : !expected;
+  // The menu leaves with its button, and gives Escape back.
+  useEffect(() => {
+    if (hidden) setOpen(false);
+  }, [hidden]);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
@@ -34,7 +40,7 @@ export function VisualsButton({ visuals: read, expected = false, failed = false,
       window.removeEventListener("keydown", esc);
     };
   }, [open]);
-  if (read ? read.length === 0 : !expected) return null;
+  if (hidden) return null;
   const visuals = read ?? [];
   const holding = visuals.find((v) => v.kind === "plan" && (v.holding ?? 0) > 0) ?? null;
   const notification = holding ? "holding" : visuals.some((v) => v.unread) ? "unread" : undefined;

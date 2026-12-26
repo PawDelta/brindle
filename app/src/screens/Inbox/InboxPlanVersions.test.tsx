@@ -19,6 +19,8 @@ it.each<[string, InboxItemDTO, string | null]>([
   ["plan", { kind: "plan", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", reason: "plan awaiting approval", detail: "Ship it" }, null],
   ["plan_paused", { kind: "plan_paused", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", request_id: "plan_1:4", reason: "A new draft is holding Version 2", detail: "Ship it" }, null],
   ["plan_approved", { kind: "plan_approved", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", visual_kind: "plan", request_id: "2:u_maya", plan_version: 2, from_person: { sub: "u_maya", name: "Maya" }, inbox_group: "from_team", reason: "Maya approved Version 2", detail: "Ship it" }, "2"],
+  ["plan_compare", { kind: "plan_compare", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", visual_kind: "plan", request_id: "2:3", plan_version: 2, reason: "1 difference", detail: "Ship it" }, "2"],
+  ["plan_compared", { kind: "plan_compared", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", visual_kind: "plan", request_id: "3:5", plan_version: 3, inbox_group: "from_team", reason: "Updated", detail: "Ship it" }, "3"],
 ])("the %s card opens the reader on its plan and builds nothing itself", async (kind, item, version) => {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [item] });
   const client = daemon.client();

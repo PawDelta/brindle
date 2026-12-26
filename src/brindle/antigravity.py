@@ -745,6 +745,29 @@ class SettingsError(RuntimeError):
     pass
 
 
+def picked_model() -> str | None:
+    """The model the person set in agy's own settings.json, as agy wrote it, if any."""
+    try:
+        data = json.loads(settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    model = data.get("model") if isinstance(data, dict) else None
+    return model.strip() or None if isinstance(model, str) else None
+
+
+def model_id(picked: str) -> str | None:
+    """The id of a model agy's settings name as it shows it: "Gemini Hydrogen (High)" is
+    gemini-4-hydrogen-high, whose version the name can leave out. None when the catalog has
+    no such model: agy silently runs another one for a --model it doesn't know."""
+    from brindle import model_catalog
+
+    slug = re.sub(r"[\s()]+", "-", picked.lower()).strip("-")
+    base, effort = model_catalog.split_effort(slug)
+    known = base if base in model_catalog.BUILTIN else next(
+        (m for m in model_catalog.BUILTIN if re.sub(r"^gemini-[\d.]+-", "gemini-", m) == base), None)
+    return f"{known}-{effort}" if known and effort else known
+
+
 def settings_report() -> dict:
     """What agy's own settings.json holds now, read-only, for `brindle
     permissions check`: each permissions entry with whether brindle put it
