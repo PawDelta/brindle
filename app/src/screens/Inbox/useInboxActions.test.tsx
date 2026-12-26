@@ -1,7 +1,7 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DaemonError } from "../../api/client";
-import type { AccountInfo, InboxItemDTO } from "../../api/schema";
+import { type AccountInfo, DaemonError } from "../../api/client";
+import type { InboxItemDTO } from "../../api/schema";
 import { createAppStore, snapshotTicket, type AppStore } from "../../store/store";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { root } from "../../test/fixtures";
