@@ -674,7 +674,7 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
             if r["kind"] == "work_request" and chat.request and db is not None:
                 # The original ask can survive a waiting-state change. Activity after the
                 # local decision can still be unread news from the other participant. An accept
-                # whose session hasn't started stays, to be accepted again if the start fails.
+                # whose session hasn't started, or couldn't, stays in view with its card.
                 receipt = db.conn.execute(
                     "SELECT COALESCE(json_extract(payload, '$.acted_at'), sent_at) AS acted_at FROM plan_outbox "
                     "WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
