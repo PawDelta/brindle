@@ -575,6 +575,7 @@ async def _wait_flag(event, label: str, limit: float = 5.0) -> None:
         raise AssertionError(f"did not observe {label} within {limit}s") from None
 
 
+@pytest.mark.variant("a held git read must not stall live events or a disconnect: same lines, another order")
 def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
     import asyncio
     import sqlite3
@@ -720,6 +721,7 @@ def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, mo
     assert [(m["root_id"], m["workspace_id"]) for m in changed] == [("s", "w")]
 
 
+@pytest.mark.variant("an event committed between the feed's two reads was skipped for good: same lines, another order")
 def test_a_filtered_feed_keeps_an_event_published_while_it_reads(db, monkeypatch):
     from brindle.daemon.events import Feed
 
