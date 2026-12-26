@@ -1,5 +1,6 @@
 """Session branches and concrete file overlap in task coordination."""
 
+import json
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -674,3 +675,56 @@ def test_cross_session_wait_falls_back_after_drift_limit(db, cross_session_wait)
     assert tasks.sweep(db) == 1
     assert db.get_task("new").state == "started"
     assert sorted(w.told) == ["a", "b"]   # both supervisors, not the Inbox
+
+
+@pytest.mark.parametrize(("case", "starts_at"), [
+    # A squash merge leaves the worker's own commit out of the base's history.
+    pytest.param("squash", "main", marks=pytest.mark.variant(
+        "a squash-merged dependency leaves its worker tip outside the base branch history")),
+    pytest.param("merge_into", "integration", marks=pytest.mark.variant(
+        "the dependency landed on the configured base, which the supervisor's own branch lacks")),
+    # The supervisor's checkout moves to a branch without the dependency as the start is under way.
+    ("switched", "feat-dep"),
+])
+def test_queued_task_starts_where_its_merged_dependency_is(db, repo, monkeypatch, case, starts_at):
+    """Real git through the real dispatch, up to the worker's launch."""
+    from brindle import agents, workspaces
+    from test_merge_order import fake_spawn
+
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    base = "integration" if case == "merge_into" else "main"
+    (repo / ".brindle").mkdir()
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"merge_into": base} if case == "merge_into" else {}))
+    if case == "merge_into":
+        git.run(["worktree", "add", "-q", "-b", base, str(repo.parent / base)], repo)
+    git.run(["branch", "other"], repo)
+    root = workspaces.adopt_root(db, str(repo))
+    dep_ws = workspaces.create(db, str(repo), "feat-dep", base, fetch=False, start=base, run_setup=False).workspace
+    for name, ws, parent in (("boss", root, None), ("dep", dep_ws, "boss")):
+        db.add_agent(Agent(name, ws.id, "developer", "claude", parent, "assign" if parent else "interactive",
+                           "processing", "", None, 0))
+    db.add_task(Task("dep-task", root.repo_root, "dep", "boss", root.id, "developer", "dependency", "assign", 1,
+                     dep_ws.branch, None, None, None, "started", 0))
+    queued = tasks.enqueue(db, db.get_agent("boss"), root, "developer", "next", "assign", isolate=True,
+                           branch="feat-next", done_when=None, files=None, depends_on=["dep"])
+
+    (Path(dep_ws.path) / "dep.txt").write_text("dep\n")
+    git.run(["add", "dep.txt"], dep_ws.path)
+    git.run(["commit", "-qm", "dependency"], dep_ws.path)
+    tip = git.head(dep_ws.path)
+    workspaces.merge_back(db, dep_ws, squash=case == "squash", commit=tip)
+    db.set_merged(dep_ws.id, tip)
+    if case == "switched":
+        real = agents.delegate
+
+        def switch_first(*args, **kwargs):
+            git.run(["switch", "-q", "other"], repo)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(agents, "delegate", switch_first)
+    tasks.on_merged(db, dep_ws)
+
+    assert db.get_task(queued.id).state == "started"
+    refs = git.ref_shas(repo)
+    assert refs["refs/heads/feat-next"] == refs[f"refs/heads/{starts_at}"]
+    assert git.out(["ls-tree", "--name-only", "feat-next", "dep.txt"], repo).strip() == "dep.txt"
