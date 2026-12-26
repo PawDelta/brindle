@@ -28,6 +28,7 @@ import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
 import { teamBrindleScene } from "./teamBrindle";
+import { installPlanParts, planPartsRoutes, planPartsScene, planPartsSteps, preparePlanParts } from "./planParts";
 import { teamChatScene } from "./teamChat";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
@@ -78,6 +79,7 @@ if (params.get("renderer") === "dom") {
 }
 
 const SCENES: Record<string, Route> = {
+  ...planPartsRoutes,
   "journey-agents": { screen: "agents" },
   "journey-inbox": { screen: "inbox" },
   "journey-session": JOURNEY_SESSION,
@@ -584,6 +586,8 @@ if (inboxScene) {
 }
 // Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
 if (scene === "chat") Object.assign(daemon.data, teamChatScene());
+// A plan's parts shared out between people (shots/planParts.ts), on the Board and in a channel's Plans panel.
+if (planPartsScene(scene)) preparePlanParts(daemon.data);
 // UC-92: the same organization with Team chat switched off; the daemon's cache was deleted with it.
 if (scene === "chat-off") daemon.data.chat = { ...teamChatScene().chat, state: { on: false, why_off: "chat_off", link: "offline", org: "o_acme" } };
 // Settings › Library (shots/libraryUx.ts): the person's Library switches, which the fake daemon doesn't serve.
@@ -593,6 +597,7 @@ const client = daemon.client();
 if (scene === "team-brindle" || scene === "team-brindle-sam") teamBrindleScene(daemon, client, scene === "team-brindle" ? "david" : "sam");
 if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
+if (planPartsScene(scene)) installPlanParts(client, scene);
 if (inboxScene) installThreads(client);
 if (inboxDesignSteps[scene] && scene !== "inbox-empty") installInboxThreads(client);
 // Loading: the first inbox never arrives.
@@ -751,7 +756,7 @@ const THEN: Record<string, () => void> = {
 // sceneSteps.ts (the page-only scenes) or in OPENS and THEN above; sceneReady.ts runs it and marks the page ready
 // only once the scene's screen shows what it is named after.
 void sync.idle().then(() => {
-  const step = inboxDesignSteps[scene] ?? STEPS[scene] ?? {};
+  const step = inboxDesignSteps[scene] ?? planPartsSteps[scene] ?? STEPS[scene] ?? {};
   runScene(
     scene,
     {
