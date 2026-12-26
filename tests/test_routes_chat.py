@@ -1890,3 +1890,12 @@ def test_library_receipt_moves_only_with_an_answer_the_agent_was_given(
 
     analysis_docs.save_draft(db, db.get_agent("boss"), "work", "d1", [{"name": "d1.md", "md": "edited"}])
     assert calls[-1][0] == "PUT" and calls[-1][1]["base_version"] == base
+
+
+@pytest.mark.parametrize("build", [{"state": "building"}, None])
+def test_a_plan_marked_shipped_reads_shipped_in_chat_whatever_its_build(build):
+    from brindle.daemon import routes_chat
+
+    moved = {"stage": "shipped", "by": {"id": "u_1", "name": "Ann"}, "at": 1}
+    assert routes_chat._stage({"ready": True, "ownership": {"build": build, "moved": moved}}) == "shipped"
+    assert routes_chat._stage({"ownership": {"build": build, "moved": None}}) != "shipped"
