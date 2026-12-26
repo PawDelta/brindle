@@ -4654,12 +4654,14 @@ export class FakeDaemon {
   }
 
   /* A conversation as routes_chat._conv_dto answers it: every field, `unread` from its head and read marker,
-     and each link with this machine's checkout of it (repo_root) when the machine has one. */
+     `unread_messages` from the messages by someone else past that marker, and each link with this machine's
+     checkout of it (repo_root) when the machine has one. */
   private chatConvOut(chat: FakeChat, c: ChatConvDTO): Record<string, unknown> {
     const known = (address: string) => (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null;
+    const theirs = (chat.messages[c.conv] ?? []).filter((m) => m.seq > (c.read_seq ?? 0) && !m.deleted && m.by?.sub !== chat.state.me?.sub).length;
     return filled({ type: null, visibility: null, name: null, topic: null, state: null, head: 0, floor: 0, read_seq: 0,
       mentions: 0, muted: false, joined_at: null, ended_at: null, slack: false, slack_channel: null, version: null,
-      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false, company: false }, {
+      unread: (c.head ?? 0) > (c.read_seq ?? 0), unread_messages: theirs, behind: false, company: false }, {
       ...c, links: (c.links ?? []).map((l) => ({ address: l.address, repo_root: l.repo_root ?? known(l.address) })) });
   }
 

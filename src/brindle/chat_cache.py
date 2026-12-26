@@ -252,13 +252,21 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
                                              (org,))]
 
 
-def only_plan_events(db: DB, org: str, conv: str, after: int, head: int) -> bool:
-    """Only a fully cached run of plan notices can be ignored for the unread badge."""
+def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
+    """Whether the complete tail consists of plan notices and the account's own message activity, and how
+    many live messages by someone else the tail contains. While the cache is short of ``head`` that
+    count is a minimum."""
     row = conv_row(db, org, conv)
     after = max(after, int(row["floor"]) - 1) if row else after
-    count = db.conn.execute("SELECT count(*) FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
-                            "AND seq>? AND seq<=? AND kind='plan'", (org, conv, after, head)).fetchone()[0]
-    return count == head - after
+    me = person(db, org, "me")
+    sub = me.get("sub") if isinstance(me, dict) else None
+    quiet, messages = db.conn.execute(
+        "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
+        "AND by_kind IN ('person', 'supervisor') AND by_sub=?)), 0), "
+        "COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=?), 0) "
+        "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",
+        (sub, sub or "", org, conv, after, head)).fetchone()
+    return quiet == head - after, int(messages) if sub else 0
 
 
 def orgs(db: DB) -> list[str]:
@@ -1118,7 +1126,7 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     with db.tx() as c:
         # Delivered receipts nothing reads again hold no content: they go a day after sending, whatever
         # the policy (an organization with none would otherwise keep every automatic update for good).
-        plan_outbox.prune_sent(c, f"{org}/", now - DAY)
+        plan_outbox.prune_sent(c, f"{org}/", now - DAY, display_before=now - 120)
     before = retention_cutoff(days, now)
     if before is None:
         sweep_files(db, org)
