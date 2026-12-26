@@ -1889,13 +1889,14 @@ def _poll_review_queue() -> None:
     without one a request waited for some unrelated event."""
     from brindle import bus, inbox_team, inbox_waiting
     from brindle.db import DB
-    from brindle.pro import review_queue
+    from brindle.pro import auth, review_queue
 
     try:
+        signin = auth.signin_generation_or_none()
         signed = review_queue.account()
         if signed is None:
             return
-        changed = review_queue.poll(signed=signed)
+        changed = review_queue.poll(signed=signed, signin=signin)
         db = DB()
         try:
             if changed:

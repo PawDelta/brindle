@@ -19,10 +19,11 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_related, inbox_team, jobs, knowledge,
                      paths, permission_routing, permissions, prompt_answer, provider_switch, session_sync, sessions, tmux,
-                     view, worker_prompts)
+                     signin_pause, status_cache, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
@@ -541,10 +542,12 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
     from brindle import plans
+    from brindle.pro import auth
 
     # Bind every account-backed source to the same feed owner, even if sign-in
     # changes while assembling the local cards. Older clients send neither key.
     scoped = expected_org is not None or expected_sub is not None
+    signin = auth.signin_generation_or_none()
     me = _my_sub(expected_org, expected_sub) if scoped else _my_sub()
     if scoped:
         notices = _org_notices(expected_org) if me is not None else []
@@ -591,20 +594,22 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                 if i.kind == "visual" and i.visual_id in visual_questions}
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
-    if not scoped or me is not None:
-        enriched = _related_items(db, visible, me)
-        if enriched is not visible:
-            current = _my_sub(expected_org, expected_sub) if scoped else _my_sub()
-            if current == me:
-                visible = enriched
+    if (not scoped or me is not None) and (me is None or signin is not None):
+        visible = _related_items(db, visible, me, signin=signin, org=expected_org)
     return visible + _media_items(hidden)
 
 
-def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None) -> list[InboxItemDTO]:
+def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
+                   signin: str | None, org: str | None) -> list[InboxItemDTO]:
     """Enrich visible questions within the search engine's per-Inbox budget."""
+    from brindle.pro import auth, license
+
     enriched = visible
     deadline = inbox_related.inbox_deadline()
     repo_keys: dict[str, str] = {}
+    shared: set[str] = set()
+    used_shared: set[str] = set()
+    claude_identity = None
     for index, item in enumerate(visible):
         if time.monotonic() >= deadline:
             break
@@ -629,11 +634,21 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None) -> list[
                 source = ("plan", item.doc)
             else:
                 continue
+            if not repo_keys:
+                claude_identity = signin_pause.verified_claude_identity()
+                if me and signin is not None:
+                    if org is None and (ent := license.cached_entitlement()) is not None and ent.sub == me:
+                        org = ent.org_id
+                    shared = _readable_shared_plans(db, me, signin, org)
             if repo not in repo_keys:
-                repo_keys[repo] = knowledge.repo_key(repo, budget=deadline - time.monotonic())
+                root = Path(repo).resolve()
+                entries = status_cache.config_entries(root, read=False)
+                repo_keys[repo] = knowledge.repo_key_from_config(root, entries or "")
             results = inbox_related.related(db, question, repo_root=repo, repo_key=repo_keys[repo], person=me,
-                                            source=source, deadline=deadline)
+                                            source=source, deadline=deadline, claude_identity=claude_identity,
+                                            readable_shared_plans=shared)
             if results is not None:
+                used_shared.update(str(r.target.id) for r in results if r.target.kind == "shared_plan")
                 if enriched is visible:
                     enriched = visible.copy()
                 enriched[index] = item.model_copy(update={
@@ -641,7 +656,37 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None) -> list[
                 })
         except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
             log.debug("Could not enrich an Inbox item with related results", exc_info=True)
+    if enriched is not visible:
+        try:
+            if ((claude_identity and claude_identity != signin_pause.verified_claude_identity())
+                    or (used_shared and me and signin is not None
+                        and not used_shared <= _readable_shared_plans(db, me, signin, org))
+                    or signin != auth.signin_generation_or_none()):
+                return visible
+        except Exception:  # noqa: BLE001 - an unavailable access check must not disclose results
+            return visible
     return enriched
+
+
+def _readable_shared_plans(db: DB, me: str, signin: str, org: str | None) -> set[str]:
+    from brindle import airgap
+    from brindle.daemon import library_listings
+    from brindle.pro import review_queue
+
+    if airgap.enabled():
+        return set()
+    readable = library_listings.readable_design_ids(me, signin) | review_queue.readable_ids(me, signin)
+    refused = set()
+    for row in db.conn.execute(
+        "SELECT s.doc_id, s.remote_rev, s.access_refused, s.org_id,"
+        " EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=s.doc_id AND u.owner=s.owner) AS unsharing"
+        " FROM plan_shares s WHERE s.owner=? AND s.doc_id IS NOT NULL", (me,),
+    ):
+        if row["access_refused"] or row["unsharing"] or (row["org_id"] and row["org_id"] != org):
+            refused.add(row["doc_id"])
+        elif row["remote_rev"] > 0:
+            readable.add(row["doc_id"])
+    return readable - refused
 
 
 def _media_items(hidden: set[str]) -> list[InboxItemDTO]:

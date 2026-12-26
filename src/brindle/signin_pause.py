@@ -35,6 +35,7 @@ AWS account and role, GCP project, Azure subscription), never tokens.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -42,6 +43,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from brindle import agents, company_identity, company_login, config, filelock, private_file
 
@@ -57,13 +59,15 @@ ROUTED = CLOUD_ROUTES + ("gateway",)   # routes whose env, not the person's sign
 NO_IDENTITY = "paused at sign-out; resume it yourself once you've checked the account"
 
 _last = 0.0
-_cloud: dict[str, tuple[tuple, "Check"]] = {}   # route -> (fingerprint, determined answer)
+_cloud: dict[str, tuple[tuple, "Check", bool]] = {}  # route -> (fingerprint, answer, freshly probed)
+_verified_claude: tuple[float, str, str | None, object, tuple] | None = None
 
 
 def reset() -> None:
-    global _last
+    global _last, _verified_claude
     _last = 0.0
     _cloud.clear()
+    _verified_claude = None
 
 
 @dataclass
@@ -214,23 +218,94 @@ def check(provider: str, cache: bool = False) -> tuple[Check, bool] | None:
         return _from(company_identity.codex_identity(cache)), False
     if provider != "claude":
         return None
+    from brindle import provider_homes
+    from brindle.pro import auth
+
+    global _verified_claude
+    default_home = "claude" not in provider_homes._agent_home.get()
+    signin = auth.signin_generation_or_none()
     org_id, claude, enforce = _claude_setup(company_identity._setup())
     route = claude.route if claude is not None else None
     if route == "gateway":
+        if default_home:
+            _verified_claude = None
         return None
-    key = None
+    stamp = _claude_stamp(org_id, claude, signin) if default_home or route in CLOUD_ROUTES else None
+    key = hit = None
     if route in CLOUD_ROUTES:
-        key = (org_id, route, company_identity._fingerprint(route))
+        key = (org_id, route, stamp if stamp is not None else company_identity._fingerprint(route))
         hit = _cloud.get(route)
-        if hit and hit[0] == key:
-            return hit[1], enforce
-    res = _from(company_identity.claude_identity(org_id, claude, cache))
-    if key is not None:
-        if res.kind == "undetermined":
-            _cloud.pop(route, None)
-        else:
-            _cloud[route] = (key, res)
+    if hit and hit[0] == key and (cache or hit[2]):
+        res = hit[1]
+        verified = hit[2]
+    else:
+        probe = company_identity._probe_ran.set(False)
+        try:
+            res = _from(company_identity.claude_identity(org_id, claude, cache))
+            verified = not cache or (key is None and company_identity._probe_ran.get())
+        finally:
+            company_identity._probe_ran.reset(probe)
+        if key is not None:
+            if res.kind == "undetermined":
+                _cloud.pop(route, None)
+            else:
+                _cloud[route] = (key, res, not cache)
+    if default_home and verified:
+        # Cache-enabled checks can publish when they actually ran the login
+        # probe. An older CLI answer may predate the files we just inspected.
+        observation = None
+        if (res.kind == "ok" and res.ident and res.ident != "claude org none" and stamp is not None
+                and stamp == _claude_stamp(org_id, claude, auth.signin_generation_or_none())):
+            observation = (time.monotonic(), res.ident, org_id, claude, stamp)
+        _verified_claude = observation
+    elif (default_home and (observed := _verified_claude)
+          and (res.kind != "ok" or not company_identity.matches(observed[1], res.ident))):
+        _verified_claude = None
     return res, enforce
+
+
+def _claude_stamp(org_id: str | None, claude, signin: str | None) -> tuple | None:
+    from brindle import cloud_credential, provider_homes, providers
+    from brindle.pro import team_policy
+
+    if signin is None:
+        return None
+    home = provider_homes.home("claude")
+    own = provider_homes.source("claude")
+    # A pending login can switch the effective home. Inspect both homes without
+    # resolving launch_env, which can ask Claude to confirm the login.
+    files = [config.user_config_path(), providers._invalidation_file(),
+             providers._invalidation_file("claude"), own / ".credentials.json",
+             Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json",
+             home / ".claude.json", home / ".credentials.json",
+             own / "settings.json", home / "settings.json", *providers.managed_settings_paths(),
+             home / provider_homes.LOGIN_STARTED, home / provider_homes.SIGNED_IN, home / provider_homes.SIGNED_OUT]
+    if org_id is not None:
+        files.append(team_policy.cache_path(org_id))
+    route = claude.route if claude is not None else None
+    if route == "bedrock" and getattr(claude, "federated", False):
+        files.append(cloud_credential.aws_cache_path(org_id))
+    cloud = company_identity._fingerprint(route) if route in CLOUD_ROUTES else None
+    env = sorted((k, v) for k, v in os.environ.items()
+                 if k.startswith(("CLAUDE_", "ANTHROPIC_", "AWS_", "AZURE_", "GOOGLE_", "CLOUDSDK_")))
+    return signin, tuple(company_identity._stat_files(files)), cloud, hashlib.sha256(repr(env).encode()).digest()
+
+
+def verified_claude_identity() -> str | None:
+    """The last verified Claude identity while its sign-in inputs still match.
+
+    A miss or an invalidated answer stays unknown without running a probe.
+    """
+    from brindle.pro import auth
+
+    observed = _verified_claude
+    if observed is None:
+        return None
+    at, ident, org_id, claude, stamp = observed
+    if time.monotonic() - at < company_identity.CACHE_SECONDS and stamp == _claude_stamp(
+            org_id, claude, auth.signin_generation_or_none()) and _verified_claude is observed:
+        return ident
+    return None
 
 
 def _claude_setup(got) -> tuple[str | None, object, bool]:
