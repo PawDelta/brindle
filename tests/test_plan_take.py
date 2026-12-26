@@ -197,6 +197,26 @@ def briefs(db, root: str) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0]
 
 
+@pytest.mark.parametrize("rev, code", [
+    pytest.param(4, "as_built", id="as-built"),
+    pytest.param(3, None, id="the-one-built", marks=pytest.mark.variant(
+        "the version built before the update can still be picked up: only the as-built one is refused")),
+])
+def test_an_as_built_version_is_not_built_from_the_board(db, board, monkeypatch, rev, code):
+    """Its owner updated the plan as built, so version 4 only records version 3's build."""
+    real = po._read_design
+    monkeypatch.setattr(po, "_read_design", lambda doc_id, tail="", **kw: real(doc_id, **kw) if tail else {
+        **real(doc_id, **kw), "rev": 4, "as_built": True,
+        "versions": [{"version": 1, "rev": 3, "as_built": False}, {"version": 2, "rev": 4, "as_built": True}]})
+    if code is None:
+        assert po.build_from_board(db, DOC, rev)["plan_id"]
+        return
+    with pytest.raises(ServiceError) as e:
+        po.build_from_board(db, DOC, rev)
+    assert e.value.code == code and "POST" not in [method for method, _ in board.calls]
+    assert board.sessions == [] and db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 0
+
+
 @pytest.mark.parametrize("stops_in", [pytest.param("_start_session", marks=pytest.mark.variant(
     "claimed, no session yet, and Build pressed again with no sync in between: the repeat must reuse the claim; "
     "the waits-for-the-person test reaches the same lines only after a sync has run")),

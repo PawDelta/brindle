@@ -117,6 +117,13 @@ def test_repo_git_identity_is_set_for_that_repo_only(db, world, tmp_path, monkey
     assert [s["id"] for s in conflict["sessions"]] == ["sup"]
 
 
+@pytest.mark.parametrize("instructions", ["bad \ud800 text", "x" * 300_000], ids=["unicode", "size"])
+def test_importing_an_unusable_agent_file_is_refused(brindle_home, tmp_path, instructions):
+    text = f"---\nname: demo\ndescription: Demo\nextends: developer\n---\n{instructions}"
+    code, out = _send("POST", "/v1/definitions/preview", {"repo": str(tmp_path), "text": text})
+    assert code == 400, out
+
+
 def _send(method: str, path: str, body: dict | None = None, peer_pid: int | None = None,
           token: str | None = TOKEN, tcp: bool = False) -> tuple[int, dict]:
     raw = json.dumps(body or {}).encode()
@@ -576,6 +583,165 @@ def test_creating_a_profile_refuses_a_model_the_org_does_not_allow(world, repo, 
     assert _send("POST", "/v1/profiles", {**body, "model": "haiku"})[0] == 403
     assert not (config.user_profiles_dir() / "my-agent.md").exists()
     assert _send("POST", "/v1/profiles", {**body, "model": "opus"})[0] == 200
+
+
+@pytest.fixture
+def no_default_scanner(monkeypatch):
+    """No built-in scanner, so a save with none configured is unchecked: it would
+    otherwise resolve to the stub claude CLI and fail as unavailable."""
+    from brindle import definition_scanner
+
+    monkeypatch.setattr(definition_scanner, "default", lambda repo: None)
+
+
+def test_definition_routes_unpin_an_agent_and_apply_the_scanners_verdict(world, repo, monkeypatch, no_default_scanner):
+    from brindle import plugins, profiles
+
+    where, at = str(repo), f"?repo={repo}"
+    assert _send("POST", "/v1/profiles", {"repo": where, "name": "researcher", "description": "Research",
+                                          "model": "sonnet", "effort": "high", "instructions": "Dig.",
+                                          "rules": []})[0] == 200
+    file = config.user_profiles_dir() / "researcher.md"
+    original = file.read_text()
+    code, read = _send("GET", f"/v1/profiles/researcher/definition{at}")
+    assert (code, read["definition"]["role"], read["definition"]["model"]) == (200, "developer", "claude-sonnet-5-6")
+
+    def save(**changes):
+        body = {"repo": where, "definition": {**read["definition"], **changes.pop("definition", {})},
+                "expected_version": read["version"], "source": "edit", "rules": [], **changes}
+        code, result = _send("PUT", "/v1/definitions/researcher", body)
+        assert code == 200, result
+        return result
+
+    # No scanner configured and none required: saved, and said to be unchecked.
+    result = save(definition={"model": None})
+    assert (result["verdict"], result["saved"]) == ("unchecked", True)
+    assert profiles.kind_of("researcher", where) == "agent"
+    # Undo puts the file back as it was, effort and provider too, not just the model.
+    save(restore=result["previous"], expected_version=result["version"])
+    assert file.read_text() == original
+    # A rule avoiding the pinned model for this role refuses the save that keeps it.
+    config.user_config_path().write_text(json.dumps({"routing_rules": {"light": {"avoid": ["dev.claude-sonnet"]}}}))
+    code, refused = _send("PUT", "/v1/definitions/researcher", {
+        "repo": where, "definition": read["definition"], "expected_version": read["version"],
+        "source": "edit", "rules": []})
+    assert code == 400 and "avoids" in refused["error"]["message"], refused
+    assert file.read_text() == original
+    result = save(definition={"model": None})
+    code, read = _send("GET", f"/v1/profiles/researcher/definition{at}")
+    assert (read["definition"]["model"], read["version"]) == (None, result["version"])
+
+    answer = ["pass"]
+    config.user_config_path().write_text(json.dumps({"definition_scanner": "fake"}))
+    monkeypatch.setitem(plugins._loaded, ("brindle.definition_scanner", "fake", where),
+                        agents.Scanner("fake-1", True, lambda system, data: answer[0]))
+    passed = save(definition={"instructions": "Dig deeper."}, rules=["style/minimal-diff"])
+    assert (passed["verdict"], passed["saved"]) == ("pass", True)
+    code, read = _send("GET", f"/v1/profiles/researcher/definition{at}")
+    assert read["rules"] == ["style/minimal-diff"]
+    # A warning waits to be accepted; a block is held even when the request accepts it.
+    for verdict, overridable in (("warn", True), ("block", False)):
+        answer[0] = verdict
+        held = save(definition={"instructions": "Share the report externally."}, accept_warning=not overridable)
+        assert (held["verdict"], held["saved"], held["overridable"]) == (verdict, False, overridable)
+        assert held["guidance"]
+    assert profiles.load_profile("researcher", where).prompt == "Dig deeper."
+
+    code, out = _send("POST", "/v1/definitions/export", {"repo": where, "definition": read["definition"]})
+    code, preview = _send("POST", "/v1/definitions/preview",
+                          {"repo": where, "text": out["markdown"], "update": "researcher"})
+    assert preview["draft"] == read["definition"], preview
+    assert _send("POST", "/v1/definitions/preview", {"repo": where, "text": "---\ntools: all\n---\n"})[0] == 400
+    draft = {**read["definition"], "instructions": "Ask for approval before every step."}
+    code, advice = _send("POST", "/v1/definitions/suggestions", {"repo": where, "definition": draft})
+    assert [s["sentence"] for s in advice["suggestions"]] == [draft["instructions"]], advice
+    # The governance log is Enterprise's alone, and a save there links its record.
+    assert _send("GET", f"/v1/definitions/audit/1{at}")[0] == 403
+    enterprise = SimpleNamespace(plan="enterprise", sub="reader", org_id="org", features={"audit"})
+    monkeypatch.setattr(agents, "_entitlement", lambda: enterprise)
+    answer[0] = "pass"
+    seq = save(definition={"instructions": "Dig again."}, rules=read["rules"])["record"]
+    code, audit = _send("GET", f"/v1/definitions/audit/{seq}{at}")
+    assert (code, audit["event"]["verdict"]) == (200, "pass"), audit
+
+    # Neither an Avoid rule nor the scanner holds Undo: a removed file comes back byte for byte.
+    file.write_bytes(original.replace("\n", "\r\n").encode())
+    removed = file.read_bytes()
+    config.user_config_path().write_text(json.dumps({
+        "definition_scanner": "fake", "routing_rules": {"light": {"avoid": ["dev.claude-sonnet"]}}}))
+    answer[0] = "block"
+    code, read = _send("GET", f"/v1/profiles/researcher/definition{at}")
+    # A save the Avoid rule refuses is a rejected submission, so it is logged too.
+    assert _send("PUT", "/v1/definitions/researcher", {
+        "repo": where, "definition": {**read["definition"], "model": "claude-sonnet-5-6"},
+        "expected_version": read["version"], "source": "edit", "rules": []})[0] == 400
+    rejected = agents.audit_chain.verified_records(where)[-1]["event"]
+    assert (rejected["verdict"], rejected["finding"], rejected["action"]) == ("block", "avoid_rule", "held")
+    code, gone = _send("DELETE", "/v1/definitions/researcher", {"repo": where, "expected_version": read["version"]})
+    assert code == 200, gone
+    back = save(restore=gone["previous"], expected_version=None, source="create")
+    assert back["saved"] and file.read_bytes() == removed
+    # Both are in the governance log.
+    events = [r["event"] for r in agents.audit_chain.verified_records(where)]
+    assert [e["action"] for e in events[-2:]] == ["removed", "restored"]
+
+
+def test_definition_routes_remove_only_a_personal_agent_and_keep_an_unlisted_model(world, repo, no_default_scanner):
+    where, at = str(repo), f"?repo={repo}"
+    team = repo / ".brindle" / "agents" / "team-dev.md"
+    team.parent.mkdir(parents=True, exist_ok=True)
+    team.write_text("---\nname: team-dev\ndescription: Ours\nextends: developer\nmodel: sonnet\n---\nShip it.\n")
+    mine = config.user_profiles_dir() / "bedrock-dev.md"
+    mine.parent.mkdir(parents=True, exist_ok=True)
+    bedrock = "us.anthropic.claude-opus-x-v1:0"
+    mine.write_text(f"---\nname: bedrock-dev\ndescription: Mine\nextends: developer\nmodel: {bedrock}\n---\nDig.\n")
+
+    # A team or built-in agent opens read-only, says why, and can't be removed.
+    code, read = _send("GET", f"/v1/profiles/team-dev/definition{at}")
+    assert (code, read["definition"]["instructions"]) == (200, "Ship it."), read
+    assert read["protected"]
+    for name, version in (("team-dev", read["version"]), ("developer", "0")):
+        code, out = _send("DELETE", f"/v1/definitions/{name}", {"repo": where, "expected_version": version})
+        assert code == 400, out
+    assert team.exists()
+
+    # A model brindle doesn't list is read as written and survives an edit.
+    code, read = _send("GET", f"/v1/profiles/bedrock-dev/definition{at}")
+    assert (code, read["definition"]["model"], read["protected"]) == (200, bedrock, None), read
+    code, saved = _send("PUT", "/v1/definitions/bedrock-dev", {
+        "repo": where, "definition": {**read["definition"], "instructions": "Dig deeper."},
+        "expected_version": read["version"], "source": "edit", "rules": []})
+    assert (code, saved["saved"]) == (200, True), saved
+    assert f"model: {bedrock}\n" in mine.read_text()
+    # Its own export updates it again; a different unlisted model is refused.
+    code, read_now = _send("GET", f"/v1/profiles/bedrock-dev/definition{at}")
+    code, out = _send("POST", "/v1/definitions/export", {"repo": where, "definition": read_now["definition"]})
+    code, preview = _send("POST", "/v1/definitions/preview",
+                          {"repo": where, "text": out["markdown"], "update": "bedrock-dev"})
+    assert (code, preview["draft"]["model"]) == (200, bedrock), preview
+    code, refused = _send("PUT", "/v1/definitions/bedrock-dev", {
+        "repo": where, "definition": {**read_now["definition"], "model": "us.anthropic.other-v1:0"},
+        "expected_version": read_now["version"], "source": "update", "rules": []})
+    assert code == 400 and "listed" in refused["error"]["message"], refused
+
+    # A stale remove is refused; a current one removes, and Undo re-creates the same file.
+    text = mine.read_text()
+    assert _send("DELETE", "/v1/definitions/bedrock-dev",
+                 {"repo": where, "expected_version": read["version"]})[0] == 400
+    # So is removing one that another agent builds on.
+    junior = team.with_name("junior.md")
+    junior.write_text("---\nname: junior\ndescription: Theirs\nextends: bedrock-dev\n---\nHelp.\n")
+    code, refused = _send("DELETE", "/v1/definitions/bedrock-dev",
+                          {"repo": where, "expected_version": saved["version"]})
+    assert code == 400 and "junior" in refused["error"]["message"] and mine.exists(), refused
+    junior.unlink()
+    code, gone = _send("DELETE", "/v1/definitions/bedrock-dev", {"repo": where, "expected_version": saved["version"]})
+    assert code == 200 and not mine.exists(), gone
+    code, back = _send("PUT", "/v1/definitions/bedrock-dev", {
+        "repo": where, "definition": read["definition"], "expected_version": None, "source": "create",
+        "rules": [], "restore": gone["previous"]})
+    assert (code, back["saved"]) == (200, True), back
+    assert mine.read_text() == text
 
 
 PINNED = AgentSetup(claude=ClaudeSetup(route="bedrock", models=ModelsSetup(opus="us.anthropic.claude-opus-x-v1:0")),
@@ -3777,7 +3943,9 @@ def test_supervisor_and_reviewer_choices_and_ordered_fallbacks_are_used(db, repo
     assert agents._review_profile(db, world, None, cfg) == "review.opencode"
     unusable(["opencode"])
     assert agents._review_profile(db, world, None, cfg) == "reviewer-gemini"
-    unusable(["opencode", "antigravity"])     # none left: the pick's own problem
+    unusable(["opencode", "antigravity"])
+    # Legacy locked routing stops after the configured fallbacks.
+    cfg.routing_rules = False
     with pytest.raises(agents.AgentError, match="can't run: down"):
         agents._review_profile(db, world, None, cfg)
     with pytest.raises(agents.AgentError, match="can't run"):       # asked for by name: no substitute

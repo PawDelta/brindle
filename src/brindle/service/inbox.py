@@ -382,6 +382,9 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return item.request_id
     if item.kind in ("pr_opened", "pr_failed", "pr_ready") and item.request_id:
         return json.dumps([item.kind, item.root_id, item.request_id])
+    if item.kind in ("plan_compare", "plan_compared"):
+        # One per plan, version and turn, whatever the plan is titled or the count says later.
+        return json.dumps([item.kind, item.visual_id, item.request_id])
     if item.kind == "plan_approved":
         # One per plan, version and approver, whatever name the approver is shown under later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
@@ -561,7 +564,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  + visual_items + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
                  + _ship_ready_items(db, repo_root, me)
-                 + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
+                 + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items))
+                 + _unlocked(plans.comparison_inbox_items(db, repo_root, me)) + _setup_items()
                  + _worker_consents(db, repo_root)
                  + _org_blocks(db, repo_root) + notices + team_items)
     # Requests can outlive the live snapshot (notably document requests).

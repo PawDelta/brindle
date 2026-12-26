@@ -41,6 +41,16 @@ def written_plan(db, root: Agent, *, build: bool = False) -> str:
     return pid
 
 
+def as_built(db, plan_id: str, library_rev: int | None = None) -> None:
+    """Version 2 of the plan, version 1 updated to match the code (``plan_as_built._finish``)."""
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at, built_at,"
+                  " library_rev, as_built_commit, as_built_by) SELECT plan_id, 2, rev, state, asked_by, asked_at,"
+                  " approved_at, built_at, ?, 'abc', 'boss' FROM plan_versions WHERE plan_id=? AND version=1",
+                  (library_rev, plan_id))
+        c.execute("UPDATE plan_versions SET state='archived', archived_at=1 WHERE plan_id=? AND version=1", (plan_id,))
+
+
 def assign(monkeypatch, session_id: str, plan_id: str, card: str) -> None:
     monkeypatch.setenv("BRINDLE_AGENT_ID", session_id)
     asyncio.run(mcp_server.assign("developer", card, plan_worker=f"{plan_id}:{card}"))
@@ -119,13 +129,19 @@ def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypat
     pytest.param("moved", po.CLAIMED, id="two-links-at-once"),
     pytest.param("planning", po.SESSION_HAS_PLAN, id="target-holds-another-plan", marks=pytest.mark.variant(
         "a session already holding a plan must refuse a second one, or that plan can never be built there")),
+    pytest.param("updated", "as_built", id="as-built-never-built", marks=pytest.mark.variant(
+        "a plan that records the code as it is has nothing to build: a link must not start its build")),
+    pytest.param("updated-built", "as_built", id="as-built-once-built", marks=pytest.mark.variant(
+        "its build is over: a link must not start another")),
 ])
 def test_a_never_shared_link_is_refused_and_leaves_the_plan(db, session, monkeypatch, meanwhile, code):
     boss, _ = session
     other, third = supervisor(db, boss, "other"), supervisor(db, boss, "third")
-    pid = written_plan(db, boss)
-    holder = "boss"
-    if meanwhile == "planning":
+    pid = written_plan(db, boss, build=meanwhile == "updated-built")
+    holder, phase = "boss", plans.phase(db, pid)
+    if meanwhile.startswith("updated"):
+        as_built(db, pid)
+    elif meanwhile == "planning":
         written_plan(db, other)
     else:
         real = po._attach
@@ -136,9 +152,9 @@ def test_a_never_shared_link_is_refused_and_leaves_the_plan(db, session, monkeyp
             real(db_, plan_id, root_id, **kw)
 
         monkeypatch.setattr(po, "_attach", second_link_first)
-        holder = "third"
+        holder, phase = "third", "building"
     refused(code, lambda: po.link_session(db, pid, "other"))
-    assert plans.get(db, pid)["root_id"] == holder
+    assert (plans.get(db, pid)["root_id"], plans.phase(db, pid)) == (holder, phase)
 
 
 def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, session, monkeypatch):
@@ -290,6 +306,35 @@ def test_linking_a_shared_plan_brings_the_copy_already_here(db, session, board, 
     assert "Presets per org" in visuals.page(db, pid, str(visuals.get(db, pid)["rev"])).read_text()
 
 
+@pytest.mark.parametrize("copy, design, reads", [
+    pytest.param("built", {"rev": 4, "as_built": True}, 0, id="known-here", marks=pytest.mark.variant(
+        "the version here says it is as built: refused before the Library is asked anything")),
+    pytest.param("taken", {"rev": 4}, 1, id="unmarked", marks=pytest.mark.variant(
+        "the Library may hold an as-built version with no mark: only the version here says what it is")),
+    pytest.param(None, {"rev": 4, "as_built": True}, 1, id="no-copy-here", marks=pytest.mark.variant(
+        "only the Library knows it is as built: nothing is claimed or imported")),
+])
+def test_a_shared_as_built_plan_is_never_linked(db, session, board, monkeypatch, copy, design, reads):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    if copy:
+        pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+        as_built(db, pid, library_rev=4)
+        if copy == "taken":
+            db.conn.execute("UPDATE plans SET state='taken' WHERE id=?", (pid,))
+    real = po._read_design
+    monkeypatch.setattr(po, "_read_design", lambda *a, **kw: {**real(*a, **kw), **design})
+
+    def held():
+        return [tuple(r) for table in ("plans", "plan_versions", "plan_shares")
+                for r in db.conn.execute(f"SELECT * FROM {table}")]
+
+    before = held()
+    refused("as_built", lambda: po.link_session(db, DOC, "other"))
+    assert held() == before
+    assert [method for method, _ in board.calls] == ["GET"] * reads
+
+
 def test_a_link_that_cannot_write_the_new_page_keeps_the_old_ones(db, session, board, monkeypatch):
     boss, _ = session
     supervisor(db, boss, "other")
@@ -344,18 +389,21 @@ def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, sessi
 @pytest.mark.parametrize("meanwhile, code, left", [
     pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
     pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
+    pytest.param("updated", "as_built", [("boss", 1)], id="it-was-updated-to-as-built"),
     pytest.param("closed", po.NOT_FOUND, [("boss", 1)], id="the-session-closed"),
     pytest.param("closed-importing", po.NOT_FOUND, [], id="the-session-closed-before-an-import"),
 ])
 def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, monkeypatch, meanwhile, code, left):
     boss, _ = session
     other = supervisor(db, boss, "other")
-    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in ("draft", "closed") else None
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in ("draft", "closed", "updated") else None
     real = po._server
 
     def while_claiming(*a, **kw):
         if meanwhile.startswith("closed"):
             db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id='other'", (time.time(),))
+        elif meanwhile == "updated":
+            as_built(db, pid)
         elif pid:
             db.conn.execute("UPDATE plans SET rev=rev+1, state='open' WHERE id=?", (pid,))     # a draft opens
         else:

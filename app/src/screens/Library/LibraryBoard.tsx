@@ -20,8 +20,8 @@ import { planQuestions } from "../Chat/channelPlans";
 import { useOpenRequests, type RequestsClient } from "../Chat/useOpenRequests";
 import { PlanRequest, planRequests, type PlanRequestClient } from "./PlanRequest";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
-import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
-import { Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isAsBuilt, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
+import { archiveCall, Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
@@ -51,6 +51,9 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
   }
   if (stage === "building" && record?.design?.ownership?.build) {
     return <span className="text-[11.5px] text-ink-3" data-state="claimed">build claimed, not started</span>;
+  }
+  if (stage === "approved" && isAsBuilt(record)) {
+    return <span className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-3" data-as-built>as built{comments}</span>;
   }
   const s = signOffs(record?.design);
   if (s) {
@@ -378,7 +381,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
-    const archive = d.local_plan_id && archiveClient?.archivePlan ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
+    const archive = archiveCall(d, archiveClient) ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);
@@ -387,7 +390,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
       owner: approved ? <><OwnerLine ownership={ownership} viewer={means.viewer} /><ShippedBy ownership={ownership} viewer={means.viewer} /></> : undefined,
       mine: approved && isMine(ownership, means.viewer),
       footer: needsFooter(ownership, stage, means.request(d.id))
-        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,
+        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} asBuilt={isAsBuilt(record)} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,
     };
   };
   const parts = (d: AnalysisDoc) => {

@@ -302,6 +302,8 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
                 # Build is the only one the author's Library reader shows.
                 return _build_written_here(db, doc_id, rev, reply=reply) if new_session else None
             view = _approved_view(doc_id, rev, client=client, store=store)
+            if view.get("as_built") is True:
+                raise plans.nothing_to_build()      # it records the plan as built: nothing claimed or imported
             _content(view)                  # an unreadable revision stops here, before the claim
             detail = _detail(doc_id, client=client, store=store)
             view = {**view, "title": detail.get("title")}     # the doc's title, which the design's view lacks
@@ -623,7 +625,8 @@ def _detail(doc_id: str, *, client=None, store=None) -> dict:
 
 def _approved_view(doc_id: str, rev: int, *, client=None, store=None) -> dict:
     """The design at revision ``rev``, the one on the card: the head, or that revision's text
-    with the head's votes, author and repository key when the head has moved on."""
+    with the head's votes, author and repository key when the head has moved on. ``as_built`` is that
+    revision's own."""
     view = _read_design(doc_id, client=client, store=store)
     if view.get("rev") == rev:
         return view
@@ -631,7 +634,9 @@ def _approved_view(doc_id: str, rev: int, *, client=None, store=None) -> dict:
     votes = {d.get("id"): d.get("votes") for d in view.get("decisions") or [] if isinstance(d, dict)}
     decisions = [{**d, "votes": votes.get(d.get("id"))} for d in old.get("decisions") or [] if isinstance(d, dict)]
     return {**view, **{k: old[k] for k in ("lede", "sections", "split", "ask") if k in old},
-            "decisions": decisions, "rev": rev}
+            "decisions": decisions, "rev": rev,
+            "as_built": any(isinstance(v, dict) and v.get("rev") == rev and v.get("as_built") is True
+                            for v in view.get("versions") or [])}
 
 
 def _imported(conn, doc_id: str, owner: str | None, rev: int) -> str | None:
@@ -771,12 +776,19 @@ def _builder(db, doc_id: str) -> str | None:
     return row["id"] if row else None
 
 
-def _start_session(db, repo_root: str) -> str:
+def _start_session(db, repo_root: str, *, start: str | None = None) -> str:
     """A new supervisor session in its own worktree of ``repo_root``, its CLI launched behind
-    the answer, with no first message: the session's root agent id."""
+    the answer, with no first message: the session's root agent id. ``start``: the commit its
+    branch starts at, else the default branch as just fetched."""
+    from concurrent.futures import Future
+
     from brindle.service import sessions as svc
 
-    got = svc.start(db, repo_root, choice="n", defer=True)
+    at: Future[str] | None = None
+    if start is not None:
+        at = Future()
+        at.set_result(start)
+    got = svc.start(db, repo_root, choice="n", defer=True, fetched=at)
     if not isinstance(got, svc.Started):
         raise ServiceError("conflict", "a session to build this plan in couldn't be started", 409)
     return got.agent.id
@@ -2344,7 +2356,8 @@ def _unshipped(db, plan_id: str, v: dict) -> str:
     plan's work may be an earlier version's), else building, or paused while a draft is open."""
     from brindle import plans
 
-    if v["built_at"] is None and (any(e["built_at"] is not None for e in db.plan_versions(plan_id))
+    if v["built_at"] is None and (v["as_built_commit"] is not None      # as built, never built: work started is no build
+                                  or any(e["built_at"] is not None for e in db.plan_versions(plan_id))
                                   or not _started(db, plan_id)):
         return plans.V_APPROVED
     return plans.V_PAUSED if plans._draft_open(plans._row(db, plan_id), v) else plans.V_BUILDING
@@ -2603,14 +2616,20 @@ def _refuse_open_draft(db, p: dict, v: dict | None) -> None:
 
 def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None) -> int:
     """The message telling the supervisor a link gives plan ``plan_id`` to (``--session`` may name
-    another one), queued in the transaction that moves or imports it."""
-    from brindle import plans
+    another one), queued in the transaction that moves or imports it. A comparison with the code, or
+    an update to as-built, the session before it was asked for is asked of this one, unless that
+    request was still undelivered and came with the plan (``sessions._move_plan``)."""
+    from brindle import plan_as_built, plans, redact
 
     text = (f"Plan {plan_id} is now linked to this session: you are building it. Read it with read_plan, and link "
             f"each task to its card with plan_worker={plan_id}:<card>.")
     done = _done(db, plan_id, block)
     if done:
         text += " Already merged: " + ", ".join(done) + "."
+    owed = plan_as_built.owed_message(c, plans._row(db, plan_id), db.latest_plan_version(plan_id)["version"])
+    if owed is not None and c.execute("SELECT 1 FROM inbox WHERE agent_id=? AND delivered_at IS NULL"
+                                      " AND instr(body, ?) > 0", (root_id, redact.mask(owed))).fetchone() is None:
+        text += "\n\n" + owed
     return plans._queue_message(c, root_id, text, plan_id=plan_id)
 
 
@@ -2672,7 +2691,7 @@ def _link_here(db, plan_id: str, root_id: str) -> dict:
     from brindle import plans, visuals
 
     p = plans._row(db, plan_id)
-    _require_approved(db, p)
+    _refuse_as_built(_require_approved(db, p))
     visuals._unlocked(p["root_id"])
     _refuse_other_plan(db, root_id, plan_id)
     _refuse_other_repo(db, plan_id, root_id)
@@ -2680,6 +2699,14 @@ def _link_here(db, plan_id: str, root_id: str) -> dict:
     _attach(db, plan_id, root_id, seen=p["root_id"])
     return {"plan_id": plan_id, "rev": plans._row(db, plan_id)["rev"], "done": _done(db, plan_id, None),
             "session": root_id}
+
+
+def _refuse_as_built(v: dict | None) -> None:
+    """Refuse to link a plan whose version ``v`` is as built, as its Build is refused."""
+    from brindle import plans
+
+    if v is not None and v["as_built_commit"] is not None:
+        raise plans.nothing_to_build(v["version"])
 
 
 def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> dict:
@@ -2708,10 +2735,17 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
             _refuse_other_repo(db, pid, root_id)
             _refuse_busy_holder(db, pid, root_id)
             _refuse_open_draft(db, p, db.latest_plan_version(pid))
+            if p["state"] != TAKEN:     # a taken copy is out of date: the Library's answer below decides
+                _refuse_as_built(db.latest_plan_version(pid))
         view = _read_design(doc_id, client=client, store=store)
         if type(view.get("rev")) is not int:
             raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
         _content(view)                          # an unreadable revision stops here, before the claim
+        if view.get("as_built") is True:
+            raise plans.nothing_to_build()
+        for v in db.plan_versions(pid) if pid is not None else ():
+            if v["library_rev"] == view["rev"]:     # the Library may hold it with no mark (as_built_write)
+                _refuse_as_built(v)
         detail = _detail(doc_id, client=client, store=store)
         view = {**view, "title": detail.get("title")}
         repo_root = None
@@ -2787,6 +2821,8 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
             c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=? AND version=?",
                       (view["rev"], plan_id, v["version"]))
             stale = False
+        if p["state"] != TAKEN or not stale:
+            _refuse_as_built(v)         # again: it may have been updated during the Library calls
         title = None
         if stale:
             rev, title = _adopt(db, c, p, view, new, block, at)

@@ -302,9 +302,10 @@ def _team_active(db: DB, p: dict, store) -> None:
         plan_docs._changed(db, p, p["rev"])
 
 
-def _review_open(p: dict) -> None:
-    """Review closes once building starts: reviewers and sign-offs are settled."""
-    if p["state"] == "approved":
+def _review_open(db: DB, p: dict) -> None:
+    """Review closes once building starts: reviewers and sign-offs are settled. A plan that is as
+    the code has it and was never built (plans.unbuildable) isn't building, so it stays open."""
+    if p["state"] == "approved" and not plans.unbuildable(db, p):
         raise ServiceError("review_closed", "this plan is building, so its review is closed", 409)
 
 
@@ -674,7 +675,8 @@ def _set_draft_frozen(c, plan_id: str, frozen: int | None) -> None:
     c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
 
 
-def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None) -> str | None:
+def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None,
+               held: int | None = None) -> str | None:
     """A new draft started on a shared plan whose latest version is out for sign-off at the
     Library (plans.start_draft): its live draft opens for editing again. ``"draft"``: the
     Library started a new draft on the version (POST /design/draft), which keeps the version
@@ -683,7 +685,8 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
     the process. None when nothing at the Library needed opening (not shared, no live draft
     there, or its draft is open already). A failed call raises (the Library's refusal, or the
     network's): nothing is known opened, so the caller starts nothing. One opening per plan at
-    a time: a second waits for the first, then finds the draft open."""
+    a time: a second waits for the first, then finds the draft open. ``held``: a Library revision
+    whose text the caller has found to be here already (default: the latest version's)."""
     with _draft_opening(db, plan_id) as got:
         if got is None:
             return None
@@ -695,7 +698,14 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
         if type(frozen) is not int:
             return None         # open already: another window or machine started this draft
         latest = db.latest_plan_version(p["id"])
-        if latest is None or latest["library_rev"] != frozen:
+        if held is None:
+            from brindle import plan_as_built
+
+            if plan_as_built.unsent_version(db.conn, p["id"], p["rev"]) is not None:
+                # A draft opened now would hold the version before, and its sync would undo this one.
+                raise ServiceError("unsent", "The updated plan hasn't reached the Library yet. Sync it, then try "
+                                   "again.", 409, rev=p["rev"])
+        if frozen != held and (latest is None or latest["library_rev"] != frozen):
             # A version frozen there that hasn't come in here: a draft opened on it would start from words
             # nobody here has read.
             raise ServiceError("stale", "The Library has a newer version of this plan. Read the plan again.", 409,
@@ -804,7 +814,7 @@ def _find(owner: str, p: dict, client, store, *, design: bool = True) -> str | N
     Library, or None. Raises when the Library can't be asked: not knowing
     must never lead to a second document. ``design`` False also finds a
     copy that isn't a design (an earlier approval's record)."""
-    query = urlencode({"scope_kind": "user", "scope_id": owner, "session": p["root_id"],
+    query = urlencode({"scope_kind": "user", "scope_id": owner, "session": p["root_id"], "archived": "1",
                        **({"design": "true"} if design else {})})
     docs = ad.api("GET", f"/analysis-docs?{query}", client=client, store=store).get("docs") or []
     hits = [d for d in docs if (d.get("source") or {}).get("ref") == p["id"]]
@@ -1237,7 +1247,7 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     again if the scope is already gone. Returns the current link."""
     p = plan_docs._plan(db, plan_id)
     if reviewers is not None:
-        _review_open(p)
+        _review_open(db, p)
     scope = _scope(scope)
     body: dict[str, Any] = {"scope": scope}
     if access is not None:
@@ -1300,7 +1310,7 @@ def set_reviewer(db: DB, plan_id: str, sub: str, required: bool | None, *, clien
     from urllib.parse import quote
 
     p = plan_docs._plan(db, plan_id)
-    _review_open(p)
+    _review_open(db, p)
     if plans.is_quiet(db, p["id"]):
         return want_reviewer(db, p, sub, required)
     client, store = ad._session(client, store)
@@ -1349,7 +1359,7 @@ def ask_to_sign(call, sub: str, required: bool) -> dict:
 def set_reviewers(db: DB, plan_id: str, reviewers: Any, *, client=None, store=None) -> dict:
     """Replace the required and optional reviewers of a shared plan. Returns the link."""
     p = plan_docs._plan(db, plan_id)
-    _review_open(p)
+    _review_open(db, p)
     people = _reviewers(reviewers)
     if plans.is_quiet(db, p["id"]):
         return _want_reviewers(db, p, people)
@@ -1681,6 +1691,13 @@ def _anchors(view: dict, ours: dict | None) -> dict[str, str]:
     return out
 
 
+def kept_text(field: str, text: str) -> str:
+    """A revision's ``field`` ("lede", or "markdown" for a section's source) as an import of it from
+    the Library keeps it (:func:`_readable`): secrets masked, line ends LF, no outer whitespace. Two
+    texts that are the same in this form are the same text, whichever side holds them."""
+    return plan_docs._body_text(mask_data({field: text})[field], field, math.inf).strip()
+
+
 def _readable(view: dict, ours: dict | None = None) -> dict:
     """The Library's head as a revision of this plan: held to what a
     supervisor's proposal must be, because it is drawn and shown here, and
@@ -1712,7 +1729,7 @@ def _require_share_head(c, plan_id: str, share_: dict) -> None:
 
 def _written_past(db: DB, plan_id: str, local_rev: int) -> bool:
     """Whether the plan has a stored revision past ``local_rev``, the one the Library holds."""
-    return db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>?",
+    return db.conn.execute(f"SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>? AND {plan_docs.REVISION}",
                            (plan_id, local_rev)).fetchone() is not None
 
 
@@ -1975,6 +1992,20 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         log.info("shared doc %s: %s refused (%s)", head.doc_id, tail, resp.get("error"))
 
 
+def as_built_write(write, body: dict, **marks) -> tuple[int, dict]:
+    """``write(body)`` for a version updated to match the code (brindle.plan_as_built): marked
+    ``as_built``, so the Library tells its approvers and asks nobody. A Library that doesn't know the
+    mark (422), or refuses it for this version (not_approved: a new review rule covers it, say),
+    takes it as any other version, which its approvers are asked about. ``marks``: what only a
+    Library that knows the mark takes, whichever way it is sent."""
+    status, resp = write({**body, "as_built": True, **marks})
+    if status == 422:
+        return write(body)
+    if status == 409 and resp.get("error") == "not_approved":
+        return write({**body, **marks})
+    return status, resp
+
+
 def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
     sent = _payload(_content(content), client)
     status, resp = write("/revisions", sent)
@@ -2065,7 +2096,12 @@ def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
     since the read, or if the Library refused the text for good (kept on the
     share: _note_refused), so what the person wrote still goes on the head."""
     content = plan_docs.revision(db, plan_id, rev)
-    status, resp, sent = _write_revision(head.write, content, head.client)
+    write = head.write
+    if db.conn.execute("SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND as_built_commit IS NOT NULL",
+                       (plan_id, rev)).fetchone():
+        def write(tail: str, body: dict) -> tuple[int, dict]:
+            return as_built_write(lambda b: head.write(tail, b), body)
+    status, resp, sent = _write_revision(write, content, head.client)
     if status == 409 and resp.get("error") == "stale":
         head.view = {**head.view, "rev": resp.get("rev")}
         return False
@@ -2246,6 +2282,9 @@ def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | 
         # With a live draft the text changes only there: the Library refuses revisions.
         drafting = bool(view.get("draft"))
         pushed = not drafting and _send_text(db, p["id"], head)
+        from brindle import plan_as_built
+
+        plan_as_built.reach_library(db, p, head, drafting)     # before the threads: it files one
         _send_threads(db, p["id"], share_["owner"], head, plan_docs.draft(db, p) if drafting else None, acked)
         _send_actions(db, p["id"], head, drafting, acked)
         from brindle import plan_answers
@@ -2381,12 +2420,17 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     the revision read here, in one transaction. Returns 1 if it ran."""
     if replica is None or p["state"] != "open" or share_["local_rev"] == p["rev"]:
         return 0
+    from brindle import plan_as_built
+
+    if plan_as_built.unsent_version(db.conn, p["id"], p["rev"]) is not None:
+        return 0        # a version made here: it goes into the draft and is frozen there (reach_library)
     if not _written_past(db, p["id"], share_["local_rev"]):
         return 0        # a new draft nobody has written in yet (plans.start_draft): its version's own text
     ours = plan_docs.revision(db, p["id"])
     new = _readable(view, ours)
     authors = {r["author"] for r in db.conn.execute(
-        "SELECT author FROM plan_revisions WHERE plan_id=? AND rev>?", (p["id"], share_["local_rev"]))}
+        f"SELECT author FROM plan_revisions WHERE plan_id=? AND rev>? AND {plan_docs.REVISION}",
+        (p["id"], share_["local_rev"]))}
     by = plan_docs.SUPERVISOR if authors == {plan_docs.SUPERVISOR} else plan_docs.PERSON
     texts = replica.sections()
     onto = {**new, "lede": texts.get(plan_docs.LEDE, new["lede"]),
@@ -2560,7 +2604,7 @@ def sign_off(db: DB, plan_id: str, rev: Any, *, version: Any = None, client=None
     ``version`` is the frozen version on screen: the sync may bring it in as a
     new revision, which is then the one signed. Returns the link."""
     p = plan_docs._plan(db, plan_id)
-    _review_open(p)
+    _review_open(db, p)
     version = plans._version(version)
     if plans.came_in_as(db, p, version):
         rev = p["rev"]          # an earlier sync brought the version on screen in: it is this revision
@@ -2884,6 +2928,9 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
                                " WHERE s.doc_id IS NOT NULL AND ((a.id IS NOT NULL AND (p.state IN ('open','redirected')"
                                " OR (p.state='approved' AND ? IN (json_extract(s.review, '$.owner.id'),"
                                " json_extract(s.review, '$.build.by.id')))))"
+                               # A version updated to match the code that the Library doesn't have yet.
+                               " OR (p.state<>'taken' AND EXISTS (SELECT 1 FROM plan_versions v WHERE v.plan_id=p.id"
+                               " AND v.rev=p.rev AND v.as_built_commit IS NOT NULL AND v.library_rev IS NULL))"
                                " OR (a.id IS NULL AND p.state<>'taken' AND s.owner=?"
                                " AND json_extract(s.review, '$.owner.id')=s.owner"
                                " AND json_extract(s.review, '$.awaiting_owner_sync')=1))",

@@ -36,7 +36,8 @@ def claude(db, repo, monkeypatch):
 
 
 def _route(ws):
-    cfg = RepoConfig(routing={"heavy": [WORKER, "dev.gpt"]}, routing_locked={"heavy": True})
+    cfg = RepoConfig(routing={"heavy": [WORKER, "dev.gpt"]}, routing_locked={"heavy": True},
+                     routing_rules=False)
     return cascade.workers(cfg, ws.repo_root, "heavy")
 
 

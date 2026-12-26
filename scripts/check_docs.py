@@ -22,7 +22,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 # RepoConfig fields that hold computed provenance/diagnostics rather than config keys.
-_INTERNAL_CONFIG_FIELDS = frozenset({"permission_policy_source", "routing_sources"})
+_INTERNAL_CONFIG_FIELDS = frozenset({"permission_policy_source", "routing_sources", "migrated_lists"})
 
 # User-level keys read directly via user_settings().get(...) without a module constant.
 _EXTRA_USER_CONFIG_KEYS = frozenset({

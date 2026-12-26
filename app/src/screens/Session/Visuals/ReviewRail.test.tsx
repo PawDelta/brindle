@@ -476,3 +476,14 @@ it("places library actions in the planning toolbar and switches source from its 
   await act(async () => fireEvent.click(within(screen.getByTestId("plan-mode-menu")).getByTestId("doc-markdown-switch")));
   expect(screen.getByTestId("doc-markdown")).toBeTruthy();
 });
+
+it("offers an approver neither sign-off nor a change request on a version updated to match the code", async () => {
+  const plan: SharedDesign = { ...visual, id: "built", state: "open", markdown: "", lede: "Summary", decisions: [], sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
+    gate: { state: "closed", required: 0, signed: 0, waiting_on: [], reviewers: [{ sub: "alice", required: false, status: "waiting" }] },
+    me: "alice", author: "sam", can_comment: true, can_sign_off: false, signed_off: false };
+  render(<SharedDesignReader client={{ libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan, writeSharedDesign: async () => plan }} docId={plan.id} onBack={() => {}} />);
+  const status = await screen.findByTestId("plan-status");
+  expect(status.dataset.stage).toBe("as-built");
+  expect(screen.queryByRole("button", { name: "Request changes" })).toBeNull();
+  expect(screen.queryByTestId("plan-sign-off")).toBeNull();
+});

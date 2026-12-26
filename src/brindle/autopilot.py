@@ -54,7 +54,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
-from brindle import bus, check_share, engineering, escapes, filelock, knowledge, paths, pidctl, session_switch, spawn
+from brindle import bus, check_share, engineering, escapes, filelock, knowledge, paths, pidctl, quota, session_switch, spawn
 from brindle.db import (GOAL_REACHED_MARK, SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace,
                         check_state)
 from brindle.profiles import load_profile, reading_for_routing
@@ -709,6 +709,31 @@ def for_agent(db: DB, agent_id: str) -> Autopilot | None:
     return db.get_autopilot(root_of(db, agent_id))
 
 
+def saving_cycles(forecasts: Iterable[quota.Forecast]) -> set[tuple[str, str, float]]:
+    """The account windows holding token saving's gate (``saves_tokens``) open:
+    what turning saving off for a session covers, and so whether there is
+    anything to turn off."""
+    from brindle import provider_health
+
+    now = time.time()
+    return {(forecast.provider, window.scope, window.resets_at)
+            for forecast in forecasts if forecast.state == "shortfall"
+            for window in forecast.windows
+            if quota.account_scope(window.scope) and window.reason != "overage_available"
+            and provider_health.window_closing(window.used, window.resets_at, now)}
+
+
+def set_session_token_saving(db: DB, agent_id: str, enabled: bool,
+                             forecasts: Iterable[quota.Forecast] = ()) -> bool:
+    """Set the session switch using its current forecasts and return its effective state."""
+    root = root_of(db, agent_id)
+    if enabled:
+        db.set_session_token_saving(root)
+    elif cycles := saving_cycles(forecasts):
+        db.set_session_token_saving(root, cycles)
+    return db.session_token_saving(root)
+
+
 def enable(db: DB, root_id: str, ws: Workspace, *, claim: bool = True) -> Plan | None:
     """Initialize a new session's goal driver. With ``claim``, a hand-written
     ``.brindle/goals.md`` becomes this session's goal (and file), and is returned:
@@ -1158,15 +1183,17 @@ class _QuotaWait(str):
 
 def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
                  weight: str | None = None, *, workspace: Workspace | None = None,
-                 resolved: tuple[str, str | None] | None = None, profile=None, agent=None) -> str | None:
+                 resolved: tuple[str, str | None] | None = None, user_library: bool = False,
+                 profile=None, agent=None) -> str | None:
     """Why routing skips profile ``name`` (its provider is in
     ``exclude_providers``, its CLI isn't installed or
     signed in, its provider has a quota or health block, it would break a budget
     (``gate``: a ``brindle.budget.Gate``), it doesn't exist), or None if it's usable."""
     from brindle import quota
 
+    library = None if user_library else repo_root
     try:
-        p = profile or load_profile(name, repo_root)
+        p = profile or load_profile(name, library)
     except KeyError:
         source = cfg.routing_sources.get(weight or "", "DEFAULT_ROUTING")
         return f"no profile {name} in {source}, skipped {name}"
@@ -1180,8 +1207,11 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     ws = workspace or Workspace("preflight", repo_root, "preflight", "root", "", None,
                                 repo_root, None, "", 0.0)
     try:
+        account = {"skip_unrunnable": True} if cfg.skip_unrunnable and p.provider in ("codex", "antigravity") else {}
+        if user_library:
+            account["user_library"] = True
         composed = {"profile": profile, "agent": agent} if profile is not None else {}
-        problem = agents.model_problem(name, ws, **composed, **({"resolved": resolved} if resolved else {}))
+        problem = agents.model_problem(name, ws, **account, **composed, **({"resolved": resolved} if resolved else {}))
     except agents.AgentError as e:
         problem = str(e)
     if problem:
@@ -1190,7 +1220,7 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
 
     cli = CLI_FOR_PROVIDER.get(p.provider)
     # Use the same provider availability check as reviewer routing.
-    model = resolved[1] if resolved else effective_profile_model(p, repo_root) or None
+    model = resolved[1] if resolved else effective_profile_model(p, library) or None
     health = provider_health.check(p.provider, model=model,
                                    profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli))
     if health.state == provider_health.SIGNED_OUT:
@@ -1253,6 +1283,44 @@ def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling
     return order, remaining, skipped, over
 
 
+def _saving_forecast(name: str, repo_root: str, resolved: tuple[str, str | None] | None,
+                     now: float, *, user_library: bool = False,
+                     shown: dict[str, quota.Quota] | None = None) -> quota.Forecast | None:
+    """The forecast ``name``'s new work is judged on. ``shown``: each provider's
+    reading already forecast; the same one is forecast again only for a cap on
+    this profile's model, and another one (its own subscription) always."""
+    from brindle import policy, provider_health
+
+    profile = load_profile(name, None if user_library else repo_root)
+    provider = resolved[0] if resolved else profile.provider
+    if provider not in quota.PROVIDERS or provider == "native":
+        return None
+    reading = quota.get(provider, repo_root=repo_root, env=profile.env, auth=profile.auth, now=now)
+    if reading is None:
+        return None
+    seen = shown is not None and reading == shown.get(provider)
+    if seen and not any(w.name for w in reading.windows):
+        return None
+    model = resolved[1] if resolved else policy._profile_fields(
+        name, repo_root, resolve_version=True, user_library=user_library)[1]
+    if shown is not None and not any(provider_health._window_applies(w, model) for w in reading.windows):
+        if seen:
+            return None
+        model = None    # the account's own windows: one forecast, however many profiles read it
+    return quota.forecast(reading, model=model, now=now)
+
+
+def saves_tokens(low: quota.Forecast | None, repo_root: str, now: float, *,
+                 env: dict[str, str] | None = None, auth: str | None = None) -> bool:
+    """Token saving's gate, for dispatch and what the app says of it: ``low`` is
+    forecast to run short, and its account (``env``, ``auth``) has an account-wide
+    window measured at provider_health.CLOSING_PERCENT. A forecast alone moves nothing."""
+    from brindle import provider_health
+
+    return (low is not None and low.state == "shortfall"
+            and provider_health.closing(low.provider, now=now, repo_root=repo_root, env=env, auth=auth) is not None)
+
+
 @reading_for_routing(join=True)     # every candidate is judged from the same profiles and environment
 def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task: str | None,
                      files: list[str] | None,
@@ -1260,7 +1328,9 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
                      ceiling: str | None = None, design_heavy: bool = False,
                      goal: dict | None = None, after: list[str] | None = None,
                      policy: dict | None = None, agent: str | None = None,
-                     pin: str | None = None) -> tuple[str | None, bool, str]:
+                     pin: str | None = None,
+                     saving: bool = False, saving_from: str | None = None,
+                     preview: bool = False, user_library: bool = False) -> tuple[str | None, bool, str]:
     """(profile, learned, why) for a task of ``weight``; profile is None when
     every candidate for the tier is out. ``decision`` gets the ``baseline``
     (the pick without learning). It gets ``over_budget`` and ``quota_waits``
@@ -1273,17 +1343,18 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     ``branch``, ``actor``), asked of each candidate as a fresh assign would;
     the delegation's own policy guard still decides the final pick.
     ``agent``: who does the task (an agent profile, joined to the pick at
-    launch); its own ``agent_models`` order for ``weight``, when set, is the
-    pool, locked like ``routing_locked``. The learner is told who it is."""
+    launch); its runnable ``agent_models`` pins take priority over a size
+    preference. The learner weighs the remaining automatic choices."""
     from brindle import cascade, learning, policy as pol, routing_goal
 
-    own_order = cascade.agent_pool(cfg, repo_root, agent, weight, ceiling)
-    locked = bool(cfg.routing_locked.get(weight)) or own_order is not None
+    own_order = (cfg.agent_models.get(agent, {}).get(weight) or None) if agent else None
+    locked = cfg.routing_rules is False and (bool(cfg.routing_locked.get(weight)) or own_order is not None)
     if goal is None and not locked:
         goal = routing_goal.for_learner(repo_root)
     ctx = dict(policy or {})
     model_fields = ctx.get("model_fields")
     workspace = ctx.get("workspace")
+    library = None if user_library else repo_root
     try:
         running = pol.running_workers(db, repo_root)
     except Exception:  # noqa: BLE001 - the policy decides what an unknown count means
@@ -1299,17 +1370,21 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
 
     def availability(name: str) -> str | None:
         return _unavailable(name, cfg, repo_root, gate, weight, workspace=workspace,
-                            resolved=model_fields(name) if model_fields else None)
+                            resolved=model_fields(name) if model_fields else None,
+                            **({"user_library": True} if user_library else {}))
 
     try:
         # With a learner, every replacement is checked so it can weigh them all.
-        learner = not locked and learning.plugin(cfg, repo_root) is not None
+        learner = cfg.routing_rules is False and not locked and learning.plugin(cfg, repo_root) is not None
     except Exception:  # noqa: BLE001 - no learner: the table's order stands
         learner = False
-    found = cascade.workers(cfg, repo_root, weight, gate=gate, ceiling=ceiling, design_heavy=design_heavy,
+    found = cascade.workers(cfg, library, weight, gate=gate, ceiling=ceiling, design_heavy=design_heavy,
                             **({"provider": pin} if pin else {}),
                             after=after or (), weights=goal, policy=refusal, full=learner, agent=agent,
-                            **({"availability": availability} if workspace else {}))
+                            **({"availability": ctx.get("availability") or availability}
+                               if workspace or preview else {}))
+    if preview and decision is not None:
+        decision["cascade"] = found
     order, remaining = found.pool, found.order
     own = set(own_order if own_order is not None else tier_order(cfg, weight))
     over = {n: why for n, why in found.skipped if why.startswith("over budget")}
@@ -1326,7 +1401,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     if not remaining:
         if decision is not None:
             decision["quota_waits"] = [why for why in skipped if isinstance(why, _QuotaWait)]
-        if found.policy_refused and decision is not None:
+        if found.policy_refused and decision is not None and not preview:
             # Audit the policy denial for the candidate that could otherwise have run.
             name = found.policy_refused[0]
             resolved = model_fields(name) if model_fields else None
@@ -1339,7 +1414,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
         return None, False, f"every {weight} candidate{constraint} was out ({'; '.join(skipped) or 'none configured'})"
     if not in_tier:
         skipped.insert(0, f"every {weight} candidate was out, so the cascade went on")
-    if locked:
+    if locked or found.preferred:
         pick, reason = None, None   # the owner pinned this tier (or the agent's own order): learning never overrides it
     else:
         # The cascade's order (the measured table, on the goal's weights) is
@@ -1355,6 +1430,40 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     name = pick or remaining[0]
     if decision is not None:
         decision["baseline"] = remaining[0]
+        if preview:
+            decision["learned_pick"] = pick
+
+    if saving and not locked and not found.preferred:
+        now = time.time()
+
+        def forecast(candidate):
+            return _saving_forecast(candidate, repo_root, model_fields(candidate) if model_fields else None, now,
+                                    **({"user_library": True} if user_library else {}))
+
+        normal = saving_from or name
+        low = forecast(normal)
+        account = load_profile(normal, None if user_library else repo_root) if low else None
+        if account and saves_tokens(low, repo_root, now, env=account.env, auth=account.auth):
+            from brindle import budget, pricing
+
+            candidates = [normal, *(candidate for candidate in remaining if candidate != normal)]
+            forecasts = {candidate: found for candidate in candidates[1:] if (found := forecast(candidate))}
+            forecasts[normal] = low
+            extra = pricing.repo_overrides(repo_root)
+            costs = {candidate: budget.typical(price) for candidate, projection in forecasts.items()
+                     if (price := pricing.price_for(projection.model, extra)) is not None}
+            alternative = quota.forecast_order(candidates, forecasts, costs)[0]
+            if alternative != normal:
+                if decision is not None:
+                    decision["token_saving"] = True
+                if preview:
+                    return alternative, False, ""
+                info_str = model_cost_info(alternative, cfg, repo_root,
+                                           resolved=model_fields(alternative) if model_fields else None)
+                return alternative, False, f"{weight.title()} job → {info_str}, picked to save subscription tokens"
+
+    if preview:
+        return name, bool(pick), ""
 
     info_str = model_cost_info(name, cfg, repo_root, resolved=model_fields(name) if model_fields else None)
 
@@ -1368,9 +1477,11 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     return name, bool(pick), why
 
 
-def effective_profile_model(p, repo_root: str | None = None, default: str | None = None) -> str:
+def effective_profile_model(p, repo_root: str | None = None, default: str | None = None, *,
+                            env: dict[str, str] | None = None) -> str:
     """Resolve the model from the profile, an explicit launch default, or the
-    environment, with managed route settings taking precedence."""
+    environment, with managed route settings taking precedence. ``env``: the
+    environment the agent will have, read instead of this process's own."""
     from brindle import profiles
 
     prof = p
@@ -1402,7 +1513,7 @@ def effective_profile_model(p, repo_root: str | None = None, default: str | None
                     break
     if not m:
         for k in provider_keys:
-            val = os.environ.get(k)
+            val = (os.environ if env is None else env).get(k)
             if val and val.strip():
                 m = val.strip()
                 break
@@ -1619,9 +1730,10 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
 
     learned = False
     routed: dict = {}
+    root = root_of(db, caller_id) if caller_id and not name else None
+    saving = bool(root and cfg.make_it_last and db.session_token_saving(root))
     if not name:
-        root = root_of(db, caller_id)
-        pending = next((m for m in db.milestones(root) if m.status != "passed"), None)
+        pending = next((m for m in db.milestones(root or "") if m.status != "passed"), None)
         m_profile, person_pick = model_choice.milestone_profile(db, root, pending, repo_root) if pending else (None, False)
         if m_profile and weight:
             if who is None and (milestone_agent := routed_agent(m_profile, repo_root)):
@@ -1671,16 +1783,16 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             from brindle import budget
 
             gate = budget.Gate(db, cfg, repo_root, caller_id)
-            unavailable = gate.unavailable_reason
-            if unavailable:
+            budget_reason = gate.unavailable_reason
+            if budget_reason:
                 picked, learned, note = None, False, ""
             else:
                 picked, learned, note = _route_by_weight(db, cfg, repo_root, weight, task, files, routed, gate,
                                                          ceiling=ceiling, policy=ctx, pin=pin,
-                                                         agent=who, **options)
+                                                         agent=who, saving=saving, **options)
             quota_waits = routed.get("quota_waits", ())
-            if unavailable or routed.get("over_budget"):
-                message = (f"Not started: {unavailable}." if unavailable
+            if budget_reason or routed.get("over_budget"):
+                message = (f"Not started: {budget_reason}." if budget_reason
                            else budget.refusal(routed["over_budget"], quota_waits=quota_waits))
                 try:
                     need_user(db, root_of(db, caller_id), message)
@@ -1726,6 +1838,22 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                     if why is not None:
                         why.append(f"fallback profile {name} capped to {info(candidates[0])} by max_weight {ceiling}")
                     name = candidates[0]
+            if saving:
+                low = _saving_forecast(name, repo_root, model_fields(name) if model_fields else None, time.time())
+                if low and low.state == "shortfall":
+                    from brindle import budget
+
+                    gate = budget.Gate(db, cfg, repo_root, caller_id)
+                    if not gate.unavailable_reason:
+                        preference: dict = {}
+                        alternative, _, note = _route_by_weight(
+                            db, cfg, repo_root, profile_weight(name, cfg, repo_root), task, files, preference, gate,
+                            ceiling=ceiling, policy=ctx, pin=pin, saving=True, saving_from=name, **options)
+                        if alternative and preference.get("token_saving"):
+                            name, learned = alternative, False
+                            routed["token_saving"] = True
+                            if why is not None:
+                                why.append(note)
             routed.setdefault("baseline", default or name)
         routed["prior"] = learned and learning.used_prior(cfg, repo_root)
     if ceiling and weight_order[profile_weight(name, cfg, repo_root)] > weight_order[ceiling]:
@@ -1779,6 +1907,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                         demoted_from=routed.get("demoted_from"))
         if model_fields and (resolved := model_fields(name)):
             decision["resolved"] = resolved
+        if routed.get("token_saving"):
+            decision["token_saving"] = True
     if why is not None:
         info_str = info(name)
         if info_str and not any("cost tier" in w for w in why):

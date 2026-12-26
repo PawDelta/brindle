@@ -25,12 +25,12 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function daemon(start: PlanOwnershipDTO) {
+function daemon(start: PlanOwnershipDTO, design: object = {}) {
   const state = { ownership: start };
   const client = {
     docs: vi.fn(async () => ({ docs: docs.map((d) => ({ ...d })) })),
     doc: vi.fn(async (id: string) => ({ ...docs.find((d) => d.id === id), files: [], mentions: [], shared_with: [],
-      design: { rev: 3, ready: true, sign_offs: [{ sub: "u_maya", rev: 3 }], ownership: state.ownership } })),
+      design: { rev: 3, ready: true, sign_offs: [{ sub: "u_maya", rev: 3 }], ownership: state.ownership, ...design } })),
     docScopes: async () => ({ scopes: [] }),
     docResults: async () => ({ days: 30, minimum: 5, enough: false, briefed: 0, large: 0, compared: 0, similar: 0, with_brief: null, without_brief: null }),
     meta: async () => ({ api_version: "1.1" }),
@@ -97,6 +97,22 @@ it("shows a card moved back elsewhere where the Library has it, not where this c
   d.state.ownership = APPROVED;    // moved back from the plan reader, or by a teammate
   act(() => libraryChanged());
   await waitFor(() => expect(column()).toBe("approved"));
+});
+
+it("shows a teammate's as-built plan as built, with no Build, and a built one still in Building", async () => {
+  const can = { ...NOTHING, build: true, release: true };
+  // Nobody signs an as-built version, and this machine has no copy of the plan: only the Library's design says it.
+  await board(daemon(block({ moved: null, can }), { sign_offs: [], as_built: true }));
+  expect(column()).toBe("approved");
+  expect(card().querySelector("[data-as-built]")).not.toBeNull();
+  expect(card().querySelector("[data-action=release]")).not.toBeNull();
+  expect(card().querySelector("[data-action=build]")).toBeNull();
+  cleanup();
+
+  const { build } = (buildReply.body as unknown as PlanOwnershipReplyDTO).ownership;
+  await board(daemon(block({ moved: null, build, can }), { sign_offs: [], as_built: true }));
+  expect(column()).toBe("building");
+  expect(card().querySelector("[data-action=build]")).toBeNull();
 });
 
 it("offers no move, and no empty footer, when the viewer may not move the card", async () => {
