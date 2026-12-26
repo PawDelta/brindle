@@ -82,3 +82,13 @@ it("offers plans before other documents, and an unshared draft only as one to sh
   expect(unshared.map((option) => option.value)).toEqual([draft.doc_id]);
   expect(unshared[0].text).toContain(draft.title);
 });
+
+it("keeps a private plan nobody linked out of the panel's own picker", async () => {
+  await open();
+  const panel = within(screen.getByTestId("plans-panel"));
+  await panel.findByRole("button", { name: "1 drafting" });
+  fireEvent.click(panel.getByRole("button", { name: "Link a plan" }));
+  const offered = [...panel.getByRole<HTMLSelectElement>("combobox", { name: "Plan to link" }).options].map((option) => option.value);
+  expect(offered).toContain(older.doc_id);
+  expect(offered).not.toContain(unlinked.doc_id);
+});

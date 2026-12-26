@@ -7,12 +7,14 @@ interface ChannelPlanVisibility {
   channel: Pick<ChatConvDTO, "links">;
   teamIds: ReadonlySet<string>;
   linkedDocIds: ReadonlySet<string>;
-  inaccessibleDocIds?: ReadonlySet<string>;
+  /** Linked by a message or the channel's feed, and openable. A picker may widen linkedDocIds, never this. */
+  openLinkedIds?: ReadonlySet<string>;
   org: string | null;
   titleOnly?: ReadonlyMap<string, string>;
 }
 
 export interface ChannelPlansInput extends ChannelPlanVisibility {
+  inaccessibleDocIds?: ReadonlySet<string>;
   docs: readonly AnalysisDoc[];
   records: ReadonlyMap<string, DesignRecord>;
   queue: Queue;
@@ -54,26 +56,26 @@ export function channelPlanLinks(messages?: readonly ChatPostDTO[], openableIds?
   }
   // The channel's feed is read again as access changes; a loaded message keeps the answer it came with.
   for (const id of openableIds ?? []) inaccessibleDocIds.delete(id);
-  return { linkedDocIds, inaccessibleDocIds };
+  const openLinkedIds = new Set([...linkedDocIds].filter((id) => !inaccessibleDocIds.has(id)));
+  return { linkedDocIds, inaccessibleDocIds, openLinkedIds };
 }
 
 /* The channel's Board and Plans rail list the same plans: one linked here that the person can open, whoever else
    it is shared with, or one shared with a channel team. A repository match alone needs an organization share. */
-export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefined, { channel, teamIds, linkedDocIds, inaccessibleDocIds, org, titleOnly }: ChannelPlanVisibility): boolean {
+export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefined, { channel, teamIds, linkedDocIds, openLinkedIds, org, titleOnly }: ChannelPlanVisibility): boolean {
   if (titleOnly?.has(doc.id) || doc.archived || doc.local_only || doc.draft || (doc.kind !== "plan" && !isPlanDoc(doc, record))) return false;
-  const linked = linkedDocIds.has(doc.id);
-  if (linked && !inaccessibleDocIds?.has(doc.id)) return true;
+  if (openLinkedIds?.has(doc.id)) return true;
   const scopes = [doc.scope, ...(doc.scopes ?? []), ...(record?.shared_with ?? [])];
   const linkedRepo = !!doc.plan_repo && channel.links?.some((link) => doc.plan_repo === link.address || doc.plan_repo === link.repo_root);
   return scopes.some((scope) => scope?.kind === "group" && teamIds.has(scope.id))
-    || (scopes.some((scope) => scope?.kind === "org" && scope.id === org) && (linked || !!linkedRepo));
+    || (scopes.some((scope) => scope?.kind === "org" && scope.id === org) && (linkedDocIds.has(doc.id) || !!linkedRepo));
 }
 
 export function channelPlanRows(input: ChannelPlanVisibility & Pick<ChannelPlansInput, "docs" | "records">): AnalysisDoc[] {
   return latestRows(input.docs.filter((doc) => showsChannelPlan(doc, input.records.get(doc.id), input)), input.records);
 }
 
-export function channelBoardRows(input: ChannelPlanVisibility & Pick<ChannelPlansInput, "docs" | "records" | "queue" | "now">) {
+export function channelBoardRows(input: ChannelPlanVisibility & Pick<ChannelPlansInput, "docs" | "records" | "queue" | "now" | "inaccessibleDocIds">) {
   const visible: AnalysisDoc[] = [];
   const unavailable: { id: string; title: string }[] = [];
   for (const doc of newestFirst(channelPlanRows(input))) {

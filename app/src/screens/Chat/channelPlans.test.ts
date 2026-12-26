@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { AnalysisDoc, DocHistoryEntry } from "../../api/client";
 import type { DesignRecord } from "../Library/libraryStages";
-import { groupChannelPlans, showsChannelPlan, type ChannelPlanGroups, type ChannelPlansInput } from "./channelPlans";
+import { channelPlanLinks, groupChannelPlans, showsChannelPlan, type ChannelPlanGroups, type ChannelPlansInput } from "./channelPlans";
 
 it("uses the first applicable group for the channel's visible plans", () => {
   const now = 1_800_000_000;
@@ -56,8 +56,10 @@ it("uses the first applicable group for the channel's visible plans", () => {
   const input: ChannelPlansInput = {
     channel: { links: [{ address: "github.com/acme/search", repo_root: "/search" }] },
     teamIds: new Set(["search"]),
-    linkedDocIds: new Set(["company-linked", "private-linked", "private-without-access", "linked-without-access"]),
-    inaccessibleDocIds: new Set(["linked-without-access", "private-without-access"]),
+    ...channelPlanLinks([{ seq: 1, library: [
+      { doc: "company-linked", access: true }, { doc: "private-linked", access: true },
+      { doc: "private-without-access", access: false }, { doc: "linked-without-access", access: false },
+    ] }]),
     org: "acme",
     docs, records, me: "me", now,
     queue: new Map([["approval", "review"]]),
