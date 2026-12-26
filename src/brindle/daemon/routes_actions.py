@@ -3430,12 +3430,16 @@ def unshare_doc(db: DB, params: dict, body: Body) -> Any:
     if kept is None or not kept.get("server_id"):
         return docs_api("DELETE", _doc_path(params, "share", kind, scope_id), repo=repo)
     server = {"id": kept["server_id"]}
-    got = docs_api("DELETE", _doc_path(server, "share", kind, scope_id), repo=repo)
     shared = [s for s in kept.get("shared") or [] if s != {"kind": kind, "id": scope_id}]
+    copy_goes = not shared and library_on_this_mac(repo)
+    if copy_goes:           # read first: when this fails, nothing has changed
+        mine = docs_api("GET", "/analysis-docs", repo=repo, scope="user", query={"archived": "1"}).get("docs") or []
+        archived_at = next((d.get("archived_at") for d in mine if d.get("doc_id") == server["id"]), None)
+    got = docs_api("DELETE", _doc_path(server, "share", kind, scope_id), repo=repo)
     local_library.update(params["id"], shared=shared)
-    if not shared and library_on_this_mac(repo):
-        docs_api("DELETE", _doc_path(server), repo=repo)
-        local_library.update(params["id"], server_id=None)
+    if copy_goes:
+        local_library.drop_server_copy(params["id"], archived_at,
+                                       lambda: docs_api("DELETE", _doc_path(server), repo=repo))
     return got
 
 
@@ -3591,6 +3595,49 @@ def _doc_has_shares(doc: dict) -> bool:
                for scope in doc.get("scopes") or [])
 
 
+def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = None) -> dict:
+    """Archive or restore Library doc ``doc_id`` for this person. The server keeps the archive of a
+    doc it has (a doc kept on this Mac: of its server copy). For one it doesn't have, or can't archive,
+    this device does: the local plan's archive (plans.archive), or the kept doc's own record.
+    Restoring clears them all."""
+    from brindle import bus, plans
+    from brindle.daemon import routes_read
+    from brindle.pro import local_library
+    from brindle.pro.analysis_docs import Refused
+
+    kept = local_library.get(doc_id) or local_library.holding(doc_id)      # a team's view names the server copy
+    server_id = doc_id if kept is None else kept.get("server_id")
+    doc = kept if kept is not None else docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
+    [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
+    on_server = False
+    if server_id:
+        try:
+            docs_api("POST", _doc_path({"id": server_id}, "archive" if archived else "unarchive"), repo=repo)
+            on_server = True
+        except ServiceError as e:
+            refused = e.__cause__
+            if (row is None and kept is None) or not (isinstance(refused, Refused) and refused.keeps_no_archive):
+                raise
+    here = archived and not on_server
+    if row is not None and (here or not archived):
+        (plans.archive if archived else plans.unarchive)(db, row["id"])
+    if kept is not None:
+        local_library.update(kept["doc_id"], archived_at=(kept.get("archived_at") or time.time())
+                             if here and row is None else None)
+    if on_server or kept is not None:
+        routes_read.forget_listings()     # a kept listing has the old answer
+        bus.publish(db, "library.plan_archive_changed", doc_id=doc_id)
+    return {"doc_id": doc_id, "archived": archived}
+
+
+def archive_doc(db: DB, params: dict, body: Body) -> Any:
+    return set_doc_archived(db, params["id"], True, repo=params.get("repo"))
+
+
+def unarchive_doc(db: DB, params: dict, body: Body) -> Any:
+    return set_doc_archived(db, params["id"], False, repo=params.get("repo"))
+
+
 def archive_plan(db: DB, params: dict, body: Body) -> Any:
     from brindle import plans
 
@@ -3625,7 +3672,7 @@ def delete_kept_plan(db: DB, params: dict, body: Body) -> Any:
         if account is not None and (linked or mirrored or save_started or (plan["state"] == "approved" and not local)):
             try:
                 found = docs_api("GET", "/analysis-docs", repo=repo, scope="user",
-                                 query={"session": plan["root_id"]})
+                                 query={"session": plan["root_id"], "archived": "1"})
                 remote = {d["doc_id"]: d for d in found.get("docs") or [] if matches(d)}
             except ServiceError as e:
                 if e.code != "not_entitled":
@@ -4610,6 +4657,8 @@ ROUTES = [
     _post("/analysis-docs/{id}/share", share_doc),
     Route("/v1/analysis-docs/{id}/share", _endpoint(unshare_doc), methods=["DELETE"]),
     _post("/analysis-docs/{id}/export", export_doc),
+    _post("/analysis-docs/{id}/archive", archive_doc),
+    _post("/analysis-docs/{id}/unarchive", unarchive_doc),
     Route("/v1/analysis-docs/{id}", _endpoint(delete_doc), methods=["DELETE"]),
     Route("/v1/plans/{id}", _endpoint(delete_kept_plan), methods=["DELETE"]),
     _post("/plans/{id}/archive", archive_plan),
