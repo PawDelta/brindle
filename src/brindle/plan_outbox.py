@@ -191,7 +191,7 @@ def undelivered_questions(db, owner):
         "ORDER BY seq", (owner, owner)).fetchall()
 
 
-def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=None):
+def deliver(db, owner, doc, send, load, *, org_id=None, item=None, legacy=False, observed=None):
     """Persist before sending. A read can supply evidence keyed by its unconfirmed client IDs.
 
     A question (``question`` in its body) is kept with the ID the Library saved it as, so its one
@@ -343,10 +343,11 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
 
                         if requested:
                             wait_changed = inbox_waiting.remember_revision(
-                                tx, owner, doc, body["rev"], evidence,
+                                tx, owner, doc, body["rev"], evidence, org_id=org_id,
                                 thread_id=target.get("thread_item"), feed=feed or {}, now=time.time())
                         else:
-                            wait_changed = inbox_waiting.confirm_signoff(tx, owner, doc, body["rev"], evidence)
+                            wait_changed = inbox_waiting.confirm_signoff(
+                                tx, owner, doc, body["rev"], evidence, org_id=org_id)
                     tx.execute("UPDATE plan_outbox SET state='sent', sent_at=NULL, payload=? WHERE seq=?",
                                (json.dumps(target), row["seq"]))
                 if wait_changed:

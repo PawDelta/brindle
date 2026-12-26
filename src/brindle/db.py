@@ -1058,6 +1058,7 @@ CREATE TABLE IF NOT EXISTS inbox_team_changes (
 -- Confirmed change requests this account sent. Outbox receipts can be pruned.
 CREATE TABLE IF NOT EXISTS inbox_revision_waits (
     owner TEXT NOT NULL,
+    org_id TEXT,
     doc_id TEXT NOT NULL,
     title TEXT NOT NULL,
     author TEXT NOT NULL,

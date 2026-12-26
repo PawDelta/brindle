@@ -1,12 +1,13 @@
 import json
 import sqlite3
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
 from brindle import inbox_waiting, plan_outbox
 from brindle.db import Agent, DB, Task, Workspace
-from brindle.pro import license, review_queue
+from brindle.pro import license, review_queue, shared_reader
 from brindle.service import inbox
 
 
@@ -118,6 +119,26 @@ def test_waiting_plan_read_failure_is_distinct_from_no_account(db, add_plan):
         inbox_waiting.items(db, "me", can_open_session=lambda _: True)
 
 
+@pytest.mark.variant("matching account IDs across organizations must still isolate approval rows")
+def test_waiting_plans_follow_the_active_organization(db, add_plan, monkeypatch):
+    first, _ = add_plan(1)
+    second, _ = add_plan(2)
+    legacy, _ = add_plan(3)
+    db.conn.executemany("UPDATE plan_shares SET org_id=? WHERE plan_id=?", [("a", first), ("b", second)])
+    ent = SimpleNamespace(sub="me", org_id="a")
+    monkeypatch.setattr(license, "current", lambda **_: ent)
+
+    def shelf(**scope):
+        return {i.waiting_approval.plan for i in inbox.items(db, None, snapshot_rows=[], **scope)
+                if i.waiting_approval is not None}
+
+    assert shelf(expected_org="a", expected_sub="me") == {first, legacy}
+    ent.org_id = "b"
+    assert shelf() == {second, legacy}
+    ent.org_id = None
+    assert shelf() == {legacy}
+
+
 def test_recorded_lapse_in_grace_does_not_hide_a_wait(db, add_plan, monkeypatch):
     plan, _ = add_plan(1)
     monkeypatch.setattr(inbox_waiting.shared_docs, "time", SimpleNamespace(time=lambda: 100))
@@ -187,7 +208,7 @@ def test_revision_wait_survives_restart_until_newer_version_is_asked(db, revisio
         with monkeypatch.context() as context:
             # The new version arrives after the shelf read, before the review queue read.
             snapshots = iter([[], review_queue._seen["me"]])
-            context.setattr(inbox, "_my_sub", lambda: "me")
+            context.setattr(inbox, "_my_identity", lambda *_: ("me", None))
             context.setattr(review_queue, "waiting", lambda _: next(snapshots))
             assert [i.kind for i in inbox.items(reopened, None, snapshot_rows=[]) if i.doc == doc] == [
                 "review_requested",
@@ -268,3 +289,51 @@ def test_revision_wait_is_private_to_the_account_that_requested_changes(db, revi
     inbox_waiting.refresh(db, (SimpleNamespace(call=unexpected), "other", "token"), changed=True, now=100)
     assert inbox._waiting_approval_items(db, None, "other") == []
     assert len(inbox._waiting_approval_items(db, None, "me")) == 1
+
+
+@pytest.mark.variant("an organization switch during delivery and a later 404 must preserve the other org's wait")
+def test_revision_waits_follow_the_organization_of_the_library_request(db, monkeypatch):
+    monkeypatch.setattr(inbox_waiting.visuals, "enabled", lambda: True)
+    ent = SimpleNamespace(sub="me", org_id="a")
+    monkeypatch.setattr(license, "current", lambda **_: ent)
+    monkeypatch.setattr(shared_reader.ad, "require_entitlement", lambda _: ent)
+    monkeypatch.setattr(shared_reader.ad, "_session", lambda client, store: (client, store))
+    thread = {"id": 12, "rev": 7, "author": "me", "at": 30, "status": "open", "request": True,
+              "kind": "comment", "text": "Cover the rollback.", "anchor": {"kind": "diagram"}}
+    view = {"rev": 7, "author": "ana", "title": "Audit log", "threads": [thread],
+            "active_change_requests": [12], "versions": [{"rev": 7, "version": 2, "state": "frozen"}]}
+    def posted(*_):
+        nonlocal ent
+        ent = SimpleNamespace(sub="me", org_id="b")
+        return view
+
+    monkeypatch.setattr(shared_reader, "_call_design", posted)
+    monkeypatch.setattr(shared_reader.ad, "api", lambda *_, **_kwargs: {**view, "threads": []})
+    monkeypatch.setattr(shared_reader, "_write_view", lambda *_: {})
+
+    for org in ("a", "b"):
+        monkeypatch.setattr(plan_outbox, "destination", lambda org=org: nullcontext((db, org, None, False)))
+        shared_reader.comment(f"ad_{org}", 7, thread["anchor"], thread["text"], request_changes=True)
+
+    def shelf():
+        return {i.doc for i in inbox.items(db, None, snapshot_rows=[]) if i.waiting_approval is not None}
+
+    assert shelf() == {"ad_b"}
+    reads = []
+
+    def not_found(method, path, body, *, token):
+        reads.append(path)
+        return 404, {}
+
+    client = SimpleNamespace(call=not_found)
+    inbox_waiting.refresh(db, (client, "me", "token-b"), org_id="b", changed=True)
+    assert reads == [shared_reader.sd._path("ad_b")]
+    assert shelf() == set()
+
+    # Even a successful sign-off response can settle only waits in its request's organization.
+    monkeypatch.setattr(shared_reader, "_call_design", lambda *_: {**view, "active_change_requests": []})
+    shared_reader.sign_off("ad_a", 7)
+    ent.org_id = "a"
+    assert shelf() == {"ad_a"}
+    ent.org_id = None
+    assert shelf() == set()

@@ -210,7 +210,7 @@ def test_inbox_row_of_a_shared_plan_is_its_owners(db, pid, session, monkeypatch,
     compared(db, pid, "review", [("a", "open")])
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?,'d1',?)", (pid, owner))
-    monkeypatch.setattr(inbox, "_my_sub", lambda: "u_me")
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: ("u_me", None))
 
     assert len(rows(db)) == shown
 

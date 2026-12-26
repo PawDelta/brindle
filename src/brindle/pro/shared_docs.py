@@ -1335,25 +1335,26 @@ def set_reviewer(db: DB, plan_id: str, sub: str, required: bool | None, *, clien
     """Update one reviewer and retain the Library's authoritative review state."""
     from urllib.parse import quote
 
-    p = plan_docs._plan(db, plan_id)
-    _review_open(db, p)
-    if plans.is_quiet(db, p["id"]):
-        return want_reviewer(db, p, sub, required)
-    client, store = ad._session(client, store)
-    doc_id = _shared(db, p["id"], store)["doc_id"]
+    with plan_docs.revision_guard(db, plan_id):
+        p = plan_docs._plan(db, plan_id)
+        _review_open(db, p)
+        if plans.is_quiet(db, p["id"]):
+            return want_reviewer(db, p, sub, required)
+        client, store = ad._session(client, store)
+        doc_id = _shared(db, p["id"], store)["doc_id"]
 
-    def call(method: str, tail: str, body: dict | None = None) -> dict:
-        read = (method, tail) == ("GET", "")             # of the design itself
-        return review_policies.ask(db, p, method, _path(doc_id, tail), body, document=read, design=read,
-                                   client=client, store=store)
+        def call(method: str, tail: str, body: dict | None = None) -> dict:
+            read = (method, tail) == ("GET", "")             # of the design itself
+            return review_policies.ask(db, p, method, _path(doc_id, tail), body, document=read, design=read,
+                                       client=client, store=store)
 
-    view = (call("DELETE", f"/reviewers/{quote(sub, safe='')}") if required is None
-            else ask_to_sign(call, sub, required))
-    changed = _remember(db, p["id"], view)
-    want_reviewer(db, p, sub, required, notify=False)       # a list still owed follows the change
-    if changed:
-        plan_docs._changed(db, p, p["rev"])
-    return link(db, p["id"])
+        view = (call("DELETE", f"/reviewers/{quote(sub, safe='')}") if required is None
+                else ask_to_sign(call, sub, required))
+        changed = _remember(db, p["id"], view)
+        want_reviewer(db, p, sub, required, notify=False)       # a list still owed follows the change
+        if changed:
+            plan_docs._changed(db, p, p["rev"])
+        return link(db, p["id"])
 
 
 def ask_to_sign(call, sub: str, required: bool) -> dict:

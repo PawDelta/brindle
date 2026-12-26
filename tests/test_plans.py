@@ -1203,7 +1203,7 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
 
     boss, _ = session
     monkeypatch.setattr(agents, "flush", lambda db, agent_id: None)
-    monkeypatch.setattr(inbox, "_my_sub", lambda: "me")
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: ("me", None))
     monkeypatch.setitem(review_queue._seen, "me", [{"doc_id": "other-plan", "title": "Another plan"}])
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     plan_id = plans.propose(db, boss, PLAN)["id"]
