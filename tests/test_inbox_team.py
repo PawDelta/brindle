@@ -815,16 +815,21 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     api.outbox_send = server_outbox_send
     link = ChatLink(api, FakeTransport())
     link.expected_sub = ME
+
+    async def deliver(conv):
+        await link.deliver(conv)
+        await asyncio.gather(*link._inbox_reads.values())   # in the background: it would end with this loop
+
     plan_outbox.queue_chat(db, ME, "o_acme/c_dm_noseq", ("read-dm-4", "/read", {"read_seq": 4}))
-    asyncio.run(link.deliver("c_dm_noseq"))
+    asyncio.run(deliver("c_dm_noseq"))
     assert by_key()["chat-dm:c_dm_noseq"] is False
     plan_outbox.queue_chat(db, ME, "o_acme/c_dm_noseq", ("read-dm-5", "/read", {"read_seq": 5}))
     before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
-    asyncio.run(link.deliver("c_dm_noseq"))
+    asyncio.run(deliver("c_dm_noseq"))
     assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
     assert by_key()["chat-dm:c_dm_noseq"] is True
     plan_outbox.queue_chat(db, ME, "o_acme/c_general", ("read-thread-2", "/read", {"read_seq": 3, "root": 2}))
     before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
-    asyncio.run(link.deliver("c_general"))
+    asyncio.run(deliver("c_general"))
     assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
     assert by_key()["chat:c_general:12"] is True
