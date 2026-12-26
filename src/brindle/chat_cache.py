@@ -1126,7 +1126,7 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     with db.tx() as c:
         # Delivered receipts nothing reads again hold no content: they go a day after sending, whatever
         # the policy (an organization with none would otherwise keep every automatic update for good).
-        plan_outbox.prune_sent(c, f"{org}/", now - DAY)
+        plan_outbox.prune_sent(c, f"{org}/", now - DAY, display_before=now - 120)
     before = retention_cutoff(days, now)
     if before is None:
         sweep_files(db, org)

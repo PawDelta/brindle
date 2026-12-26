@@ -833,10 +833,14 @@ def _fetch_entitlement(client: Client, access: str, now: float | None, org_id: s
 
 
 def _ask_entitlement(client: Client, access: str, now: float, org_id: str | None, params: dict):
-    names = _signed_in_providers()
+    from brindle import providers
+
+    # A process that starts no provider CLI (a sidebar) reports nothing, as after a failed probe.
+    asks = providers.probing()
+    names = _signed_in_providers() if asks else []
     if names:
         params["providers"] = ",".join(names)
-    if org_id is not None and not airgap.enabled():
+    if asks and org_id is not None and not airgap.enabled():
         from brindle.model_availability import reportable_models
 
         try:

@@ -700,16 +700,22 @@ def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatc
 
     assert client.post(other, json=body).status_code == 202
     assert client.post(path, json=body).json() == replay.json()
-    assert client.get(path).json()["pending"] == []
+    assert [row["client_id"] for row in client.get(path).json()["pending"]] == [K1]
     assert [p["client_id"] for p in client.get(other).json()["pending"]] == [K1]
     asyncio.run(link.drain_outbox())
     assert len(api.log["c_general"]) == len(api.log["c_general2"]) == 1
+    assert [row["client_id"] for row in client.get(path).json()["pending"]] == [K1]
+    assert [row["client_id"] for row in client.get(other).json()["pending"]] == [K1]
 
 
-def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
+def test_chat_reliability_sent_message_stays_pending_until_cached(monkeypatch):
+    class SendingThreadApi(ThreadApi):
+        def outbox_send(self, conv, tail, body):
+            return {}
+
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
              "client_id": K1}      # the server echoes the key to the message's sender
-    api = ThreadApi(convs={"c_general": [first]})
+    api = SendingThreadApi(convs={"c_general": [first]})
     api.threads[("c_general", 1)] = [{"t": "message", "seq": 1, "id": "c_general:1:1", "root": 1, "at": 2, "by": ME,
                                       "text": "it is"}]
     signed_in(monkeypatch, api)
@@ -721,6 +727,11 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     assert sent.json()["state"] == "waiting"
     page = client.get("/v1/chat/conversations/c_general/messages").json()
     assert [p["client_id"] for p in page["pending"]] == [K1] and page["messages"] == []
+
+    asyncio.run(chat_link.active().drain_outbox())
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert [(p["client_id"], p["text"]) for p in page["pending"]] == [(K1, "the cache is warm")]
+    assert page["messages"] == []
 
     pointer = {"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 1}
     synced(db, "c_general", [first, pointer])
@@ -737,6 +748,51 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     hits = client.get("/v1/chat/search", params={"q": "warm"}).json()
     assert hits["source"] == "device"
     assert [h["seq"] for h in hits["hits"]] == [1]                              # the unsent message is not found
+
+    db.conn.execute("DELETE FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=1", (ORG, "c_general"))
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert page["messages"] == [] and [row["client_id"] for row in page["pending"]] == [K2]
+
+
+def test_chat_reliability_cache_handoff_uses_one_page_snapshot(monkeypatch):
+    class SendingThreadApi(ThreadApi):
+        def outbox_send(self, conv, tail, body):
+            return {}
+
+    event = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME,
+             "text": "handoff", "client_id": K1}
+    api = SendingThreadApi(convs={"c_general": [event]})
+    signed_in(monkeypatch, api)
+    db = DB()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/messages"
+    assert client.post(path, json={"text": "handoff", "client_id": K1}).status_code == 202
+
+    original = plan_outbox.chat_rows
+    handed_off = False
+
+    def cache_between_outbox_reads(read_db, owner, doc):
+        nonlocal handed_off
+        rows = original(read_db, owner, doc)
+        if not handed_off:
+            handed_off = True
+            writer = DB(read_db.path)
+            writer.conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=? "
+                                "WHERE owner=? AND doc=? AND client_id=?",
+                                (plan_outbox.time.time(), json.dumps({"text": "handoff"}), owner, doc, K1))
+            synced(writer, "c_general", [event])
+            writer.conn.close()
+        return rows
+
+    monkeypatch.setattr(plan_outbox, "chat_rows", cache_between_outbox_reads)
+    page = client.get(path).json()
+    assert page["messages"] == []
+    assert [(row["client_id"], row["text"]) for row in page["pending"]] == [(K1, "handoff")]
+
+    page = client.get(path).json()
+    assert [message["text"] for message in page["messages"]] == ["handoff"]
+    assert page["pending"] == []
+    assert plan_outbox.chat_row_in_doc(db, api.sub, f"{api.org}/c_general", K1)["body"] == {}
 
 
 @pytest.mark.parametrize(("filters", "found"), [
