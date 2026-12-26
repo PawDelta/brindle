@@ -59,7 +59,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const actions = useInboxActions(client, refresh);
   const queue = useMemo(() => docQueue(inbox), [inbox]);
   const [opened, setOpened] = useState<string>();
-  const [drafts, showDrafts] = useState(false);
+  const [draftsChosen, showDrafts] = useState<boolean>();
   const [linking, setLinking] = useState(false);
   const [drag, setDrag] = useState<string>();
   const records = useMemo(() => new Map([...read].map(([id, record]) => {
@@ -79,6 +79,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const input: ChannelPlansInput = { ...source, history, questionDocIds: new Set(questions.keys()), me };
   const groups = groupChannelPlans(input);
   const approved = orderedColumn(groups.approved, board.order?.columns?.approved ?? []);
+  // Folded under the count beside other plans; shown at once when drafts are all there is.
+  const drafts = draftsChosen ?? !(groups.waiting.length || groups.stuck.length || groups.building.length || groups.review.length || approved.length);
   const activePlans = visible.filter((doc) => stage(doc) !== "shipped");
   const open = activePlans.find((doc) => doc.id === opened);
   const openRecord = open && records.get(open.id);

@@ -97,6 +97,7 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
   const writing = useRef(false);
   const [missing, setMissing] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [shares, setShares] = useState(0);   // finished shares: each reads who lacks access again
   const [failed, setFailed] = useState(false);
   useLayoutEffect(() => {
     active.current = {};
@@ -107,12 +108,12 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
     if (!account || archived) return;
     let live = true;
     const request = ++reads.current;
-    const key = JSON.stringify(["plan-members", account, conv, doc, membership, memberKey, docChange]);
+    const key = JSON.stringify(["plan-members", account, conv, doc, membership, memberKey, docChange, shares]);
     void shared(client, key, () => readMissing(account)).then((people) => {
       if (live && request === reads.current && !writing.current && currentAccount()) setMissing([...people]);
     }, () => undefined);
     return () => { live = false; };
-  }, [client, conv, doc, archived, membership, memberKey, docChange, currentAccount, readMissing]);
+  }, [client, conv, doc, archived, membership, memberKey, docChange, shares, currentAccount, readMissing]);
   const share = async () => {
     const account = currentAccount();
     if (!account || writing.current || !missing.length) return;
@@ -156,7 +157,10 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
       if (view === active.current && current()) setFailed(true);
     } finally {
       writing.current = false;
-      if (view === active.current && currentAccount()) setBusy(false);
+      if (view === active.current && currentAccount()) {
+        setBusy(false);
+        setShares((n) => n + 1);
+      }
     }
   };
   if (archived || (!missing.length && !failed)) return null;

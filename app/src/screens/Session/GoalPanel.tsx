@@ -468,7 +468,7 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
   const start = () => {
     refresh();
     let seen = store.getState().lastEventId;
-    let stale = store.getState().stale;
+    let { stale, eventGap } = store.getState();
     let workspaces = store.getState().workspaces;
     let gitMark = sessionGitMark(workspaces, root);
     const unsubscribe = store.subscribe(() => {
@@ -479,8 +479,8 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
         seen = s.lastEventId;
         again ||= fresh.some((e) => concernsGoal(e, root));
       }
-      again ||= s.stale && !stale;
-      stale = s.stale;
+      again ||= (s.stale && !stale) || s.eventGap !== eventGap;
+      ({ stale, eventGap } = s);
       if (s.workspaces !== workspaces) {
         workspaces = s.workspaces;
         const mark = sessionGitMark(workspaces, root);

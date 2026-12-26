@@ -85,4 +85,7 @@ it("reloads the session diff when the event stream reports a replay gap", async 
   await act(async () => { store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } }); });
   expect(read).toHaveBeenCalledTimes(2);
   expect(view.result.current.diff?.head).toBe("b");
+  // A second gap before the store has caught up from the first.
+  await act(async () => { store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } }); });
+  expect(read).toHaveBeenCalledTimes(3);
 });

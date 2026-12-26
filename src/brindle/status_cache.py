@@ -1090,6 +1090,11 @@ def _record(path: str | Path, key: tuple | None, now: float) -> None:
     _seen[p] = (key, hit is None or now - hit.checked_at >= TTL)
 
 
+def unreadable(path: str | Path) -> None:
+    """A read found no checkout at ``path``: its baseline, until it is back."""
+    _record(path, None, 0.0)
+
+
 def observed(path: str | Path) -> tuple | None:
     """The stamp, as ``stamp`` gives it, that the last status read of ``path``
     (``known`` or ``cached_status``) validated its entry with, at that read's own

@@ -53,8 +53,12 @@ def review(db, repo, tmp_path, monkeypatch):
             raise agents.LaunchPaneUnconfirmed("pane registration", rid, "%42", "review-server")
         if seen["mode"] == "edits":
             (Path(ws.path) / "note.txt").write_text("x")
+        if seen["mode"] == "ignored-cache":
+            cache = Path(ws.path) / ".pytest_cache"
+            cache.mkdir()
+            (cache / "lastfailed").write_text("{}")
         if seen["mode"] != "silent":
-            agents.submit_review(db_, rid, seen["mode"] == "approve", "saw " + " ".join(files))
+            agents.submit_review(db_, rid, seen["mode"] in ("approve", "ignored-cache"), "saw " + " ".join(files))
         return db_.get_agent(rid)
 
     monkeypatch.setattr(agents, "spawn", spawn)
@@ -83,6 +87,14 @@ def review(db, repo, tmp_path, monkeypatch):
 
     run.seen, run.pin = seen, pin
     return run
+
+
+def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review):
+    (Path(repo) / ".git" / "info" / "exclude").write_text(".pytest_cache/\n")
+    verdict = review("ignored-cache")
+
+    assert verdict.approved
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
 
 
 def _left_behind(db, repo, seen):
@@ -165,6 +177,8 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
     "failed-inventory",
     pytest.param("edit", marks=pytest.mark.variant("A tracked edit after DB deletion requires a fresh status check")),
     pytest.param("ignored", marks=pytest.mark.variant("Git status omits ignored additions")),
+    pytest.param("ignored-during-clean", marks=pytest.mark.variant(
+        "An ignored file arriving after cleanup checks is left in the retained checkout")),
     pytest.param("interrupt", marks=pytest.mark.variant("Deletion commits before cleanup is interrupted")),
     pytest.param("excluded", marks=pytest.mark.variant("A recreated skip-worktree file can evade git status")),
 ])
@@ -177,11 +191,25 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
     name = {"edit": "on-pr", "excluded": "AGENTS.md", "ignored": ".env"}.get(change)
     if change == "ignored":
         (Path(repo) / ".git/info/exclude").write_text(".env\n")
+    if change == "ignored-during-clean":
+        (Path(repo) / ".git/info/exclude").write_text(".pytest_cache/\n.late.env\n")
 
     def cleanup(*args):
         store, ws = args[:2]
         review.seen["owner"] = args[6]
-        if change == "attach":
+        if change == "ignored-during-clean":
+            real_run = git.run
+            injected = False
+
+            def create_ignored_during_clean(command, cwd, **kw):
+                nonlocal injected
+                if command[:2] == ["--literal-pathspecs", "clean"] and not injected:
+                    (Path(cwd) / ".late.env").write_text("keep")
+                    injected = True
+                return real_run(command, cwd, **kw)
+
+            monkeypatch.setattr(git, "run", create_ignored_during_clean)
+        elif change == "attach":
             def alive(agent):
                 monkeypatch.setattr(tmux, "session_attached", lambda name: name == ws.tmux_session)
                 return True
@@ -226,8 +254,8 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
         return real(*args)
 
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
-    with pytest.raises(RuntimeError):
-        review("approve")
+    verdict = review("ignored-cache" if change == "ignored-during-clean" else "approve")
+    assert verdict.approved
     path = Path(review.seen["ws"].path)
     try:
         if change == "attach":
@@ -237,6 +265,8 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
             assert db.get_agent(rid) is not None
         record, listed, present = _left_behind(db, repo, review.seen)
         assert listed and present and review.seen["owner"].exists()
+        if change == "ignored-during-clean":
+            assert (path / ".late.env").read_text() == "keep"
         if name or change == "interrupt":
             assert record is None
             monkeypatch.setattr(pr_review, "_cleanup", real)
@@ -276,8 +306,8 @@ def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, r
 
     real = pr_review._cleanup
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
-    with pytest.raises(RuntimeError, match="^Review incomplete"):
-        review("approve")
+    verdict = review("approve")
+    assert verdict.approved
     _check_replay(review)
     record, listed, present = _left_behind(db, repo, review.seen)
     assert record is not None and listed and present
@@ -309,8 +339,8 @@ def test_review_stop_preserves_checkout_on_failed_probe(db, repo, review, monkey
         return real(*args)
 
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
-    with pytest.raises(RuntimeError):
-        review("approve")
+    verdict = review("approve")
+    assert verdict.approved
     _check_replay(review)
     record, listed, present = _left_behind(db, repo, review.seen)
     assert record is not None and listed and present
@@ -337,8 +367,11 @@ def test_review_leaves_replacement_alone_during_wait(db, repo, review, monkeypat
 
     monkeypatch.setattr(agents, "wait_for_result", replaced)
     try:
-        with pytest.raises(RuntimeError):
-            review("approve")
+        if replace_workspace:
+            with pytest.raises(RuntimeError):
+                review("approve")
+        else:
+            assert review("approve").approved
         ws = review.seen["ws"]
         assert db.get_workspace(ws.id).path == (str(repo) if replace_workspace else ws.path)
         assert len(db.list_agents(ws.id)) == 1
