@@ -820,6 +820,37 @@ def test_a_blocked_github_refresh_does_not_hold_up_the_shared_plan_sweep(monkeyp
     assert seen["github"] == 1 and seen["sweeps"] >= 2      # the second sweep ran; no second refresh began
 
 
+def test_slow_github_refreshes_leave_time_for_idle_exit(monkeypatch):
+    from brindle.daemon import health, lifecycle
+
+    now, polls = 0.0, []
+    server = SimpleNamespace(should_exit=False)
+    activity = lifecycle.Activity(build_app(TOKEN, port=8123))
+    activity.open = 1
+    activity.last -= lifecycle.IDLE_SECONDS
+
+    async def run_maintenance(func, *args):
+        nonlocal now
+        if func is lifecycle._refresh_github_reviews:
+            polls.append(now)
+            now += lifecycle.SHARED_DOCS_EVERY + 1
+            if len(polls) == 2:
+                activity.open = 0
+
+    async def elapse(seconds):
+        nonlocal now
+        await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+        now += seconds
+        assert now < 4 * lifecycle.SHARED_DOCS_EVERY, "daemon never exited between GitHub polls"
+
+    monkeypatch.setattr(asyncio, "to_thread", run_maintenance)
+    monkeypatch.setattr(health.Monitor, "tick", lambda *args: None)
+    monkeypatch.setattr(lifecycle.upgrade.InstallWatch, "changed", lambda self: False)
+    asyncio.run(lifecycle._watch(server, activity, True, wait=elapse, clock=lambda: now))
+    assert server.should_exit and len(polls) == 2
+    assert polls[1] - polls[0] >= 2 * lifecycle.SHARED_DOCS_EVERY + 1
+
+
 def test_a_teammate_with_no_local_plan_gets_the_review_requested_card_from_the_library_queue(
         db, parts, backend, monkeypatch):
     """The card comes from the Library's queue (no plan here), clears when the item leaves it, and a
