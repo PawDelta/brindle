@@ -332,7 +332,8 @@ def view(fact: Callable[[Model], V]) -> View[V]:
 CATALOG: View[Model] = View(BUILTIN, lambda listed: listed.models)
 ALIASES: View[str] = View(BUILTIN_ALIASES, lambda listed: listed.aliases)
 CLAUDE_FLOATING_ALIASES = ("opus", "opus[1m]", "sonnet", "sonnet[1m]")
-_PROVIDER_DEFAULTS = {"claude": "sonnet", "codex": "gpt-6.2-sol", "opencode": "opencode/big-pickle"}
+_PROVIDER_DEFAULTS = {"claude": "sonnet", "codex": "gpt-6.2-sol", "opencode": "opencode/big-pickle",
+                      "antigravity": "gemini-helium"}
 # For unpinned Claude and Codex profiles. Explicit config and managed Claude routes take priority.
 PREFER_CLI_DEFAULTS = False
 
