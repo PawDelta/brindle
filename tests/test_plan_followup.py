@@ -5,6 +5,7 @@ from starlette.testclient import TestClient
 
 from brindle import plans, visual_offers, wake
 from brindle.daemon.app import build_app
+from brindle.db import PERSON_SENDER
 from brindle.pro import shared_docs
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, session  # noqa: F401 - fixture
 
@@ -54,6 +55,7 @@ def test_follow_up_delivers_only_new_feedback_without_replacing_the_verdict(db, 
         assert {t["text"] for t in plan["threads"] if t["sent"]} == {first, extra}
         prompt, messages = wake.take(db, boss)
         assert len(messages) == 1 and prompt.count(extra) == 1 and first not in prompt
+        assert messages[0].sender_id == PERSON_SENDER
         assert prompt.count(reply["text"]) == 1 and plan["threads"][0]["replies"][0]["sent"]
         assert "read_plan" not in prompt and DECISIONS[0]["title"] not in prompt
         assert client.post(path + "/decide", json={**follow, "approved": True}).status_code == 400
