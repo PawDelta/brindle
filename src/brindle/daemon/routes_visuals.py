@@ -689,11 +689,26 @@ def plan_history(db: DB, request: Request) -> Any:
     return plan_docs.timeline(db, request.path_params["id"])
 
 
+# A revision number the app and the website can hold too: JavaScript's Number.MAX_SAFE_INTEGER at most.
+_REVISION = re.compile(r"[1-9][0-9]{0,15}")
+_MAX_REVISION = 2**53 - 1
+
+
+def _against(request: Request) -> int | None:
+    """The ``against`` query parameter, the revision to compare with; None when it isn't given."""
+    raw = request.query_params.get("against")
+    if raw is None:
+        return None
+    if not _REVISION.fullmatch(raw) or int(raw) > _MAX_REVISION:
+        raise ServiceError("invalid", "against is the number of an earlier revision", 400)
+    return int(raw)
+
+
 @_plan_read
 def plan_comparison(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
-    return plan_docs.comparison(db, request.path_params["id"], request.path_params["n"])
+    return plan_docs.comparison(db, request.path_params["id"], request.path_params["n"], _against(request))
 
 
 @_plan_read
@@ -1291,8 +1306,9 @@ def shared_design_history(db: DB, request: Request) -> Any:
 
 @_json
 def shared_design_comparison(db: DB, request: Request) -> Any:
+    against = _against(request)
     return _shared_design(request.query_params.get("repo") or None,
-                          lambda r: r.comparison(request.path_params["doc_id"], request.path_params["n"]))
+                          lambda r: r.comparison(request.path_params["doc_id"], request.path_params["n"], against))
 
 
 def shared_design_restore(db: DB, params: dict, body: dict) -> Any:
