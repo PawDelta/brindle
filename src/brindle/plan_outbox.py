@@ -26,6 +26,10 @@ class ChatDeliveryDeferred(Exception):
     """Leave this chat row waiting and continue the delivery pass."""
 
 
+class ChatLookupUnanswered(Exception):
+    """A queued row's Library link couldn't be looked up for the moment: it and the rows after it wait."""
+
+
 class AccessLost(Refused):
     def __init__(self, refusal, receipts, unconfirmed):
         super().__init__(str(refusal), refusal.status, refusal.code)
@@ -756,7 +760,10 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
             if body.pop("resolve_library", False):
                 if resolve_library is None:
                     break
-                library = resolve_library(body["text"])
+                try:
+                    library = resolve_library(body["text"])
+                except ChatLookupUnanswered:
+                    break       # unsaved and first in line: the next pass looks it up again
                 stored = json.loads(row["payload"])
                 stored.pop("resolve_library", None)
                 if library:

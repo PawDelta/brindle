@@ -11,7 +11,7 @@ from test_routes_chat import signed_in, synced
 
 from brindle import plan_outbox
 from brindle.daemon.routes_chat import CHAT_ROUTES
-from brindle.pro import analysis_docs, chat_link
+from brindle.pro import analysis_docs, auth, chat_link
 
 
 TOKEN = "dsl_" + "A" * 43
@@ -54,6 +54,34 @@ def test_pasted_library_link(db, monkeypatch, url, root, attached, expected):
     assert (send["text"], send.get("root"), send.get("library")) == (text, root, expected)
     if len(urls) > 1:
         assert 0 < len(reads) < len(urls)
+
+
+@pytest.mark.variant("offline and a server error reach the lookup as different exceptions")
+@pytest.mark.parametrize("failure", [
+    auth.TransportError("offline", network=auth.NETWORK_OFFLINE),
+    analysis_docs.Refused("try later", 503, "unavailable"),
+])
+def test_pasted_link_waits_out_a_passing_lookup_failure(db, monkeypatch, failure):
+    api = LibraryApi(convs={CONV: []})
+    link = signed_in(monkeypatch, api)
+    synced(db, CONV, [])
+    failures = [failure]
+
+    def library(method, path, **kwargs):
+        if failures:
+            raise failures.pop()
+        return {"doc_id": "doc_1"}
+
+    monkeypatch.setattr(analysis_docs, "api", library)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    texts = [f"See brindle://doc/doc_1?org={ORG}", "and then this"]
+    for n, text in enumerate(texts):
+        got = client.post(f"/v1/chat/conversations/{CONV}/messages", json={"text": text, "client_id": str(n) * 32})
+        assert got.status_code == 202
+    asyncio.run(link._deliver_rows(CONV))
+    assert api.sent == []
+    asyncio.run(link._deliver_rows(CONV))
+    assert [(m["text"], m.get("library")) for m in api.sent] == [(texts[0], "doc_1"), (texts[1], None)]
 
 
 def test_pasted_link_delivery_keeps_the_same_body_after_a_lost_answer(db, monkeypatch):
