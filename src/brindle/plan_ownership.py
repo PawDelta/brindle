@@ -2475,7 +2475,7 @@ def read_task(task_doc: str, *, client=None, store=None) -> dict:
     design = doc.get("design")
     if not isinstance(design, dict) or design.get("rev") is None:
         design = _read_design(task_doc, client=client, store=store)
-    return {**doc, "doc_id": task_doc, "design": design, "stage": _stage(design) or doc.get("stage")}
+    return {**doc, "doc_id": task_doc, "design": design, "version": design["rev"], "stage": _stage(design) or doc.get("stage")}
 
 
 def check_task(p: dict, account: str, doc: dict, version: Any, *, client=None, store=None) -> None:
@@ -2561,6 +2561,7 @@ def attach_task(db, plan_id: str, task_doc: str, *, plan_rev: int | None = None,
         if doc is not None:
             check_task({"visual": _repo_of(db, plan_id)}, account, doc,
                        version if task_version is None else task_version, client=client, store=store)
+            suggestions.task_is_mine(db, account, doc)      # its title, for the link to show
         elif listed is None or version is None:
             raise _task_refused("library_unreachable", "The Library can't be reached, so brindle can't check this "
                                 "task. Link it once you're back online.")

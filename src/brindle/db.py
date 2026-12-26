@@ -1591,6 +1591,13 @@ CREATE TABLE IF NOT EXISTS task_link_asked (
     at INTEGER NOT NULL,
     PRIMARY KEY (account, plan_key)
 );
+-- The tasks to ask about for a plan's revision, as last worked out for an account (brindle.task_plan_questions).
+CREATE TABLE IF NOT EXISTS plan_task_questions (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    account TEXT NOT NULL,
+    rev INTEGER NOT NULL,
+    tasks TEXT NOT NULL            -- JSON [PlanTaskDTO], best first
+);
 -- A plan-first answer can precede the plan itself. Keep the association
 -- with the original inbox row so recovery never guesses from message text.
 CREATE TABLE IF NOT EXISTS plan_messages (

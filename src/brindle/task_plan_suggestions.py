@@ -49,11 +49,12 @@ def task_is_mine(db: DB, account: str, doc: dict) -> None:
             c.execute("DELETE FROM task_link_mine WHERE account=? AND doc_id=?", (account, doc_id))
 
 
-def started_from_task(db: DB, root_id: str, account: str, task_doc: str) -> None:
-    """Record that session ``root_id`` was started from a task. The first record stands."""
+def started_from_task(db: DB, root_id: str, account: str, task_doc: str, at: float | None = None) -> None:
+    """Record that session ``root_id`` was started from a task, at ``at`` (now, unless given). The first
+    record stands."""
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO task_link_sessions (root_id, task_doc, account, at) VALUES (?,?,?,?)",
-                  (root_id, task_doc, account, time.time()))
+                  (root_id, task_doc, account, time.time() if at is None else at))
 
 
 def link_of(db: DB, plan_id: str) -> dict | None:
@@ -145,6 +146,29 @@ def _first_lines(markdown: str) -> str:
     return " ".join(lines)[:_FIRST_LINES]
 
 
+def _listed(db: DB, account: str) -> list[task_plan_match.TaskText]:
+    return [task_plan_match.TaskText(r["doc_id"], r["title"]) for r in db.conn.execute(
+        "SELECT doc_id, title FROM task_link_mine WHERE account=? ORDER BY doc_id", (account,))]
+
+
+def _picked(db: DB, plan: dict, mine: list[task_plan_match.TaskText]) -> list[str]:
+    """The listed tasks whose words match the plan's, best first and three at most."""
+    return [task.doc_id for task in task_plan_match.shortlist(
+        task_plan_match.PlanText(plan["title"], _first_lines(plan["markdown"])),
+        [task for task in mine if not _taken(db, task.doc_id)])]
+
+
+def plans_matching(db: DB, account: str, task_doc: str) -> list[str]:
+    """The open plans that ``check`` could ask about, or link, because ``task_doc`` is now listed as
+    ``account``'s. Judged from this machine alone, so that ``check`` reads the Library for these only."""
+    mine = _listed(db, account)
+    if task_doc not in {task.doc_id for task in mine}:
+        return []
+    rows = db.conn.execute("SELECT id FROM plans WHERE rev>0 AND state!=? ORDER BY created_at", (plans.CLOSED,))
+    return [row["id"] for row in rows.fetchall() if (plan := _open(db, row["id"], account))
+            and (task_doc in _picked(db, plan, mine) or task_doc == _fact(db, plan, account))]
+
+
 def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.TaskText]:
     """The tasks to ask about for this plan, best first and three at most; [] to ask nothing.
 
@@ -157,8 +181,7 @@ def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.
     plan = account and _open(db, plan_id, account)
     if not plan:
         return []
-    mine = [task_plan_match.TaskText(r["doc_id"], r["title"]) for r in db.conn.execute(
-        "SELECT doc_id, title FROM task_link_mine WHERE account=? ORDER BY doc_id", (account,))]
+    mine = _listed(db, account)
     fact = _fact(db, plan, account)
     if not (mine or fact):
         return []
@@ -170,9 +193,7 @@ def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.
             return []
         if plan["phase"] != plans.P_DRAFT:
             return []
-        picked = [task.doc_id for task in task_plan_match.shortlist(
-            task_plan_match.PlanText(plan["title"], _first_lines(plan["markdown"])),
-            [task for task in mine if not _taken(db, task.doc_id)])]
+        picked = _picked(db, plan, mine)
         if fact and plan["shared"]:
             picked = [fact, *(doc_id for doc_id in picked if doc_id != fact)][:3]
         shown = [task for doc_id in picked if (task := _confirmed(read_task, doc_id, account))]

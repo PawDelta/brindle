@@ -121,6 +121,8 @@ def test_a_linked_plan_is_shared_as_its_task_and_leaves_no_second_card(db, plan,
     assert (gone.status_code, gone.content) == (204, b"")
     assert task_plan_suggestions.link_of(db, plan) is None
     assert app.post(f"/v1/plans/{plan}/task", json=link).status_code == 200
+    linked = app.get(f"/v1/plans/{plan}/task-suggestion").json()["linked"]
+    assert (linked["task"]["doc"], linked["task"]["title"], linked["can_unlink"]) == (TASK, "Cold start", True)
     assert tasks.writes() == []                         # linking and unlinking told the Library nothing
 
     # Who will read the plan: the task's teams and people, David included though it is David's document.
@@ -141,6 +143,7 @@ def test_a_linked_plan_is_shared_as_its_task_and_leaves_no_second_card(db, plan,
     shared_docs.sync_open(db, now=NOW)
     assert set(tasks.docs) == {TASK}
 
+    assert app.get(f"/v1/plans/{plan}/task-suggestion").json()["linked"]["can_unlink"] is False
     refused("plan_shared", plan_ownership.detach_task, db, plan)
 
 

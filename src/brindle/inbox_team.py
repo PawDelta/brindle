@@ -354,6 +354,13 @@ def expire_messages(db: DB, sub: str, org: str, before: int) -> None:
     bus.publish(db, CHANGED)
 
 
+def assigned(sub: str) -> list[dict]:
+    """The feed's rows, as last read, for plans and tasks given to ``sub`` and still theirs."""
+    with _lock:
+        return [dict(r) for r in _seen.get(sub, []) if r["kind"] == ASSIGNED
+                and (r["owner"] is None or r["owner"].sub == sub)]
+
+
 def forget_conv(db: DB, sub: str, org: str, conv: str | None) -> None:
     """Evict one conversation's excerpts, or the whole org's on reset.
     Work and permission requests have their own lifetimes."""

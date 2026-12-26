@@ -1861,6 +1861,29 @@ def _sync_shared_docs() -> None:
     except Exception:  # noqa: BLE001 - a sync must never stop the watch
         log.debug("brindle: couldn't sync shared plans", exc_info=True)
     _poll_review_queue()
+    _ask_plan_tasks()       # after the Inbox feed, which may have brought a task
+
+
+_plan_tasks = None      # task_plan_questions.Watch: what earlier passes of this daemon already acted on
+
+
+@sweep_timing.timed("plan_tasks")
+def _ask_plan_tasks() -> None:
+    """task_plan_questions.Watch, on the plans and tasks that are new since the last pass."""
+    global _plan_tasks
+    from brindle import task_plan_questions
+    from brindle.db import DB
+
+    try:
+        if _plan_tasks is None:
+            _plan_tasks = task_plan_questions.Watch()
+        db = DB()
+        try:
+            _plan_tasks.run(db)
+        finally:
+            db.conn.close()
+    except Exception:  # noqa: BLE001 - an optional question must never stop the watch
+        log.debug("brindle: couldn't look for the plans' tasks", exc_info=True)
 
 
 @sweep_timing.timed("share_invites")

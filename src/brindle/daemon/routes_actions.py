@@ -295,6 +295,7 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     name = sessions_mod.normalize_name(_get(body, "name"))
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
     chat_private = _get(body, "chat_private", bool, False)
+    task, clicked = _get(body, "task"), time.time()
 
     def mark_private(agent):
         # This runs before the pane exists, so no live-session scan can offer it first.
@@ -342,8 +343,31 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
             db.update_agent(got.agent.id, name=name)
             # The launch thread may have titled the window already, from the fallback.
             sessions_mod.refresh_window_title(db, got.agent.id)
+        if task:
+            _note_task_start(got.agent.id, task, clicked)
         return {**got.to_json(), "notes": _notes(got.notes)}
     return got
+
+
+def _note_task_start(root_id: str, task_doc: str, at: float) -> None:
+    """Record the task a new session was started from, off the reply: the Library is asked about it first."""
+    from brindle.pro import shared_docs
+
+    if not (account := shared_docs.account()):
+        return
+
+    def note() -> None:
+        from brindle import task_plan_questions
+
+        db = DB()
+        try:
+            task_plan_questions.session_started(db, root_id, account, task_doc, at)
+        except Exception:  # noqa: BLE001 - the session runs without it; its plan is asked about instead
+            log.info("brindle: couldn't record the task a session was started from", exc_info=True)
+        finally:
+            db.conn.close()
+
+    _spawn(note)
 
 
 def start_demo(db: DB, params: dict, body: Body) -> Any:
