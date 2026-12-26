@@ -17,6 +17,7 @@ from pathlib import Path
 from brindle import git
 
 ROW_WIDTH = 100
+REVIEW_LIST_BYTES = 16 * 1024  # leave room in the launch argument for the rest of the review prompt
 
 
 def _consts(tree: ast.Module) -> dict[str, ast.expr]:
@@ -180,8 +181,20 @@ def review_section(root: str | Path, base: str) -> str:
         return brief
     if not lines:
         return brief
+    preview = []
+    remaining = REVIEW_LIST_BYTES
+    for line in lines:
+        item = f"- {line}\n"
+        remaining -= len(item.encode("utf-8"))
+        if remaining < 0:
+            break
+        preview.append(item)
+    omitted = len(lines) - len(preview)
+    more = (f"\n{omitted} more test entries. Inspect the remaining functions and parametrize changes "
+            f"with `git diff {base}...HEAD -- tests` before deciding. Narrow the diff to individual "
+            "test files if needed.\n" if omitted else "")
     return (brief + "\n\nTests this branch adds (each test function and each new parametrize row):\n"
-            + "\n".join(f"- {line}" for line in lines)
-            + "\n\nFor every item above, say in your summary what bug it would catch that no other "
+            + "".join(preview) + more
+            + "\nFor every added test or row, say in your summary what bug it would catch that no other "
               "test catches. A test or row with no answer is a blocker; one marked "
               "`@pytest.mark.variant(\"why\")` needs its reason to be a real input variant.")
