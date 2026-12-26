@@ -11,6 +11,7 @@ import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO, paneEscalation, permission, permissionInTerminal, question, root, waiting, worker } from "../../test/fixtures";
 import { Permissions } from "../Settings/Permissions";
 import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
+import { useMarkVisualRead } from "../Session/Visuals/chrome";
 import { forgetReclaimable } from "../../store/storage";
 import { InboxScreen, type InboxScreenProps } from "./InboxScreen";
 import { tauriSink, watchInbox } from "./notify";
@@ -453,6 +454,24 @@ describe("inbox", () => {
     expect(screen.queryByText("Flow A")).toBeNull();
     expect(screen.getByText("Flow B")).toBeTruthy();
     expect(screen.queryByText("Pick a flow")).toBeNull();
+  });
+
+  it.each([
+    ["a read doc leaves the Inbox before any event says so", {}, false],
+    ["a question stays once read, until it is answered", { options: [{ id: "a", label: "A" }] }, true],
+    ["a doc published again since stays", { unread: true }, true],
+  ])("%s", async (_, reply, stays) => {
+    const visual: VisualDTO = { id: "v_8f2c", session: "sup1", kind: "visual", title: "Flow A", rev: 1, unread: true, by: "sup1", created_at: now, kept: false };
+    const item: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: visual.id, reason: "visual is ready", detail: "Flow A" };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [item] });
+    const client = daemon.client();
+    const read = vi.spyOn(client, "markVisualRead").mockResolvedValue({ ...visual, unread: false, ...reply });
+    const { store } = mount(daemon, client);
+    await waitFor(() => expect(card("visual")).toBeTruthy());
+    const Reader = () => { useMarkVisualRead(client, visual); return null; };
+    await act(async () => { render(inTestContext(<Reader />, { client, store })); });
+    expect(read).toHaveBeenCalledWith(visual.id, 1);
+    expect(store.getState().inbox.some((i) => i.visual_id === visual.id)).toBe(stays);
   });
 
   it("a waiting plan opens in the planning view and offers no approve/deny here", async () => {

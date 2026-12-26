@@ -111,6 +111,8 @@ export type Action =
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
+  /* The engine confirmed a visual read, and it asks nothing more: its card goes now, ahead of the bus. */
+  | { type: "visual_read"; id: string }
   | { type: "error"; message: string }
   | ChatAction;
 
@@ -239,6 +241,8 @@ function chatForAccount({ chat, account, chatAccount }: AppState, next: AccountI
     : { generation, sub: next.subject || sub, org: nextOrg || org } };
 }
 
+const withoutVisual = (inbox: InboxItemDTO[], id: string) => inbox.filter((i) => i.visual_id !== id);
+
 function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
@@ -301,6 +305,8 @@ function reduceApp(state: AppState, action: Action): AppState {
         inboxActions: action.inbox === undefined ? state.inboxActions : reconcileInboxActions(state.inboxActions, live.inbox, action.began),
         settledVisuals, sessionViews, panes };
     }
+    case "visual_read":
+      return { ...state, inbox: withoutVisual(state.inbox, action.id) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
       if (state.snapshotBegan > action.began) return state;
@@ -513,7 +519,7 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       return {
         ...state,
         stale: true,
-        inbox: state.inbox.filter((i) => i.visual_id !== id),
+        inbox: withoutVisual(state.inbox, id),
         settledVisuals: { ...state.settledVisuals, [id]: e.id },
       };
     }

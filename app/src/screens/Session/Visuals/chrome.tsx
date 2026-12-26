@@ -1,6 +1,6 @@
 /* The readers' shared chrome: Back (Esc) and Keep, for a framed visual and a plan alike. */
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Attachment } from "../../../api/attachments";
 import type { VisualDTO } from "../../../api/client";
 import { plain } from "../../../api/wording";
@@ -10,6 +10,7 @@ import { ArrowLeftIcon, BookmarkIcon } from "../../../components/icons";
 import { StateMark } from "../../../components/StateMark";
 import { button } from "../../../components/ui";
 import { useEscapeOwner } from "../../../escape";
+import { StoreContext } from "../../../store/useStore";
 import type { VisualsClient } from "./client";
 
 export function VisualAuthor({ visual, showAvatar = true }: { visual: Pick<VisualDTO, "by" | "session">; showAvatar?: boolean }) {
@@ -26,12 +27,19 @@ export function useMarkVisualRead(client: Pick<VisualsClient, "markVisualRead">,
   const id = visual?.id;
   const rev = visual?.rev ?? 0;
   const unread = !!visual?.unread;
+  const store = useContext(StoreContext);
   const readRef = useRef(onRead);
   readRef.current = onRead;
   useEffect(() => {
-    // The read event clears the Inbox notice for the revision on screen.
-    if (id && unread) client.markVisualRead(id, rev).then(() => readRef.current?.(id, rev), () => undefined);
-  }, [client, id, rev, unread]);
+    if (!id || !unread) return;
+    client.markVisualRead(id, rev).then((reply) => {
+      // Its Inbox card goes now: the read event can come much later on a busy machine. A question
+      // waits for its answer, and a revision published since is still unread.
+      const now = reply as VisualDTO | undefined;
+      if (now && !now.unread && !now.options?.length && !now.choices?.length) store?.dispatch({ type: "visual_read", id });
+      readRef.current?.(id, rev);
+    }, () => undefined);
+  }, [client, store, id, rev, unread]);
 }
 
 /* A browser File (picker, paste) as the upload body: its bytes, base64. */
