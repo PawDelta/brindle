@@ -28,6 +28,8 @@ export interface NewDraft {
   repo?: string;
   /* The project the person chose, to come back to: the last one picked, added or written for. Not one only shown. */
   picked?: string;
+  /* What is said of files that weren't attached: the draft's, like its files, whichever project is shown. */
+  filesError: string | null;
   attempt: number;
   /* Latest outcome, shown only for its project. Switching away and back preserves it; a later outcome
      replaces it. Project actions never reuse it for the newly selected project. */
@@ -37,7 +39,7 @@ export interface NewDraft {
   start: "waiting" | "out" | null;
 }
 
-const EMPTY: NewDraft = { prompt: "", files: [], reading: [], reads: Promise.resolve(), name: "", branch: "", chatPrivate: false, start: null, attempt: 0, outcome: null };
+const EMPTY: NewDraft = { prompt: "", files: [], reading: [], reads: Promise.resolve(), name: "", branch: "", chatPrivate: false, start: null, filesError: null, attempt: 0, outcome: null };
 
 export function createNewDraft() {
   let now = EMPTY;

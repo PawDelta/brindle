@@ -113,6 +113,9 @@ describe("NewSession", () => {
     fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
     fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^other/ }));
     expect(screen.queryByTestId("preflight")).toBeNull();
+    // What is said of a file here leaves the other project's card alone.
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [oversized] } });
+    expect(screen.getByRole("alert")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Project: other" }));
     fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^proj/ }));
     expect(screen.getByTestId("preflight")).toBeTruthy();

@@ -198,7 +198,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   const repo = repos.some((r) => r.repo_root === chosen) ? chosen! : (fallback ?? "");
   // A project being added from the project menu: how, and which ask (each one opens afresh).
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
-  const { prompt, files, reading, name: sessionName, branch, chatPrivate, start: underWay, outcome: storedOutcome } = useDraftNow(draft);
+  const { prompt, files, reading, name: sessionName, branch, chatPrivate, start: underWay, filesError, outcome: storedOutcome } = useDraftNow(draft);
   const outcome = storedOutcome?.repo === repo ? storedOutcome : null;
   // Written for the project shown, or the one just added that the list doesn't have yet.
   const edit = (next: Partial<NewDraft>) => draft.edit({ ...next, picked: chosen ?? repo });
@@ -211,7 +211,12 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   const sending = underWay === "out";
   const picker = useRef<HTMLInputElement>(null);
   // While a start is under way it goes on without the file, and clears what is said here: so it is said app-wide.
-  const notAttached = (text: string | null) => (text && draft.get().start ? warn([{ text, tone: "warn" }]) : setOutcomeError(text));
+  // Kept apart from how a start went, which may be another project's by the time a file is read.
+  const notAttached = (text: string | null) => {
+    if (text && draft.get().start) return warn([{ text, tone: "warn" }]);
+    setOutcomeError(null);   // this project's last error, answered by what is said now
+    draft.set({ filesError: text });
+  };
   const addFiles = async (given: File[], pasted = false) => {
     const now = draft.get();
     if (!given.length) return;
@@ -263,7 +268,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   const warn = useWarn();
   const identity = outcome?.identity ? { repo: outcome.repo, ...outcome.identity } : null;
   const preflight = outcome?.preflight ? { ...outcome.preflight, attempt: outcome.attempt } : null;
-  const error = outcome?.error;
+  const error = outcome?.error ?? filesError;
   const notes = outcome?.notes ?? [];
   const [gitName, setGitName] = useState("");
   const [gitEmail, setGitEmail] = useState("");
@@ -369,7 +374,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   const start = async (on: RunsOn, how: SendHow = "n", here = stay()): Promise<void> => {
     const attempt = draft.get().attempt + 1;
     const previous = draft.get().outcome;
-    draft.set({ attempt, start: "out", outcome: null });
+    draft.set({ attempt, start: "out", outcome: null, filesError: null });
     let opened: string | null = null;
     let created = false;
     try {
@@ -441,7 +446,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     const kept = previous?.repo === repo
       ? (previous.preflight || previous.identity ? { ...previous, error: undefined, notes: undefined, attempt } : null)
       : previous;
-    draft.set({ attempt, outcome: kept ?? null });
+    draft.set({ attempt, outcome: kept ?? null, filesError: null });
     const here = stay();
     // Still this resume's project and the latest action: another project picked meanwhile keeps the screen.
     const current = () => stillHere() && attempt === draft.get().attempt;
