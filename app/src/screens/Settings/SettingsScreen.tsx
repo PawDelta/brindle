@@ -90,6 +90,7 @@ import { ProgressCard } from "../../components/ProgressCard";
 import { ago, ApiKeyPaste, CLOUD_NAME, CloudSetup, KEYS, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, RenewLogin, useLock, type Lock, type Method } from "../../components/ProviderConnect";
 import { ProviderSignIn } from "../../components/ProviderSignIn";
 import { ThemeToggle } from "../../components/ThemeToggle";
+import { Toggle } from "../../components/Toggle";
 import { About } from "./About";
 import { DocFormat } from "./DocFormat";
 import { DocSwitches } from "./DocSwitches";
@@ -304,24 +305,6 @@ function GithubRow({ client }: { client: DaemonClient }) {
 }
 
 const Edited = () => <span className={`${pill} text-ink-2`}>edited</span>;
-
-/* On or off, as a switch. */
-function Toggle({ id, label: name, checked, disabled, onChange }: { id: string; label: string; checked: boolean; disabled: boolean; onChange(on: boolean): void }) {
-  return (
-    <button
-      id={id}
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={name}
-      disabled={disabled}
-      className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${checked ? "border-pass bg-pass" : "border-line-strong bg-surface-2"}`}
-      onClick={() => onChange(!checked)}
-    >
-      <span aria-hidden className={`absolute top-0.5 size-3.5 rounded-full transition-[left] ${checked ? "left-[18px] bg-canvas" : "left-0.5 bg-ink-3"}`} />
-    </button>
-  );
-}
 
 /* One entry per line, kept as typed (spaces, a trailing newline) and read
    as the engine's list on each change; the text follows the draft only
@@ -809,7 +792,7 @@ const stoppedOn = (agents: { name: string }[]) => (agents.length ? ` Stopped ${a
 function Health({ connection, keyInfo, keyLine = false }: { connection: ProviderConnection; keyInfo: KeyInfo | undefined; keyLine?: boolean }) {
   const stopped = connection.stopped_agents ?? [];
   const line = (state: "done" | "waiting" | "failed" | "idle", text: string) => {
-    const { mark, wordClass } = stateAppearance(state);
+    const { mark, wordClass } = stateAppearance(state === "waiting" ? "attention" : state);
     return <span className={`flex items-center gap-1 ${wordClass}`} data-testid="provider-health" data-state={state} data-stopped={stopped.length}>
       <StateMark mark={mark} />
       {text}
@@ -959,7 +942,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
 }) {
   const f = factsOf(row);
   const state = rowState(row);
-  const signIn = stateAppearance(state === "signed_in" ? "done" : state === "signed_out" ? "waiting" : "idle");
+  const signIn = stateAppearance(state === "signed_in" ? "done" : state === "signed_out" ? "attention" : "idle");
   const on = connected(row);
   const [signing, setSigning] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -1210,7 +1193,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
 function HealthRow({ c, busy, onFix }: { c: DoctorCheck; busy: boolean; onFix(fix: Fix): void }) {
   // The doctor marks a pending update ok (nothing is broken); here it is something to do.
   const level = c.name === "brindle update" ? "warn" : c.level;
-  const { mark } = stateAppearance(level === "ok" ? "done" : level === "warn" ? "waiting" : level === "fail" ? "failed" : "idle");
+  const { mark } = stateAppearance(level === "ok" ? "done" : level === "warn" ? "attention" : level === "fail" ? "failed" : "idle");
   const fix = fixFor(c);
   return (
     <li className="flex items-start gap-s1 px-s2 py-1 text-sm" data-check={c.name} data-level={level}>

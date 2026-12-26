@@ -47,7 +47,7 @@ bridge to a live Claude Code: `e2e/pty.e2e.ts` drives it, and with
 `&probe=1` `probe.ts` times it for its smooth-scroll test),
 `session-paused` (a paused session's state card), `session-failed` (a
 worker whose sign-in lapsed: its state card), `session-done` (the
-session's goal reached: "Done · Close" on its sidebar row and Close
+session's goal reached: "Done" on its sidebar row and Close
 session in its goal), `chat-empty` / `chat-typing` / `chat-long` /
 `chat-paste` / `chat-queued` / `chat-drop` (the supervisor's message box:
 empty, a draft with two files and a screenshot, a 25-line draft at the

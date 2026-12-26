@@ -41,6 +41,7 @@ async function open(browser: Browser, who: Who): Promise<{ context: BrowserConte
   await expect(walkthrough).toBeVisible();
   await walkthrough.getByRole("button", { name: "Skip" }).click();
   await inbox.click();
+  await page.locator('[data-place="chat"]').click();
   await expect(page.getByTestId("chat-groups")).toBeVisible();
   return { context, page };
 }
@@ -82,6 +83,7 @@ async function inbox(who: Who) {
   }
   if (!(await button.isVisible())) await back.click();
   await button.click();
+  await page(who).locator('[data-place="chat"]').click();
   await expect(page(who).getByTestId("chat-groups")).toBeVisible();
 }
 
@@ -92,7 +94,7 @@ async function openConv(who: Who, conv: string) {
   await expect(page(who).getByTestId("channel-header")).toBeVisible();
 }
 
-/* The Library from the sidebar's foot, read afresh (from the Inbox first). */
+/* The Library from the sidebar's rail, read afresh (from the Inbox first). */
 async function library(who: Who) {
   await inbox(who);
   await sidebar(who).getByTestId("library-button").click();
@@ -191,7 +193,7 @@ test.afterAll(async () => {
   for (const who of both) await people[who]?.context.close();
 });
 
-step(1, "UC-87 [sidebar] the Library button at the foot of the sidebar opens the Library", async () => {
+step(1, "UC-87 [sidebar] the Library's place in the sidebar's rail opens the Library", async () => {
   await library("member");
   await expect(page("member").getByTestId("docs")).toBeVisible();
 });

@@ -125,11 +125,11 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
 
   let lastDay = "";
   let gapAt = 0;                                     // the next of `gaps` to show
-  const spacing = thread ? "mt-3.5" : "mt-4";
+  const spacing = "mt-4";
   return (
     <div ref={host} role="log" aria-label={label} data-testid="message-list" onScroll={check}
-      className={`min-h-0 flex-1 overflow-y-auto pb-3 ${thread ? "px-6 pt-4" : "px-8 pt-0.5"}`}>
-      <div ref={content} className="flow-root w-full max-w-[760px]">
+      className={`min-h-0 flex-1 overflow-y-auto pb-2 ${thread ? "px-4 pt-4" : "px-6"}`}>
+      <div ref={content} className="flow-root w-full">
         {intro}
         {more && <div className="flex justify-center py-2"><button type="button" className={`${quiet} text-xs`} onClick={onOlder}>Show older messages</button></div>}
         {messages.length === 0 && pending.length === 0 && empty}
@@ -150,8 +150,8 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
           return <div key={m.seq} data-message-entry data-lit={lit?.seq === m.seq || undefined} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setLit(undefined); }}
             className={`flex flex-col ${continued ? "mt-1" : pause && !divider ? "mt-6" : spacing}`}>
             {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
-            {divider && <div className="mb-3">{divider}</div>}
-            {unread && <div role="separator" aria-label="New" className="mb-3 flex items-center gap-3 text-xs font-medium text-ink-2">
+            {divider && <div className="mb-4">{divider}</div>}
+            {unread && <div role="separator" aria-label="New" className="mb-4 flex items-center gap-3 text-xs font-medium text-ink-2">
               New<span className="h-px flex-1 bg-line-strong" />
             </div>}
             {renderRow(m, continued)}

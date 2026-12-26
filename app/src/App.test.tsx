@@ -108,6 +108,23 @@ describe("App", () => {
     expect(daemon.requests.some(({ method, path }) => method === "POST" && path.endsWith("/act"))).toBe(false);
   });
 
+  it.each(["live", "unavailable"] as const)("reaches a team's channels from New session with no project yet, its server %s", async (link) => {
+    const state = { on: true, link, org: "org_a", me: { sub: "u_me" },
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const }] };
+    const daemon = new FakeDaemon({ repos: [], sessions: [], workspaces: [],
+      chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [] } });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
+
+    // The first page is up only once the app knows there is no project.
+    await screen.findByRole("region", { name: "Welcome" });
+    fireEvent.click(await within(nav()).findByRole("button", { name: /^Chat/ }));
+    // By role: the lists stay mounted while hidden, and only the one shown counts.
+    expect(within(screen.getByRole("list", { name: "Channels" })).getByRole("button", { name: /general/ })).toBeTruthy();
+    // The page is laid out for the sidebar beside it, not for the slim rail.
+    expect(document.querySelector(".page-card")).toBeTruthy();
+  });
+
   /* The reader reads and asks in the plan's project from either entry point. */
   const OTHER = "/home/me/other";
   it.each([
@@ -201,7 +218,8 @@ describe("App", () => {
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "session", root: "sup1", repo: REPO }} />);
     const states = () => screen.getAllByTestId("session-status").map((el) => el.getAttribute("data-state"));
-    await waitFor(() => expect(states()).toEqual(["paused", "paused"]));
+    // Paused, the row's group says it: the word is the header's.
+    await waitFor(() => expect(states()).toEqual(["paused"]));
     const startControls = () => document.querySelectorAll('[data-session-start="sup1"]');
     fireEvent.click(screen.getByTestId("session-bar").querySelector<HTMLButtonElement>('[data-session-start="sup1"]')!);
     await screen.findByTestId("preflight");
@@ -211,8 +229,8 @@ describe("App", () => {
     await waitFor(() => expect(states()).toEqual(["resuming", "resuming"]));
     const row = screen.getByTestId("tree-session-sup1");
     expect(screen.queryByTestId("paused-toggle-proj")).toBeNull();
-    expect(row.querySelector('button[aria-expanded][data-state="resuming"]')).toBeTruthy();
-    expect(row.querySelector('[data-testid="session-close-sup1"], [data-testid="session-done-sup1"]')).toBeNull();
+    expect(row.querySelector('[data-testid="session-mark"][data-state="resuming"]')).toBeTruthy();
+    expect(row.querySelector('[data-testid="session-close-sup1"]')).toBeNull();
     const headerStatus = within(screen.getByTestId("session-bar")).getByTestId("session-status");
     expect(within(headerStatus).getByRole("img")).toBeTruthy();
     expect(screen.getByTestId("state-card").getAttribute("data-kind")).toBe("returning");
@@ -231,12 +249,14 @@ describe("App", () => {
     daemon.data.sessions = [{ ...session, status: "paused" }];
     daemon.data.workspaces = [];
     daemon.publish("agent.status", { repo_root: REPO, agent_id: "sup1", payload: { status: "paused" } });
-    await waitFor(() => expect(states()).toEqual(["paused", "paused"]));
+    await waitFor(() => expect(states()).toEqual(["paused"]));
     expect(startControls().length).toBeGreaterThan(0);
     daemon.data.sessions = [session];
     daemon.data.workspaces = [root];
     daemon.publish("agent.status", { repo_root: REPO, agent_id: "sup1", payload: { status: "idle" } });
-    await waitFor(() => expect(states()).toEqual(["idle", "idle"]));
+    // At rest the row has no word: only the header says it.
+    await waitFor(() => expect(states()).toEqual(["idle"]));
+    expect(screen.getByTestId("tree-session-sup1").querySelector('[data-testid="session-mark"][data-state="idle"]')).toBeTruthy();
   });
   it("startup steps are timed", async () => {
     const native = vi.spyOn(shell, "isTauri").mockReturnValue(true);
@@ -1330,7 +1350,6 @@ describe("App", () => {
     sessionsList.scrollTop = 64;
     terminal.scrollTop = 96;
     fireEvent.click(link(/^Open Account Usage/));
-    expect(within(nav()).getByRole("button", { name: "New session" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Agents" })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
@@ -1379,7 +1398,7 @@ describe("App", () => {
       fireEvent.click(await screen.findByTestId("visuals-button"));
       fireEvent.click(await within(await screen.findByTestId("visuals-panel")).findByRole("button", { name: /Release flow/ }));
     };
-    for (const open of [() => fireEvent.click(link(/^Open Account Usage/)), () => fireEvent.click(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: /^Library/ })), openVisual]) {
+    for (const open of [() => fireEvent.click(link(/^Open Account Usage/)), () => fireEvent.click(screen.getByTestId("library-button")), openVisual]) {
       open();
       await waitFor(() => expect(outOfSight(screen.getByTestId("terminal-panel"))).toBe(true));
       expect(screen.getByTestId("terminal-panel")).toBe(panel);
@@ -1423,7 +1442,7 @@ describe("App", () => {
     else expect(await screen.findByRole("region", { name: "Inbox" })).toBeTruthy();
   });
 
-  it("library sidebar: the foot's button opens the Library with the sidebar as its navigation, ← Sessions and ⌘L go back, and Settings keeps Agents", async () => {
+  it("library sidebar: the rail's button opens the Library with the sidebar as its navigation, ← Sessions and ⌘L go back, and Settings keeps Agents", async () => {
     const plan = { kind: "plan", reason: "plan awaiting approval", agent_id: "sup1", workspace_id: "proj" };
     const decided = { id: "a".repeat(32), repo_key: "proj", topic: "storage", body: "use sqlite", rationale: "", scope: [], status: "accepted", created_at: 1 };
     const OTHER = "/home/u/other";
@@ -1433,10 +1452,8 @@ describe("App", () => {
     const sync = startSync({ client, store, connect: daemon.connect });
     renderApp(<App store={store} client={client} refresh={sync.refresh} />);
     const sessionPage = await screen.findByRole("region", { name: "Session" }, { timeout: 4000 });
-    // The foot's button, beside the terminal switch: off, with the dot while a design waits on the person.
-    const foot = screen.getByTestId("sidebar-foot-row");
-    const button = await within(foot).findByRole("button", { name: /^Library, 1 needs you/ });
-    expect(button.nextElementSibling).toBe(screen.getByTestId("terminal-toggle"));
+    // The rail's button: off, with the dot while a design waits on the person.
+    const button = await within(screen.getByTestId("place-rail")).findByRole("button", { name: /^Library, 1 needs you/ });
     expect(button.getAttribute("aria-pressed")).toBe("false");
     expect(within(button).getByTestId("library-dot")).toBeTruthy();
 
@@ -1506,7 +1523,7 @@ describe("App", () => {
     const sync = startSync({ client, store, connect: daemon.connect });
     renderApp(<App store={store} client={client} refresh={sync.refresh} />);
     await screen.findByRole("region", { name: "Session" }, { timeout: 4000 });
-    fireEvent.click(await within(screen.getByTestId("sidebar-foot-row")).findByRole("button", { name: /^Library/ }));
+    fireEvent.click(screen.getByTestId("library-button"));
     const rail = await within(nav()).findByRole("navigation", { name: "Library" });
     // a4 waits on the person and is still in review; the unrelated question isn't a Library design; a3 is a draft.
     await waitFor(() => expect(within(rail).getByRole("button", { name: /^In review/ }).textContent).toContain("2"));
@@ -1540,7 +1557,7 @@ describe("App", () => {
       for (const r of daemon.requests) if (r.method === "GET" && /^\/(analysis-docs|library\/folders)/.test(r.path)) n[r.path] = (n[r.path] ?? 0) + 1;
       return n;
     };
-    fireEvent.click(await within(screen.getByTestId("sidebar-foot-row")).findByRole("button", { name: /^Library/ }));
+    fireEvent.click(screen.getByTestId("library-button"));
     await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
     await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 }));
     expect(reads()).toMatchObject({ "/analysis-docs": 1, "/library/folders": 1, "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 });

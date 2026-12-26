@@ -15,7 +15,7 @@ async function open(browser: Browser, journey: Journey, theme: string) {
   await ready(browser);
 }
 
-/* The parts that are off the row's line, outside it, or cut off; and a sidebar wider than 352px. */
+/* The parts that are off the row's line, outside it, or cut off; and a sidebar wider than 328px. */
 async function offLine(browser: Browser, row: string, parts: string[]) {
   return browser.evaluate(([row, parts]) => {
     const line = document.querySelector(row as string)!.getBoundingClientRect();
@@ -26,7 +26,7 @@ async function offLine(browser: Browser, row: string, parts: string[]) {
       const cut = [part, ...part.querySelectorAll(".truncate")].some((e) => e.scrollWidth > e.clientWidth);
       return !box.width || cut || box.left < line.left - 1 || box.right > line.right + 1 || Math.abs(box.top + box.height / 2 - middle) > 4;
     });
-    return line.width > 352 ? [...wrong, row as string] : wrong;
+    return line.width > 328 ? [...wrong, row as string] : wrong;
   }, [row, parts] as const);
 }
 

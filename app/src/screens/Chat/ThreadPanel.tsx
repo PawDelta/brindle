@@ -48,7 +48,7 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
   const markRead = useReadMarker(client, { conv }, root);
   return (
     <RailShell label="Thread" testId="thread-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
-      <div className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-line px-6">
+      <div className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-line pl-4 pr-2">
         {folded && <button type="button" className="flex shrink-0 items-center gap-1.5 rounded-sm text-xs text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink"
           aria-label="Back to conversation" onClick={onClose}><ArrowLeftIcon size={16} />
           {row && <span data-testid="thread-back">{row.type === "channel" ? "# " : ""}{titleOf(row)}</span>}</button>}
@@ -59,17 +59,17 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
       </div>
       <LinkNotice conv={conv} thread />
       {w?.unconfirmed && (
-        <p role="status" data-state="stale" className="shrink-0 border-b border-line bg-surface-2 px-5 py-1.5 text-xs text-ink-2">
+        <p role="status" data-state="stale" className="shrink-0 border-b border-line bg-surface-2 px-4 py-1.5 text-xs text-ink-2">
           These replies may be out of date: the server couldn't be asked just now.
         </p>
       )}
-      {hold.failed && <p role="alert" data-state="failed" className="shrink-0 px-5 py-1.5 text-xs text-sap">Couldn't read this thread just now.</p>}
+      {hold.failed && <p role="alert" data-state="failed" className="shrink-0 px-4 py-1.5 text-xs text-sap">Couldn't read this thread just now.</p>}
       <MessageList
         label="Replies"
         thread
         intro={first && <div>
           <div className="border-b border-line pb-4"><MessageRow message={first} me={me} client={client} navigate={navigate} thread /></div>
-          {!!count && <p className="mt-3.5 text-xs text-ink-3">{count} {count === 1 ? "reply" : "replies"}</p>}
+          {!!count && <p className="mt-4 text-xs text-ink-3">{count} {count === 1 ? "reply" : "replies"}</p>}
         </div>}
         messages={w?.messages ?? []}
         pending={w?.pending ?? []}
@@ -87,9 +87,9 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
             onDelete={() => client.chatDelete(conv, m.seq, root, requireAccount())} />
         )}
         renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
-        empty={w?.loaded && !w.stale && <p className="mt-3.5 text-xs text-ink-3" data-state="empty">No replies yet.</p>}
+        empty={w?.loaded && !w.stale && <p className="mt-4 text-xs text-ink-3" data-state="empty">No replies yet.</p>}
       />
-      <div className="shrink-0 px-6 pb-5 pt-2">
+      <div className="shrink-0 px-4 pb-6 pt-2">
         <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer"
           disabled={row?.state === "archived"} />
       </div>

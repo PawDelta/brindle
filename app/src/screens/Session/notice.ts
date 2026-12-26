@@ -21,7 +21,8 @@ export function sessionAppearance(status: CliStatus, state: string, reviewState?
   if (status.style === "dim" && status.glyph === "·") return stateAppearance("idle");
   const pipeline = status.label === reviewState ? pipelineStage(reviewState) : null;
   if (pipeline) return stateAppearance(pipeline);
-  if (status.needs || status.glyph === "◇") return stateAppearance("waiting");
+  if (status.needs) return stateAppearance("waiting");
+  if (status.glyph === "◇") return stateAppearance("pending");   // its supervisor's to review, not the person's
   if (status.glyph === "✓") return stateAppearance("done");
   return stateAppearance(status.style === "busy" && mode === "review" ? "review" : state);
 }

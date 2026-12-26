@@ -9,18 +9,21 @@ type Fake = {
   chatReads: { conv: string; seq: number }[];
 };
 
-test("c2 a channel mention stays out of the Inbox, opens from Chat at the message and clears its mark", async ({ page }) => {
+test("c2 a channel mention stays out of the Inbox, counts on Chat, opens the channel at the message and clears its mark", async ({ page }) => {
   await page.goto("/shots/preview.html?scene=chat&theme=light&renderer=dom");
   await page.waitForSelector("html[data-ready]");
 
-  // Mentions are reached in Chat, and #general carries a mention mark with its count.
+  // Mentions are reached in Chat: its place counts this one, and so does #general in its list.
   await expect(page.locator('[data-testid="chat-row"][data-kind="chat_mention"]')).toHaveCount(0);
+  const badge = page.getByTestId("chat-badge");
+  await expect(badge).toHaveText("1");
+  await page.locator('[data-place="chat"]').click();
   const general = page.locator('button[data-conv="c_general"]');
   await expect(general).toHaveAttribute("data-mark", "mention");
   await expect(general.getByTestId("conv-count")).toHaveText("1");
   await expect(page.locator('button[data-conv="c_dev"]')).toHaveAttribute("data-mark", "none");
 
-  // Chat opens the channel at the mentioned message.
+  // The channel opens at the mentioned message.
   await general.click();
   const channel = page.getByRole("region", { name: "#general" });
   await expect(channel).toBeVisible();
@@ -30,6 +33,7 @@ test("c2 a channel mention stays out of the Inbox, opens from Chat at the messag
   // Shown to its end, the channel is read: the daemon is told once, and the mark clears.
   await expect(general).toHaveAttribute("data-mark", "none");
   await expect(general.getByTestId("conv-count")).toHaveCount(0);
+  await expect(badge).toHaveCount(0);
   const reads = await page.evaluate(() => (window as unknown as { fake: Fake }).fake.chatReads);
   expect(reads).toEqual([{ conv: "c_general", seq: 4 }]);
 });
@@ -40,6 +44,7 @@ test("c2 a channel mention stays out of the Inbox, opens from Chat at the messag
 test("b2 a channel linked to Slack carries the mark and its pop-up, and a message from Slack is tagged via Slack", async ({ page }) => {
   await page.goto("/shots/preview.html?scene=chat&theme=light&renderer=dom");
   await page.waitForSelector("html[data-ready]");
+  await page.locator('[data-place="chat"]').click();
   await expect(page.locator('button[data-conv="c_dev"]')).toBeVisible();
   await page.locator('button[data-conv="c_eng"]').click();
   const channel = page.getByRole("region", { name: "#eng" });
@@ -64,6 +69,7 @@ test("r2 with Team chat switched off for the organization, the Channels and Dire
   // On, the same organization's sidebar has its groups.
   await page.goto("/shots/preview.html?scene=chat&theme=light&renderer=dom");
   await page.waitForSelector("html[data-ready]");
+  await page.locator('[data-place="chat"]').click();
   await expect(page.getByTestId("chat-groups")).toBeVisible();
 
   // UC-92: off, the sidebar has no chat groups and no conversation of the organization's.

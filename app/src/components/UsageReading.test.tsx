@@ -92,7 +92,6 @@ describe("the sidebar's weekly usage reading", () => {
     expect(within(foot()).queryByTestId("connection")).toBeNull();
     // The footer stays on one row.
     const pages = screen.getByTestId("sidebar-foot-row");
-    expect(pages.className).toContain("flex-nowrap");
     expect(pages.className).toContain("whitespace-nowrap");
     expect(within(pages).getByRole("button", { name: /^Open Account Usage/ }).querySelector("button")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Open Account Usage/ }));
@@ -110,7 +109,7 @@ describe("the sidebar's weekly usage reading", () => {
     expect(reading.dataset.warning).toBe("true");
     expect(reading.closest("button")?.getAttribute("aria-label")).toMatch(/^Open Account Usage/);
     expect(screen.queryByTestId("usage-more")).toBeNull();
-    expect(reading.closest("button")?.parentElement).toBe(screen.getByTestId("sidebar-foot-row"));
+    expect(screen.getByTestId("sidebar-foot-row").contains(reading)).toBe(true);
 
     fireEvent.click(reading);
     const usage = await screen.findByTestId("usage");
@@ -346,7 +345,7 @@ describe("the usage feed", () => {
     expect(navigate).toHaveBeenLastCalledWith({ screen: "account", section: "usage", ask: expect.any(Number) });
     daemon.data.usage = usageScenario("normal");
     await waitFor(() => expect(reading.dataset.provider).toBe("codex"));
-    expect(reading.className).toContain("text-ink-3");
+    expect(reading.dataset.warning).toBeUndefined();
   });
 
   it("is never asked per bus event: a burst of events costs no usage requests", async () => {
