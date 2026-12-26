@@ -184,8 +184,10 @@ def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, m
         # a single argument, subject to OS limits (128 KiB on typical Linux).
         prompt_bytes = len(os.fsencode(command[-1]))
         assert prompt_bytes < 128 * 1024
-        assert "tests/test_bulk.py::test_bulk" in command[-1]
-        diff = next(part for part in command[-1].split("`")
+        # On Windows, past its command line's limit, the prompt is in the file the command names.
+        sent = "".join(Path(p).read_text(encoding="utf-8") for p in providers.task_files(argv)) or command[-1]
+        assert "tests/test_bulk.py::test_bulk" in sent
+        diff = next(part for part in sent.split("`")
                     if part.startswith("git diff ") and part.endswith(" -- tests"))
         assert "+def test_after_all_rows()" in git.out(shlex.split(diff)[1:], ws.path)
         return fake_spawn(db, ws, profile, prompt=prompt, **kw)
