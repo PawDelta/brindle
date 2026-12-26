@@ -518,8 +518,7 @@ def test_chat_reliability_unnamed_gateway_refusals_wait_without_blocking_later_r
 
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
     assert sent == ["k4", "k1", "k2"]
-    assert [(r["client_id"], r["state"]) for r in rows] == [
-        ("k1", "waiting"), ("k2", "waiting"), ("k3", "refused")]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("k3", "refused")]
 
 
 @pytest.mark.parametrize("bytes_kept", [

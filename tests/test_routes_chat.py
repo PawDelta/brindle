@@ -706,9 +706,13 @@ def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatc
 
 
 def test_chat_reliability_sent_message_stays_pending_until_cached(monkeypatch):
+    class SendingThreadApi(ThreadApi):
+        def outbox_send(self, conv, tail, body):
+            return {}
+
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
              "client_id": K1}      # the server echoes the key to the message's sender
-    api = ThreadApi(convs={"c_general": [first]})
+    api = SendingThreadApi(convs={"c_general": [first]})
     api.threads[("c_general", 1)] = [{"t": "message", "seq": 1, "id": "c_general:1:1", "root": 1, "at": 2, "by": ME,
                                       "text": "it is"}]
     signed_in(monkeypatch, api)
