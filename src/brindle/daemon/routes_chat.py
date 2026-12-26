@@ -485,36 +485,6 @@ def masked_note(text: str, names: list[str]) -> str:
     return result
 
 
-def _pasted_library_doc(text: str, org: str, link: Any) -> str | None:
-    """Resolve the first readable Library link using this conversation's account."""
-    from brindle.pro import analysis_docs, shared_reader
-
-    urls = re.findall(r'''(?<![\w:/])(?:brindle://(?:doc|plan)/|https://plans\.pawdelta\.com/)[^\s<>\[\]()"']+''', text)
-    for url in dict.fromkeys(url.rstrip(".,;!?") for url in urls):
-        doc_match = re.fullmatch(rf"brindle://doc/({shared_reader.DOC_ID.pattern})(?:\?org=([^?]+))?", url)
-        token_match = re.fullmatch(r"(?:brindle://plan/|https://plans\.pawdelta\.com/)"
-                                   rf"(?:b/|(?:[A-Za-z0-9_-]{{1,100}}/){{2,3}})({shared_reader.LINK_TOKEN.pattern})/?", url)
-        if not token_match and (not doc_match or doc_match[2] not in (None, org)):
-            continue
-        try:
-            pin = link.api.library_pin()
-            if token_match:
-                plan = analysis_docs.api("GET", f"/share-links/{token_match[1]}/design", **pin)
-                doc = plan.get("doc_id")
-                if not isinstance(doc, str) or not shared_reader.DOC_ID.fullmatch(doc) or plan.get("org_id") not in (None, org):
-                    continue
-            else:
-                doc = doc_match[1]
-            item = analysis_docs.api("GET", analysis_docs._doc_path(doc), **pin)
-            scope = item.get("scope") or {}
-            if (item and item.get("org_id") in (None, org) and scope.get("org") in (None, org)
-                    and (scope.get("kind") != "org" or scope.get("id") == org)):
-                return doc
-        except Exception:  # noqa: BLE001 - optional metadata, including when the Library is offline
-            continue
-    return None
-
-
 def chat_send(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _expected_account(db, params)
     conv, live = _write_target(db, org, link, params)
@@ -522,8 +492,8 @@ def chat_send(db: DB, params: Params, body: Body) -> Any:
     payload = _send_payload(send)
     staged = [plan_outbox.chat_row(db, sub, f"{org}/", key) for key in send.files]
     payload["text"] = masked_note(send.text, [r["body"]["name"] for r in staged if r and r["body"].get("masked")])
-    if not send.library and (doc := _pasted_library_doc(send.text, org, link)):
-        payload["library"] = doc
+    if not send.library and any(prefix in send.text for prefix in ("brindle://doc/", "brindle://plan/", "https://plans.pawdelta.com/")):
+        payload["resolve_library"] = True
     return _queue(db, org, sub, link, conv, live, send.client_id, "/messages", payload)
 
 
@@ -2177,7 +2147,7 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
     with conversation_write(db, sub, link, conv, live):
         plan_outbox.discard_refused_acts(db, sub, doc, request)
         plan_outbox.queue_chat(db, sub, doc, (client_id, f"/requests/{request}/act", act), kind="request", launch=launch)
-    plan_outbox.deliver_chat(db, sub, doc, send)
+    plan_outbox.deliver_chat(db, sub, doc, send, wait=False)
     if "reply" in got:
         return got["reply"].get("request") or view
     row = plan_outbox.chat_row_in_doc(db, sub, doc, client_id) or {}

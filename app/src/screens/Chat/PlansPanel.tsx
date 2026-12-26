@@ -11,11 +11,12 @@ import { itemKey } from "../Inbox/items";
 import { useInboxActions } from "../Inbox/useInboxActions";
 import { useBoardOrder } from "../Library/LibraryBoard";
 import { refusalText, useOwnership } from "../Library/PlanOwnership";
-import { cardMove, changedAgo, docQueue, isPlanDoc, orderedColumn, stageOf, type DesignRecord } from "../Library/libraryStages";
+import { cardMove, changedAgo, docQueue, orderedColumn, stageOf, type DesignRecord } from "../Library/libraryStages";
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { seedDraftText } from "../Session/Chat/Composer";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { channelBoardRows, channelPlanLinks, groupChannelPlans, planQuestions, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
+import { isLinkablePlan } from "./LibraryLink";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
 import { useChannelPlanFeed } from "./useChannelPlanFeed";
@@ -91,8 +92,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
     if (folded) onClose();
     navigate({ screen: "chat", conv });
   };
-  const linkable = linking && active ? docs.filter((doc) => records.has(doc.id) && !doc.draft && !doc.local_only
-    && (doc.kind === "plan" || isPlanDoc(doc, records.get(doc.id)))) : [];
+  const linkable = linking && active ? docs.filter((doc) => records.has(doc.id) && isLinkablePlan(doc, records.get(doc.id))) : [];
   const boardRoute: Route = { screen: "knowledge", view: "docs", conv: channel.conv, channelPlans: channel.conv };
   const move = (id: string, to: number) => {
     if (!board.order) return;

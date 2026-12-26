@@ -9,26 +9,28 @@ import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import { FileIcon } from "../../components/icons";
 import { field } from "../../components/ui";
 import { useLibraryChanges } from "../../store/libraryReader";
-import { isPlanDoc } from "../Library/libraryStages";
+import { isPlanDoc, type DesignRecord } from "../Library/libraryStages";
 import { addChoice } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useDirectoryAccount } from "./people";
 
-export interface LibraryLinkProps {
-  docs: LinkableDocs;
+interface LibraryLinkProps extends LinkableDocs {
   visible: boolean;
   onClose(): void;
   onLink(doc: AnalysisDoc): void;
   disabled?: boolean;
 }
 
-const isPlan = (doc: AnalysisDoc) => doc.kind === "plan" || isPlanDoc(doc);
+const isPlan = (doc: AnalysisDoc, record?: DesignRecord) => doc.kind === "plan" || isPlanDoc(doc, record);
 const onThisMac = (doc: AnalysisDoc) => !!doc.draft || !!doc.local_only;
-export const isLinkablePlan = (doc: AnalysisDoc) => isPlan(doc) && !onThisMac(doc);
-export type LinkableDocs = AnalysisDoc[] | "loading" | "failed";
+export const isLinkablePlan = (doc: AnalysisDoc, record?: DesignRecord) => isPlan(doc, record) && !onThisMac(doc);
+export interface LinkableDocs {
+  docs: AnalysisDoc[] | "loading" | "failed";
+  refresh(): void;
+}
 
-export function planMentions(people: MentionScope | undefined, docs: LinkableDocs, pick: (doc: AnalysisDoc) => void): MentionScope | undefined {
-  const plans = Array.isArray(docs) ? docs.filter(isLinkablePlan) : [];
+export function planMentions(people: MentionScope | undefined, { docs }: LinkableDocs, pick: (doc: AnalysisDoc) => void): MentionScope | undefined {
+  const plans = Array.isArray(docs) ? docs.filter((doc) => isLinkablePlan(doc)) : [];
   if (!plans.length) return people;
   return { ...(people ?? { people: [], repliesReach: false }), plans: plans.map((doc) => ({
     key: doc.id, name: doc.title || doc.id, pick: () => pick(doc),
@@ -44,32 +46,33 @@ const optionText = (doc: AnalysisDoc) => {
 export function useLinkableDocs(client: DaemonClient, conv: string, enabled: boolean): LinkableDocs {
   const currentAccount = useDirectoryAccount(conv);
   const changes = useLibraryChanges();
-  const [docs, setDocs] = useState<LinkableDocs>("loading");
+  const [docs, setDocs] = useState<LinkableDocs["docs"]>("loading");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     const account = currentAccount();
-    if (!account || typeof client.docs !== "function") {
+    if (!account) {
       setDocs("failed");
       return;
     }
     let live = true;
     setDocs("loading");
     client.docs({ drafts: true, expected_org: account.org, expected_sub: account.sub }).then(
-      (got) => { if (live && currentAccount()) setDocs([...got.docs.filter(isPlan), ...got.docs.filter((d) => !isPlan(d) && !onThisMac(d))]); },
+      (got) => { if (live && currentAccount()) setDocs([...got.docs.filter((d) => isPlan(d)), ...got.docs.filter((d) => !isPlan(d) && !onThisMac(d))]); },
       () => { if (live && currentAccount()) setDocs("failed"); });
     return () => { live = false; };
-  }, [client, enabled, currentAccount, changes]);
-  return currentAccount() ? docs : "failed";
+  }, [client, enabled, currentAccount, changes, attempt]);
+  return { docs: currentAccount() ? docs : "failed", refresh: () => { if (docs === "failed") setAttempt((n) => n + 1); } };
 }
 
-export function LibraryLink({ docs, visible, onClose, onLink, disabled = false }: LibraryLinkProps): ReactElement {
+export function LibraryLink({ docs, refresh, visible, onClose, onLink, disabled = false }: LibraryLinkProps): ReactElement {
   const [open, setOpen] = useState(false);
   if (!visible && open) setOpen(false);
   if (!open) {
     return (
       <button type="button" data-action="library-link" disabled={disabled} aria-label="Link a Library document" title="Link a Library document"
         className={addChoice}
-        onClick={() => setOpen(true)}>
+        onClick={() => { refresh(); setOpen(true); }}>
         <FileIcon size={15} />
         Link a Library item
       </button>

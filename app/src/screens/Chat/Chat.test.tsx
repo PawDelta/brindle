@@ -42,6 +42,7 @@ function fakeChat(messages: ChatPostDTO[]) {
   let listener: ((event: { kind: string; payload: Record<string, unknown> }) => void) | null = null;
   const reads: string[] = [];
   const client = {
+    docs: async () => ({ docs: [] }),
     chatState: async () => ({ on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
                               conversations: [{ conv: "c_general", type: "channel", name: "general", head: messages.length }] }),
     chatMessages: async (conv: string, query: { after?: number } = {}): Promise<ChatPageDTO> => {
@@ -969,6 +970,7 @@ describe("Chat event_reads", () => {
       conversations: [{ conv: "c_general", type: "channel", name: "general", head: opts.head, read_seq: 0, unread: true }] } });
     const reads: { seq: number; root?: number }[] = [];
     const client = {
+      docs: async () => ({ docs: [] }),
       chatMessages: async (): Promise<ChatPageDTO> => opts.channelPage ?? {
         messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0,
       },
@@ -1034,6 +1036,7 @@ describe("Chat event_reads", () => {
     const reads: number[] = [];
     let cached = 1;                                   // events the daemon holds; the log is all messages
     const client = {
+      docs: async () => ({ docs: [] }),
       chatMessages: async (_conv: string, q: { after?: number; limit?: number } = {}): Promise<ChatPageDTO> => {
         const from = (q.after ?? 0) + 1;
         const to = Math.min(cached, from + (q.limit ?? 50) - 1);

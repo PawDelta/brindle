@@ -5,8 +5,10 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
+import { shared } from "../../api/libraryReads";
 import type { ChatBy, ChatPostDTO, ChatPrincipalDTO } from "../../store/chat";
-import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { useLibraryDocChanges } from "../../store/libraryReader";
 import { StoreContext, useAppState, useStore } from "../../store/useStore";
 
 const noSubscribe = () => () => undefined;
@@ -52,6 +54,7 @@ export interface ChatPeople {
   /* How many reads have answered. */
   reads: number;
   memberCount?: number;
+  memberKey?: string;
   /* A sender none of the rows name: read them again, once for each. */
   missing(sub: string): void;
 }
@@ -80,16 +83,17 @@ export function useDirectoryAccount(conv?: string) {
 export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; conv: string; doc: string }) {
   const store = useStore();
   const currentAccount = useDirectoryAccount(conv);
-  const row = useAppState((s) => s.chat.convs[conv]);
-  const { head, behind, state } = row ?? {};
-  const readMissing = useCallback(async () => {
-    const account = currentAccount();
-    if (!account) return null;
+  const archived = useAppState((s) => s.chat.convs[conv]?.state === "archived");
+  const membership = useAppState((s) => s.chat.rejoins.get(conv));
+  const memberKey = useChatPeople()?.memberKey;
+  const docChange = useLibraryDocChanges(doc);
+  const readMissing = useCallback(async (account: ChatAccount) => {
     const { members } = await client.chatMembers(conv, account, doc);
-    return [...new Set(members.flatMap((m) => m.sub && m.sub !== account.sub && m.member !== false && !m.ai
-      && (m.kind ?? "person") === "person" && m.can_open_plan === false ? [m.sub] : []))];
-  }, [client, conv, currentAccount, doc]);
+    return new Set(members.flatMap((m) => m.sub && m.sub !== account.sub && m.member !== false && !m.ai
+      && (m.kind ?? "person") === "person" && m.can_open_plan === false ? [m.sub] : []));
+  }, [client, conv, doc]);
   const active = useRef<object | null>(null);
+  const reads = useRef(0);
   const writing = useRef(false);
   const [missing, setMissing] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -97,51 +101,65 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
   useLayoutEffect(() => {
     active.current = {};
     return () => { active.current = null; };
-  }, [readMissing, head, behind, state]);
+  }, [client, conv, doc]);
   useEffect(() => {
-    const check = active.current;
-    setMissing([]);
-    if (!row || state === "archived") return;
-    void readMissing().then((people) => {
-      if (check === active.current && currentAccount() && people) setMissing(people);
+    const account = currentAccount();
+    if (!account || archived) return;
+    let live = true;
+    const request = ++reads.current;
+    const key = JSON.stringify(["plan-members", account, conv, doc, membership, memberKey, docChange]);
+    void shared(client, key, () => readMissing(account)).then((people) => {
+      if (live && request === reads.current && !writing.current && currentAccount()) setMissing([...people]);
     }, () => undefined);
-    // The roster changes when the channel log moves or catches up.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readMissing, currentAccount, head, behind, state]);
+    return () => { live = false; };
+  }, [client, conv, doc, archived, membership, memberKey, docChange, currentAccount, readMissing]);
   const share = async () => {
     const account = currentAccount();
     if (!account || writing.current || !missing.length) return;
-    const check = active.current;
+    const view = active.current;
     const current = () => {
       const now = store.getState().chat.convs[conv];
-      return check === active.current && currentAccount() && now && now.state !== "archived" && now.head === head && now.behind === behind;
+      return currentAccount() && now && now.state !== "archived";
     };
     if (!current()) return;
     writing.current = true;
     setBusy(true);
     setFailed(false);
     try {
-      // Grant view only to people who were missing when clicked and still need access.
-      const stillMissing = new Set(await readMissing());
-      for (const sub of stillMissing) {
-        if (!current()) break;
-        if (!missing.includes(sub)) continue;
-        try {
-          await client.inviteDesignPerson(doc, sub, "view", false, undefined, account);
-          stillMissing.delete(sub);
-        } catch {
-          if (current()) setFailed(true);
+      const key = JSON.stringify(["share-chat-plan", account, conv, doc, membership]);
+      const result = await shared(client, key, async () => {
+        const remaining = new Set(missing);
+        let failed = false;
+        // This click authorizes the people already shown. The grants can finish after the draft is sent.
+        for (const sub of missing) {
+          if (!remaining.has(sub)) continue;
+          if (!current()) break;
+          const roster = await readMissing(account);
+          if (!current()) break;
+          for (const person of remaining) if (!roster.has(person)) remaining.delete(person);
+          if (!remaining.has(sub)) continue;
+          try {
+            await client.inviteDesignPerson(doc, sub, "view", false, undefined, account);
+            remaining.delete(sub);
+          } catch {
+            failed = true;
+          }
         }
+        return { remaining: [...remaining], failed };
+      });
+      if (view === active.current && current()) {
+        ++reads.current;
+        setMissing(result.remaining);
+        setFailed(result.failed);
       }
-      if (current()) setMissing([...stillMissing]);
     } catch {
-      if (current()) setFailed(true);
+      if (view === active.current && current()) setFailed(true);
     } finally {
       writing.current = false;
-      if (active.current && currentAccount()) setBusy(false);
+      if (view === active.current && currentAccount()) setBusy(false);
     }
   };
-  if (state === "archived" || (!missing.length && !failed)) return null;
+  if (archived || (!missing.length && !failed)) return null;
   return <div className="text-xs text-ink-2" aria-live="polite">
     {!!missing.length && <>
       <span>{missing.length === 1 ? "1 person in this channel can’t open this plan." : `${missing.length} people in this channel can’t open this plan.`}</span>{" "}
@@ -154,7 +172,7 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
 export function ChatPeopleProvider({ client, conv, channel, head, behind, children }: {
   client: DaemonClient; conv: string; channel?: string; head?: number; behind?: boolean; children: ReactNode;
 }) {
-  const [read, setRead] = useState<{ rows: ReadonlyMap<string, ChatPrincipalDTO>; reads: number; memberCount?: number }>({ rows: new Map(), reads: 0 });
+  const [read, setRead] = useState<Pick<ChatPeople, "rows" | "reads" | "memberCount" | "memberKey">>({ rows: new Map(), reads: 0 });
   const [again, setAgain] = useState(0);
   const asked = useRef(new Set<string>());
   const directory = useRef<Promise<ChatPrincipalDTO[]> | null>(null);
@@ -188,7 +206,8 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
           }
         }
         const memberCount = roster ? countMembers(roster) : before.memberCount;
-        return { rows, reads: before.reads + 1, memberCount };
+        const memberKey = roster ? JSON.stringify(roster.filter((p) => p.member !== false && !p.ai).map((p) => p.sub).sort()) : before.memberKey;
+        return { rows, reads: before.reads + 1, memberCount, memberKey };
       });
     });
     return () => { live = false; };
@@ -203,7 +222,7 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
     const rows = me?.sub && !read.rows.has(me.sub)
       ? new Map(read.rows).set(me.sub, { kind: "person" as const, sub: me.sub, handle: me.handle, name: me.name })
       : read.rows;
-    return { conv, channel, rows, reads: read.reads, memberCount: read.memberCount, missing };
+    return { ...read, conv, channel, rows, missing };
   }, [conv, channel, read, me, missing]);
   return <People.Provider value={value}>{children}</People.Provider>;
 }

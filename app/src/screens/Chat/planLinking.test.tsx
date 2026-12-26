@@ -26,7 +26,7 @@ const older = { doc_id: "older-plan", title: "Clean up old records", kind: "plan
 const unlinked = { doc_id: "unlinked-plan", title: "Personal experiments", kind: "plan", scope: mine };
 const draft = { doc_id: "v_draft", title: "Split the writer", kind: "design", draft: { repo: "/repo/search", session: "s1" } };
 
-function open(thread = false) {
+function open(thread = false, failFirstRead = false) {
   const channel = { conv, type: "channel", name: "search", head: 1 };
   const state = { on: true, link: "live" as const, org: "acme", me: { sub: "u_me", handle: "me" }, conversations: [channel] };
   const daemon = new FakeDaemon({
@@ -38,6 +38,7 @@ function open(thread = false) {
       channelPlans: { [conv]: [{ id: older.doc_id, title: older.title, stage: "drafting", can_open: true }] } },
   });
   const { client, store } = connectDaemon(daemon);
+  if (failFirstRead) vi.spyOn(client, "docs").mockRejectedValueOnce(new Error("Library unavailable"));
   store.dispatch({ type: "chat_state", state });
   function App() {
     const [route, navigate] = useState<Route>({ screen: "chat", conv, thread: thread ? 1 : undefined });
@@ -46,13 +47,14 @@ function open(thread = false) {
       : <ChannelView client={client} conv={conv} thread={route.screen === "chat" ? route.thread : undefined} navigate={navigate} />;
   }
   const access = new Set<string>();
-  const membersWhoLeft = new Set<string>(["u_former"]);
+  const absentMembers = new Set<string>(["u_former", "u_new"]);
   const members = client.chatMembers.bind(client);
   vi.spyOn(client, "chatMembers").mockImplementation((channel, account, doc) => doc === plan.doc_id
     ? Promise.resolve({ members: [
       { sub: "u_me", can_open_plan: true },
       { sub: "u_maya", can_open_plan: access.has("u_maya") },
-      ...["u_leaving", "u_former"].map((sub) => ({ sub, member: !membersWhoLeft.has(sub), can_open_plan: access.has(sub) })),
+      { sub: "u_chris", can_open_plan: access.has("u_chris") },
+      ...["u_leaving", "u_former", "u_new"].map((sub) => ({ sub, member: !absentMembers.has(sub), can_open_plan: access.has(sub) })),
     ] })
     : members(channel, account, doc));
   vi.spyOn(client, "inviteDesignPerson").mockImplementation(async (_, sub) => {
@@ -60,11 +62,12 @@ function open(thread = false) {
     return {} as SharedDesign;
   });
   render(inTestStore(<App />, store));
-  return { client, daemon, access, membersWhoLeft };
+  return { client, daemon, store, access, absentMembers };
 }
 
-async function openPicker() {
-  const app = open();
+async function openPicker(failFirstRead = false) {
+  const app = open(false, failFirstRead);
+  if (failFirstRead) await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
   fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
   const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Library document to link" });
@@ -100,8 +103,9 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
     .toEqual([plan.doc_id, older.doc_id].sort()));
 });
 
-it("offers plans before other documents, and an unshared draft only as one to share first", async () => {
-  const { picker } = await openPicker();
+it("offers plans before other documents after reopening an unavailable Library list", async () => {
+  savePlansPanelOpen(false);
+  const { picker } = await openPicker(true);
   const options = [...picker.options].slice(1);
   expect(options.filter((option) => !option.disabled).map((option) => option.value))
     .toEqual([plan.doc_id, older.doc_id, unlinked.doc_id, notes.doc_id]);
@@ -140,12 +144,29 @@ it("sends a loose plan mention as text and attaches only the picked plan in a th
 });
 
 it("shares an attached plan only after the click and only with current members who lack access", async () => {
-  const { access, membersWhoLeft, picker } = await openPicker();
+  const { client, daemon, store, access, absentMembers, picker } = await openPicker();
+  const grant = vi.mocked(client.inviteDesignPerson).getMockImplementation()!;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  vi.mocked(client.inviteDesignPerson).mockImplementation(async (...args) => {
+    const result = await grant(...args);
+    if (args[1] === "u_maya") await hold;
+    return result;
+  });
   fireEvent.change(picker, { target: { value: plan.doc_id } });
   const share = await screen.findByRole("button", { name: "Share with channel" });
   expect(access.size).toBe(0);
-  membersWhoLeft.add("u_leaving");
   fireEvent.click(share);
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Share with channel" })).toBeNull());
-  expect([...access]).toEqual(["u_maya"]);
+  await waitFor(() => expect([...access]).toEqual(["u_maya"]));
+  absentMembers.add("u_leaving");
+  absentMembers.delete("u_new");
+  await act(async () => { daemon.chatArrive(conv, { seq: 2, text: "Another message" }); });
+  await waitFor(() => expect(store.getState().chat.convs[conv].head).toBe(2));
+  const composer = within(screen.getByTestId("composer"));
+  const box = composer.getByRole("textbox");
+  fireEvent.change(box, { target: { value: "Here is the plan" } });
+  await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+  await waitFor(() => expect(composer.queryByTestId("library-linked")).toBeNull());
+  await act(async () => { release(); });
+  await waitFor(() => expect([...access]).toEqual(["u_maya", "u_chris"]));
 });

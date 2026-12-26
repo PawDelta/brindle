@@ -696,7 +696,7 @@ def chat_delivery_lock(db, owner, doc):
     return _locks[hash((db.path, owner, doc)) % len(_locks)]
 
 
-def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
+def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wait=True, resolve_library=None):
     """Persist before sending, then send the doc's waiting chat rows in order, one at a time.
 
     ``item`` is ``(client_id, tail, body)``, written first (one row per idempotency key: a double
@@ -708,13 +708,14 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
     ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``.
     ``ChatDeliveryDeferred`` keeps just that row waiting and the pass goes on.
     With ``only`` (an observed outbox row), send just that row if it is at the head and the lock is free;
-    return None when delivery is left to the background sender."""
+    return None when delivery is left to the background sender. ``wait=False`` also leaves a busy queue
+    to the background sender. Only that sender resolves pasted Library links before posting them."""
     conn = db.conn
     if item:
         queue_chat(db, owner, doc, item, kind=kind)
     busy = None
     lock = chat_delivery_lock(db, owner, doc)
-    if not lock.acquire(blocking=only is None):
+    if not lock.acquire(blocking=wait and only is None):
         return None
     try:
         limit = " LIMIT 1" if only is not None else ""
@@ -752,6 +753,19 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
             ).fetchone()
             if current is None:
                 continue
+            if body.pop("resolve_library", False):
+                if resolve_library is None:
+                    break
+                library = resolve_library(body["text"])
+                stored = json.loads(row["payload"])
+                stored.pop("resolve_library", None)
+                if library:
+                    stored["library"] = body["library"] = library
+                # Freeze even a plain-text result before POST. The same idempotency key must carry the
+                # same payload after a lost reply, even if the Library gives a different answer by then.
+                if not conn.execute("UPDATE plan_outbox SET payload=? WHERE seq=? AND state='waiting' AND payload=?",
+                                    (json.dumps(stored), row["seq"], row["payload"])).rowcount:
+                    continue
             try:
                 reply = send(row["tail"], body) or {}
             except ChatDeliveryDeferred:

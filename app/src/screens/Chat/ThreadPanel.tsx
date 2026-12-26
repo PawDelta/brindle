@@ -99,7 +99,7 @@ export function ThreadPanel({ client, conv, root, people, linkable, at, onClose,
         <Composer compact="reply" value={text} onText={setText} onSend={send} people={channel ? planMentions(people, linkable, pickLink) : people} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer"
           disabled={row?.state === "archived"}
           above={channel && linked && isLinkablePlan(linked) && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
-          addSlot={(visible, onClose) => <LibraryLink docs={linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row?.state === "archived"} />} />
+          addSlot={(visible, onClose) => <LibraryLink {...linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row?.state === "archived"} />} />
       </div>
     </RailShell>
   );

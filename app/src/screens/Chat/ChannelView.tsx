@@ -340,7 +340,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
             placeholder={row.state === "archived" ? "This channel is read-only" : `Message ${row.type === "channel" ? "#" : ""}${title}`}
             draftKey={draftKey} disabled={row.state === "archived"} people={channel ? planMentions(people, linkable, pickLink) : people}
             above={channel && linked && isLinkablePlan(linked) && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
-            addSlot={(visible, onClose) => <LibraryLink docs={linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
+            addSlot={(visible, onClose) => <LibraryLink {...linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
         </div>
       </section>
       {root !== undefined && !(folded && requestPlan) && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} linkable={linkable} at={replyAt} onClose={closeThread} folded={folded} navigate={requestNavigate} />}
