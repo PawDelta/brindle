@@ -1,5 +1,7 @@
 """The watch reads the team's shared wait snapshots independently of the review queue."""
 
+import asyncio
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -130,6 +132,14 @@ def test_failed_and_incomplete_reads_keep_the_last_complete_rows(db, server):
 
     server.status = 200
     server.sent = [work("export")]
+
+    def interrupted():
+        raise RuntimeError
+
+    server.during_read = interrupted
+    lifecycle._poll_team_waits()
+    assert sent(db) == []
+    # A failed background job must release its ticket for the next sweep.
     lifecycle._poll_team_waits()
     kept = sent(db)
     assert kept
@@ -167,12 +177,40 @@ def test_waits_are_private_to_the_captured_account_and_org(db, server):
     assert [i.request_id for i in sent(db)] == ["export"]
 
 
+def test_login_during_watch_read_keeps_the_inflight_waits(db, server, monkeypatch):
+    from brindle.daemon import routes_actions
+
+    monkeypatch.setattr(routes_actions, "_pro_account", lambda out: SimpleNamespace(cmd_login=lambda *a, **kw: None))
+    monkeypatch.setattr(routes_actions, "_spawn", lambda run: run())
+    server.sent = [work("export")]
+    extra_reads = []
+
+    def login():
+        # The watch has captured its page. A second read would replace it with an empty page.
+        server.sent = []
+        server.during_read = lambda: extra_reads.append(True)
+        server.queue = [{"doc_id": "login-review", "title": "Plan", "author": "ana"}]
+        routes_actions.account_login(db, {}, {})
+
+    async def watch():
+        poll = lifecycle._InboxPoll(lifecycle._poll_team_waits, lambda: 0)
+        poll.tick()
+        await poll.task
+
+    server.during_read = login
+    asyncio.run(watch())
+    assert [item.doc for item in inbox.items(db, None) if item.kind == "review_requested"] == ["login-review"]
+    assert not extra_reads
+    assert [item.request_id for item in sent(db)] == ["export"]
+
+
 def test_late_poll_does_not_restore_a_settled_request(db, server):
     server.sent = [work("export")]
 
     def settle_and_refresh():
         server.sent = []
-        lifecycle._poll_team_waits()
+        # An explicit refresh supersedes the background read.
+        inbox_team_work.poll(db, (server, server.sub, "tok"), org=server.org, signin=server.generation)
 
     server.during_read = settle_and_refresh
     lifecycle._poll_team_waits()

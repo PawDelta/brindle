@@ -1,4 +1,4 @@
-"""The shared Team chat wait read, refreshed by the existing Inbox poll."""
+"""The shared Team chat wait read, refreshed by the watch and on login."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class Snapshot:
 
 _lock = Lock()
 _seen: dict[tuple[str, str], Snapshot] = {}
-_pending: dict[tuple[str, str], object] = {}
+_pending: dict[tuple[str, str], tuple[str | None, object]] = {}
 
 
 def current(sub: str | None, org: str | None) -> Snapshot | None:
@@ -143,17 +143,22 @@ def _sent(waits: tuple[Wait, ...], names: dict[str, str], previous: Snapshot | N
     return tuple(rows)
 
 
-def poll(db, signed, *, org: str | None, signin: str | None) -> None:
+def poll(db, signed, *, org: str | None, signin: str | None, coalesce: bool = False) -> None:
     client, sub, token = signed
     if not org or not token:
         return
     key = sub, org
-    ticket = object()
+    ticket = (signin, object())
     with _lock:
+        # Login and the watch can discover the same sign-in on different threads.
+        if signin != auth.signin_generation_or_none():
+            return
+        if coalesce and key in _pending and _pending[key][0] == signin:
+            return
         previous = _seen.get(key)
         _pending[key] = ticket
-    path = f"/orgs/{quote(org, safe='')}/chat"
     try:
+        path = f"/orgs/{quote(org, safe='')}/chat"
         headers = {"X-Brindle-Device-Id": chat_cache.device_id()}
 
         def read(tail: str) -> tuple[int, dict]:
@@ -169,6 +174,12 @@ def poll(db, signed, *, org: str | None, signin: str | None) -> None:
     except (AttributeError, KeyError, TypeError, ValueError, auth.AuthError, OSError):
         # A complete empty read is also known. Only a first failure needs a notice.
         result = previous if previous is not None else Snapshot(None, (), frozenset(), {})
+    except BaseException:
+        # An unexpected failure must not block the next background read.
+        with _lock:
+            if _pending.get(key) is ticket:
+                del _pending[key]
+        raise
     with _lock:
         # A manual refresh can finish while the watch's read is still in flight.
         if _pending.get(key) is not ticket:

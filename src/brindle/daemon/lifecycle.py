@@ -1922,7 +1922,7 @@ def _poll_team_waits() -> None:
         client, sub, token, org_id = captured
         db = DB()
         with closing(db.conn):
-            inbox_team_work.poll(db, (client, sub, token), org=org_id, signin=signin)
+            inbox_team_work.poll(db, (client, sub, token), org=org_id, signin=signin, coalesce=True)
     except Exception:  # noqa: BLE001 - a poll must never stop the watch
         log.debug("brindle: couldn't poll Team chat waits", exc_info=True)
 
