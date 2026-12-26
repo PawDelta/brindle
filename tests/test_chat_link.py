@@ -1390,6 +1390,11 @@ def test_a_held_inbox_read_publishes_nothing_once_its_account_or_chat_is_gone(mo
     db = DB()
     link = ChatLink(FakeApi(), FakeTransport(), clock=FakeClock())
 
+    def unpublished() -> None:
+        assert calls == ([] if retire == "unstarted" else [True])
+        assert not bus.tail(db, kinds=("inbox.changed",))
+        assert "usr_old" not in inbox_team._seen
+
     async def scenario() -> None:
         await link.on_person_event({"seq": 1, "t": "inbox"})    # its task has not had a turn yet
         if retire != "unstarted":
@@ -1399,7 +1404,9 @@ def test_a_held_inbox_read_publishes_nothing_once_its_account_or_chat_is_gone(mo
             await link.switched_off("chat_off")
             await link.on_person_event({"seq": 3, "t": "inbox"})    # asked while off: not taken
             release.set()
-            await asyncio.wait([*link._inbox_reads.values(), asyncio.create_task(link.stop())])
+            await asyncio.gather(*link._inbox_reads.values())
+            unpublished()   # while the link still runs: stopping it would hide a read left active
+            await link.stop()
             return
         retiring, joined = asyncio.Event(), asyncio.Event()
         stop_link = link.stop
@@ -1427,9 +1434,7 @@ def test_a_held_inbox_read_publishes_nothing_once_its_account_or_chat_is_gone(mo
         await stop
 
     asyncio.run(scenario())
-    assert calls == ([] if retire == "unstarted" else [True])
-    assert not bus.tail(db, kinds=("inbox.changed",))
-    assert "usr_old" not in inbox_team._seen
+    unpublished()
 
 
 class SettingsApi(FakeApi):
