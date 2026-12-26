@@ -68,7 +68,9 @@ ENGINES = ("chromium", "webkit")
 # --draft-findings: write a draft finding for each unmarked failure. Off by default, so a check run (a merge
 # gate, a milestone check) never leaves the checkout dirty with drafts from failures under load.
 DRAFTS = False
-NOT_IN_BROWSER = ("UC-80",)                 # a system notification and the dock's number: not a page's
+# UC-80: a system notification and the dock's number, not a page's. UC-70: the sidebar no longer suggests a
+# channel (team_chat_e2e.py's REMOVED).
+NOT_IN_BROWSER = ("UC-70", "UC-80")
 # A spec's server settings beyond the run's own, by the spec's file name, and one part's by "<name>#<part>"
 # on top: the board's Take it (UC-50) needs the server's plan ownership, off unless set (pawdelta-web's
 # config.plan_ownership_on). Every part of library-rules runs at the server's own rate limits

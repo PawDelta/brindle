@@ -565,7 +565,6 @@ describe("agents page: the agents", () => {
     renderApp(<App store={store} client={client} refresh={sync.refresh} />);
     const pages = await screen.findByRole("group", { name: "Sidebar foot" });
     expect(within(pages).getByRole("button", { name: /^Open Account Usage/ })).toBeTruthy();
-    expect(pages.className).toContain("flex-nowrap");
     fireEvent.click(within(pages).getByRole("button", { name: /^Open Account Usage/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Agents" }));
     const footer = await screen.findByTestId("policy");

@@ -1648,11 +1648,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const stageStates: Partial<Record<string, string>> = {
     Cancelled: "cancelled",
     "Being written": "working",
-    "Changes requested": "waiting",
-    "Ready to build": "waiting",
+    "Changes requested": "attention",
+    "Ready to build": "attention",
     "As built": "done",
     "Needs your approval": "waiting",
-    Deciding: "pending",
+    Deciding: "attention",
   };
   const stageStatus = stageStates[stage] ?? stage.toLowerCase();
   const accessLine = plan.can_edit ? "You can edit" : canComment ? "You can comment" : "You can view";

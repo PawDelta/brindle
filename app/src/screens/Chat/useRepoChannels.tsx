@@ -66,10 +66,3 @@ export function useRepoChannels(client: DaemonClient | null, roots: readonly str
     knows: (repo) => !!mine?.roots.includes(repo),
   };
 }
-
-export function NoChannelTag() {
-  return (
-    <span className="shrink-0 whitespace-nowrap rounded-sm border border-line px-1 text-[10.5px] font-normal text-ink-3" data-testid="no-channel"
-      title="Its repository is not linked to any channel">no channel</span>
-  );
-}

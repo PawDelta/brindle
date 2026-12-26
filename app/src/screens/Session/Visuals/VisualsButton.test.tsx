@@ -60,8 +60,11 @@ describe("VisualsButton", () => {
   });
 
   it("keeps the unread dot for an unread doc that holds nothing", () => {
-    renderButton([doc({ id: "v_1", unread: true })]);
+    renderButton([doc({ id: "v_1", unread: true }), doc({ id: "v_2" })]);
     expect(screen.getByRole("img", { name: "unread" })).toBeTruthy();
+    // In the list, the unread doc has the same mark by its title, and a read one has none.
+    const marked = [...openPanel().querySelectorAll('[data-mark="needs"]')].map((mark) => mark.closest("button")!.dataset.testid);
+    expect(marked).toEqual(["visual-row-v_1"]);
   });
 
   it("renders the page icon without a visible label and names the button accessibly", () => {

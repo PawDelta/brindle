@@ -20,7 +20,7 @@ import { LoadingButton } from "../../components/LoadingButton";
 import { TokenSavingSwitch } from "../../components/SessionHeader/TokenSavingSwitch";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
-import { agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
+import { agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName, shownStatus } from "../../store/overview";
 import { StateMark } from "../../components/StateMark";
 import { roleOf } from "../../components/Sidebar";
 import { OpenSessionContext, PanesReadyContext, panesReadyFor } from "../../store/panes";
@@ -47,7 +47,7 @@ import { VisualsButton } from "./Visuals/VisualsButton";
 import { OfferChip } from "./Visuals/OfferChip";
 import { PracticeActions, PracticeSteps, usePractice } from "./PracticeRun";
 import { useChatFeature } from "../Chat/people";
-import { NoChannelTag, useRepoChannels } from "../Chat/useRepoChannels";
+import { useRepoChannels } from "../Chat/useRepoChannels";
 import { useVisuals } from "./Visuals/useVisuals";
 import { useSpareVisual } from "./Visuals/NativeFrame";
 
@@ -98,13 +98,9 @@ export function findNode(node: AgentNode | null, id: string): AgentNode | null {
   return null;
 }
 
-/* Your own session, in a repository a channel links: what teammates can and cannot do with it. In one no
-   channel links: that nobody else can read it. */
+/* Your own session, in a repository a channel links: what teammates can and cannot do with it. */
 function PrivateNote({ link }: { link: "linked" | "none" | null }) {
   const brindle = useChatFeature("brindle");
-  if (link === "none") {
-    return <p className="mx-auto w-full max-w-[736px] text-xs text-ink-3" data-testid="session-no-channel">Its repository is not linked to any channel, so it shows in none and nobody else can read it. There is no channel setting on a session: it reaches a channel only through its repository.</p>;
-  }
   if (!brindle || link !== "linked") return null;
   return (
     <dl className="mx-auto grid w-full max-w-[736px] grid-cols-[auto_minmax(0,1fr)] gap-x-s2 gap-y-0.5 text-xs text-ink-3" data-testid="session-private">
@@ -411,7 +407,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         )}
         hidePause={starting || practice?.done}
         name={shownName}
-        noChannel={channelLink === "none"}
+        inChannel={channelLink === "linked"}
         raw={drawnAgent ? { shown: raw, toggle: () => setRawFor(raw ? null : drawnAgent.id) } : undefined}
       />
       {practice && !showChanges && <PracticeSteps step={practice.step} done={practice.done} />}
@@ -530,10 +526,10 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 }
 
 /* The selected agent's status and controls. */
-function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw, noChannel = false }: {
+function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw, inChannel = false }: {
   client: DaemonClient;
-  /* Its repository is linked to no channel. */
-  noChannel?: boolean;
+  /* A channel links its repository. */
+  inChannel?: boolean;
   /* What the drawn view's header calls the agent shown ("developer"). */
   name?: string;
   /* A drawn agent's "Show raw" (its ⋯ menu): with it the bar is the drawn view's header. */
@@ -585,7 +581,7 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
     : !node && sessionStatus === "starting" ? { glyph: "◌", label: "Starting…", style: "dim" as const, needs: false }
     : node ? cliStatus(node.agent, node.workspace, alive) : { glyph: "‖", label: sessionStatus ?? "paused", style: "dim" as const, needs: false };
   const state = resuming ? "resuming" : node?.agent.status ?? sessionStatus ?? "paused";
-  const appearance = sessionAppearance(status, state, node?.workspace.review_state, node?.agent.mode);
+  const appearance = sessionAppearance(status, !resuming && node ? shownStatus(node.agent) : state, node?.workspace.review_state, node?.agent.mode);
   const role = node ? roleOf(node.agent, root) : "Session";
   const isBrindle = role === "supervisor";
   const model = node?.agent.model_display ?? "";
@@ -622,10 +618,10 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
       {/* Not keyed by the agent, and kept when no agent is left to show (a transfer pauses the scratch
           session's root, which leaves the snapshot): a card it opened stays while its job runs and says how it ended. */}
       {!resuming && menuNode && (
-        <AgentMenu client={client} agent={menuNode.agent} workspace={menuNode.workspace} gone={!node} root={root} repo={repo} refresh={refresh} onAgent={onAgent} onSession={onOpen} closeSession={closeSession} raw={raw} />
+        <AgentMenu client={client} agent={menuNode.agent} workspace={menuNode.workspace} gone={!node} root={root} repo={repo} refresh={refresh} onAgent={onAgent} onSession={onOpen} closeSession={closeSession} raw={raw} inChannel={inChannel} />
       )}
       {/* No agent shown (a paused session's root is in no snapshot): the session's own ⋯, so it can still be closed. */}
-      {!resuming && !node && closeSession && <SessionMenu closeSession={closeSession} />}
+      {!resuming && !node && closeSession && <SessionMenu client={client} root={root} inChannel={inChannel} closeSession={closeSession} />}
     </>
   );
   // A drawn agent: the drawn view's header (agent, model, state; route, tokens, estimated cost), the same actions.
@@ -633,7 +629,6 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
     return (
       <>
         <NativeHeader agent={node.agent} name={name || role} model={model || providerName(node.agent.provider)} status={status} reviewState={node.workspace.review_state} since={status.style !== "dim" ? ago : null}>
-          {noChannel && <NoChannelTag />}
           {actions}
         </NativeHeader>
         {notice && <p className={`border-b border-line px-s3 py-1 text-xs ${notice.failed ? "text-fail" : "text-ink-2"}`}>{notice.text}</p>}
@@ -643,7 +638,6 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
   return (
     <header className="flex flex-wrap items-center gap-x-s2 gap-y-1 border-b border-line px-s2 py-1" data-testid="session-bar">
       <div className="flex min-w-0 items-center gap-s1">
-        {noChannel && <NoChannelTag />}
         <span className="flex min-w-0 items-center gap-1 text-sm font-semibold" data-testid="surface-title">
           <span className="truncate" data-role={node ? role : undefined} data-model-display={node?.agent.model_display ?? undefined}>
             {node ? `${isBrindle ? "brindle" : role} · ${model || providerName(node.agent.provider)}` : "Session"}

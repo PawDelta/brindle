@@ -9,7 +9,7 @@
 
 import type { ReactNode } from "react";
 import type { AgentDTO } from "../../../api/schema";
-import type { CliStatus } from "../../../store/overview";
+import { shownStatus, type CliStatus } from "../../../store/overview";
 import { StateMark } from "../../../components/StateMark";
 import { sessionAppearance } from "../notice";
 
@@ -43,7 +43,7 @@ export interface HeaderProps {
 }
 
 export function Header({ agent, name, model, status, reviewState, since, children }: HeaderProps) {
-  const appearance = sessionAppearance(status, agent.status, reviewState, agent.mode);
+  const appearance = sessionAppearance(status, shownStatus(agent),reviewState, agent.mode);
   const cost = !agent.local && agent.cost_usd != null ? dollars(agent.cost_usd) : null;
   const tokens = agent.tokens_total ?? 0;
   const title = agent.local ? "A model on this machine: nothing is billed"

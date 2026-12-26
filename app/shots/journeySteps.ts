@@ -19,7 +19,7 @@ export interface Page {
   refocus(): Promise<void>;
   /* Hovering shows `shows`. */
   hover(css: string, shows: string): Promise<void>;
-  /* `parts` share one line of `row`, none cut off, in a sidebar 352px wide. */
+  /* `parts` share one line of `row`, none cut off, in a sidebar 328px wide. */
   oneLine(row: string, parts: string[]): Promise<void>;
   /* Types `value` into a field, or swaps `from` for `to` in what it holds. */
   fill(css: string, value: string): Promise<void>;
@@ -351,7 +351,7 @@ export const JOURNEYS: Journey[] = [
       // Both forecast to run out, neither at its limit: no warning.
       await page.attr(name("claude"), "data-state", "ok");
       await page.attr(name("codex"), "data-state", "ok");
-      await page.oneLine(id("sidebar-foot-row"), [pill, id("library-button"), id("terminal-toggle")]);
+      await page.oneLine(id("sidebar-foot-row"), [pill, id("terminal-toggle")]);
       await page.hover(pill, id("usage-tip"));
       await page.text(tip("claude"), /^Claude.*84%.*Resets/);
       await page.text(tip("codex"), /^Codex.*75%.*Resets/);
