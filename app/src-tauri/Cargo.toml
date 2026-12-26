@@ -53,7 +53,10 @@ tauri-plugin-single-instance = "2"
 # webview: the same crates and versions wry uses, so one build of each.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSArray"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSArray", "NSDictionary", "NSGeometry"] }
+# The dragged picture's tile (drag_badge.rs); the version wry and tao use.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "NSAffineTransform", "NSAppearance", "NSAttributedString", "NSBezierPath", "NSColor", "NSDragging", "NSDraggingItem", "NSEvent", "NSFont", "NSGraphicsContext", "NSImage", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSStringDrawing", "NSView"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-web-kit = { version = "0.3", features = ["block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKProcessPool", "WKWebsiteDataStore"] }
 block2 = "0.6"
 # The main queue a link's activation waits on (deep_links.rs); the version tao uses.
