@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
+import { field } from "../../components/ui";
 import type { Route } from "../../routes";
 import { chatDraftKey, type ChatPrincipalDTO, type ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, chatCreationFresh, type ChatAccount } from "../../store/chatAccount";
@@ -382,7 +383,7 @@ function AskElse({ client, account, source, assignee, busy, close, confirm }: {
     <p id={`${id}-label`} className="text-xs text-ink">Who should take it instead?</p>
     {choice ? <>
       <button type="button" className="inbox-shelf-choice" aria-label={`Remove ${name(choice)}`} disabled={busy} onClick={() => choose(undefined)}>
-        <PersonAvatar name={name(choice)} sub={choice.sub} size="sm" quiet />{name(choice)} <span aria-hidden="true">×</span>
+        <PersonAvatar name={name(choice)} sub={choice.sub} size="sm" quiet />{name(choice)} <span aria-hidden="true" className="px-1">✕</span>
       </button>
       <p className="text-xs">{assignee} is told, and it leaves {assignee}’s Inbox.</p>
       <div className="iq-acts">
@@ -392,7 +393,7 @@ function AskElse({ client, account, source, assignee, busy, close, confirm }: {
       </div>
     </> : <>
       <div className="inbox-shelf-ask-field">
-        <input className="field" role="combobox" aria-label="Search people" placeholder="Search people" autoFocus
+        <input className={field} role="combobox" aria-label="Search people" placeholder="Search people" autoFocus
           aria-controls={`${id}-people`} aria-expanded={people.length > 0} aria-autocomplete="list"
           aria-activedescendant={selected < 0 ? undefined : `${id}-person-${selected}`}
           value={query} onChange={(event) => {
