@@ -116,6 +116,8 @@ _TREE = {p.pid: p for p in [
 ])
 def test_caller_ancestry_finds_agents_without_a_pane(monkeypatch, caller, agent):
     monkeypatch.setenv("BRINDLE_HOME", "/h")
+    # The walk stops at this process: Windows may have given it a pid of _TREE's.
+    monkeypatch.setattr(peer.os, "getpid", lambda: 999)
     for pid in (300, 500):
         monkeypatch.setattr(_TREE[pid], "argv", ("claude", "--mcp-config", _CONFIG))
     for pid, owner in ((300, "ab1"), (400, "ab1"), (601, "ab2"), (700, "ab3")):
