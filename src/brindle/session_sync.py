@@ -672,6 +672,10 @@ def _replay_squashes(db: DB, ws: Workspace, ref: str) -> list[str]:
 # -- what it blocks ----------------------------------------------------------------
 
 
+# Ends the brief of a resolver brindle queued itself, before the commit it is for.
+_RESOLVER_MARK = "Conflicting origin commit: "
+
+
 def _queue_resolver(db: DB, ws: Workspace, d: Drift, files: list[str]) -> None:
     """Queue one normal, isolated task; retain failed attempts across syncs.
 
@@ -708,7 +712,7 @@ def _queue_resolver(db: DB, ws: Workspace, d: Drift, files: list[str]) -> None:
     brief = f"merge {d.ref} into the session branch and resolve the conflict in {', '.join(files)}"
     try:
         profile, _ = autopilot.choose_profile(db, roots[-1].id, ws.repo_root, task=brief, files=files)
-        task = tasks.enqueue(db, roots[-1], ws, profile, f"{brief}\n\nConflicting origin commit: {d.sha}.",
+        task = tasks.enqueue(db, roots[-1], ws, profile, f"{brief}\n\n{_RESOLVER_MARK}{d.sha}.",
                              "assign", isolate=True, branch=None, done_when=None, files=files,
                              depends_on=None, plan_first=False, unanswered=True)
     except (agents.AgentError, autopilot.AutopilotError) as e:
@@ -734,6 +738,33 @@ def _current_resolver(db: DB, task: Task, sha: str) -> bool:
     return bool(worker and worker.dismissed_at is None and worker.status != "failed"
                 and not worker.merge_failed and not db.mark(worker.id, "pipeline-escalated")
                 and (worker.pipeline or worker.status != "done"))
+
+
+def settle_resolver(db: DB, task: Task) -> str | None:
+    """Cancel a waiting resolver brindle queued itself that has nothing left to do, and say why:
+    the session's branch has got its commit since, or a resolver for a later one is queued. No
+    message: hearing of it would cost the supervisor a turn. A supervisor's own merge task is
+    left alone, as it may ask for more."""
+    row = db.conn.execute("SELECT rowid, repo_root, branch, upstream_sha FROM session_sync_resolvers"
+                          " WHERE task_id=?", (task.id,)).fetchone()
+    if row is None or f"{_RESOLVER_MARK}{row['upstream_sha']}" not in task.task_text:
+        return None
+    branch, sha = row["branch"], row["upstream_sha"]
+    if git.is_ancestor(row["repo_root"], sha, f"refs/heads/{branch}"):
+        why = f"{branch} already contains {sha[:8]}"
+    elif db.conn.execute(
+            f"SELECT 1 FROM session_sync_resolvers WHERE {paths.sql_same('repo_root')} AND branch=?"
+            " AND rowid>? AND task_id IS NOT NULL",
+            (paths.sql_arg(row["repo_root"]), branch, row["rowid"])).fetchone():
+        why = f"a later merge of origin into {branch} is queued"
+    else:
+        return None
+    with db.tx() as c:
+        if not c.execute("UPDATE tasks SET state='cancelled' WHERE id=? AND state='pending'", (task.id,)).rowcount:
+            return None
+        c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (task.id,))
+    bus.publish(db, "task.cancelled", repo_root=task.repo_root, task_id=task.id, reason=why)
+    return why
 
 
 def resolver_wait(db: DB, task_id: str) -> bool:

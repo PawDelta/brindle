@@ -1003,6 +1003,33 @@ def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeyp
     assert db.merged_sha(feat.id)
 
 
+def test_a_waiting_sync_resolver_no_longer_needed_never_starts(db, repo, sess, other, told, monkeypatch):
+    monkeypatch.setattr(autopilot, "choose_profile", lambda *a, **kw: ("developer", False))
+    monkeypatch.setattr(tasks, "task_wait", lambda *a: None)
+    launched = []
+    monkeypatch.setattr(tasks, "start_queued", lambda db, t: launched.append(t.id))
+    here = Path(sess.path)
+    commit(here, "app.py", "session\n")
+    commit(other, "app.py", "main\n", push=True)
+    session_sync.sync(db, sess)
+    [first] = db.list_tasks()
+    commit(other, "app.py", "main again\n", push=True)
+    session_sync.sync(db, sess)
+    [second] = [t for t in db.list_tasks() if t.id != first.id]
+    told.clear()
+
+    db.set_status("lead", "processing")         # still waiting for the session to be quiet
+    tasks.sweep(db)
+    assert [db.get_task(t.id).state for t in (first, second)] == ["cancelled", "pending"]
+
+    sh("git merge -q origin/main || true", here)
+    commit(here, "app.py", "both\n")            # the session resolved it itself
+    db.set_status("lead", "idle")
+    tasks.sweep(db)
+    assert db.get_task(second.id).state == "cancelled"
+    assert not launched and not told            # nor is the supervisor woken to hear of it
+
+
 @pytest.fixture
 def sync_resolver_session(db, monkeypatch, told):
     db.add_workspace(Workspace("session", "/repo", "session", "worktree", "sess", "main", "/repo/session", None, "", 0))

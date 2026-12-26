@@ -1717,6 +1717,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
         raise ValueError(f"Task {task_id} is {t.state}, not waiting for room: nothing to force.")
     if _consent_holds(db, t):
         raise ValueError(f"Task {task_id} waits for Claude Code consent in the Inbox.")
+    if settled := session_sync.settle_resolver(db, t):
+        raise ValueError(f"Task {task_id} has nothing left to do: {settled}.")
     if session_sync.resolver_wait(db, t.id):
         raise ValueError(f"Task {task_id} waits for its session to be quiet.")
     caller_ws = db.get_workspace(t.caller_ws_id)
@@ -2740,7 +2742,7 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     if not db.task_owner_open(t.caller_id):
         settle_orphaned_queue(db, t)
         return False
-    if session_sync.resolver_wait(db, t.id):
+    if session_sync.settle_resolver(db, t) or session_sync.resolver_wait(db, t.id):
         return False
     caller_ws = db.get_workspace(t.caller_ws_id)
     if not caller_ws or session_paused(db, t) or plan_holds(db, t):
