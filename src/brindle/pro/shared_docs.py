@@ -1027,6 +1027,7 @@ def _undo_steps(call: Callable[..., dict], doc: dict, undo: dict) -> list[Callab
         steps.append(unshare if scope["had"] is None else partial(
             call, "POST", "/share", {"scope": {"kind": scope["kind"], "id": scope["id"]}, "access": scope["had"]}))
     grants: dict[str, dict | None] = {}
+    asks: list[Callable[[], Any]] = []
     for sub, was in undo["people"].items():
         gave = was["gave"]
         level = _level(held.get(sub)) == gave["access"]
@@ -1035,18 +1036,24 @@ def _undo_steps(call: Callable[..., dict], doc: dict, undo: dict) -> list[Callab
                 steps.append(unshare)               # their share, grant and sign-off go together
             continue
         if "signs" in gave and signs.get(sub) == gave["signs"] != was["signs"]:
-            steps.append(partial(call, "DELETE", f"/design/reviewers/{quote(sub, safe='')}") if was["signs"] is None
-                         else partial(ask_to_sign, lambda method, tail, body=None: call(method, f"/design{tail}", body),
-                                      sub, was["signs"]))
+            if was["signs"] is None:
+                steps.append(partial(call, "DELETE", f"/design/reviewers/{quote(sub, safe='')}"))
+            else:
+                asks.append(partial(ask_to_sign, lambda method, tail, body=None: call(method, f"/design{tail}", body),
+                                    sub, was["signs"]))
         if level and sub in held and held[sub] != was["grant"]:
             grants[sub] = was["grant"]
 
     def put_grants() -> None:
-        current = call("GET", "/design").get("permissions") or {}     # the sign-offs above can change it
-        call("PUT", "/design/permissions", {"permissions": {
-            sub: g for sub, g in {**current, **grants}.items() if g is not None}})
+        """The list is written whole, so it is read again, and a grant someone changed since stays theirs."""
+        current = call("GET", "/design").get("permissions") or {}
+        ours = {sub: was for sub, was in grants.items() if current.get(sub) == held[sub]}
+        if ours:
+            call("PUT", "/design/permissions", {"permissions": {
+                sub: g for sub, g in {**current, **ours}.items() if g is not None}})
 
-    return [*steps, put_grants] if grants else steps
+    # Asking to sign can raise a grant, so it comes after the grants were compared; the steps before change none.
+    return [*steps, *([put_grants] if grants else []), *asks]
 
 
 def _signs(view: dict) -> dict[str, bool]:
@@ -1062,7 +1069,7 @@ def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> None:
     from brindle import plan_ownership, task_plan_questions
 
     row = _undo_row(db, owner, doc_id)
-    if row is None:
+    if row is None or row["held"]:
         return
 
     def call(method: str, tail: str, body: dict | None = None) -> dict:
@@ -1081,7 +1088,7 @@ def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> None:
         hold = True
     if not hold:
         _undone(db, owner, doc_id, row)
-    elif not row["held"]:
+    else:
         with db.tx() as c:
             c.execute("UPDATE task_share_undo SET held=1 WHERE account=? AND task_doc=? AND undo=?",
                       (owner, doc_id, row["undo"]))

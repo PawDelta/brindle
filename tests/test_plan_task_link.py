@@ -45,12 +45,10 @@ class Tasks(Library):
                 return 404, {"error": "not_found"}
             if parts[3:4] == ["share"]:
                 self.calls.append((method, path))
-                if doc.get("owner", "me") != "me":
+                if self.refuse_share or doc.get("owner", "me") != "me":
                     return 403, {"error": "forbidden"}
                 if method == "DELETE":
                     doc["scopes"] = [s for s in doc["scopes"] if [s["kind"], s["id"]] != parts[4:]]
-                elif self.refuse_share:
-                    return 403, {"error": "forbidden"}
                 else:
                     doc["scopes"].append(body["scope"])
                     self.on_share()
@@ -287,8 +285,8 @@ EDIT = {"can_edit": True}
                  ([ZOE], {"zoe": EDIT}, [{"sub": "zoe"}]), [], id="raised by someone since"),
     pytest.param(ZOE, {"access": "comment", "signs": None}, ([ZOE], {"zoe": EDIT}, [{"sub": "zoe"}]),
                  ([ZOE], {"zoe": {"can_comment": True}}, []),
-                 [("PUT", "/design/permissions/zoe", {"sign_off": "required"}),
-                  ("PUT", "/design/permissions", {"permissions": {"ana": EDIT, "zoe": EDIT}})], id="had more before"),
+                 [("PUT", "/design/permissions", {"permissions": {"ana": EDIT, "zoe": EDIT}}),
+                  ("PUT", "/design/permissions/zoe", {"sign_off": "required"})], id="had more before"),
     pytest.param(TEAM, {"access": "edit"}, ([TEAM], {}, []), ([TEAM], {"zoe": EDIT}, []),
                  [("PUT", "/design/permissions", {"permissions": {"ana": EDIT}})], id="named beside a team"),
 ])
@@ -309,6 +307,41 @@ def test_undoing_a_share_touches_only_what_it_gave(scope, gave, before, now, wri
         step()
 
     assert done == writes
+
+
+def test_a_grant_changed_while_a_share_is_undone_stays():
+    before = {"scopes": [TEAM], "design": {"permissions": {}, "reviewers": []}}
+    given = {"scopes": [TEAM], "design": {"permissions": {"zoe": {"can_comment": True}}, "reviewers": []}}
+    undo = shared_docs.Grant(TEAM, None, {"zoe": {"access": "comment"}}, None).undo(before)
+    done = []
+
+    def call(method, tail, body=None):
+        done.append(method)
+        return {"permissions": {"zoe": EDIT}, "reviewers": []}      # raised after the task was read
+
+    for step in shared_docs._undo_steps(call, given, undo):
+        step()
+
+    assert done == ["GET"]
+
+
+def test_a_later_share_keeps_the_access_a_held_undo_left(db, plan, tasks):
+    """The Library refused the undo for a while; the same team was then given the task again on purpose."""
+    plan_ownership.attach_task(db, plan, TASK)
+    tasks.docs[TASK]["scopes"] = []
+
+    def edited_and_locked():
+        tasks.docs[TASK]["heads"].append(text("Ana's words."))
+        tasks.refuse_share = True
+
+    tasks.on_share = edited_and_locked
+    refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW)
+    assert task_plan_questions.state(db, plan).access_left.doc == TASK
+    tasks.refuse_share = False
+
+    refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW)      # not eligible: still linked at version 1
+
+    assert tasks.docs[TASK]["scopes"] == [TEAM]
 
 
 def test_access_that_could_not_be_taken_back_at_once_is_taken_back_in_the_background(db, plan, tasks):
