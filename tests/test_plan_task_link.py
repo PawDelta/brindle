@@ -31,7 +31,7 @@ class Tasks(Library):
 
     def __init__(self):
         super().__init__()
-        self.lose, self.refuse_delete = False, False
+        self.lose, self.refuse_delete, self.refuse_share = False, False, False
         self.docs[TASK] = {"scope": {"kind": "user", "id": "david"}, "scopes": [dict(TEAM)], "source": {},
                            "heads": [text("Cold start is slow.")], "owner": "me"}
 
@@ -42,6 +42,8 @@ class Tasks(Library):
             if doc is None:
                 self.calls.append((method, path.split("?")[0]))
                 return 404, {"error": "not_found"}
+            if parts[3:] == ["share"] and self.refuse_share:
+                return 403, {"error": "forbidden"}
             if parts[3:] == ["design", "task", "publish"]:
                 if "refuses" in doc:
                     return doc["refuses"]
@@ -198,6 +200,21 @@ def test_a_task_that_changed_stops_the_share_and_keeps_everything(db, plan, task
     plan_ownership.detach_task(db, plan)                # the way out: shared on its own, as any plan
     shared_docs.share(db, plan, TEAM, now=NOW)
     assert shared_docs.link(db, plan)["doc_id"] == private
+
+
+def test_access_refused_after_the_plan_went_in_is_finished_by_sharing_again(db, plan, tasks):
+    plan_ownership.attach_task(db, plan, TASK)
+    other = {"kind": "group", "id": "t_2"}
+    tasks.refuse_share = True
+    with pytest.raises(RuntimeError):
+        shared_docs.share(db, plan, other, now=NOW)
+    assert shared_docs.link(db, plan)["doc_id"] == TASK and tasks.docs[TASK]["scopes"] == [TEAM]
+    tasks.refuse_share = False
+
+    shared_docs.share(db, plan, other, now=NOW)
+
+    assert tasks.docs[TASK]["scopes"] == [TEAM, other]
+    assert set(tasks.docs) == {TASK} and len(tasks.docs[TASK]["heads"]) == 2     # published once, in one document
 
 
 def test_a_database_from_before_the_link_kept_a_version_still_opens(tmp_path):
