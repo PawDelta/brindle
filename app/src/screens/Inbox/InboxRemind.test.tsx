@@ -23,7 +23,8 @@ const item: InboxItemDTO = {
 
 function setup() {
   const state = { on: true, org: "org", me: { sub: "owner" }, conversations: [] };
-  const daemon = new FakeDaemon({ inbox: [item], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+  const daemon = new FakeDaemon({ inbox: [item], chat: { state, messages: {}, threads: {}, pending: [], members: {},
+    people: [{ kind: "person", sub: "ana", name: "Ana Ruiz" }] } });
   const client = daemon.client();
   const { store, sync } = connectDaemon(daemon, client);
   onTestFinished(() => sync.stop());
@@ -49,6 +50,15 @@ async function write(text: string) {
 
 const press = (box: HTMLElement) => act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
 
+/* The outbox delivers: the message reaches the conversation carrying its key. */
+const deliver = (daemon: FakeDaemon) => act(async () => {
+  for (const row of [...daemon.data.chat!.pending]) {
+    daemon.chatArrive(row.conv!, { seq: 1, client_id: row.client_id, text: row.text, at: Date.now() / 1000, mine: true });
+  }
+});
+
+const rowText = (shelf: ReturnType<typeof within>) => shelf.getByRole("button", { name: /Audit log export/ }).textContent;
+
 it("sends a direct message with the item linked and gives focus back to the row's Remind", async () => {
   const { daemon, open } = setup();
   open();
@@ -61,8 +71,43 @@ it("sends a direct message with the item linked and gives focus back to the row'
   expect(daemon.data.chat!.members.c_dm1.map((m) => m.sub)).toEqual(["owner", "ana"]);
   expect(shelf.queryByRole("textbox")).toBeNull();
   expect(document.activeElement).toBe(shelf.getByRole("button", { name: "Remind Ana" }));
-  expect(shelf.getByRole("button", { name: /Audit log export.*reminded just now/ })).toBeTruthy();
+  // Queued is not sent: nothing is counted until it arrives.
+  expect(rowText(shelf)).not.toContain("reminded");
+  await deliver(daemon);
+  expect(rowText(shelf)).toContain("reminded just now");
   expect(screen.getByTestId("remind-status").textContent).toContain("Ana Ruiz");
+});
+
+it("gives the day back, with the text, when the outbox refuses it later", async () => {
+  const { daemon, open } = setup();
+  open();
+  const { shelf, box } = await write("Ping");
+  await press(box);
+  const button = () => shelf.getByRole("button", { name: "Remind Ana" });
+  expect(button().getAttribute("aria-disabled")).toBe("true");
+
+  await act(async () => {
+    Object.assign(daemon.data.chat!.pending[0], { state: "refused", code: "forbidden" });
+    daemon.publish("chat.changed", { payload: { org: "org", what: "pending", conv: "c_dm1" } });
+  });
+
+  expect(button().getAttribute("aria-disabled")).toBeNull();
+  fireEvent.click(button());
+  const again = shelf.getByRole("textbox") as HTMLTextAreaElement;
+  expect(again.value).toBe("Ping");
+  await press(again);
+  expect(daemon.chatSent).toHaveLength(2);
+});
+
+it("does not offer someone Team chat can't message", async () => {
+  const { daemon, client, open } = setup();
+  daemon.data.chat!.people = [];
+  const people = vi.spyOn(client, "chatPeople");
+  open();
+  const shelf = await openShelf();
+  await act(async () => { await people.mock.results.at(-1)?.value; });
+  expect(people).toHaveBeenCalled();
+  expect(shelf.queryByRole("button", { name: /^Remind/ })).toBeNull();
 });
 
 it("allows one reminder a day, across a restart", async () => {
@@ -70,6 +115,7 @@ it("allows one reminder a day, across a restart", async () => {
   const first = open();
   await press((await write("Ping")).box);
   first.unmount();
+  await deliver(daemon);
 
   const again = open();
   let shelf = await openShelf();

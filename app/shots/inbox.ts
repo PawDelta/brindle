@@ -91,6 +91,7 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
     { request: "wr_plan", kind: "work", state: "submitted", offer: "plan", conv: "c_general", from, to: { sub: "u_david" },
       mine: "assignee", title: offeredPlan.title, about: { plan: offeredPlan.id } },
   ];
+  chat.people.push(...[ana, sam].map((who) => ({ kind: "person" as const, ...who })));
   daemon.data.chat = chat;
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
   daemon.data.libraryDocs = [csv, offeredPlan].map((plan) => ({ doc_id: plan.id, title: plan.title, kind: "design" }));

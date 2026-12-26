@@ -228,7 +228,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind }:InboxShelfProp
         const key = versionKey(item);
         const writing = open && writingKey === key;
         const offer = open && !writing ? remind?.offer(item) : undefined;
-        const sent = offer?.sentAt !== undefined;
+        const sent = !!offer && (offer.sending || offer.sentAt !== undefined);
         return <div key={key} className="inbox-shelf-item min-w-0" data-selected={open && (selectedKey === key || writing) || undefined}
           data-remind-state={offer ? sent ? "sent" : "ready" : undefined}>
           {row(item)}
@@ -239,7 +239,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind }:InboxShelfProp
                 setSelected(undefined);
                 remind!.start(item);
               }}>Remind {offer.name}</button>
-            {sent && <span id={`${id}-${key}`} className="-ml-2 mr-2 text-xs text-ink-3">again tomorrow</span>}
+            {sent && <span id={`${id}-${key}`} className="-ml-2 mr-2 text-xs text-ink-3">{offer.sending ? "sending…" : "again tomorrow"}</span>}
           </span>}
           {writing && remind!.box()}
           {open && !writing && selectedKey === key && renderDetail(item)}
