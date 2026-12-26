@@ -1558,37 +1558,6 @@ CREATE TABLE IF NOT EXISTS plan_archives (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     archived_at REAL NOT NULL
 );
--- A plan and the Library task it is (brindle.task_plan_suggestions). plan_tasks
--- above is something else: a plan's cards and the workers' tasks.
-CREATE TABLE IF NOT EXISTS plan_task_links (
-    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
-    task_doc TEXT NOT NULL UNIQUE,
-    account TEXT NOT NULL,
-    state TEXT NOT NULL,           -- paired (not shared yet) | published | folded
-    because TEXT NOT NULL,         -- started_from_task | suggested | asked | by_hand
-    linked_at INTEGER NOT NULL
-);
--- The person's own tasks as reads brindle already made last told them.
-CREATE TABLE IF NOT EXISTS task_link_mine (
-    account TEXT NOT NULL,
-    doc_id TEXT NOT NULL,
-    title TEXT NOT NULL,
-    PRIMARY KEY (account, doc_id)
-);
--- The task a session was started from.
-CREATE TABLE IF NOT EXISTS task_link_sessions (
-    root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
-    task_doc TEXT NOT NULL,
-    account TEXT NOT NULL,
-    at REAL NOT NULL
-);
--- Plans never to be asked about again. plan_key: the plan's id or its document's.
-CREATE TABLE IF NOT EXISTS task_link_asked (
-    account TEXT NOT NULL,
-    plan_key TEXT NOT NULL,
-    at INTEGER NOT NULL,
-    PRIMARY KEY (account, plan_key)
-);
 -- A plan-first answer can precede the plan itself. Keep the association
 -- with the original inbox row so recovery never guesses from message text.
 CREATE TABLE IF NOT EXISTS plan_messages (
