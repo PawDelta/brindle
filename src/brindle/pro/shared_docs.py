@@ -1000,6 +1000,15 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: 
                       (plan_id, claim["owner"], claim["claimed_at"]))
 
     def done(rev: int, local_rev: int) -> str:
+        # Cancellation may have committed while the Library request was in flight. Its
+        # claim is the recovery record until this answer (or a later recovery read) is known.
+        state = db.conn.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()
+        if state is not None and state["state"] == plans.CANCELLED:
+            with db.tx() as c:
+                c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
+                          (plan_id, claim["owner"], claim["claimed_at"]))
+            _drop_private_copy(db, plan_id, client, store)
+            return doc_id
         _linked(db, claim, doc_id, rev, local_rev, private_copy=copy)
         _drop_private_copy(db, plan_id, client, store)
         return doc_id
@@ -1028,6 +1037,8 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: 
                          " AND owner=? AND claimed_at IS ?",
                          (base, cur["rev"], plan_id, claim["owner"], claim["claimed_at"])).rowcount:
             raise RuntimeError("this plan's share changed while it was being saved: share it again")
+        c.execute("UPDATE plan_task_links SET task_scopes=COALESCE(task_scopes, ?) WHERE plan_id=? AND task_doc=? "
+                  "AND account=? AND state='paired'", (json.dumps(doc.get("scopes") or []), plan_id, doc_id, claim["owner"]))
     try:
         rev = _publish_into_task(doc_id, base, _title(p) or doc["title"], content, client, store)
     except ServiceError:
@@ -3097,6 +3108,11 @@ def drop_share(c, row) -> None:
     """Take a plan's share out in ``c``'s transaction (the caller's): its Library doc
     is queued to be unshared (:func:`_send_unshares`, at the next pass that reaches
     the Library), and its threads and link go. Whatever the review state."""
+    if row["doc_id"] is None and row["claimed_at"] is not None:
+        # The Library may still commit a first publish. Keep its existing claim as
+        # the recovery record; _into_task removes it when that answer is known.
+        c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (row["plan_id"],))
+        return
     if row["doc_id"] is not None:
         c.execute("INSERT OR REPLACE INTO plan_unshares (doc_id, owner, created_at) VALUES (?,?,?)",
                   (row["doc_id"], row["owner"], time.time()))
@@ -3159,7 +3175,7 @@ def _gone(e: Exception) -> bool:
     return isinstance(e, ad.Refused) and e.status == 404
 
 
-def _unshare(doc_id: str, client, store) -> None:
+def _unshare(doc_id: str, client, store, *, keep_scopes: list[dict] | None = None) -> None:
     """Take a document out of every scope but its owner's. Already gone counts as done."""
     from urllib.parse import quote
 
@@ -3173,7 +3189,7 @@ def _unshare(doc_id: str, client, store) -> None:
     if not isinstance(owner, dict):
         raise RuntimeError("the Library didn't say who owns this plan")
     for scope in doc.get("scopes") or []:
-        if scope == owner:
+        if scope == owner or (keep_scopes is not None and scope in keep_scopes):
             continue
         path = ad._doc_path(doc_id, f"/share/{quote(scope['kind'], safe='')}/{quote(scope['id'], safe='')}")
         try:
@@ -3185,9 +3201,11 @@ def _unshare(doc_id: str, client, store) -> None:
 
 def _send_unshares(db: DB, owner: str, client, store) -> None:
     """Unshare what this account stopped sharing. One failure leaves that one for the next pass."""
-    for row in db.conn.execute("SELECT doc_id FROM plan_unshares WHERE owner=?", (owner,)).fetchall():
+    for row in db.conn.execute("SELECT u.doc_id,l.task_scopes FROM plan_unshares u LEFT JOIN plan_task_links l "
+                               "ON l.task_doc=u.doc_id AND l.state='published' WHERE u.owner=?", (owner,)).fetchall():
         try:
-            _unshare(row["doc_id"], client, store)
+            _unshare(row["doc_id"], client, store,
+                     keep_scopes=json.loads(row["task_scopes"]) if row["task_scopes"] is not None else None)
         except Exception:  # noqa: BLE001 - offline, the org's key revoked: the next pass tries again
             log.debug("brindle: couldn't unshare %s yet", row["doc_id"], exc_info=True)
             continue

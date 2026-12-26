@@ -59,6 +59,10 @@ class Tasks(Library):
                 self.calls.append((method, path.split("?")[0]))
                 if self.refuse_delete:
                     return 503, {"error": "unavailable"}
+                if len(parts) == 6 and parts[3] == "share":
+                    scope = {"kind": parts[4], "id": parts[5]}
+                    doc["scopes"] = [s for s in doc["scopes"] if s != scope]
+                    return 200, {"deleted": parts[2]}
                 del self.docs[parts[2]]
                 return 200, {"deleted": parts[2]}
             if method == "GET" and "revisions" in parts:
@@ -173,6 +177,51 @@ def test_a_share_whose_answer_was_lost_finishes_in_the_same_document(db, plan, t
     assert (share["doc_id"], share["local_rev"], share["remote_rev"]) == (TASK, 1, 2)
     assert tasks.text(TASK) == "Answer from the snapshot, says Ana."
     assert set(tasks.docs) == {TASK}
+
+
+def test_stopping_a_task_linked_share_preserves_the_task_scopes(db, plan, tasks):
+    plan_ownership.attach_task(db, plan, TASK)
+    added = {"kind": "group", "id": "t_2"}
+    shared_docs.share(db, plan, added, now=NOW)
+    assert tasks.docs[TASK]["scopes"] == [TEAM, added]
+
+    row = shared_docs.link(db, plan)
+    with db.tx() as c:
+        shared_docs.drop_share(c, row)
+    shared_docs._send_unshares(db, "me", None, None)
+
+    assert tasks.docs[TASK]["scopes"] == [TEAM]
+
+
+def test_cancel_during_first_task_publish_keeps_claim_until_publish_returns(db, plan, tasks, monkeypatch):
+    plan_ownership.attach_task(db, plan, TASK)
+    publish = tasks.__call__
+    cancelled = []
+
+    def cancel_during_publish(method, path, body=None, **kw):
+        if path.endswith("/task/publish"):
+            from brindle import plans
+            cancelled.append(plans.cancel(db, plan, 1))
+        return publish(method, path, body, **kw)
+
+    from brindle.pro import analysis_docs
+    monkeypatch.setattr(analysis_docs, "_call", cancel_during_publish)
+    shared_docs.share(db, plan, TEAM, now=NOW)
+
+    assert cancelled and cancelled[0]["state"] == "cancelled"
+    assert shared_docs.link(db, plan) is None
+    assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
+    assert tasks.text(TASK) == "Answer from the snapshot."
+
+
+def test_relinking_an_old_pair_fills_its_missing_task_version(db, plan, tasks):
+    plan_ownership.attach_task(db, plan, TASK)
+    with db.tx() as c:
+        c.execute("UPDATE plan_task_links SET task_version=NULL WHERE plan_id=?", (plan,))
+
+    plan_ownership.attach_task(db, plan, TASK)
+
+    assert db.conn.execute("SELECT task_version FROM plan_task_links WHERE plan_id=?", (plan,)).fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("change, code", [
