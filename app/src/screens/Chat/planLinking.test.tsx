@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Route } from "../../routes";
+import type { SharedDesign } from "../../api/client";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { connectDaemon, inTestStore } from "../../test/harness";
 import { savePlansPanelOpen } from "../../store/storage";
@@ -25,7 +26,7 @@ const older = { doc_id: "older-plan", title: "Clean up old records", kind: "plan
 const unlinked = { doc_id: "unlinked-plan", title: "Personal experiments", kind: "plan", scope: mine };
 const draft = { doc_id: "v_draft", title: "Split the writer", kind: "design", draft: { repo: "/repo/search", session: "s1" } };
 
-async function open() {
+function open(thread = false) {
   const channel = { conv, type: "channel", name: "search", head: 1 };
   const state = { on: true, link: "live" as const, org: "acme", me: { sub: "u_me", handle: "me" }, conversations: [channel] };
   const daemon = new FakeDaemon({
@@ -39,22 +40,41 @@ async function open() {
   const { client, store } = connectDaemon(daemon);
   store.dispatch({ type: "chat_state", state });
   function App() {
-    const [route, navigate] = useState<Route>({ screen: "chat", conv });
+    const [route, navigate] = useState<Route>({ screen: "chat", conv, thread: thread ? 1 : undefined });
     return route.screen === "knowledge"
       ? <DocsView client={client} conv={route.conv} channelPlans={route.channelPlans} />
-      : <ChannelView client={client} conv={conv} navigate={navigate} />;
+      : <ChannelView client={client} conv={conv} thread={route.screen === "chat" ? route.thread : undefined} navigate={navigate} />;
   }
+  const access = new Set<string>();
+  const membersWhoLeft = new Set<string>(["u_former"]);
+  const members = client.chatMembers.bind(client);
+  vi.spyOn(client, "chatMembers").mockImplementation((channel, account, doc) => doc === plan.doc_id
+    ? Promise.resolve({ members: [
+      { sub: "u_me", can_open_plan: true },
+      { sub: "u_maya", can_open_plan: access.has("u_maya") },
+      ...["u_leaving", "u_former"].map((sub) => ({ sub, member: !membersWhoLeft.has(sub), can_open_plan: access.has(sub) })),
+    ] })
+    : members(channel, account, doc));
+  vi.spyOn(client, "inviteDesignPerson").mockImplementation(async (_, sub) => {
+    access.add(sub);
+    return {} as SharedDesign;
+  });
   render(inTestStore(<App />, store));
-  await screen.findByTestId("plans-panel");
+  return { client, daemon, access, membersWhoLeft };
+}
+
+async function openPicker() {
+  const app = open();
   fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
   fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
   const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Library document to link" });
   await waitFor(() => expect(picker.disabled).toBe(false));
-  return { client, daemon, picker };
+  return { ...app, picker };
 }
 
 it("lists a plan attached to a message in the channel's Plans panel and Board, whatever its share scope", async () => {
-  const { client, daemon, picker } = await open();
+  savePlansPanelOpen(false);
+  const { client, daemon, picker } = await openPicker();
   const post = vi.spyOn(client, "chatPost");
   fireEvent.change(picker, { target: { value: plan.doc_id } });
   const box = screen.getByTestId("composer").querySelector("textarea")!;
@@ -66,7 +86,11 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
       client_id: post.mock.calls[0][1].client_id, library: [{ doc: plan.doc_id, title: plan.title, access: true }] });
   });
 
-  const panel = within(screen.getByTestId("plans-panel"));
+  const planCard = await screen.findByRole("button", { name: plan.title });
+  expect(planCard.closest("[data-doc]")?.getAttribute("data-doc")).toBe(plan.doc_id);
+  expect(screen.queryByTestId("plans-panel")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Plans" }));
+  const panel = within(await screen.findByTestId("plans-panel"));
   fireEvent.click(await panel.findByRole("button", { name: "2 drafting" }));
   expect(panel.getByRole("button", { name: plan.title })).toBeTruthy();
   expect(panel.getByRole("button", { name: older.title })).toBeTruthy();
@@ -77,7 +101,7 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
 });
 
 it("offers plans before other documents, and an unshared draft only as one to share first", async () => {
-  const { picker } = await open();
+  const { picker } = await openPicker();
   const options = [...picker.options].slice(1);
   expect(options.filter((option) => !option.disabled).map((option) => option.value))
     .toEqual([plan.doc_id, older.doc_id, unlinked.doc_id, notes.doc_id]);
@@ -86,12 +110,42 @@ it("offers plans before other documents, and an unshared draft only as one to sh
   expect(unshared[0].text).toContain(draft.title);
 });
 
-it("keeps a private plan nobody linked out of the panel's own picker", async () => {
-  await open();
-  const panel = within(screen.getByTestId("plans-panel"));
+it("offers a readable private plan in the panel's own picker", async () => {
+  open();
+  const panel = within(await screen.findByTestId("plans-panel"));
   await panel.findByRole("button", { name: "1 drafting" });
   fireEvent.click(panel.getByRole("button", { name: "Link a plan" }));
   const offered = [...panel.getByRole<HTMLSelectElement>("combobox", { name: "Plan to link" }).options].map((option) => option.value);
   expect(offered).toContain(older.doc_id);
-  expect(offered).not.toContain(unlinked.doc_id);
+  expect(offered).toContain(unlinked.doc_id);
+  expect(offered).not.toContain(notes.doc_id);
+});
+
+it("sends a loose plan mention as text and attaches only the picked plan in a thread reply", async () => {
+  const { daemon } = open(true);
+  const composer = within(await screen.findByTestId("thread-composer"));
+  const box = composer.getByRole("textbox");
+  fireEvent.change(box, { target: { value: "@indexes" } });
+  await composer.findByRole("option", { name: plan.title });
+  await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+  await waitFor(() => expect(daemon.chatSent[0]?.text).toBe("@indexes"));
+  expect(daemon.chatSent[0]?.library).toBeFalsy();
+
+  fireEvent.change(box, { target: { value: "Reply about @indexes" } });
+  fireEvent.click(await composer.findByRole("option", { name: plan.title }));
+  expect(composer.getByTestId("library-linked").getAttribute("data-doc")).toBe(plan.doc_id);
+  await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+  await waitFor(() => expect(daemon.chatSent[1]?.library).toBe(plan.doc_id));
+  expect(daemon.data.chat?.pending.at(-1)?.root).toBe(1);
+});
+
+it("shares an attached plan only after the click and only with current members who lack access", async () => {
+  const { access, membersWhoLeft, picker } = await openPicker();
+  fireEvent.change(picker, { target: { value: plan.doc_id } });
+  const share = await screen.findByRole("button", { name: "Share with channel" });
+  expect(access.size).toBe(0);
+  membersWhoLeft.add("u_leaving");
+  fireEvent.click(share);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Share with channel" })).toBeNull());
+  expect([...access]).toEqual(["u_maya"]);
 });

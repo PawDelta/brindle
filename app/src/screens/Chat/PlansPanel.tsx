@@ -11,11 +11,11 @@ import { itemKey } from "../Inbox/items";
 import { useInboxActions } from "../Inbox/useInboxActions";
 import { useBoardOrder } from "../Library/LibraryBoard";
 import { refusalText, useOwnership } from "../Library/PlanOwnership";
-import { cardMove, changedAgo, docQueue, orderedColumn, stageOf, type DesignRecord } from "../Library/libraryStages";
+import { cardMove, changedAgo, docQueue, isPlanDoc, orderedColumn, stageOf, type DesignRecord } from "../Library/libraryStages";
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { seedDraftText } from "../Session/Chat/Composer";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
-import { channelBoardRows, channelPlanLinks, channelPlanRows, groupChannelPlans, planQuestions, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
+import { channelBoardRows, channelPlanLinks, groupChannelPlans, planQuestions, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
 import { useChannelPlanFeed } from "./useChannelPlanFeed";
@@ -68,7 +68,6 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
       ? { ...record, design: { ...record.design, ownership: effective } } : record];
   })), [read, means]);
   const links = useMemo(() => channelPlanLinks(messages, openableIds), [messages, openableIds]);
-  const { inaccessibleDocIds } = links;
   const now = Date.now() / 1000;
   const source = { channel, teamIds, titleOnly, org, ...links, docs: active ? docs : [], records, queue, now };
   const { visible } = channelBoardRows(source);
@@ -92,8 +91,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
     if (folded) onClose();
     navigate({ screen: "chat", conv });
   };
-  const linkable = linking ? channelPlanRows({ ...source, linkedDocIds: new Set(docs.map((doc) => doc.id)) })
-    .filter((doc) => records.has(doc.id) && !inaccessibleDocIds.has(doc.id)) : [];
+  const linkable = linking && active ? docs.filter((doc) => records.has(doc.id) && !doc.draft && !doc.local_only
+    && (doc.kind === "plan" || isPlanDoc(doc, records.get(doc.id)))) : [];
   const boardRoute: Route = { screen: "knowledge", view: "docs", conv: channel.conv, channelPlans: channel.conv };
   const move = (id: string, to: number) => {
     if (!board.order) return;
@@ -126,10 +125,10 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
                 onBlur={() => setLinking(false)} onKeyDown={(event) => { if (event.key === "Escape") setLinking(false); }}
                 onChange={(event) => {
                   const doc = linkable.find(({ id }) => id === event.target.value);
-                  if (doc && chat?.fresh(channel.conv)) onLink(doc);
+                  if (doc && chat?.fresh(channel.conv)) onLink({ ...doc, kind: "plan" });
                   setLinking(false);
                 }}>
-              <option value="">{linkable.length ? "Choose a plan…" : "No shared plans to link"}</option>
+              <option value="">{linkable.length ? "Choose a plan…" : "No plans to link"}</option>
               {linkable.map((doc) => <option key={doc.id} value={doc.id}>{planTitle(doc)}</option>)}
             </select>
             : <button type="button" className={linkClass} onClick={() => setLinking(true)}>Link a plan</button>)}

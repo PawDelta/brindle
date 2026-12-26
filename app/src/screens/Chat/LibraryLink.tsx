@@ -8,35 +8,47 @@ import { useEffect, useState, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import { FileIcon } from "../../components/icons";
 import { field } from "../../components/ui";
+import { useLibraryChanges } from "../../store/libraryReader";
 import { isPlanDoc } from "../Library/libraryStages";
 import { addChoice } from "../Session/Chat/Composer";
+import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useDirectoryAccount } from "./people";
 
 export interface LibraryLinkProps {
-  client: DaemonClient;
-  conv: string;
+  docs: LinkableDocs;
   visible: boolean;
   onClose(): void;
-  onLink(doc: AnalysisDoc | null): void;
+  onLink(doc: AnalysisDoc): void;
   disabled?: boolean;
 }
 
 const isPlan = (doc: AnalysisDoc) => doc.kind === "plan" || isPlanDoc(doc);
 const onThisMac = (doc: AnalysisDoc) => !!doc.draft || !!doc.local_only;
+export const isLinkablePlan = (doc: AnalysisDoc) => isPlan(doc) && !onThisMac(doc);
+export type LinkableDocs = AnalysisDoc[] | "loading" | "failed";
+
+export function planMentions(people: MentionScope | undefined, docs: LinkableDocs, pick: (doc: AnalysisDoc) => void): MentionScope | undefined {
+  const plans = Array.isArray(docs) ? docs.filter(isLinkablePlan) : [];
+  if (!plans.length) return people;
+  return { ...(people ?? { people: [], repliesReach: false }), plans: plans.map((doc) => ({
+    key: doc.id, name: doc.title || doc.id, pick: () => pick(doc),
+  })) };
+}
+
 const optionText = (doc: AnalysisDoc) => {
   const title = doc.title || doc.id;
   if (!onThisMac(doc)) return title;
   return `${title} (${doc.draft?.shared ? "shared in another organization" : "share it first"})`;
 };
 
-export function LibraryLink({ client, conv, visible, onClose, onLink, disabled = false }: LibraryLinkProps): ReactElement {
+export function useLinkableDocs(client: DaemonClient, conv: string, enabled: boolean): LinkableDocs {
   const currentAccount = useDirectoryAccount(conv);
-  const [open, setOpen] = useState(false);
-  const [docs, setDocs] = useState<AnalysisDoc[] | "loading" | "failed">("loading");
+  const changes = useLibraryChanges();
+  const [docs, setDocs] = useState<LinkableDocs>("loading");
   useEffect(() => {
-    if (!visible || !open) return;
+    if (!enabled) return;
     const account = currentAccount();
-    if (!account) {
+    if (!account || typeof client.docs !== "function") {
       setDocs("failed");
       return;
     }
@@ -46,16 +58,18 @@ export function LibraryLink({ client, conv, visible, onClose, onLink, disabled =
       (got) => { if (live && currentAccount()) setDocs([...got.docs.filter(isPlan), ...got.docs.filter((d) => !isPlan(d) && !onThisMac(d))]); },
       () => { if (live && currentAccount()) setDocs("failed"); });
     return () => { live = false; };
-  }, [client, visible, open, currentAccount]);
+  }, [client, enabled, currentAccount, changes]);
+  return currentAccount() ? docs : "failed";
+}
+
+export function LibraryLink({ docs, visible, onClose, onLink, disabled = false }: LibraryLinkProps): ReactElement {
+  const [open, setOpen] = useState(false);
   if (!visible && open) setOpen(false);
   if (!open) {
     return (
       <button type="button" data-action="library-link" disabled={disabled} aria-label="Link a Library document" title="Link a Library document"
         className={addChoice}
-        onClick={() => {
-          setDocs("loading");
-          setOpen(true);
-        }}>
+        onClick={() => setOpen(true)}>
         <FileIcon size={15} />
         Link a Library item
       </button>
@@ -68,7 +82,7 @@ export function LibraryLink({ client, conv, visible, onClose, onLink, disabled =
       onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}
       onChange={(e) => {
         const doc = Array.isArray(docs) ? docs.find((d) => d.id === e.target.value) : undefined;
-        if (doc && currentAccount()) {
+        if (doc && !onThisMac(doc)) {
           onLink(doc);
           onClose();
         }

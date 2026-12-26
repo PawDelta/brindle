@@ -3,7 +3,7 @@
    the conversation's members (which keep former members), read once a conversation opens and again when a
    sender is in neither. A sub is never shown: a sender not yet named is "Someone". */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { ChatBy, ChatPostDTO, ChatPrincipalDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -69,10 +69,86 @@ export function useDirectoryAccount(conv?: string) {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const [account] = useState(() => verifiedChatAccount(chat));
+  const [membership] = useState(() => conv === undefined ? undefined : chat.rejoins.get(conv));
   return useCallback(() => {
     const now = store.getState().chat;
-    return account && chatAccountFresh(now, account) && (conv === undefined || now.convs[conv]) ? account : null;
-  }, [account, conv, store]);
+    return account && chatAccountFresh(now, account)
+      && (conv === undefined || (now.convs[conv] && now.rejoins.get(conv) === membership)) ? account : null;
+  }, [account, conv, membership, store]);
+}
+
+export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; conv: string; doc: string }) {
+  const store = useStore();
+  const currentAccount = useDirectoryAccount(conv);
+  const row = useAppState((s) => s.chat.convs[conv]);
+  const { head, behind, state } = row ?? {};
+  const readMissing = useCallback(async () => {
+    const account = currentAccount();
+    if (!account) return null;
+    const { members } = await client.chatMembers(conv, account, doc);
+    return [...new Set(members.flatMap((m) => m.sub && m.sub !== account.sub && m.member !== false && !m.ai
+      && (m.kind ?? "person") === "person" && m.can_open_plan === false ? [m.sub] : []))];
+  }, [client, conv, currentAccount, doc]);
+  const active = useRef<object | null>(null);
+  const writing = useRef(false);
+  const [missing, setMissing] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(() => {
+    active.current = {};
+    return () => { active.current = null; };
+  }, [readMissing, head, behind, state]);
+  useEffect(() => {
+    const check = active.current;
+    setMissing([]);
+    if (!row || state === "archived") return;
+    void readMissing().then((people) => {
+      if (check === active.current && currentAccount() && people) setMissing(people);
+    }, () => undefined);
+    // The roster changes when the channel log moves or catches up.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readMissing, currentAccount, head, behind, state]);
+  const share = async () => {
+    const account = currentAccount();
+    if (!account || writing.current || !missing.length) return;
+    const check = active.current;
+    const current = () => {
+      const now = store.getState().chat.convs[conv];
+      return check === active.current && currentAccount() && now && now.state !== "archived" && now.head === head && now.behind === behind;
+    };
+    if (!current()) return;
+    writing.current = true;
+    setBusy(true);
+    setFailed(false);
+    try {
+      // Grant view only to people who were missing when clicked and still need access.
+      const stillMissing = new Set(await readMissing());
+      for (const sub of stillMissing) {
+        if (!current()) break;
+        if (!missing.includes(sub)) continue;
+        try {
+          await client.inviteDesignPerson(doc, sub, "view", false, undefined, account);
+          stillMissing.delete(sub);
+        } catch {
+          if (current()) setFailed(true);
+        }
+      }
+      if (current()) setMissing([...stillMissing]);
+    } catch {
+      if (current()) setFailed(true);
+    } finally {
+      writing.current = false;
+      if (active.current && currentAccount()) setBusy(false);
+    }
+  };
+  if (state === "archived" || (!missing.length && !failed)) return null;
+  return <div className="text-xs text-ink-2" aria-live="polite">
+    {!!missing.length && <>
+      <span>{missing.length === 1 ? "1 person in this channel can’t open this plan." : `${missing.length} people in this channel can’t open this plan.`}</span>{" "}
+      <button type="button" className="underline underline-offset-2" disabled={busy} onClick={() => void share()}>Share with channel</button>
+    </>}
+    {failed && <p role="alert">Couldn’t give everyone access to the plan.</p>}
+  </div>;
 }
 
 export function ChatPeopleProvider({ client, conv, channel, head, behind, children }: {

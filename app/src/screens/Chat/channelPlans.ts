@@ -7,7 +7,7 @@ interface ChannelPlanVisibility {
   channel: Pick<ChatConvDTO, "links">;
   teamIds: ReadonlySet<string>;
   linkedDocIds: ReadonlySet<string>;
-  /** Linked by a message or the channel's feed, and openable. A picker may widen linkedDocIds, never this. */
+  /** Linked by a message or the channel's feed, and openable. */
   openLinkedIds?: ReadonlySet<string>;
   org: string | null;
   titleOnly?: ReadonlyMap<string, string>;
