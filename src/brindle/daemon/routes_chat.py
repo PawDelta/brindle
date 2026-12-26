@@ -12,9 +12,11 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -408,42 +410,51 @@ def chat_thread(db: DB, params: Params, body: Body) -> dict:
     """A thread, filled on open: what the server has past the newest reply the cache holds is read,
     cached, and the window answered from the cache. When the server cannot be asked, the cached
     replies are answered and marked ``stale``."""
-    from brindle.pro.chat_link import ChatError, fill_thread
+    from brindle.pro.chat_link import ChatError
 
     org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)
     root = _message_seq(params, "root")
-    stale, new = False, 0
-    live = link.still_member(conv["conv"])
+    failed = _load_thread(db, org, sub, link, conv["conv"], root)
+    if isinstance(failed, ChatError) and failed.status < 500:
+        raise ServiceError(failed.code, str(failed), failed.status)
+    with _cache_write(db, sub, link):
+        return _page(db, org, sub, conv, params, thread=root, stale=failed is not None)
+
+
+def _load_thread(db: DB, org: str, sub: str, link: Any, conv: str, root: int,
+                 through: int | None = None) -> Exception | None:
+    """Read thread ``root`` from the server into the cache (``fill_thread``) and announce what was new.
+    What stopped the reading, if the server could not be asked or refused; an account change raises."""
+    from brindle.pro.chat_link import fill_thread
+
+    failed, new = None, 0
+    live = link.still_member(conv)
 
     def keep(page: dict, asked: int) -> int | None:
         nonlocal new
         with _cache_write(db, sub, link):
             if not live():
                 return None     # left since the thread was opened: the page is not this membership's
-            got = chat_cache.apply_thread(db, org, conv["conv"], root, page, asked=asked)
-            owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv["conv"]))
+            got = chat_cache.apply_thread(db, org, conv, root, page, asked=asked)
+            owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv))
         new += got              # counted as applied: a later page that fails still announces these
         if owed:
-            link.reread_soon(conv["conv"])
+            link.reread_soon(conv)
         return got
 
     try:
         # Pages of the server's size: it refuses a larger limit (PAGE_MAX is the app's, from the cache).
-        fill_thread(db, org, conv["conv"], root, lambda after, limit: link.api.thread(
-            conv["conv"], root, after, limit), keep, live=live)
-    except ChatError as e:
-        if e.status < 500:
-            raise ServiceError(e.code, str(e), e.status) from None
-        stale = True
+        fill_thread(db, org, conv, root, lambda after, limit: link.api.thread(conv, root, after, limit), keep,
+                    live=live, through=through)
     except ServiceError:
         raise
-    except Exception:  # noqa: BLE001 - offline or slow: the cached replies, marked stale
-        stale = True
-    with _cache_write(db, sub, link):
-        if new:
-            _publish(db, org, "message", conv=conv["conv"], root=root)
-        return _page(db, org, sub, conv, params, thread=root, stale=stale)
+    except Exception as e:  # noqa: BLE001 - refused, offline or slow: the caller answers from the cache
+        failed = e
+    if new:
+        with _cache_write(db, sub, link):
+            _publish(db, org, "message", conv=conv, root=root)
+    return failed
 
 
 def _send_payload(send: ChatSendDTO) -> dict:
@@ -803,19 +814,77 @@ def chat_repos(db: DB, params: Params, body: Body) -> dict:
                       for root, address in rows if address is not None]}
 
 
+SEARCH_THREADS = 5      # the most threads one search loads from the server
+SEARCH_DAYS = 90        # the widest span the server searches; with no dates it covers only 30
+
+
 def chat_search(db: DB, params: Params, body: Body) -> dict:
-    """Search on the device: the cache and nothing else (spec.md 5.4), with the search bar's filters
-    (UC-15): ``conv``, ``sender``, ``after`` and ``before`` (epoch seconds) and ``thread``."""
+    """Search the cache (spec.md 5.4), with the search bar's filters (UC-15): ``conv``, ``sender``,
+    ``after`` and ``before`` (epoch seconds) and ``thread``. With ``server=1`` the server is asked first
+    and the threads of replies the cache lacks are loaded (``SEARCH_THREADS`` at most), so they are found
+    too; ``source`` is ``server`` then, and ``device`` when it could not be asked. The query is not logged."""
     org, sub, link = _expected_account(db, params)
     limit = max(1, min(_int(params, "limit", 20) or 20, 100))
     thread = params.get("thread") or None
     if thread is not None and thread not in chat_cache.SEARCH_THREAD:
         raise ServiceError("invalid", f"thread must be one of {', '.join(chat_cache.SEARCH_THREAD)}")
+    query, conv, sender = params.get("q", ""), params.get("conv") or None, params.get("sender") or None
+    after, before = _int(params, "after"), _int(params, "before")
+    source = "device"
+    # ``thread=none`` leaves replies out, and replies are all the server could add.
+    if params.get("server") == "1" and query.strip() and thread != "none":
+        from brindle.chat_verbs import VerbError, _parse
+        from brindle.pro.chat_link import ChatError
+
+        def day(at: float) -> str:
+            return datetime.fromtimestamp(at, timezone.utc).date().isoformat()
+
+        # Whole days, a little wider than asked: the cache search below applies the exact bounds. Held
+        # between 1970 and now, where the messages are: a bound past the calendar has no date.
+        now = time.time()
+        end = now if before is None else max(0, min(before, now))
+        # A full page whatever ``limit`` is: hits it does not keep (a post, under ``thread=only``) take room.
+        ask: dict = {"area": "chat", "query": query, "limit": 20,
+                     "after": day(min(end, max(after or 0, end - (SEARCH_DAYS - 1) * 86400)))}
+        if before is not None:
+            ask["before"] = day(end + 86400)
+        if conv:
+            ask["channel"] = conv
+        if sender:      # the server takes a handle; one the cache has never seen is filtered here only
+            row = db.conn.execute(
+                "SELECT json_extract(NULLIF(message, ''), '$.by.handle') AS handle FROM chat_messages "
+                "WHERE org=? AND by_sub=? AND handle IS NOT NULL ORDER BY at DESC LIMIT 1", (org, sender)).fetchone()
+            if row:
+                ask["sender"] = row[0]
+        try:
+            found = link.api.search(ask).get("hits") or []
+            source = "server"
+        except Exception:  # noqa: BLE001 - offline, refused or rate limited: the device's hits, unlogged
+            found = []
+        missing: dict[tuple[str, int], int] = {}       # (conv, root) -> the last reply wanted
+        for hit in found:
+            try:
+                ident, seq, root = _parse(str(hit.get("id") or ""))
+            except VerbError:
+                continue
+            row = chat_cache.conv_row(db, org, ident)
+            if (root is None or row is None or row.get("ended_at") or root < int(row.get("floor") or 0)
+                    or (conv and ident != conv)):
+                continue
+            cached, _ = chat_cache.window(db, org, ident, thread=root, after=seq - 1, limit=1)
+            if any(m["seq"] == seq for m in cached):
+                continue
+            if (ident, root) in missing or len(missing) < SEARCH_THREADS:
+                missing[ident, root] = max(seq, missing.get((ident, root), 0))
+        for (ident, root), seq in missing.items():
+            failed = _load_thread(db, org, sub, link, ident, root, through=seq)
+            # A refusal of one thread leaves the others; a rate limit or no server ends the reading.
+            if failed is not None and (not isinstance(failed, ChatError) or failed.status == 429
+                                       or failed.status >= 500):
+                break
     with _cache_read(db, sub, link):
-        hits = chat_cache.search(db, org, params.get("q", ""), params.get("conv") or None,
-                                 params.get("sender") or None, limit, after=_int(params, "after"),
-                                 before=_int(params, "before"), thread=thread)
-    return {"hits": [ChatHitDTO.model_validate(h).to_json() for h in hits], "source": "device"}
+        hits = chat_cache.search(db, org, query, conv, sender, limit, after=after, before=before, thread=thread)
+    return {"hits": [ChatHitDTO.model_validate(h).to_json() for h in hits], "source": source}
 
 
 def _outbox_row(db: DB, org: str, sub: str, params: Params) -> dict:
