@@ -69,7 +69,7 @@ ENGINES = ("chromium", "webkit")
 # gate, a milestone check) never leaves the checkout dirty with drafts from failures under load.
 DRAFTS = False
 # UC-80: a system notification and the dock's number, not a page's. UC-70: the sidebar no longer suggests a
-# channel, so only the engine's half is left (team_chat_e2e.py's c1).
+# channel (team_chat_e2e.py's REMOVED).
 NOT_IN_BROWSER = ("UC-70", "UC-80")
 # A spec's server settings beyond the run's own, by the spec's file name, and one part's by "<name>#<part>"
 # on top: the board's Take it (UC-50) needs the server's plan ownership, off unless set (pawdelta-web's

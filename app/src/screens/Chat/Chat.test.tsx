@@ -1736,7 +1736,7 @@ describe("Chat screens", () => {
     expect(within(await screen.findByTestId("notify-mute")).getByText("Maya Chen")).toBeTruthy();
   });
 
-  it.each([1280, 760])("c1 the rail opens the Library, and picking Chat from it goes back with Chat's list, not the page's own, at %i wide", async (width) => {
+  it.each([1280, 760])("c1 the rail opens the Library, and picking Chat from it goes back with Chat's list, not the page's own, at %s wide", async (width) => {
     vi.stubGlobal("innerWidth", width);
     chatApp([channelRow("c_search", { name: "search" })]);
     await sidebarRow("c_search");
