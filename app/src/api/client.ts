@@ -2642,9 +2642,9 @@ export class DaemonClient {
     return this.get<{ repos: ChatRepoDTO[] }>("/chat/repos", expectedAccount(account));
   }
 
-  /* Search on this device's cache alone (`source: "device"`). */
-  chatSearch(q: string, query: ChatSearchFilters & { limit?: number } = {}, account?: ChatAccount) {
-    return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query, ...expectedAccount(account) });
+  /* Search this device's cache; `server: 1` asks the team server first (`source` says which answered). */
+  chatSearch(q: string, query: ChatSearchFilters & { limit?: number; server?: 1 } = {}, account?: ChatAccount) {
+    return this.get<{ hits: ChatHitDTO[]; source: "device" | "server" }>("/chat/search", { q, ...query, ...expectedAccount(account) });
   }
 
   chatDiscard(conv: string, clientId: string, account?: ChatAccount) {

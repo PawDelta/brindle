@@ -50,22 +50,24 @@ def fill_thread(db: DB, org: str, conv: str, root: int, fetch: Callable[[int, in
     applies it under the caller's own lock, ``asked`` being the log's ``have`` from before the read, and
     gives how many replies were new, or None to stop: it checks ``live()`` (``ChatLink.still_member``,
     taken when the reading began) under that lock first. Each page is read only while ``live()`` holds
-    and the cache still has the conversation, and the reading stops once a page moves the cache no
-    further. How many were new."""
-    new = 0
+    and the cache still has the conversation and the root, and the reading stops once a page moves it no
+    further: past the newest reply the page held, as the cache leaves out those past retention. How many
+    were new."""
+    new = at = 0
     for _ in range(max_pages):
         row = chat_cache.conv_row(db, org, conv)
-        if row is None or row.get("ended_at") or not live():
-            break           # left, or removed, since the reading began: nothing more is read for it
-        head = chat_cache.thread_head(db, org, conv, root)
+        if row is None or row.get("ended_at") or int(root) < int(row.get("floor") or 0) or not live():
+            break           # left, removed or cut since the reading began: nothing more is read for it
+        head = max(at, chat_cache.thread_head(db, org, conv, root))
         # An edit applied while the page is read can be newer than its text: what the log had first.
         page = fetch(head, PAGE) or {}
         got = keep(page, int(row.get("have") or 0))
         if got is None:
             break
         new += got
-        moved = chat_cache.thread_head(db, org, conv, root)
-        if not page.get("more") or moved <= head or (through is not None and moved >= through):
+        at = max([chat_cache.thread_head(db, org, conv, root), *(
+            m["seq"] for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int))])
+        if not page.get("more") or at <= head or (through is not None and at >= through):
             break
     return new
 
@@ -982,6 +984,7 @@ class ChatLink:
         self._retention: asyncio.Task | None = None
         self._disk_monitor: asyncio.Task | None = None
         self._disk_changed = asyncio.Event()
+        self._recheck_kicked = asyncio.Event()
         self.disk_epoch = object()  # a refusal invalidates concurrent reads, never remember an allow
         self._person_again = False
         self._tasks: set[asyncio.Task] = set()
@@ -1224,6 +1227,8 @@ class ChatLink:
         self._retention = self._loop.create_task(self._retain_daily())
         failures = 0
         while not self._stopping:
+            # Keep a wake received during this bootstrap until we know whether it was refused.
+            self._recheck_kicked.clear()
             refused = False
             try:
                 refused = await self.resume() in REFUSED_CLOSE
@@ -1246,7 +1251,7 @@ class ChatLink:
                 return
             if refused or self.off is not None:     # switched off while it was live: as off at connect
                 failures = 0
-                await self._wait(RECHECK)
+                await self._wait_refused()
                 continue
             if self._connected:     # it was live: the backoff starts again, unless the link closed it
                 if not self._dropped:
@@ -1255,6 +1260,19 @@ class ChatLink:
             self._dropped = False
             await self._wait(live_docs.BACKOFF[min(failures, len(live_docs.BACKOFF) - 1)])
             failures += 1
+
+    async def _wait_refused(self) -> None:
+        timer = asyncio.ensure_future(self._wait(RECHECK))
+        woken = asyncio.create_task(self._recheck_kicked.wait())
+        waiting = {timer, woken}
+        try:
+            done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+            if timer in done:
+                timer.result()
+        finally:
+            for task in waiting:
+                task.cancel()
+            await asyncio.gather(*waiting, return_exceptions=True)
 
     async def resume(self) -> int | None:
         """One connection's life: the bootstrap (removals first), the socket and its subscriptions, a
@@ -2630,6 +2648,20 @@ def recheck_account() -> None:
     monitor = _monitor
     if monitor is not None:
         monitor.recheck()
+
+
+def recheck_chat(org: str, sub: str) -> None:
+    """From any thread, wake the matching link's refused wait after Team chat is enabled."""
+    link = _active
+    if link is None or link._stopping or not sub or (link.org, link.expected_sub) != (org, sub):
+        return
+    loop = link._loop
+    if loop is None or loop.is_closed():
+        return
+    try:
+        loop.call_soon_threadsafe(link._recheck_kicked.set)
+    except RuntimeError:      # the loop closed meanwhile
+        pass
 
 
 def signed_in_account() -> tuple[str, str] | None:
