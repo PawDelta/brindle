@@ -686,7 +686,9 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 if receipt is not None:
                     acted_at = receipt["acted_at"]
                     created_at = r["created_at"]
-                    older = created_at < int(acted_at) if created_at and acted_at else not created_at and chat.waiting
+                    # Both times are whole seconds: one still waiting at the act's own second is the ask itself.
+                    older = (created_at < int(acted_at) + chat.waiting if created_at and acted_at
+                             else not created_at and chat.waiting)
                     if chat.request_role != "sender" and older:
                         continue
                     if chat.waiting:

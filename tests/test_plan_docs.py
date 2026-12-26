@@ -11,7 +11,7 @@ import conftest
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, mcp_server, plan_docs, plans, providers, spawn, visual_offers, wake
+from brindle import agents, bus, mcp_server, plan_docs, plans, providers, spawn, visual_offers, visuals, wake
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from brindle.pro import doc_questions
@@ -373,6 +373,9 @@ def test_the_person_reviews_a_design_doc_through_the_routes(db, session, tmp_pat
         assert (got["decisions"][0]["votes"], got["decisions"][0]["confirmed"]) == ({"repo": ["person"]}, "repo")
         got = post("/decide", rev=3, approved=False, note="See the numbers.", attachments=[costs]).json()
         assert got["state"] == "redirected" and got["verdict"]["attachments"] == ["costs.png"]
+        # The person's edits moved the plan to r3; its Inbox card is still at the visual's own revision.
+        told = [e["payload"] for e in bus.tail(db, 0) if e["kind"] == "visual.answered"][-1]
+        assert (told["rev"], told["visual_rev"]) == (3, visuals.get(db, pid)["rev"]) and told["visual_rev"] < 3
         assert got["verdict"]["picks"] == {"d1": "repo"}
         said = messages(db)[-1]
         assert "Does a rented VM count?" in said and "Repo first." in said

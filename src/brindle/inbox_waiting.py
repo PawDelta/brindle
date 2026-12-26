@@ -80,7 +80,7 @@ def _requested_text(thread: dict) -> str | None:
 
 
 def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *,
-                      thread_id: int | None, feed: dict, now: float) -> bool:
+                      org_id: str | None, thread_id: int | None, feed: dict, now: float) -> bool:
     """Record the review while committing its confirmed outbox receipt."""
     remaining = _remaining_requests(view, sub, rev)
     if not remaining:
@@ -99,13 +99,14 @@ def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *
     if not name and sender and sender.sub == author.sub:
         name = sender.name
     return bool(c.execute(
-        "INSERT INTO inbox_revision_waits (owner, doc_id, title, author, author_name, rev, version, thread_id,"
-        " sent_at, requested, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO inbox_revision_waits (owner, org_id, doc_id, title, author, author_name, rev, version, thread_id,"
+        " sent_at, requested, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (owner, doc_id) DO UPDATE SET title=excluded.title, author=excluded.author,"
         " author_name=excluded.author_name, rev=excluded.rev, version=excluded.version, thread_id=excluded.thread_id,"
         " sent_at=excluded.sent_at, requested=excluded.requested, checked_at=excluded.checked_at"
-        " WHERE (excluded.rev, excluded.sent_at, excluded.thread_id) > (rev, sent_at, thread_id)",
-        (sub, doc, mask(title) if isinstance(title, str) else "Plan", author.sub,
+        " WHERE org_id IS excluded.org_id"
+        " AND (excluded.rev, excluded.sent_at, excluded.thread_id) > (rev, sent_at, thread_id)",
+        (sub, org_id, doc, mask(title) if isinstance(title, str) else "Plan", author.sub,
          name, rev, number if type(number) is int else rev,
          thread["id"], thread["at"], _requested_text(thread), now),
     ).rowcount)
@@ -113,8 +114,8 @@ def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *
 
 def _reconcile(c: Connection, row: Row, remaining: dict[int, dict] | None, now: float) -> bool:
     # A response for an older request must never touch its replacement.
-    where = " WHERE owner=? AND doc_id=? AND thread_id=? AND checked_at=?"
-    key = (row["owner"], row["doc_id"], row["thread_id"], row["checked_at"])
+    where = " WHERE owner=? AND org_id IS ? AND doc_id=? AND thread_id=? AND checked_at=?"
+    key = (row["owner"], row["org_id"], row["doc_id"], row["thread_id"], row["checked_at"])
     if remaining is None or row["thread_id"] in remaining:
         c.execute("UPDATE inbox_revision_waits SET checked_at=?" + where, (now, *key))
         return False
@@ -127,20 +128,20 @@ def _reconcile(c: Connection, row: Row, remaining: dict[int, dict] | None, now: 
     ).rowcount)
 
 
-def confirm_signoff(c: Connection, sub: str, doc: str, rev: int, view: dict) -> bool:
-    row = c.execute("SELECT * FROM inbox_revision_waits WHERE owner=? AND doc_id=? AND rev=?",
-                    (sub, doc, rev)).fetchone()
+def confirm_signoff(c: Connection, sub: str, doc: str, rev: int, view: dict, *, org_id: str | None) -> bool:
+    row = c.execute("SELECT * FROM inbox_revision_waits WHERE owner=? AND org_id IS ? AND doc_id=? AND rev=?",
+                    (sub, org_id, doc, rev)).fetchone()
     return row is not None and _reconcile(c, row, _remaining_requests(view, sub, rev), time.time())
 
 
-def refresh(db: DB, signed, *, changed: bool, now: float | None = None) -> None:
-    """Recheck a bounded slice on the existing review pass, under that pass's account."""
+def refresh(db: DB, signed, *, org_id: str | None = None, changed: bool, now: float | None = None) -> None:
+    """Recheck a bounded slice under the Library identity captured for this pass."""
     client, sub, token = signed
     now = time.time() if now is None else now
     rows = db.conn.execute(
-        "SELECT * FROM inbox_revision_waits WHERE owner=? AND (? OR checked_at<=?)"
+        "SELECT * FROM inbox_revision_waits WHERE owner=? AND org_id IS ? AND (? OR checked_at<=?)"
         " ORDER BY checked_at, doc_id LIMIT ?",
-        (sub, changed, now - REVISION_CHECK_INTERVAL, REVISION_CHECK_LIMIT),
+        (sub, org_id, changed, now - REVISION_CHECK_INTERVAL, REVISION_CHECK_LIMIT),
     ).fetchall()
     shelf_changed = False
     for row in rows:
@@ -160,12 +161,13 @@ def refresh(db: DB, signed, *, changed: bool, now: float | None = None) -> None:
         bus.publish(db, inbox_team.CHANGED)
 
 
-def revision_items(db: DB, sub: str | None) -> list[InboxItemDTO]:
+def revision_items(db: DB, sub: str | None, *, org_id: str | None = None) -> list[InboxItemDTO]:
     if not sub or not visuals.enabled():
         return []
     pending = {q["doc_id"] for q in review_queue.waiting(sub)}
     out = []
-    for row in db.conn.execute("SELECT * FROM inbox_revision_waits WHERE owner=? ORDER BY doc_id", (sub,)):
+    for row in db.conn.execute("SELECT * FROM inbox_revision_waits WHERE owner=? AND org_id IS ? ORDER BY doc_id",
+                               (sub, org_id)):
         doc = row["doc_id"]
         if doc in pending:
             continue
@@ -202,7 +204,8 @@ def _asked_at(row: Row, review: dict) -> float | None:
     return row["asked_at"]
 
 
-def items(db: DB, sub: str | None, *, can_open_session: Callable[[str], bool]) -> list[WaitingPlan]:
+def items(db: DB, sub: str | None, *, org_id: str | None = None,
+          can_open_session: Callable[[str], bool]) -> list[WaitingPlan]:
     """Read pending reviews for verified account ``sub``, with no account yielding [].
 
     Supply the caller's read-access decision for local sessions (no provider
@@ -233,11 +236,12 @@ def items(db: DB, sub: str | None, *, can_open_session: Callable[[str], bool]) -
             " LEFT JOIN plan_history_events e ON e.plan_id=p.id AND e.event_key='freeze:' || v.library_rev"
             " LEFT JOIN plan_history_events reopened ON reopened.plan_id=p.id"
             " AND reopened.event_key='reopen:' || v.library_rev"
-            " WHERE s.owner=? AND (p.owner IS NULL OR p.owner='' OR p.owner=?)"
+            " WHERE s.owner=? AND (s.org_id IS NULL OR s.org_id=?)"
+            " AND (p.owner IS NULL OR p.owner='' OR p.owner=?)"
             " AND s.doc_id IS NOT NULL AND s.access_refused IS NULL AND s.reviewers_wanted IS NULL"
             " AND p.state='open' AND v.state IN (?, ?) AND v.rev=p.rev"
             " AND a.dismissed_at IS NULL AND a.status!='done'"
-            " ORDER BY p.id", (sub, sub, plans.V_ASKING, plans.V_APPROVED),
+            " ORDER BY p.id", (sub, org_id, sub, plans.V_ASKING, plans.V_APPROVED),
         ):
             if not can_open_session(row["root_id"]):
                 continue

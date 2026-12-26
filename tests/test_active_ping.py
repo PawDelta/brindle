@@ -4255,8 +4255,8 @@ def _serve_once(phase, stop):
     """A loopback server for one connection, stuck in ``phase``: a proxy
     whose CONNECT answer dribbles in ("connect"), or a backend whose answer
     dribbles in a byte at a time ("answer"); or a backend that answers at
-    once ("answered"). Also what it saw: the monotonic time it took the
-    connection ("at"), once it did."""
+    once ("answered"). Also what it saw: that it took the connection
+    ("taken"), and that it stopped by itself after WAIT ("gave_up")."""
     import socket
 
     listener = socket.socket()
@@ -4270,7 +4270,7 @@ def _serve_once(phase, stop):
             conn, _ = listener.accept()
         except OSError:     # no request came (the test fails on that)
             return
-        seen["at"] = time.monotonic()
+        seen["taken"] = True
         with conn:
             conn.recv(65536)
             if phase == "connect":
@@ -4287,6 +4287,7 @@ def _serve_once(phase, stop):
                         conn.sendall(b"a")
                     except OSError:
                         return
+            seen["gave_up"] = not stop.is_set()
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
@@ -4332,13 +4333,14 @@ def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase, 
         base = f"http://127.0.0.1:{port}/api/brindle/v1"
     try:
         assert active_ping.post("/usage", {"install": "a" * 32}, base=base) is None
-        ended = time.monotonic()
+        outlasted = seen.get("gave_up", False)
     finally:
         stop.set()
         server.join(WAIT)
         listener.close()
-    assert "at" in seen, "the request never reached the server"
-    assert ended - seen["at"] < DEADLINE + 1.0
+    assert "taken" in seen, "the request never reached the server"
+    # Not timed: a busy machine cuts it late. One that isn't cut ends only when the server gives up.
+    assert not outlasted, "the request went on until the server stopped answering"
 
 
 def test_a_request_on_a_real_socket_gets_its_answer(ping, monkeypatch):

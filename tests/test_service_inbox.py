@@ -23,7 +23,7 @@ def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     repo = str(tmp_path)
     owner = "reader"
     question = "Does runbook.md cover certificate rotation?"
-    monkeypatch.setattr(inbox, "_my_sub", lambda: owner)
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (owner, None))
     monkeypatch.setattr(inbox_related, "_BUDGET", 1)
     dotgit = tmp_path / ".git"
     gitdir = dotgit
@@ -98,7 +98,7 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
     repo = str(tmp_path)
     owner = "reader"
     name, org = "Current", "same"
-    monkeypatch.setattr(inbox, "_my_sub", lambda: owner)
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (owner, None))
     monkeypatch.setattr(inbox_related, "_BUDGET", 1)
     monkeypatch.setattr(visuals, "enabled", lambda: True)
     monkeypatch.setattr(company_identity, "_setup", lambda: None)
@@ -218,6 +218,13 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
             assert polls == [True, False]       # told once, so the app drops the links it shows
             assert read() == [("local_plan", "plan")]
             review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation())
+            assert read() == [target]
+            # Unconfirmed for too long, the link goes; confirmed again, the app is told once.
+            lapsed = review_queue.monotonic() + review_queue._READABLE_FOR
+            monkeypatch.setattr(review_queue, "monotonic", lambda: lapsed)
+            assert read() == [("local_plan", "plan")]
+            polls = [review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation()) for _ in range(2)]
+            assert polls == [True, False]
             assert read() == [target]
             # Keep the same account, but replace its sign-in and the associated access proof.
             auth._write_marker()
@@ -539,7 +546,7 @@ def inbox_plan(db, tmp_path, monkeypatch):
     monkeypatch.setattr("brindle.daemon.holds.app_connected", lambda: True)
     monkeypatch.setattr(agents, "flush", lambda *args: None)
     monkeypatch.setattr(shared_docs, "sync", lambda *args, **kwargs: {})
-    monkeypatch.setattr(inbox, "_my_sub", lambda: "owner")
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: ("owner", None))
     repo = str(tmp_path)
     db.add_workspace(Workspace("ws", repo, "project", "root", "main", None, repo, None, "", 0))
     root = Agent("r1", "ws", "supervisor", "claude", None, "interactive", "idle", "", None, 0)
@@ -731,7 +738,7 @@ def test_withdrawn_plan_notification_clears_after_unshare(db, monkeypatch, inbox
     root, _, plan_id = inbox_plan
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, 'doc', 'owner')", (plan_id,))
-    monkeypatch.setattr(inbox, "_my_sub", lambda: account)
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (account, None))
     monkeypatch.setitem(inbox_team._seen, account, inbox_team._rows({"items": [{
         "kind": inbox_team.CHANGES, "doc_id": "doc", "item_key": "doc:10", "thread_id": 10,
     }]}))

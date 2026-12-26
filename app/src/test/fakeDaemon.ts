@@ -4371,7 +4371,7 @@ export class FakeDaemon {
         this.visualDismissals.push({ id: row.id, rev: row.rev });
         d.inbox = d.inbox.filter((i) => !(i.kind === "visual" && i.visual_id === row.id));
         const session = d.sessions.find((s) => s.id === row.session);
-        this.publish("visual.dismissed", { root_id: row.session, repo_root: session ? this.repoOf(session) : null, payload: { visual: row.id, rev: row.rev } });
+        this.publish("visual.dismissed", { root_id: row.session, repo_root: session ? this.repoOf(session) : null, payload: { visual: row.id, rev: row.rev, visual_rev: row.rev } });
         return json(row);
       }
       if (path === "/inbox/read") {

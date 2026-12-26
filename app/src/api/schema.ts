@@ -1965,6 +1965,7 @@ export interface InboxItemDTO {
   url?: string | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
+  visual_rev?: number | null;
   waiting_approval?: WaitingApprovalDTO | null;
   workspace_id?: string | null;
 }
