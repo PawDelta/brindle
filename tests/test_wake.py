@@ -347,7 +347,12 @@ def test_person_answers_reach_a_supervisor_past_a_stopped_pane_delivery(db, boss
 
     agents.send_message(db, "boss", "second answer", person=True)
     text, taken = wake.take(db, db.get_agent("boss"))
-    assert "second answer" in text and all(db.message_delivered(m.id) for m in taken)
+    assert _framed(text, _nonce(text)) == [("the person running brindle", "second answer")]
+    assert all(db.message_delivered(m.id) for m in taken)
+
+    agents.send_message(db, "boss", "second answer")
+    text, _ = wake.take(db, db.get_agent("boss"))
+    assert _framed(text, _nonce(text)) == [("brindle", "second answer")]
 
     wake._register("w1")
     agents.send_message(db, "w1", "Use the person's example", person=True)
