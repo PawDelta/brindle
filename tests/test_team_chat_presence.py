@@ -296,13 +296,17 @@ def test_turning_presence_off_stops_a_beat_waiting_for_a_token(monkeypatch):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("dialect,rows", [
-    (tmux.Dialect(), f"200\t0\t{tmux.VIEW_PREFIX}1-1\n102\t0\tproj\n90\t0\tother\n"),
-    pytest.param(tmux.Psmux(), "200\t1\tproj\n102\t0\tproj\n",
+@pytest.mark.parametrize("dialect,rows,written,latest,person", [
+    (tmux.Dialect(), f"200\t0\t{tmux.VIEW_PREFIX}1-1\n102\t0\tproj\n90\t0\tother\n", "", 200, 102),
+    pytest.param(tmux.Psmux(), "200\t1\tproj\n102\t0\tproj\n", "", 200, 102,
                  marks=pytest.mark.variant("on Windows a view is a control client on the pane's own session")),
+    # xterm.js answers a program's cursor position request by itself, and the view records it as typed.
+    pytest.param(tmux.Psmux(), "200\t1\tproj\n", "300\n", 300, None,
+                 marks=pytest.mark.variant("on Windows an agent's request to the terminal is no sign of the person")),
 ])
-def test_a_terminal_just_attached_is_the_person_and_the_apps_own_view_is_not(monkeypatch, dialect, rows):
+def test_a_terminal_just_attached_is_the_person_and_the_apps_own_view_is_not(monkeypatch, dialect, rows, written,
+                                                                             latest, person):
     monkeypatch.setattr(tmux, "_tmux", lambda *args, **kw: SimpleNamespace(
-        returncode=0, stdout=rows if args[0] == "list-clients" else ""))
+        returncode=0, stdout=rows if args[0] == "list-clients" else written))
     monkeypatch.setattr(tmux, "DIALECT", dialect)
-    assert (tmux.last_input(), tmux.last_input(typed=True)) == (200, 102)
+    assert (tmux.last_input(), tmux.last_input(typed=True)) == (latest, person)
