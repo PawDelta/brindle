@@ -1278,8 +1278,6 @@ def chat_upload(db: DB, params: Params, body: Body) -> dict:
 def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     """Offer a Library plan to a teammate in this conversation (UC-48, server.md's ``CreateRequest``,
     ``about.plan``). Their Accept, or Reject with a reason, comes back on the request's card."""
-    from brindle.pro.chat_link import ChatError
-
     org, sub, link = _expected_account(db, params)
     conv, live = _write_target(db, org, link, params)
     to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
@@ -1291,6 +1289,34 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
         raise ServiceError("invalid", "client_id is 8 to 64 letters, digits, _ or -")
     payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384],
                "about": {"plan": doc}, "offer": "plan"}
+    return _send_offer(db, org, sub, link, conv, live, client_id, payload)
+
+
+def part_offer(db: DB, conv: str, to: str) -> Callable[[str, list[str], str], Any]:
+    """The way to offer parts of a plan to ``to`` in conversation ``conv``, checked first so nothing is
+    stopped for an offer that can't be sent: the conversation is this account's to write in and ``to`` is
+    in it. Called with the document, the parts and the request's title, it sends the request."""
+    org, sub, link = _expected_account(db, {})
+    params = {"conv": conv}
+    _write_target(db, org, link, params)
+    if not _is_member(link, conv, to):
+        raise ServiceError("recipient_not_a_member", "that teammate is no longer in this conversation", 403)
+
+    def send(doc: str, parts: list[str], title: str) -> Any:
+        if _expected_account(db, {}) != (org, sub, link):
+            raise ServiceError("account_changed", "The Team chat account changed", 409)
+        _, live = _write_target(db, org, link, params)
+        payload = {"to": {"sub": to}, "title": title[:200], "text": "", "about": {"plan": doc, "parts": parts},
+                   "offer": "part"}
+        return _send_offer(db, org, sub, link, conv, live, uuid.uuid4().hex, payload)
+    return send
+
+
+def _send_offer(db: DB, org: str, sub: str, link: Any, conv: str, live: Any, client_id: str, payload: dict) -> Any:
+    """Queue the offer ``payload`` in ``conv`` and send it now if the server can be reached."""
+    from brindle.pro.chat_link import ChatError
+
+    to = payload["to"]["sub"]
     doc_key = f"{org}/{conv}"
 
     def accepted() -> bool:
@@ -2068,8 +2094,9 @@ def _check_branch_free(repo: str, branch: str) -> None:
 
 
 def _takes_plan(view: dict) -> bool:
-    """Only an explicit plan offer can hand over ownership."""
-    return view.get("offer") == "plan" and not view.get("via")
+    """Only an explicit offer, of a plan or of parts of one, can hand it over: accepting it is done
+    by the server and starts nothing here."""
+    return view.get("offer") in ("plan", "part") and not view.get("via")
 
 
 def _about_repo(view: dict) -> str | None:
@@ -2127,7 +2154,7 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
 
     conv, request = str(view.get("conv") or ""), str(view["request"])
     doc = f"{org}/{conv}"
-    plan_accept = _takes_plan(view) and act["action"] == "accept"
+    plan_accept = _takes_plan(view) and view["offer"] == "plan" and act["action"] == "accept"
     if plan_accept:
         act = {**act, "plan": (view.get("about") or {}).get("plan"), "sender": (view.get("from") or {}).get("sub"),
                "offer_attempt": uuid.uuid4().hex}
@@ -2477,7 +2504,7 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             # Accepting starts no session or build and needs no checkout. An old ask records an answer;
             # only the marked offer transfers ownership.
             accept = {"action": "accept", "expect": act.expect}
-            if offer:
+            if offer and view["offer"] == "plan":
                 accept["offer"] = "plan"
             after = _send_act(db, org, sub, link, view, client_id, accept, live=live)
             _publish(db, org, "request", request=request)

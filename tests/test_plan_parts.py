@@ -1,0 +1,356 @@
+"""Parts of a shared plan, each built by whoever took it (brindle.plan_parts): what this machine takes,
+starts, reports, gives back and cleans up, against a Library faked at ``analysis_docs._call``."""
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from brindle import agents, git, mcp_server, plan_parts, plan_progress, plans, tasks, workspaces
+from brindle import plan_ownership as po
+from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon.app import build_app
+from brindle.pro import analysis_docs as ad
+from brindle.service.errors import ServiceError
+from conftest import sh
+from test_chat_link import FakeApi
+from test_plan_take import DOC, KEY, VIEW
+from test_plan_taken import GIT, approved_shared_plan, checkout, launch  # noqa: F401 - checkout is a fixture
+from test_plans import AUTH, TOKEN, messages, session  # noqa: F401 - session is a fixture
+from test_routes_chat import signed_in
+
+SPLIT = [{"id": "schema", "title": "Schema"}, {"id": "api", "title": "API", "after": ["schema"]},
+         {"id": "docs", "title": "Docs"}]
+NAMES = {"me": "Me", "u_jon": "Jon", "u_maya": "Maya"}
+AT = 1796000300
+
+
+def person(sub):
+    return {"id": sub, "name": NAMES[sub]} if sub else None
+
+
+class Library:
+    """The server's plan record and its routes: the whole-plan ones and, with ``parts`` on, the parts'."""
+
+    def __init__(self):
+        self.parts, self.me, self.doc, self.rev = True, "me", DOC, 3
+        self.owner, self.by, self.claims = "u_maya", None, {}
+        self.reported, self.code, self.shipped = {}, {}, False
+        self.calls, self.refuse, self.before_put_back = [], {}, lambda: None
+
+    def held_by(self, sub, *ids):
+        self.by = self.by or sub
+        self.claims.update(dict.fromkeys(ids, sub))
+
+    def items(self):
+        out = []
+        for w in SPLIT:
+            i, holder = w["id"], self.claims.get(w["id"])
+            state = self.reported.get(i, "queued") if holder else "free"
+            unmerged = [a for a in w.get("after", []) if self.reported.get(a) != "merged"]
+            mine = holder == self.me and state != "merged"
+            out.append({"id": i, "title": w["title"], "after": w.get("after", []), "holder": person(holder),
+                        "since": AT if holder else None, "state": state,
+                        "ready": state in ("free", "queued") and not unmerged,
+                        "waits_on": [{"id": a, "holder": person(self.claims.get(a))} for a in unmerged],
+                        "code": self.code.get(i), "can": {"take": not holder, "put_back": mine, "offer": mine}})
+        return out
+
+    def block(self):
+        build = {"by": person(self.by), "at": AT, "state": "shipped" if self.shipped else "claimed", "rev": self.rev,
+                 "merged": 0, "total": 3, "last_heard": None, "session": None} if self.by else None
+        parts = {"rev": self.rev, "items": self.items(), "ready_to_ship": False, "newer_rev": None,
+                 "can": {"build": True}}
+        return {"author": person("u_maya"), "owner": {**person(self.owner), "member": True, "since": AT - 100},
+                "assigned": None, "build": build, "last_release": None, "awaiting_owner_sync": False,
+                "can": dict.fromkeys(("take", "assign", "build", "release", "admin_release"), False),
+                "parts": parts if self.parts else None}
+
+    def sent(self, tail):
+        return [body for _, t, body in self.calls if t == tail]
+
+    def call(self, method, path, body=None, **kw):
+        tail = path.removeprefix(f"/analysis-docs/{self.doc}").removeprefix("/design").removeprefix("/ownership/")
+        self.calls.append((method, tail, body))
+        if tail in self.refuse:
+            return self.refuse[tail]
+        if path == f"/analysis-docs/{self.doc}":
+            return 200, {"id": self.doc, "title": "Org presets", "repo_key": KEY}
+        if method == "GET":
+            return 200, {**VIEW, "rev": self.rev, "split": SPLIT, "ownership": self.block()}
+        if tail in ("/votes", "/sign-offs"):
+            return 200, {**VIEW, "rev": self.rev, "reviewers": [], "policy_reviewers": [],
+                         "sign_offs": [{"sub": self.me, "rev": self.rev, "at": 5.0}]}
+        assert self.parts or not tail.startswith("parts/"), "a parts route on a Library without parts"
+        if tail == "build":
+            self.owner = self.by = self.me
+        elif tail == "parts/take":
+            assert set(body) <= {"rev", "parts"} and body["rev"] == self.rev
+            for i in body.get("parts") or []:
+                if self.claims.get(i, self.me) != self.me:
+                    return 409, {"error": "part_taken", "part": i, "holder": person(self.claims[i]), "since": AT}
+            self.held_by(self.me, *(body.get("parts") or [w["id"] for w in SPLIT if w["id"] not in self.claims]))
+        elif tail == "parts/put-back":
+            self.before_put_back()
+            for i in body["parts"]:
+                del self.claims[i]
+        elif tail == "parts/progress":
+            assert body["claim"] == AT
+            for w in body["workers"]:
+                if self.claims.get(w["id"]) != self.me:
+                    return 403, {"error": "forbidden"}
+                if w["state"] == "merged" and not w.get("code"):
+                    return 409, {"error": "part_unpushed", "parts": [w["id"]]}
+            for w in body["workers"]:
+                self.reported[w["id"]] = w["state"]
+                if code := w.get("code"):
+                    self.code[w["id"]] = {**code, "merged": w["state"] == "merged"}
+        elif tail == "progress" and self.parts and set(self.claims.values()) - {self.me}:
+            return 403, {"error": "forbidden"}
+        return 200, {"ownership": self.block()}
+
+
+@pytest.fixture
+def library(db, session, checkout, monkeypatch):  # noqa: F811 - fixtures
+    lib = Library()
+    monkeypatch.setattr(ad, "_call", lib.call)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (None, None))
+    monkeypatch.setattr(po, "_account", lambda client=None, store=None: ("me", "org_1"))
+    monkeypatch.setattr(po, "_signed_in_first", lambda client=None, store=None: "me")
+    monkeypatch.setattr(po, "repo_key_of", lambda *a, **kw: KEY)
+    monkeypatch.setattr(po, "_start_session", lambda db_, repo_root: "boss")
+    monkeypatch.setattr(agents, "flush", lambda db_, agent_id: False)
+    monkeypatch.setattr(plan_parts, "_tidied", set())
+    return lib
+
+
+def sync(db, pid, lib):
+    po.at_sync(db, pid, {"ownership": lib.block()})
+
+
+def assign(pid, part):
+    return asyncio.run(mcp_server.assign("developer", part, plan_worker=f"{pid}:{part}"))
+
+
+def push_part(origin: Path, at: Path, part: str) -> dict:
+    """Another builder's machine: commit ``part`` in its own clone and push it to the part's branch."""
+    branch = plan_parts.branch_of(DOC, part)
+    sh(f"git clone -q {origin} {at} && cd {at} && echo theirs > {part}.txt && git add -A && {GIT} commit -qm {part}"
+       f" && git push -q origin HEAD:refs/heads/{branch}", origin)
+    return {"branch": branch, "sha": git.head(at)}
+
+
+def tip(root, part):
+    return git.remote_tip(root, plan_parts.branch_of(DOC, part))
+
+
+def test_second_builder_merges_the_first_builders_pushed_part_before_starting(db, session, library, checkout,  # noqa: F811
+                                                                              monkeypatch, tmp_path_factory):
+    _, started = session
+    library.held_by("u_jon", "schema")
+    pid = po.take_parts(db, DOC, 3, ["api"])["plan_id"]
+    assert [(w["id"], w["held"], (w["holder"] or {}).get("id")) for w in plans._board(db, plans._row(db, pid))] == [
+        ("schema", False, "u_jon"), ("api", True, "me"), ("docs", False, None)]
+    for part in ("schema", "docs"):         # Jon's part and one nobody has are never assigned here
+        assert "Not started" in assign(pid, part)
+    assign(pid, "api")
+    tasks.sweep(db)
+    assert started == []                    # it comes after Jon's part, which isn't merged
+
+    code = push_part(checkout / "origin.git", tmp_path_factory.mktemp("jon") / "clone", "schema")
+    library.reported["schema"], library.code["schema"] = "merged", {**code, "merged": True}
+    launched, had = agents.delegate, []
+
+    def delegate(*a, **kw):
+        had.append((checkout / "schema.txt").exists())
+        return launched(*a, **kw)
+    monkeypatch.setattr(agents, "delegate", delegate)
+    sync(db, pid, library)
+    tasks.sweep(db)
+    assert (started, had) == (["api"], [True])
+    assert git.is_ancestor(checkout, code["sha"], "main")
+
+
+def test_each_builder_reports_only_their_own_parts_and_pushes_what_merged(db, session, library, checkout):  # noqa: F811
+    library.held_by("u_jon", "schema")
+    library.reported["schema"] = "working"
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    ws = launch(db, pid, "docs", checkout)
+    assert plan_progress.sweep(db, "me") == 1
+    workspaces.merge_back(db, ws)
+    db.update_task("t_docs", state="merged")
+    sync(db, pid, library)
+    assert plan_progress.sweep(db, "me") == 1
+    code = {"branch": plan_parts.branch_of(DOC, "docs"), "sha": git.head(checkout)}
+    assert [r["workers"] for r in library.sent("parts/progress")] == [
+        [{"id": "docs", "state": "working"}], [{"id": "docs", "state": "merged", "code": code}]]
+    assert library.sent("progress") == []           # never the whole plan's route
+    assert tip(checkout, "docs") == code["sha"]     # pushed before it was reported merged
+    assert library.reported["schema"] == "working"
+    assert plan_progress.sweep(db, "me") == 0       # nothing new: nothing sent
+
+
+def test_a_library_without_parts_gets_exactly_todays_build(db, session, library, checkout):  # noqa: F811
+    _, started = session
+    library.parts = False
+    with pytest.raises(ServiceError) as e:
+        po.take_parts(db, DOC, 3, ["api"])
+    assert e.value.code == po.PARTS_OFF and library.by is None
+    pid = po.take_parts(db, DOC, 3)["plan_id"]      # none named: Build
+    assert library.sent("build") == [{"rev": 3}]
+    assign(pid, "api")
+    assert started == ["api"]                       # any part, whatever it comes after
+    assert plan_progress.publish_progress(db, pid) is True
+    assert [w["id"] for w in library.sent("progress")[0]["workers"]] == ["schema", "api", "docs"]
+    assert not any("held" in w for w in plans._board(db, plans._row(db, pid)))
+    with pytest.raises(ServiceError):
+        po.put_back_parts(db, DOC, ["api"])
+    assert not [t for _, t, _ in library.calls if t.startswith("parts/")]
+
+
+def test_a_refused_take_starts_nothing(db, session, library):  # noqa: F811
+    library.held_by("u_jon", "schema")
+    with pytest.raises(ServiceError) as e:
+        po.take_parts(db, DOC, 3, ["schema"])
+    assert (e.value.code, e.value.to_json()["error"]["holder"]["id"]) == (po.PART_TAKEN, "u_jon")
+    assert db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 0
+    assert messages(db) == []
+
+
+def give(db, how, lib, parts=("docs",), **kw):
+    """Put ``parts`` back, or offer them: ``send`` then stands for the chat request."""
+    if how == "put back":
+        return po.put_back_parts(db, DOC, list(parts), **kw)
+    return po.offer_parts(db, DOC, list(parts), lambda doc, ids, title: lib.before_put_back())
+
+
+@pytest.mark.parametrize("how", ["put back", pytest.param("offer", marks=pytest.mark.variant(
+    "the offer goes out through chat, not the put-back route: it must stop and push first too"))])
+def test_a_part_is_stopped_and_pushed_before_it_leaves(db, session, library, checkout, how):  # noqa: F811
+    pid = po.take_parts(db, DOC, 3, ["docs", "schema"])["plan_id"]
+    docs, _ = launch(db, pid, "docs", checkout), launch(db, pid, "schema", checkout)
+    work, at_the_time = git.head(docs.path), []
+    plan_progress.sweep(db, "me")
+    if how == "put back":
+        with pytest.raises(ServiceError) as e:      # not without the person's word
+            give(db, how, library)
+        assert e.value.code == po.TASK_RUNNING and library.sent("parts/put-back") == []
+        assert db.get_workspace(docs.id) is not None
+    library.before_put_back = lambda: at_the_time.append(
+        (db.get_workspace(docs.id), tip(checkout, "docs"), library.reported["docs"], library.code["docs"]["sha"]))
+    give(db, how, library, **({"stop_workers": True} if how == "put back" else {}))
+    assert at_the_time == [(None, work, "queued", work)]
+    assert plans._task_state(db, db.get_task("t_schema")) == "working"      # the other part runs on
+    assert (plan_parts.refusal(db, pid, "docs") is None) == (how == "offer")    # offered, it is still theirs
+
+
+@pytest.mark.parametrize("how", ["put back", pytest.param("offer", marks=pytest.mark.variant(
+    "the chat refusing the offer, after the stop, must leave the part this account's like a refused put-back"))])
+def test_a_refused_put_back_or_offer_leaves_the_part_here(db, session, library, checkout, how):  # noqa: F811
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    ws = launch(db, pid, "docs", checkout)
+
+    def refuse():
+        raise ServiceError("recipient_not_a_member", "gone", 403)
+    library.before_put_back = refuse
+    library.refuse = {"parts/put-back": (409, {"error": "conflict"})}
+    before = len(messages(db))
+    with pytest.raises(ServiceError):
+        give(db, how, library, **({"stop_workers": True} if how == "put back" else {}))
+    sync(db, pid, library)
+    assert plans.get(db, pid)["state"] == "approved" and plan_parts.refusal(db, pid, "docs") is None
+    (told,) = messages(db)[before:]
+    assert ws.branch in told                        # the supervisor hears what was stopped, and where it is
+    with pytest.raises(ServiceError) as e:          # someone else's part: refused with nothing asked of the server
+        give(db, how, library, ["schema"] if how == "offer" else ["nope"])
+    assert e.value.code == (po.FORBIDDEN if how == "offer" else po.INVALID_WORKER)
+
+
+def test_parts_moved_to_someone_else_stop_here_and_only_those(db, session, library, checkout):  # noqa: F811
+    pid = po.take_parts(db, DOC, 3, ["docs", "schema"])["plan_id"]
+    docs, schema = launch(db, pid, "docs", checkout), launch(db, pid, "schema", checkout)
+    library.claims["docs"] = "u_jon"                # Jon accepted it: the next report is refused 403
+    assert plan_progress.publish_progress(db, pid) is True
+    assert db.get_workspace(docs.id) is None and db.get_workspace(schema.id) is not None
+    assert library.reported == {"schema": "working"}
+    assert git.branch_exists(checkout, docs.branch) and docs.branch in messages(db)[-1]
+    assert "Not started" in assign(pid, "docs")
+    library.claims.clear()      # every claim gone and the build with it, which nothing in the block dates
+    library.by = None
+    sync(db, pid, library)
+    assert db.get_workspace(schema.id) is None and plans.get(db, pid)["state"] == po.TAKEN
+
+
+def test_a_sync_read_before_a_take_stops_no_worker(db, session, library, checkout):  # noqa: F811
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    stale = library.block()
+    po.take_parts(db, DOC, 3, ["schema"])
+    ws = launch(db, pid, "schema", checkout)
+    po.at_sync(db, pid, {"ownership": stale})
+    assert db.get_workspace(ws.id) is not None and plan_parts.refusal(db, pid, "schema") is None
+
+
+def test_the_author_takes_one_part_of_the_plan_written_here(db, session, library):  # noqa: F811
+    boss, started = session
+    library.owner, library.doc, library.rev = "me", "doc", 1
+    pid = approved_shared_plan(db, boss, SPLIT)
+    db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
+    assert po.take_parts(db, "doc", 1, ["schema"])["plan_id"] == pid
+    assert plan_progress.building(db, pid) is not None and library.sent("build") == []
+    assert "Not started" in assign(pid, "docs")
+    assign(pid, "schema")
+    assert started == ["schema"]
+
+
+@pytest.mark.parametrize("moved", [False, pytest.param(True, marks=pytest.mark.variant(
+    "a branch someone pushed onto since is theirs: it must never be deleted"))])
+def test_a_part_branch_nobody_needs_is_deleted_only_at_the_tip_pushed_here(db, session, library, checkout, moved):  # noqa: F811
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    ws = launch(db, pid, "docs", checkout)
+    workspaces.merge_back(db, ws)
+    db.update_task("t_docs", state="merged")
+    assert plan_progress.publish_progress(db, pid) is True
+    sync(db, pid, library)
+    assert tip(checkout, "docs") is not None        # the block shows it as the part's code: kept
+    library.shipped = True
+    sync(db, pid, library)
+    assert tip(checkout, "docs") is not None        # shipped, but not on the remote's base yet
+    if moved:
+        sh(f"{GIT} commit -q --allow-empty -m more && git push -q origin main:{plan_parts.branch_of(DOC, 'docs')}",
+           checkout)
+    sh("git push -q origin main", checkout)
+    sync(db, pid, library)
+    assert (tip(checkout, "docs") is not None) == moved
+
+
+def test_owner_builds_the_rest_only_through_take(db, session, library):  # noqa: F811
+    """Today's Build is refused by the Library on a split build; every free part is a take with none named."""
+    library.held_by("u_jon", "schema")
+    pid = po.take_parts(db, DOC, 3)["plan_id"]
+    assert library.sent("parts/take") == [{"rev": 3}] and library.claims["schema"] == "u_jon"
+    assert plan_parts.refusal(db, pid, "docs") is None and plan_parts.refusal(db, pid, "schema") is not None
+    with pytest.raises(ServiceError):
+        plans.build(db, pid, 2, approval=PERSON_IN_APP)
+
+
+@pytest.mark.variant("the offer as Team chat gets it, and a teammate who can't be asked refused before the stop: "
+                     "the other offer tests stand in for the sender")
+def test_an_offer_goes_out_as_a_work_request_naming_its_parts(db, session, library, checkout, monkeypatch):  # noqa: F811
+    api, sent = FakeApi(convs={"c_general": []}), []
+    signed_in(monkeypatch, api)
+    api.members = lambda conv: {"members": [{"sub": "u_jon"}]}
+    api.outbox_send = lambda conv, tail, body: sent.append((conv, tail, body)) or {"request": {"request": "r_1"}}
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    ws = launch(db, pid, "docs", checkout)
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        def ask(to):
+            return app.post(f"/v1/library/designs/{DOC}/ownership/parts/offer",
+                            json={"parts": ["docs"], "conv": "c_general", "to": to})
+        assert ask("u_gone").status_code == 403
+        assert db.get_workspace(ws.id) is not None and sent == []
+        assert ask("u_jon").status_code == 200
+    ((conv, tail, body),) = sent
+    assert (conv, tail, body["to"], body["offer"], body["about"]) == (
+        "c_general", "/requests", {"sub": "u_jon"}, "part", {"plan": DOC, "parts": ["docs"]})
+    assert db.get_workspace(ws.id) is None

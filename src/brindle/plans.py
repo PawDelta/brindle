@@ -994,6 +994,10 @@ def assignment(db: DB, caller: Agent, ref: str) -> tuple[str, str]:
     p = _row(db, pid)
     if p["root_id"] != autopilot.root_of(db, caller.id) or not any(w["id"] == wid for w in p["split"]):
         raise ServiceError("invalid", "plan_worker must name a split in this session (plan-id:split-id)", 400)
+    from brindle import plan_parts
+
+    if why := plan_parts.refusal(db, pid, wid):
+        raise ServiceError("not_yours", why, 409)
     return pid, wid
 
 
@@ -1226,8 +1230,9 @@ def _board(db: DB, p: dict) -> list[dict]:
             if results:
                 w["test_state"] = "passing" if max(results, key=lambda r: r[0])[1] else "failing"
         out.append(w)
-    from brindle import plan_ownership
-    return plan_ownership.with_handover(db, p, out)     # a build handed from one builder to the next
+    from brindle import plan_ownership, plan_parts
+    out = plan_ownership.with_handover(db, p, out)      # a build handed from one builder to the next
+    return plan_parts.on_board(db, p["id"], out)        # and one several people build, each their parts
 
 
 def every_card_merged(board: list[dict]) -> bool:

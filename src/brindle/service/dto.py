@@ -340,7 +340,7 @@ class ChatInboxDTO(_DTO):
     request: str | None = None   # a work_request row's request
     request_role: Literal["assignee", "sender"] | None = None  # the person's side of it (an older server: None)
     via: str | None = None       # a work_request sent through @brindle: "brindle"
-    offer: Literal["plan"] | None = None
+    offer: Literal["plan", "part"] | None = None
     session: str | None = None   # a permission row's session
     id: str | None = None        # a permission row's request id in that session's hold
     suggestion: str | None = None  # a rule_suggestion row's card
@@ -559,6 +559,8 @@ class InboxItemDTO(_DTO):
     request_id: str | None = None  # a doc request's id, or a recurring notification's source occurrence
     doc: int | str | None = None   # integer kb_docs id or opaque analysis-doc library id
     section: str | None = None     # a document request's heading in ``doc``
+    # A part_ready's or part_moved's: the part of the plan ``doc`` it is about.
+    part: str | None = Field(default=None, exclude_if=lambda value: value is None)
     fix: str | None = None        # a setup item's: what the app's fix button repairs (codex_hook_trust)
     preflight: PreflightItemDTO | None = None  # a worker's first-run consent
     permission: PermissionDTO | None = None
@@ -686,6 +688,10 @@ class PlanWorkerDTO(_DTO):
     agent_id: str | None = None
     state: Literal["queued", "working", "in review", "merged", "cancelled"] = "queued"
     test_state: Literal["not run", "failing", "passing"] = "not run"
+    # A plan several people build (brindle.plan_parts): who took this part, and whether this
+    # machine's account did. Absent for a plan one person builds; ``held`` false with no ``holder``: free.
+    holder: PlanPersonDTO | None = Field(default=None, exclude_if=lambda value: value is None)
+    held: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PlanAlongsideDTO(_DTO):
@@ -1014,10 +1020,59 @@ class PlanOwnershipCanDTO(_DTO):
     admin_release: bool = False
 
 
+class PlanPartWaitDTO(_DTO):
+    """An earlier part this one waits on, and who holds it."""
+    id: str
+    holder: PlanPersonDTO | None = None
+
+
+class PlanPartCodeDTO(_DTO):
+    """A part's code on the repository's own remote. ``merged``: the part is finished."""
+    branch: str
+    sha: str
+    merged: bool = False
+
+
+class PlanPartCanDTO(_DTO):
+    """What this viewer may do to the part now, by the server's own checks."""
+    take: bool = False
+    put_back: bool = False
+    offer: bool = False
+
+
+class PlanPartDTO(_DTO):
+    """One part of a shared plan: who took it (None: nobody), where it stands and its code."""
+    id: str
+    title: str
+    after: list[str] = []
+    holder: PlanPersonDTO | None = None
+    since: int | None = None
+    state: Literal["free", "queued", "working", "in review", "merged", "cancelled"] = "free"
+    ready: bool = False
+    waits_on: list[PlanPartWaitDTO] = []
+    code: PlanPartCodeDTO | None = None
+    can: PlanPartCanDTO = Field(default_factory=PlanPartCanDTO)
+
+
+class PlanPartsCanDTO(_DTO):
+    build: bool = False
+
+
+class PlanPartsDTO(_DTO):
+    """The parts of a shared plan's approved (or building) revision ``rev``. ``newer_rev``: a
+    later approved revision than the one being built."""
+    rev: int
+    items: list[PlanPartDTO] = []
+    ready_to_ship: bool = False
+    newer_rev: int | None = None
+    can: PlanPartsCanDTO = Field(default_factory=PlanPartsCanDTO)
+
+
 class PlanOwnershipDTO(_DTO):
     """A shared plan's ownership block (the Library's design detail ``ownership``): its author,
     its owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:
-    approved before ownership existed, and locked until its owner's upgraded app syncs it."""
+    approved before ownership existed, and locked until its owner's upgraded app syncs it.
+    ``parts``: None from a Library that doesn't offer them, or with nothing approved."""
     author: PlanPersonDTO
     owner: PlanOwnerDTO | None
     assigned: PlanAssignedDTO | None = None
@@ -1025,6 +1080,7 @@ class PlanOwnershipDTO(_DTO):
     last_release: PlanLastReleaseDTO | None = None
     awaiting_owner_sync: bool = False
     can: PlanOwnershipCanDTO
+    parts: PlanPartsDTO | None = None
 
 
 class PlanOwnershipReplyDTO(_DTO):
@@ -2532,7 +2588,7 @@ class ChatRequestDTO(_DTO):
     exchange: list[ChatExchangeDTO] = []
     version: int | None = None
     via: str | None = None      # "brindle": the sender asked @brindle to send it
-    offer: Literal["plan"] | None = None
+    offer: Literal["plan", "part"] | None = None
     preset: str | None = None
     mine: Literal["assignee", "sender"] | None = None
     actions: list[Literal["accept", "reject", "delete", "stop"]] = []
