@@ -141,40 +141,49 @@ def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.
     """The tasks to ask about for this plan, best first and three at most; [] to ask nothing.
 
     A plan not yet shared, written in a session started from a task, is linked here instead.
-    A shared one is never linked unasked, so that task leads the question."""
+    A shared one is never linked unasked."""
     account = shared_docs.account()
     plan = account and _open(db, plan_id, account)
     if not plan:
         return []
     mine = [task_plan_match.TaskText(r["doc_id"], r["title"]) for r in db.conn.execute(
         "SELECT doc_id, title FROM task_link_mine WHERE account=? ORDER BY doc_id", (account,))]
-    if any(task.doc_id in plan["keys"] for task in mine):     # the plan was opened from the task: it is the task
-        return []
     fact = _fact(db, plan, account)
+    if not (mine or fact):
+        return []
     try:
+        if _opened_from_a_task(plan, read_task):
+            return []
         if fact and not plan["shared"] and _confirmed(read_task, fact, account):
             _link_known(db, plan_id, account, fact)
             return []
         if plan["phase"] != plans.P_DRAFT:
             return []
-        picked = [task.doc_id for task in task_plan_match.shortlist(
+        picked = task_plan_match.shortlist(
             task_plan_match.PlanText(plan["title"], _first_lines(plan["markdown"])),
-            [task for task in mine if not _taken(db, task.doc_id)])]
-        if fact and plan["shared"]:
-            picked = [fact, *(doc for doc in picked if doc != fact)][:3]
-        shown = [task for doc in picked if (task := _confirmed(read_task, doc, account))]
+            [task for task in mine if not _taken(db, task.doc_id)])
+        shown = [found for task in picked if (found := _confirmed(read_task, task.doc_id, account))]
     except Exception:  # noqa: BLE001 - an optional question: say nothing, the next event asks again
         return []
     # The reads took time: the account, the plan or an answer may have changed under them.
-    if shared_docs.account() != account or not _open(db, plan_id, account):
+    now = shared_docs.account() == account and _open(db, plan_id, account)
+    if not now or (now["rev"], now["phase"]) != (plan["rev"], plans.P_DRAFT):
         return []
     return [task for task in shown if not _taken(db, task.doc_id)]
+
+
+def _opened_from_a_task(plan: dict, read_task: ReadTask) -> bool:
+    """Whether the plan's own document is a task, so the plan is that task already. Asked of
+    the Library: the local task list may not hold it."""
+    docs = {plan["library_doc_id"], plan["shared_id"]} - {None, ""}
+    return any((doc := read_task(doc_id)) is not None and is_task(doc) for doc_id in docs)
 
 
 def _link_known(db: DB, plan_id: str, account: str, task_doc: str) -> None:
     with db.tx() as c:
         # Checked again inside the write: the Library read came between.
-        if shared_docs.account() == account and _open(db, plan_id, account) and not _taken(db, task_doc):
+        plan = shared_docs.account() == account and _open(db, plan_id, account)
+        if plan and not plan["shared"] and not _taken(db, task_doc):
             c.execute("INSERT INTO plan_task_links (plan_id, task_doc, account, state, because, linked_at)"
                       " VALUES (?,?,?,'paired','started_from_task',?)",
                       (plan_id, task_doc, account, int(time.time())))

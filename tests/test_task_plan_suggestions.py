@@ -114,12 +114,47 @@ def test_none_of_these_is_for_good_even_if_given_during_the_read(db, world):
     assert world.ask(plan) == []
 
 
-def test_a_shared_plan_is_not_linked_unasked(db, world):
+def test_a_shared_plan_is_asked_by_match_and_not_linked(db, world):
     started = world.session("s")
     world.task("low", "Dictation")
+    world.task("snap", SNAPSHOT)
     suggestions.started_from_task(db, started, "me", "low")
     plan = world.plan(started)
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?,'shared','me')", (plan,))
-    assert world.ask(plan) == ["low"]
+    assert world.ask(plan) == ["snap"]
+    assert suggestions.link_of(db, plan) is None
+
+
+@pytest.mark.parametrize("from_task_session, change", [
+    pytest.param(False, "UPDATE plans SET rev=2", id="revised"),
+    pytest.param(False, "INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, created_at)"
+                        " SELECT id, 1, 1, 'asking', 'person', 1 FROM plans", id="left draft"),
+    pytest.param(True, "INSERT INTO plan_shares (plan_id, owner) SELECT id, 'me' FROM plans", id="share began"),
+])
+def test_a_plan_that_changes_during_the_read(db, world, from_task_session, change):
+    started = world.session("s")
+    world.task("snap", SNAPSHOT)
+    if from_task_session:
+        suggestions.started_from_task(db, started, "me", "snap")
+    plan = world.plan(started)
+
+    def read_task(doc_id):
+        with db.tx() as c:
+            c.execute(change)
+        return world.library.get(doc_id)
+
+    assert suggestions.check(db, plan, read_task=read_task) == []
+    assert suggestions.link_of(db, plan) is None
+
+
+def test_a_plan_opened_from_a_task_missing_from_the_list_is_left_alone(db, world):
+    started = world.session("s")
+    world.task("win", "Cold start is slow on Windows")
+    world.library["snap"] = doc("snap", SNAPSHOT)     # readable, but never noted in the task list
+    suggestions.started_from_task(db, started, "me", "snap")
+    plan = world.plan(started)
+    with db.tx() as c:
+        c.execute("UPDATE plans SET library_doc_id='snap' WHERE id=?", (plan,))
+    assert world.ask(plan) == []
     assert suggestions.link_of(db, plan) is None
