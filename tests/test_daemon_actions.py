@@ -1366,6 +1366,7 @@ class _HookConnection:
     """A hook's connection to the daemon's Unix socket, served by the real app
     as an agent's own process reaches it: a peer pid, and no token."""
     paths: list[str] = []
+    replies: list[tuple] = []
     tcp = False
 
     def __init__(self, path, timeout):
@@ -1374,6 +1375,7 @@ class _HookConnection:
     def request(self, method, url, body, headers):
         self.reply = _send(method, url, json.loads(body), peer_pid=310, token=TOKEN if self.tcp else None,
                            tcp=self.tcp)
+        _HookConnection.replies.append((url.rsplit("/", 1)[-1], *self.reply))
 
     def getresponse(self):
         status, data = self.reply
@@ -1402,7 +1404,7 @@ def answering(db, world, monkeypatch):
     from brindle.service import inbox
 
     config.set_local(world.repo_root, "permission_hold_seconds", HOLD)
-    _HookConnection.paths = []
+    _HookConnection.paths, _HookConnection.replies = [], []
     monkeypatch.setattr(events, "connected", 1)      # the app is open
     monkeypatch.setattr(holds, "_UnixConnection", _HookConnection)
     monkeypatch.setattr(holds, "_TcpConnection", _HookTcpConnection)
@@ -1490,6 +1492,9 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
     from brindle.native import runner
     from brindle.service import inbox
 
+    # The daemon refuses a hold whose time is up: one short pause of the machine and the request is never held.
+    hold_seconds = HOLD if race in ("in-flight", "mutated", "db-answer", "locked", "agent") else LONG_HOLD
+    config.set_local(world.repo_root, "permission_hold_seconds", hold_seconds)
     payload = {**ASK, "cwd": str(repo), "permission_suggestions": SUGGESTED if suggested else []}
     agent_id, run = "wk", lambda d, a: agents.permission_request_decision(d, a, payload)
     if race in ("codex", "antigravity", "native"):  # each its own way to the hold, for a command no rule allows
@@ -1520,7 +1525,7 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
         def too_late(request_id, nonce):    # the hook's first look after the hand-over comes too late
             hold = holds.HOLDS._holds.get(request_id)
             if hold is not None and hold.released:
-                monkeypatch.setattr(holds.HOLDS, "clock", lambda: time.time() + 10 * HOLD)
+                monkeypatch.setattr(holds.HOLDS, "clock", lambda: time.time() + 10 * hold_seconds)
             return take(request_id, nonce)
 
         monkeypatch.setattr(holds.HOLDS, "take", too_late)
@@ -1538,7 +1543,7 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
         other_agent, others, other_reply, done = db.get_agent(agent_id), [], [], []
         other = threading.Thread(target=lambda: others.append(run(DB(), other_agent)))
         other.start()
-        assert asked.wait(5)
+        assert asked.wait(HANG_GUARD)
         asked.clear()
         other_id = db.hook_permission_request(agent_id)["tool_use_id"]
         other_digest = next(p.dto for p in inbox.pending_permissions(db, other_agent)
@@ -1554,7 +1559,7 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
                     {"request": other_id, "digest": other_digest, "choice": "allow_always"})))
                 answering.start()
                 answering.join(10)
-                monkeypatch.setattr(holds.HOLDS, "clock", lambda: time.time() + 10 * HOLD)
+                monkeypatch.setattr(holds.HOLDS, "clock", lambda: time.time() + 10 * hold_seconds)
             return take(request_id, nonce)
 
         monkeypatch.setattr(holds.HOLDS, "take", other_answered_then_too_late)
@@ -1562,25 +1567,26 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
         denied_agent, denied = db.get_agent(agent_id), []
         first = threading.Thread(target=lambda: denied.append(run(DB(), denied_agent)))
         first.start()
-        assert asked.wait(5)
+        assert asked.wait(HANG_GUARD)
         asked.clear()
         denied_id = db.hook_permission_request(agent_id)["tool_use_id"]
         denied_digest = next(p.dto for p in inbox.pending_permissions(db, denied_agent)
                              if p.dto.request_id == denied_id).digest
         assert _send("POST", f"/v1/inbox/{agent_id}/permission",
                      {"request": denied_id, "digest": denied_digest, "choice": "deny"})[0] == 200
-        first.join(5)
+        first.join(HANG_GUARD)
         assert [_verdict(o) for o in denied] == ["deny"]
     out, held, started = [], db.get_agent(agent_id), time.time()
     hook = threading.Thread(target=lambda: out.append(run(DB(), held)))
     hook.start()
-    assert asked.wait(5)    # the hook holds the request for the app's answer
+    # The hook holds the request for the app's answer.
+    assert asked.wait(HANG_GUARD), (hook.is_alive(), out, _HookConnection.replies)
     request_id = db.hook_permission_request(agent_id)["tool_use_id"]
     def shown_now():    # what the app's inbox item carries
         return next(p.dto for p in inbox.pending_permissions(db, held) if p.dto.request_id == request_id)
 
     shown = shown_now()
-    assert started + HOLD <= shown.hold_until <= time.time() + HOLD     # how long the app may answer
+    assert started + hold_seconds <= shown.hold_until <= time.time() + hold_seconds     # how long the app may answer
     if race == "in-flight":
         assert holds.HOLDS.claim(agent_id, request_id, shown.digest, "deny")
     if race == "mutated":
@@ -1592,12 +1598,12 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
         db.conn.execute("UPDATE permission_requests SET answer='allow_once' WHERE tool_use_id=?", (request_id,))
     if race == "closed":
         db.update_agent(agent_id, dismissed_at=time.time())
-        hook.join(HOLD / 2)     # well before the hold would end
+        hook.join(HANG_GUARD)     # well before the hold would end
         assert not hook.is_alive()
     if race == "retried":   # approved at the CLI's own prompt: the tool ran, and its PostToolUse came
         agents.note_permission_outcome(db, held, {"tool_name": "Bash", "tool_input": {"command": "npm test"},
                                                   "tool_use_id": "toolu_retry", "cwd": str(repo)})
-        hook.join(HOLD / 2)     # well before the hold would end
+        hook.join(HANG_GUARD)     # well before the hold would end
         assert not hook.is_alive() and holds.HOLDS.held(agent_id, request_id) is None
         assert inbox.pending_permissions(db, held) == []
     if status is not None:
@@ -1605,10 +1611,10 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
                             {"request": shown.request_id, "digest": shown.digest, "choice": choice},
                             310 if race == "agent" else None)
         assert code == status, reply
-    hook.join(HOLD + 5)
+    hook.join(HANG_GUARD)
     assert [_verdict(o) for o in out] == [verdict]
     if race == "shared":    # the other one was answered, allowed, and its rule is what remains
-        other.join(5)
+        other.join(HANG_GUARD)
         assert other_reply[0][0] == 200 and [_verdict(o) for o in others] == ["allow"]
     if rule == "claude":
         assert out[0]["hookSpecificOutput"]["decision"]["updatedPermissions"] == SUGGESTED
