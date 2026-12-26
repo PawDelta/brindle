@@ -821,8 +821,9 @@ SEARCH_DAYS = 90        # the widest span the server searches; with no dates it 
 def chat_search(db: DB, params: Params, body: Body) -> dict:
     """Search the cache (spec.md 5.4), with the search bar's filters (UC-15): ``conv``, ``sender``,
     ``after`` and ``before`` (epoch seconds) and ``thread``. With ``server=1`` the server is asked first
-    and the threads of replies the cache lacks are loaded (``SEARCH_THREADS`` at most), so they are found
-    too; ``source`` is ``server`` then, and ``device`` when it could not be asked. The query is not logged."""
+    and the threads of replies the cache lacks are read (``SEARCH_THREADS`` at most).
+    ``source`` is ``server`` if the lookup and all attempted thread reads succeed, and ``device``
+    otherwise. Hits come from the cache. The query is not logged."""
     org, sub, link = _expected_account(db, params)
     limit = max(1, min(_int(params, "limit", 20) or 20, 100))
     thread = params.get("thread") or None
@@ -877,10 +878,17 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
             if (ident, root) in missing or len(missing) < SEARCH_THREADS:
                 missing[ident, root] = max(seq, missing.get((ident, root), 0))
         for (ident, root), seq in missing.items():
-            failed = _load_thread(db, org, sub, link, ident, root, through=seq)
+            try:
+                failed = _load_thread(db, org, sub, link, ident, root, through=seq)
+            except ServiceError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - fall back to the cache as for a failed read
+                failed = exc
+            if failed is None:
+                continue
+            source = "device"
             # A refusal of one thread leaves the others; a rate limit or no server ends the reading.
-            if failed is not None and (not isinstance(failed, ChatError) or failed.status == 429
-                                       or failed.status >= 500):
+            if not isinstance(failed, ChatError) or failed.status == 429 or failed.status >= 500:
                 break
     with _cache_read(db, sub, link):
         hits = chat_cache.search(db, org, query, conv, sender, limit, after=after, before=before, thread=thread)
