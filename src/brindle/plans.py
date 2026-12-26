@@ -2261,6 +2261,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         approval = None
     if not approval_sources.may_release(approval_sources.Release(plan_id, approval)):
         raise ServiceError("forbidden", "only the person approves or redirects a plan, from the app", 403)
+    sender_id = PERSON_SENDER if approval_sources.from_person(approval) else None
     p = get(db, plan_id)
     visuals._unlocked(p["root_id"])
     if not isinstance(rev, int) or isinstance(rev, bool):
@@ -2437,7 +2438,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             if not approved:
                 inbox_team.remember_handled_changes(c, p["id"])
                 visual_offers._grant(c, p["root_id"], "plan")   # the one revision the redirect asks for
-            queued = _queue_message(c, p["root_id"], text, plan_id=p["id"], sender_id=PERSON_SENDER)
+            queued = _queue_message(c, p["root_id"], text, plan_id=p["id"], sender_id=sender_id)
     if held_for_signoffs:
         plan_docs._changed(db, p, rev)
         return get(db, plan_id)
@@ -2447,7 +2448,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             raise ServiceError("stale", f"the plan has a newer revision (r{now['rev']}); read that one", 409,
                                rev=now["rev"])
         raise ServiceError("decided", "this revision is already decided", 409)
-    bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=PERSON_SENDER)
+    bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=sender_id)
     try:
         agents.flush(db, p["root_id"])
     except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
@@ -3102,9 +3103,10 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     it go. Once started, the supervisor is told its tasks start. A version made by
     "Approve as built" (brindle.plan_as_built) is never built (``as_built``).
     ``take`` asks the Library for parts in place of a whole-plan claim."""
-    from brindle import agents, plan_docs
+    from brindle import agents, approval_sources, plan_docs
 
     _person_only(plan_id, approval, "builds a plan")
+    sender_id = PERSON_SENDER if approval_sources.from_person(approval) else None
     n = _version_number(version)
     at = time.time() if now is None else now
     archived: list[int] = []
@@ -3127,7 +3129,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
                 v = _build_version(db, p, n, expected_hold)
                 started = v["state"] != V_BUILDING
                 if started:
-                    archived, paused, queued = _mark_building(db, c, p, v, at)
+                    archived, paused, queued = _mark_building(db, c, p, v, at, sender_id=sender_id)
                     if reply is not None:
                         reply.hold(db, p["id"], p["root_id"])
         finally:
@@ -3138,7 +3140,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
         if paused is not None:      # the pause is over: its held work goes on under this version
             bus.publish_agent(db, "plan.resumed", p["root_id"], visual=p["id"], version=n, archived=paused)
         bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=p["rev"])
-        bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=PERSON_SENDER)
+        bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=sender_id)
         try:
             agents.flush(db, p["root_id"])
         except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
@@ -3149,7 +3151,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     return {"version": n, "state": V_BUILDING, "started": started, "archived": sorted(archived)}
 
 
-def _mark_building(db: DB, c, p: dict, v: dict, at: float):
+def _mark_building(db: DB, c, p: dict, v: dict, at: float, *, sender_id: str | None):
     from brindle import plan_answers, plan_docs
 
     n = v["version"]
@@ -3164,7 +3166,7 @@ def _mark_building(db: DB, c, p: dict, v: dict, at: float):
               "behind the plan start now; assign the rest as planned.")
     lines = _pick_lines(p, picks, own, plan_docs.teammate_names(db, p["id"]))
     queued = _queue_message(c, p["root_id"], "\n".join([header, *lines, *doc]), plan_id=p["id"],
-                            sender_id=PERSON_SENDER)
+                            sender_id=sender_id)
     plan_docs.mark_sent(c, threads, v["rev"])
     paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",
                        (p["id"], V_PAUSED)).fetchone()[0]

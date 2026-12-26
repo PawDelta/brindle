@@ -12,7 +12,7 @@ import pytest
 
 from brindle import agents, mcp_server, plan_docs, plan_progress, plans, visual_offers
 from brindle import plan_ownership as po
-from brindle.db import PERSON_SENDER, Agent
+from brindle.db import Agent
 from brindle.pro import analysis_docs as ad
 from brindle.pro import license, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
@@ -223,8 +223,6 @@ def test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_session
     origin = json.loads(db.conn.execute("SELECT origin FROM plans WHERE id=?", (pid,)).fetchone()[0])
     assert origin["built_at"] == board.claim
     assert briefs(db, root) == 1
-    assert db.conn.execute("SELECT i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
-                           "WHERE i.agent_id=? AND p.plan_id=?", (root, pid)).fetchone()["sender_id"] == PERSON_SENDER
     po.build_from_board(db, DOC, 3)       # pressed again once built: nothing is done twice
     assert (len(board.sessions), briefs(db, root)) == (1, 1)
     # The builder's supervisor assigns the split as linked tasks, which start at once.
@@ -259,6 +257,8 @@ def test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync(db, board, 
         po.at_sync(db, pid, {"rev": 3, "ownership": held})
     pid, root = db.conn.execute("SELECT id, root_id FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()
     assert board.sessions == [root] and briefs(db, root) == 1
+    assert db.conn.execute("SELECT i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
+                           "WHERE i.agent_id=? AND p.plan_id=?", (root, pid)).fetchone()["sender_id"] is None
     po.resume_imports(db)                        # nothing left to resume: nothing done twice
     po.at_sync(db, pid, {"rev": 3, "ownership": held})
     assert (len(board.sessions), briefs(db, root)) == (1, 1)

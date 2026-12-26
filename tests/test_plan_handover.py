@@ -63,8 +63,8 @@ def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_
     answer = db.get_autopilot("boss").plan_offer
     # Old plan mail predates plan_messages. Current mail has an explicit link,
     # even when its body does not name the plan.
-    legacy = db.enqueue(boss.id, f"The person approved plan {pid} (r1).", None)
-    unrelated = db.enqueue(boss.id, f"Worker summary mentioning {pid}.", None)
+    legacy = db.enqueue(boss.id, f"An older plan notice mentioning {pid}.", None)
+    unrelated = db.enqueue(boss.id, "An unrelated worker summary.", None)
     person_chat = db.enqueue(boss.id, f"The person approved plan {pid} (r1). Check that later.", PERSON_SENDER)
     with db.tx() as c:
         linked = db.enqueue(boss.id, "A decision about the rollout.", PERSON_SENDER)

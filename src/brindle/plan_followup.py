@@ -2,7 +2,7 @@
 
 import logging
 
-from brindle import agents, bus, plan_docs, plans, visuals
+from brindle import agents, approval_sources, bus, plan_docs, plans, visuals
 from brindle.db import DB, PERSON_SENDER
 from brindle.pro import shared_docs
 from brindle.service.errors import ServiceError
@@ -24,6 +24,7 @@ def drop_unread(c, plan_id: str) -> None:
 
 def send(db: DB, plan_id: str, body: dict, *, approval) -> dict:
     plans._person_only(plan_id, approval, "sends follow-up feedback")
+    sender_id = PERSON_SENDER if approval_sources.from_person(approval) else None
     rev = body.get("rev")
     if type(rev) is not int or rev < 1:
         raise ServiceError("invalid", "rev (the revision on screen) is required", 400)
@@ -50,10 +51,10 @@ def send(db: DB, plan_id: str, body: dict, *, approval) -> dict:
         # pending emits one line per thread or reply, then the edits already sent with the verdict.
         header = f"{_header(plan_id)}(r{rev})."
         text = "\n".join([header, *lines[:len(threads)]])
-        queued = plans._queue_message(c, p["root_id"], text, plan_id=plan_id, sender_id=PERSON_SENDER)
+        queued = plans._queue_message(c, p["root_id"], text, plan_id=plan_id, sender_id=sender_id)
         plan_docs.mark_sent(c, threads, rev)
 
-    bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=PERSON_SENDER)
+    bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=sender_id)
     try:
         agents.flush(db, p["root_id"])
     except Exception:  # noqa: BLE001 - the inbox retains the message for the next turn

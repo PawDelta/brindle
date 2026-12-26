@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from brindle import plan_ownership as po
-from brindle.db import DB, PERSON_SENDER, Task
+from brindle.db import DB, Task
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -527,14 +527,14 @@ def _stop_worker(db: DB, plan_id: str, part_id: str, task: Task, left: list[str]
     return not (stopped and stopped[0] == po.TRASHED)
 
 
-def _tell(db: DB, plan_id: str, text: str, *, sender_id: str | None = None) -> None:
+def _tell(db: DB, plan_id: str, text: str) -> None:
     from brindle import plans
 
     p, queued = plans._row(db, plan_id), None
     with db.tx() as c:
         if db.get_agent(p["root_id"]) is not None:
-            queued = plans._queue_message(c, p["root_id"], text, plan_id=plan_id, sender_id=sender_id)
-    po._told(db, p, queued, sender_id=sender_id)
+            queued = plans._queue_message(c, p["root_id"], text, plan_id=plan_id)
+    po._told(db, p, queued)
 
 
 def _cancel_queued(db: DB, plan_id: str, part_ids: list[str], why: str) -> None:
@@ -860,8 +860,7 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
             _finish(db, plan_id, stopped)
         if stopped:
             _tell(db, plan_id, f"The person offered parts of plan {plan_id} to a teammate: {', '.join(parts)}. Their "
-                  "workers were stopped and their work pushed. Don't assign them again unless the person asks.",
-                  sender_id=PERSON_SENDER)
+                  f"workers were stopped and their work pushed. Don't assign them again unless the person asks.")
         try:
             block = _read(doc_id, client=client, store=store)[1]
         except ServiceError:        # the offer went out: the card reads the plan again

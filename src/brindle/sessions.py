@@ -368,30 +368,11 @@ def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = 
                   "ELSE 'open' END WHERE id=?", (new_root_id, moved_id))
         c.execute("UPDATE visuals SET root_id=?, repo_root=COALESCE(?, repo_root) WHERE id=?",
                   (new_root_id, repo_root, moved_id))
-        # Plan mail follows its plan regardless of sender. Before plan_messages,
-        # only the headings of generated messages identify their plan.
-        legacy = (
-            plans._verdict_header(moved_id, True) + "(r[0-9]*",
-            plans._verdict_header(moved_id, False) + "(r[0-9]*",
-            f"Planning draft {moved_id} is open.*",
-            f"The person is building version [0-9]* of plan {moved_id} (r[0-9]*",
-            f"You are building plan {moved_id} (\"*",
-            f"The person cancelled plan {moved_id} (r[0-9]*",
-            f"You withdrew plan {moved_id} (r[0-9]*",
-            f"Your session was closed with plan {moved_id} (r[0-9]*",
-            f"Plan {moved_id} is now owned by *",
-            f"Plan {moved_id} was released on the Library board:*",
-            f"Plan {moved_id} is yours again on the Library board:*",
-            f"Plan {moved_id}'s release didn't go through (*",
-            f"Plan {moved_id}'s assignment didn't go through (*",
-            f"Plan {moved_id}'s release went through on the Library *",
-            f"Plan {moved_id}'s assignment went through on the Library *",
-        )
-        legacy_match = " OR ".join("body GLOB ?" for _ in legacy)
+        # Linked mail follows its plan. Older messages used the plan id in the body.
         c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
                   "AND (id IN (SELECT message_id FROM plan_messages WHERE plan_id=?) "
                   "OR (sender_id IS NULL AND id NOT IN (SELECT message_id FROM plan_messages) "
-                  f"AND ({legacy_match})))", (new_root_id, old_root_id, moved_id, *legacy))
+                  "AND instr(body, ?) > 0))", (new_root_id, old_root_id, moved_id, moved_id))
     # The one revision a draft or a Redirect allows: the new supervisor writes it now.
     if (plan_id is None or moves_draft) and c.execute(
             "UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",

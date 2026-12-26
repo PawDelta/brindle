@@ -138,6 +138,19 @@ def test_compare_reaches_a_running_session_once_and_the_build_goes_on(db, worktr
     assert building(db, plan_id) == BUILDING_1
 
 
+def test_other_supervisors_compare_request_queues_a_system_notice(db, worktree_session, monkeypatch):  # noqa: F811
+    root, plan_id = worktree_session
+    build_version_1(db, plan_id)
+    other = Agent("other", root.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%5",
+                  None, time.time())
+    db.add_agent(other)
+    monkeypatch.setattr(plan_find, "_live", lambda *args: True)
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    assert plan_as_built.compare(db, plan_id, 1, 0, supervisor=other)["changed"]
+    assert db.conn.execute("SELECT i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
+                           "WHERE p.plan_id=? ORDER BY i.id DESC LIMIT 1", (plan_id,)).fetchone()["sender_id"] is None
+
+
 @pytest.mark.parametrize("stopped", [
     pytest.param(False, marks=pytest.mark.variant("Send back's one-open-plan rule would refuse a running session")),
     pytest.param(True, marks=pytest.mark.variant("Send back's one-open-plan rule would replace a paused session")),
