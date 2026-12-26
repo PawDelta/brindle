@@ -126,7 +126,8 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   const [linked, setLinked] = useDraftLink(draftKey);
   const send = useChatSend(client, conv, undefined, () => linked?.id ?? null, () => people?.notified);
   const [members, setMembers] = useState(false);
-  const [searching, setSearching] = useState(false);
+  // Under the header: where the search field's filters and results are drawn.
+  const [searchDrop, setSearchDrop] = useState<HTMLElement | null>(null);
   // Keep the boundary from this opening even after looking at the end marks it read.
   const [openingUnread] = useState(() => {
     const after = row.read_seq ?? 0;
@@ -287,7 +288,8 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
     <ChatPeopleProvider client={client} conv={conv} channel={channel ? title : undefined} head={row.head} behind={row.behind}>
       <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
         aria-label={row.type === "channel" ? `#${title}` : title}>
-        <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
+        <ChannelHeader conv={row} onMembers={() => setMembers(true)}
+          search={<SearchBar client={client} conv={conv} onOpen={openHit} drop={searchDrop} />}
           onEdit={channel ? editChannel : undefined} onLeave={channel && me && !row.company ? leave : undefined}
           note={noSessions ? "You have no sessions in this repository" : undefined}
           onSlackSettings={() => navigate({ screen: "settings", tab: "general", section: "integrations" })}
@@ -300,7 +302,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
             changePlans(!plansVisible || !!requestPlan);
             setRequestPlan(undefined);
           }} />
-        {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
+        <div ref={setSearchDrop} className="shrink-0" />
         <LinkNotice conv={conv} />
         {hold.failed && <p role="alert" data-state="failed" className="px-7 py-1.5 text-xs text-sap">Couldn't read this conversation just now.</p>}
         <MessageList
@@ -388,8 +390,10 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
       const latest = currentRow();
       if (!latest) return;
       // A thread's marker leaves the conversation's own mark as it was.
-      if (root) s.sent = Math.max(s.sent, seq);
-      else {
+      if (root) {
+        s.sent = Math.max(s.sent, seq);
+        store.dispatch({ type: "chat_read", conv, root, read_seq: seq, mentions: 0 });
+      } else {
         const read_seq = Math.max(next.read_seq ?? seq, seq);
         if (read_seq > (latest.read_seq ?? 0)) {
           const mentions = latest.mentions !== current.mentions && (latest.head ?? 0) > read_seq ? latest.mentions : next.mentions;

@@ -118,6 +118,8 @@ export interface ApiSchema {
   InboxActionDTO: InboxActionDTO;
   InboxChoiceDTO: InboxChoiceDTO;
   InboxItemDTO: InboxItemDTO;
+  InboxRelatedDTO: InboxRelatedDTO;
+  InboxRelatedTargetDTO: InboxRelatedTargetDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
   MediaBestTimeDTO: MediaBestTimeDTO;
@@ -247,6 +249,7 @@ export interface ApiSchema {
   VisualChoiceDTO: VisualChoiceDTO;
   VisualDTO: VisualDTO;
   VisualOptionDTO: VisualOptionDTO;
+  WaitingApprovalDTO: WaitingApprovalDTO;
   WindowForecast: WindowForecast;
   WorkspaceDTO: WorkspaceDTO;
 }
@@ -1931,6 +1934,7 @@ export interface InboxItemDTO {
   chat?: ChatInboxDTO | null;
   checks_state?: ("passed" | "failed" | "running") | null;
   choices?: InboxChoiceDTO[] | null;
+  created_at?: number | null;
   decision_count?: number | null;
   detail?: string | null;
   doc?: number | string | null;
@@ -1958,6 +1962,7 @@ export interface InboxItemDTO {
   product?: "media" | null;
   read?: boolean | null;
   reason: string;
+  related?: InboxRelatedDTO[] | null;
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
@@ -1970,6 +1975,8 @@ export interface InboxItemDTO {
   url?: string | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
+  visual_rev?: number | null;
+  waiting_approval?: WaitingApprovalDTO | null;
   workspace_id?: string | null;
 }
 /**
@@ -2119,6 +2126,30 @@ export interface PreflightActionDTO {
   path: string;
 }
 /**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "InboxRelatedDTO".
+ */
+export interface InboxRelatedDTO {
+  kind: "document" | "plan" | "session";
+  snippet: string;
+  target: InboxRelatedTargetDTO;
+  title: string;
+}
+/**
+ * A local_plan opens the local plan reader by repo-local v_… id.
+ * A shared_plan opens by its Library document id.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "InboxRelatedTargetDTO".
+ */
+export interface InboxRelatedTargetDTO {
+  id: number | string;
+  kind: "document" | "local_plan" | "shared_plan" | "session";
+  repo?: string | null;
+  revision?: number | null;
+  section?: string | null;
+}
+/**
  * A design's sign-off progress, as of its newest sign-off: ``signed`` of
  * ``required`` required reviewers on revision ``rev``, and who is still to sign.
  *
@@ -2130,6 +2161,22 @@ export interface SignoffDTO {
   rev: number;
   signed: number;
   waiting?: PersonDTO[];
+}
+/**
+ * What the person waits for on a specific version of a plan: an approval, or its author's revision.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "WaitingApprovalDTO".
+ */
+export interface WaitingApprovalDTO {
+  approved_by: PersonDTO[];
+  asked_at?: number | null;
+  holding_up?: string | null;
+  needs?: "approval" | "revision";
+  plan: number | string;
+  requested?: string | null;
+  version: number;
+  waiting_on: PersonDTO[];
 }
 /**
  * A kept visual: outlives its session. Its page: /v1/kept-visuals/{id}/html.

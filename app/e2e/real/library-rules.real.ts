@@ -409,7 +409,7 @@ step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into
   await expect(page("member").getByTestId("chat-library-card")).toHaveCount(0);
 });
 
-step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title in plain text", async () => {
+step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title in plain text and asks for access; the owner grants it from the Inbox, and the member can open the plan", async () => {
   const closed = await plan("drafting", "Billing ledger");
   await openConv("owner", made.conv!);
   const owner = page("owner");
@@ -425,9 +425,23 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
   await openConv("member", made.conv!);
   const theirs = messageRow(page("member"), said).getByTestId("chat-library-card");
   await expect(theirs).toHaveAttribute("data-access", "closed");
-  await expect(theirs).toHaveText(closed.title);
-  await expect(theirs.getByRole("button")).toHaveCount(0);
+  await expect(theirs).toContainText(closed.title);
+  await expect(theirs.getByRole("button", { name: closed.title })).toHaveCount(0);
   await expect(theirs.getByRole("link")).toHaveCount(0);
+  await theirs.getByRole("button", { name: "Ask for access", exact: true }).click();
+  await expect(theirs.getByRole("status")).toHaveAttribute("data-state", "sent");
+
+  await inbox("owner");
+  const request = page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]').filter({ hasText: closed.title });
+  await expect(request).toHaveCount(1);
+  await request.getByRole("button", { name: "Grant comment access", exact: true }).click();
+  await expect(request).toHaveCount(0);
+
+  await openConv("member", made.conv!);
+  await expect(theirs).toHaveAttribute("data-access", "open");
+  await theirs.getByRole("button", { name: closed.title, exact: true }).click();
+  await expect(page("member").getByTestId("chat-library-card")).toHaveCount(0);
+  await expect(page("member").getByText(closed.title).first()).toBeVisible();
 });
 
 /* Ask a teammate on an approved plan's card: the owner asks the member in the run's channel. */

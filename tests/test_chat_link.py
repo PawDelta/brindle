@@ -1326,6 +1326,117 @@ def test_c2_mention_event_reads_inbox_and_stale_mention_bootstrap_respects_reads
     assert polls == [True]
 
 
+def test_a_held_inbox_read_delays_no_later_event_and_queues_one_more_pass(monkeypatch):
+    from brindle import bus, inbox_team
+
+    polls: list[bool] = []
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def poll(db, **_):
+        polls.append(True)
+        if len(polls) == 1:
+            started.set()
+            released = release.wait(5)  # bounded: a link that waits on the read fails rather than hangs
+            finished.set()
+            if released:
+                raise OSError("a failed read loses neither the queued pass nor the link")
+        return True
+
+    monkeypatch.setattr(inbox_team, "poll", poll)
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "hi")], head=1)
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.on_person_event({"seq": 1, "t": "inbox", "conv": "c_general"})
+        await asyncio.to_thread(started.wait)
+        for seq in (2, 3):
+            await link.on_person_event({"seq": seq, "t": "inbox", "conv": "c_general"})
+        await link.on_person_event({"seq": 4, "t": "read", "conv": "c_general", "read_seq": 1, "mentions": 2})
+        assert not finished.is_set()
+        assert chat_cache.conv_row(db, ORG, "c_general")["mentions"] == 2
+        assert "read" in [e["payload"]["what"] for e in bus.tail(db, kinds=("chat.changed",))]
+        release.set()
+        await asyncio.wait(link._inbox_reads.values())
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert len(polls) == 2
+
+
+@pytest.mark.parametrize("retire", [
+    # The daemon stops while an account switch is still waiting the read out.
+    pytest.param("shutdown", marks=pytest.mark.variant("a cancelled switch must not abandon the old link")),
+    pytest.param("off", marks=pytest.mark.variant("chat switched off leaves the link running")),
+    pytest.param("unstarted", marks=pytest.mark.variant("switched off before the read's task first runs")),
+])
+def test_a_held_inbox_read_publishes_nothing_once_its_account_or_chat_is_gone(monkeypatch, retire):
+    from brindle import bus, inbox_team
+    from brindle.pro import review_queue
+
+    started, release = threading.Event(), threading.Event()
+    calls: list[bool] = []
+
+    class Library:
+        def call(self, *_, **__):
+            calls.append(True)
+            started.set()
+            release.wait(5)
+            return 200, {"items": [{"kind": "mention", "id": "n1"}]}
+
+    monkeypatch.setattr(review_queue, "account", lambda *_: (Library(), "usr_old", "token"))
+    monkeypatch.setattr(inbox_team, "_rows", lambda body: body["items"])
+    monkeypatch.setattr(inbox_team, "_seen", {})
+    db = DB()
+    link = ChatLink(FakeApi(), FakeTransport(), clock=FakeClock())
+
+    def unpublished() -> None:
+        assert calls == ([] if retire == "unstarted" else [True])
+        assert not bus.tail(db, kinds=("inbox.changed",))
+        assert "usr_old" not in inbox_team._seen
+
+    async def scenario() -> None:
+        await link.on_person_event({"seq": 1, "t": "inbox"})    # its task has not had a turn yet
+        if retire != "unstarted":
+            await asyncio.to_thread(started.wait)
+        if retire != "shutdown":
+            await link.on_person_event({"seq": 2, "t": "inbox"})    # queued: retired with the switch-off
+            await link.switched_off("chat_off")
+            await link.on_person_event({"seq": 3, "t": "inbox"})    # asked while off: not taken
+            release.set()
+            await asyncio.gather(*link._inbox_reads.values())
+            unpublished()   # while the link still runs: stopping it would hide a read left active
+            await link.stop()
+            return
+        retiring, joined = asyncio.Event(), asyncio.Event()
+        stop_link = link.stop
+
+        async def retire_link() -> None:
+            retiring.set()
+            await stop_link()
+
+        link.stop = retire_link
+        monitor = AccountLink()
+        monitor.link, monitor._identity = link, (ORG, "usr_old")
+        monitor._task = asyncio.create_task(monitor._switch(None))
+        await retiring.wait()
+        old = monitor._retiring
+
+        async def join() -> None:       # runs only once ``monitor.stop`` waits for the retirement
+            joined.set()
+            await old
+
+        monitor._retiring = join()
+        stop = asyncio.create_task(monitor.stop())  # cancels the switch
+        await asyncio.wait([stop, asyncio.create_task(joined.wait())], return_when=asyncio.FIRST_COMPLETED)
+        assert joined.is_set() and not stop.done()  # the read is waited out, not left running unowned
+        release.set()
+        await stop
+
+    asyncio.run(scenario())
+    unpublished()
+
+
 class SettingsApi(FakeApi):
     """The organization's chat settings as an admin leaves them. With Team chat off the server's gate
     answers ``chat_off`` to the bootstrap and to the person log alike."""
@@ -2930,6 +3041,67 @@ def test_login_after_signed_out_startup_wakes_chat_before_the_periodic_check(mon
             assert chat_link.active() is acct.link and acct.link.expected_sub == "usr_me"
         finally:
             await acct.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("save_before_wait", [
+    pytest.param(False, id="waiting", marks=pytest.mark.variant(
+        "the save arrives while the link is already waiting out the refusal")),
+    pytest.param(True, id="bootstrap-in-flight", marks=pytest.mark.variant(
+        "the save arrives before the refused wait starts")),
+])
+def test_team_chat_on_save_wakes_the_refused_link(monkeypatch, save_before_wait):
+    from brindle.daemon import org_settings
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        refused = asyncio.Event()
+        release = threading.Event()
+        waits = DailyWaits()
+
+        class ChatSettingsApi(FakeApi):
+            enabled = False
+
+            def bootstrap(self):
+                if not self.enabled:
+                    self.calls.append(("bootstrap",))
+                    loop.call_soon_threadsafe(refused.set)
+                    if save_before_wait:
+                        assert release.wait(5)
+                    raise ChatError(403, "chat_off")
+                return super().bootstrap()
+
+            def settings(self):
+                return {"settings": {"team_chat": self.enabled}}
+
+            def put_settings(self, body):
+                self.enabled = body["team_chat"]
+                return self.settings()
+
+        api = ChatSettingsApi()
+        ent = SimpleNamespace(org_id=api.org, sub=api.sub, role="owner")
+        monkeypatch.setattr(org_settings, "_docs_entitlement", lambda repo: ent)
+        monkeypatch.setattr(org_settings, "read", lambda repo, *, expected: api.settings())
+        link = ChatLink(api, FakeTransport(), wait=waits.wait)
+        link.expected_sub = api.sub
+        monkeypatch.setattr(chat_link, "_active", link)
+        link.start()
+        try:
+            if save_before_wait:
+                await asyncio.wait_for(refused.wait(), 5)
+            else:
+                await waits.parked(RECHECK)
+            saved = await asyncio.to_thread(org_settings.save, {
+                "org_id": api.org, "actor_sub": api.sub, "name": "team_chat", "value": "on", "previous": 1,
+            })
+            assert saved["settings"]["team_chat"] is True
+            release.set()
+            await waits.parked(live_docs.BACKOFF[0])
+            assert link.off is None and api.calls.count(("bootstrap",)) == 2
+        finally:
+            release.set()
+            await link.stop()
 
     asyncio.run(scenario())
 

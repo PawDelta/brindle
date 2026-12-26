@@ -156,7 +156,7 @@ async function thread(conv: string, root: string, first: string, reply: string) 
 
 /* A Threads you follow row on `p`'s Inbox, for the reply `text` (its excerpt). */
 const followedRow = (p: Page, text: string): Locator =>
-  p.getByRole("group", { name: "Threads you follow" }).locator('[data-testid="chat-row"][data-kind="chat_thread_reply"]').filter({ hasText: text });
+  p.getByTestId("inbox-quiet-threads").locator('[data-testid="chat-row"][data-kind="chat_thread_reply"]').filter({ hasText: text });
 
 /* `who` chooses what Team chat notifies them about, in Settings › Notifications (UC-33): `all` or the
    default, `mentions` ("Direct messages, mentions and @here"). Back to the Inbox after. */
@@ -391,6 +391,8 @@ test.describe("threads and the Inbox", () => {
     await level("owner", "all");
     const row = followedRow(owner, first);
     await expect(row).toHaveCount(1, FEED_READ);
+    await owner.getByTestId("threads-summary").click();
+    await row.getByTestId("row-summary").click();
     await row.getByTestId("row-go").click();
     await expect(owner.getByTestId("thread-panel")).toContainText(root);
     await expect(owner.getByTestId("thread-panel").getByRole("log", { name: "Replies" })).toContainText(first);
@@ -410,12 +412,17 @@ test.describe("threads and the Inbox", () => {
     const row = followedRow(member, next);
     await expect(row).toHaveCount(1, FEED_READ);
     // Open: the channel, with the thread beside it.
+    await member.getByTestId("threads-summary").click();
+    await row.getByTestId("row-summary").click();
     await row.getByTestId("row-go").click();
     await expect(member.getByTestId("thread-panel").getByRole("log", { name: "Replies" })).toContainText(next);
     await member.getByRole("button", { name: "Close thread" }).click();
 
     // Unfollow, from the Inbox: the row says so.
     await toInbox(member);
+    // The Inbox comes back as it was left: the section and the row still open.
+    await expect(member.getByTestId("inbox-quiet-threads")).toHaveAttribute("open");
+    await expect(row).toHaveAttribute("data-open");
     await row.getByTestId("row-unfollow").click();
     await expect(row.locator('[data-state="unfollowed"]')).toBeVisible();
 
@@ -497,10 +504,10 @@ test.describe("search", () => {
     for (const p of [page("owner"), member]) await p.getByRole("button", { name: "Close thread" }).click();
 
     await sidebarRow("member", elsewhere).click();
-    await member.getByTestId("channel-header").getByRole("button", { name: "Search" }).click();
-    const bar = member.getByTestId("search-bar");
+    const bar = member.getByTestId("channel-header").getByRole("search");
     const box = bar.getByRole("searchbox", { name: "Search messages" });
-    const results = bar.getByRole("list", { name: "Results" });
+    const drop = member.getByTestId("search-drop");
+    const results = drop.getByRole("list", { name: "Results" });
 
     // Nothing found: said so.
     await box.fill(`zyxwvut${tag()}`);
@@ -509,7 +516,9 @@ test.describe("search", () => {
     // In this conversation the reply is not found; in everything the member can read, it is, as in a thread.
     await box.fill(reply);
     await expect(results).toHaveAttribute("data-state", "none");
-    await bar.getByRole("combobox", { name: "Where to search" }).selectOption("all");
+    await bar.getByRole("button", { name: "Filters" }).click();
+    await drop.getByRole("button", { name: /^Where:/ }).click();
+    await drop.getByRole("menuitemradio", { name: "Everywhere" }).click();
     await expect(results).toHaveAttribute("data-state", "found");
     const hit = results.getByRole("button").filter({ hasText: reply });
     await expect(hit).toHaveCount(1);
@@ -522,14 +531,13 @@ test.describe("search", () => {
     await member.getByRole("button", { name: "Close thread" }).click();
   });
 
-  test("UC-15 [search] the search bar has filters for channel, sender, date and thread beside its scope choice", async () => {
+  test("UC-15 [search] the header search opens filters for channel, sender, date and thread", async () => {
     const member = page("member");
     await sidebarRow("member", conv).click();
-    const bar = member.getByTestId("search-bar");
-    if (!(await bar.isVisible())) await member.getByTestId("channel-header").getByRole("button", { name: "Search" }).click();
-    await expect(bar.getByRole("combobox", { name: "Where to search" })).toBeVisible();
-    for (const filter of [/channel/i, /sender|from/i, /date|after|before|when/i, /thread/i]) {
-      await expect(bar.getByLabel(filter).or(bar.getByRole("button", { name: filter })).first()).toBeVisible({ timeout: 5_000 });
+    await member.getByTestId("channel-header").getByRole("button", { name: "Filters" }).click();
+    const filters = member.getByRole("group", { name: "Filters", exact: true });
+    for (const filter of [/^Where:/, /^From:/, /^When:/, /^Threads:/]) {
+      await expect(filters.getByRole("button", { name: filter })).toBeVisible();
     }
   });
 });

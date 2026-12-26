@@ -459,7 +459,7 @@ def test_a_shared_plan_is_ready_to_ship_only_for_its_signed_in_owner(db, session
     pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
     reach_goal(db, "boss")
     signed_in = {"sub": "u_priya"}
-    monkeypatch.setattr(inbox, "_my_sub", lambda: signed_in["sub"])
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (signed_in["sub"], None))
 
     assert [i.plan_id for i in ship_ready(db)] == [pid]
     signed_in["sub"] = "u_sam"

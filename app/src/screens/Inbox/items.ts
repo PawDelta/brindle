@@ -32,6 +32,8 @@ export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", 
 /* Team rows told apart by their Library key, not an agent's id. */
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
 
+export const isWaitingApproval = (item: InboxItemDTO) => item.kind === "waiting_approval";
+
 export const KIND_LABEL: Record<string, string> = {
   doc: "Doc to read",
   review_requested: "Needs your approval",
@@ -291,6 +293,8 @@ export const itemKey = (item: InboxItemDTO) => {
     id = item.plan_id ?? id;
   } else if (item.kind === "org_blocked") {
     id = item.reason;
+  } else if (isWaitingApproval(item)) {
+    id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
   } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
@@ -324,14 +328,14 @@ export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
 
 export const filterOf = (item: InboxItemDTO) => FILTERS.find((f) => f.kinds.includes(item.kind))?.key ?? "other";
 
-/* When each item was first seen by this window (the daemon serves no time):
-   the age shown is how long it has been waiting here. */
+/* Keep a first-seen time for rows without a daemon timestamp. */
 const firstSeen = new Map<string, number>();
 
 export function seenAt(item: InboxItemDTO, now = Date.now()): number {
+  if (item.created_at != null) return Math.min(item.created_at * 1000, now);
   const key = itemKey(item);
   const at = firstSeen.get(key);
-  if (at !== undefined) return at;
+  if (at !== undefined) return Math.min(at, now);
   firstSeen.set(key, now);
   return now;
 }

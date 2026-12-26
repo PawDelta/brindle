@@ -816,6 +816,11 @@ export interface PlanReviewerChoice {
   required: boolean;
 }
 
+export interface PlanReviewersExpectation {
+  expectedVersion?: number;
+  expectedReviewers?: PlanReviewerChoice[];
+}
+
 export interface LibraryPerson {
   sub: string;
   email: string;
@@ -2643,9 +2648,9 @@ export class DaemonClient {
     return this.get<{ repos: ChatRepoDTO[] }>("/chat/repos", expectedAccount(account));
   }
 
-  /* Search on this device's cache alone (`source: "device"`). */
-  chatSearch(q: string, query: ChatSearchFilters & { limit?: number } = {}, account?: ChatAccount) {
-    return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query, ...expectedAccount(account) });
+  /* Search this device's cache; `server: 1` asks the team server first (`source` says which answered). */
+  chatSearch(q: string, query: ChatSearchFilters & { limit?: number; server?: 1 } = {}, account?: ChatAccount) {
+    return this.get<{ hits: ChatHitDTO[]; source: "device" | "server" }>("/chat/search", { q, ...query, ...expectedAccount(account) });
   }
 
   chatDiscard(conv: string, clientId: string, account?: ChatAccount) {
@@ -3228,8 +3233,12 @@ export class DaemonClient {
     return this.post<Plan & { access?: ShareAccess | null }>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers, access, only_if_exists: onlyIfExists, include_access: includeAccess || undefined });
   }
 
-  setPlanReviewers(id: string, reviewers: PlanReviewerChoice[]) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/reviewers`, { reviewers });
+  setPlanReviewers(id: string, reviewers: PlanReviewerChoice[], expect: PlanReviewersExpectation = {}) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/reviewers`, {
+      reviewers,
+      ...(expect.expectedVersion !== undefined ? { expected_version: expect.expectedVersion } : {}),
+      ...(expect.expectedReviewers !== undefined ? { expected_reviewers: expect.expectedReviewers } : {}),
+    });
   }
 
   planPeople(id: string, query: PeopleQuery = {}) {

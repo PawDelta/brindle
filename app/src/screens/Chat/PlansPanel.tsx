@@ -137,7 +137,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-7 text-sm [mask-image:linear-gradient(black_calc(100%-20px),transparent)]">
           {failed && <p role="alert" className="mx-3 mt-2 text-xs text-ink-2">Couldn't read the plans.</p>}
-          {groups.waiting.length > 0 && <PlanGroup title="Waiting on you" yours>
+          {groups.waiting.length > 0 && <PlanGroup title="Needs you" yours>
             <div className={`divide-y divide-line rounded-md ${planTint}`}>
               {groups.waiting.map((doc) => {
                 const question = questions.get(doc.id);

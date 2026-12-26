@@ -71,6 +71,7 @@ import { Decision, Tasks, displayName, overlaps, personName, shortName, useAccou
 import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, ResolvedMarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
 import type { Work } from "./WorkPanel";
 import { planAfterWrite, planSource, type DocSource } from "./docSource";
+import { authorChoice, hasRequestedChanges, ownRequestState, reviewRefusal as refusal, validOption } from "./planReview";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
@@ -130,21 +131,6 @@ const progress = (a: Plan, b: Plan) => newestRev(a) - newestRev(b)
   || (a.updated_at != null && b.updated_at != null ? a.updated_at - b.updated_at : Number(a.state !== "open") - Number(b.state !== "open"));
 const noSubscribe = () => () => {};
 
-/* The refusals that only mean the plan moved on under the screen (a newer revision or version, or
-   a verdict given elsewhere): the doc is read again. Any other refusal (a template's empty required
-   section, a closed gate, a lock) says why in the engine's or the Library's own words. */
-const MOVED = new Set(["stale", "decided", "conflict", "withdrawn"]);
-
-function refusal(e: unknown): string {
-  const why = planReviewMessage(message(e));
-  if (!(e instanceof DaemonError)) return `Couldn't send: ${why}`;
-  if (e.code === "gate_unverified") return why;
-  if (e.status === 409 && MOVED.has(e.code)) return "This plan changed since you opened it (a new revision, or it was already decided). It is being read again.";
-  // The daemon's own 403s (a session locked to another identity) aren't the Library's.
-  if (e.status === 403 && e.code !== "locked") return `The Library refused this for your account: ${why}`;
-  return `Couldn't send: ${why}`;
-}
-
 /* The doc's writes, kept in order by the reader: `begin` is refused while another is out, and
    `end` hands back the engine's reply (the plan as it is now), or null when the write failed. */
 export interface Writes {
@@ -182,13 +168,6 @@ function keepsRights(was: Plan, now: Plan): boolean {
   const before = was as Partial<Record<(typeof RIGHTS)[number], unknown>>;
   const after = now as typeof before;
   return RIGHTS.every((right) => before[right] !== true || after[right] === true);
-}
-
-function ownRequestState(plan: Plan, rev: number) {
-  const active = plan.gate?.change_request_threads;
-  if (plan.threads?.some(t => t.author === "person" && active?.includes(t.id))) return "changes_requested";
-  if (plan.outbox?.some(item => item.tail === "/comments" && item.body.request_changes && item.body.rev === rev &&
-      (item.state === "waiting" || item.state === "sending" || item.state === "waiting_on_text"))) return "pending";
 }
 
 function storedCollapsed(): boolean {
@@ -723,8 +702,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const ownRequestActive = !!requestState;
   const pendingSignOff = receivedPlan.outbox?.some(item => item.tail === "/sign-offs" &&
     item.state === "waiting" && item.body.rev === reviewVersion);
-  const requestedChanges = requestState === "changes_requested" || plan.gate?.reviewers?.some(row =>
-    row.sub === receivedTeammate?.me && row.status === "changes_requested");
+  const requestedChanges = hasRequestedChanges(plan, receivedTeammate?.me, requestState);
   const signedOff = useLiveReview
     ? !!receivedTeammate?.me && !!liveState?.version?.signOffs.includes(receivedTeammate.me)
     : receivedTeammate?.signedOff;
@@ -964,15 +942,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // supervisor's recommendation starts picked, and approving takes it as theirs unless they change
   // it; a teammate's vote is only the one they make. A pick is saved as it is made (`confirmed`),
   // so one made before the doc was last closed still counts; `picks` holds a pick on its way there.
-  const valid = (d:PlanDecisionDTO, option: string | null | undefined) => (option && (d.options.some((o) => o.id === option) || d.answers?.some((a) => a.id === option)) ? option : undefined);
-  const drafted = (d: PlanDecisionDTO) => valid(d, picks[d.id]) ?? valid(d, d.confirmed);
-  const authorPick = (d: PlanDecisionDTO) => {
-    // The Library's confirmed field follows the signed-in reader, even in a read-only view.
-    const author = teammate?.author;
-    const option = author && Object.keys(d.votes ?? {}).find((id) => d.votes?.[id]?.includes(author));
-    return valid(d, option);
-  };
-  const preselected = (d: PlanDecisionDTO) => (teammate ? undefined : valid(d, d.mine));
+  const drafted = (d: PlanDecisionDTO) => validOption(d, picks[d.id]) ?? validOption(d, d.confirmed);
+  const authorPick = (d: PlanDecisionDTO) => authorChoice(d, teammate?.author);
+  const preselected = (d: PlanDecisionDTO) => (teammate ? undefined : validOption(d, d.mine));
   const chosen = (d: PlanDecisionDTO) => open
     ? (canPick ? drafted(d) ?? preselected(d) : authorPick(d)) ?? null
     : plan.verdict?.picks?.[d.id] ?? d.confirmed ?? d.mine ?? null;

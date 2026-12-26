@@ -22,6 +22,7 @@
         {
           "kind": "provider_switch",
           "reason": "Switch provider or choose Not now",
+          "created_at": null,
           "chat": null,
           "product": null,
           "media_stories": null,
@@ -58,6 +59,7 @@
           "choices": null,
           "visual_id": null,
           "visual_kind": null,
+          "visual_rev": null,
           "plan_writing": null,
           "plan_version": null,
           "plan_offer": null,
@@ -153,6 +155,7 @@
         {
           "kind": "provider_switch_back",
           "reason": "Switched to codex · claude's limit resets at 08:43",
+          "created_at": null,
           "chat": null,
           "product": null,
           "media_stories": null,
@@ -189,6 +192,7 @@
           "choices": null,
           "visual_id": null,
           "visual_kind": null,
+          "visual_rev": null,
           "plan_writing": null,
           "plan_version": null,
           "plan_offer": null,
@@ -233,6 +237,7 @@
         {
           "kind": "provider_switch_back",
           "reason": "Switched to codex · claude's limit resets at 08:43",
+          "created_at": null,
           "chat": null,
           "product": null,
           "media_stories": null,
@@ -269,6 +274,7 @@
           "choices": null,
           "visual_id": null,
           "visual_kind": null,
+          "visual_rev": null,
           "plan_writing": null,
           "plan_version": null,
           "plan_offer": null,

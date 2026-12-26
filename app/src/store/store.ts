@@ -13,14 +13,28 @@ import type { BusEvent, OrgNotice, StreamMessage, StreamState } from "../api/eve
 import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
-import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
+import { type ChatAction, type ChatState, chatMessageRead, initialChat, reduceChat } from "./chat";
 import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
+export interface PendingInboxEditor {
+  item: InboxItemDTO;
+  owner: string | null;
+  before: string[];
+  after: string[];
+}
+
 type InboxActionState =
-  | { decision: string; phase: "pending"; hide: boolean }
-  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed" | "read" };
+  | { decision: string; phase: "pending"; hide: boolean; editor?: PendingInboxEditor }
+  /* `created`: the time of the comment replied to. A newer one on the same thread shows, even in the same words. */
+  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed"; created?: number | null };
+
+interface InboxDraftNotice {
+  owner: string | null;
+  text: string;
+  draft: string;
+}
 
 export interface AppState {
   connection: StreamState | "idle";
@@ -54,6 +68,7 @@ export interface AppState {
   inbox: InboxItemDTO[];
   /* Inbox decisions in flight or acknowledged since the last relevant read. */
   inboxActions: ReadonlyMap<string, InboxActionState>;
+  inboxDraftNotices: Record<string, InboxDraftNotice>;
   /* Past ids also suppress independently fetched permission groups. A live
      snapshot of the same id clears it when a session is continued. */
   pastWorkers: string[];
@@ -86,9 +101,10 @@ export interface AppState {
      the agent's workspace as the snapshot lists it, the agent alone in it, for rows that don't list it yet
      (a session just started: its tree, hence its pane, would wait for a snapshot that does). */
   panes: Record<string, { event: number; window: string; tmux_server: string | null; row: WorkspaceDTO | null }>;
-  /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
-     begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
-  settledVisuals: Record<string, number>;
+  /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed), and up to which
+     revision: an inbox read begun before that event still has it, and mustn't put it back. Gone once a
+     later read is applied. */
+  settledVisuals: Record<string, { event: number; rev: number }>;
   /* Confirmed message deletions for this chat account, including replies never opened here. */
   deletedMessages: ReadonlySet<string>;
   /* The newest bus events, oldest first (for notifications). */
@@ -104,13 +120,16 @@ export type Action =
   | { type: "account"; account: AccountInfo; began?: number }
   | { type: "app_update"; status: AppUpdateStatus }
   | { type: "inbox_action"; key: string; entry: InboxActionState | null }
+  | { type: "inbox_draft_notice"; key: string; notice: InboxDraftNotice | null }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
   | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
-      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number }
+      chatOwner?: { gen: number; org: string; sub: string } | null; inboxGen?: number; relatedAccount?: string }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
+  /* The engine confirmed a visual read up to `rev`, and it asks nothing more: its card goes now, ahead of the bus. */
+  | { type: "visual_read"; id: string; rev: number }
   | { type: "error"; message: string }
   | ChatAction;
 
@@ -131,6 +150,7 @@ export const initialState: AppState = {
   workspaces: [],
   inbox: [],
   inboxActions: new Map(),
+  inboxDraftNotices: {},
   pastWorkers: [],
   alive: {},
   liveness: 0,
@@ -166,13 +186,22 @@ export function snapshotTicket(): number {
 // service.inbox scopes notices, reviews, plan approvals and the team feed to
 // the account. Group alone can't distinguish these from local permission blocks.
 const accountKinds = new Set([
-  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved",
+  "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved", "waiting_approval",
   "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
   "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built",
 ]);
 
 function localInboxItem(item: InboxItemDTO): boolean {
   return !item.chat && !accountKinds.has(item.kind);
+}
+
+export function inboxRelatedAccount({ account, chat, chatAccount }: AppState): string {
+  return JSON.stringify([chatAccount.generation, chat.gen, chat.me?.sub ?? chatAccount.sub ?? account?.email,
+    chat.org ?? chatAccount.org]);
+}
+
+function clearQuestionLinks(item: InboxItemDTO): InboxItemDTO {
+  return item.kind === "question" && item.related != null ? { ...item, related: undefined } : item;
 }
 
 // Work requests and permission prompts have their own access rules. Message excerpts
@@ -188,9 +217,24 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet
   return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
 }
 
+function applyChatRead(inbox: InboxItemDTO[], chat: ChatState): InboxItemDTO[] {
+  let changed = false;
+  const next = inbox.map((item) => {
+    if (item.read === true || !chatMessageRead(item, chat)) return item;
+    changed = true;
+    return { ...item, read: true };
+  });
+  return changed ? next : inbox;
+}
+
 export function reduce(state: AppState, action: Action): AppState {
-  const next = reduceApp(state, action);
+  let next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
+  // Local questions survive an account switch, but their suggestions were read for the old account.
+  if ((chat !== state.chat || next.account !== state.account) &&
+      inboxRelatedAccount(state) !== inboxRelatedAccount({ ...next, chat })) {
+    next = { ...next, inbox: next.inbox.map(clearQuestionLinks) };
+  }
   // Connecting chat has no subject to compare, so verification can reveal a
   // different owner without bumping gen. Only keep a known matching feed.
   const verified = chat !== state.chat && !verifiedChatAccount(state.chat) && verifiedChatAccount(chat);
@@ -204,7 +248,11 @@ export function reduce(state: AppState, action: Action): AppState {
   }
   if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
     const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
-    if (inbox.length !== next.inbox.length) return { ...next, chat, inbox };
+    if (inbox.length !== next.inbox.length) next = { ...next, inbox };
+  }
+  if (next.inbox !== state.inbox || chat.convs !== state.chat.convs || chat.threadReads !== state.chat.threadReads) {
+    const inbox = applyChatRead(next.inbox, chat);
+    if (inbox !== next.inbox) next = { ...next, inbox };
   }
   return chat === next.chat ? next : { ...next, chat };
 }
@@ -239,6 +287,10 @@ function chatForAccount({ chat, account, chatAccount }: AppState, next: AccountI
     : { generation, sub: next.subject || sub, org: nextOrg || org } };
 }
 
+/* Whether settling a visual up to `rev` clears this card. A newer revision's still waits, and a card
+   that names none is another task about the same visual (a plan's comparison). */
+const clears = (item: InboxItemDTO, id: string, rev: number) => item.visual_id === id && item.visual_rev != null && item.visual_rev <= rev;
+
 function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
@@ -252,6 +304,12 @@ function reduceApp(state: AppState, action: Action): AppState {
       if (action.entry) inboxActions.set(action.key, action.entry);
       else inboxActions.delete(action.key);
       return { ...state, inboxActions };
+    }
+    case "inbox_draft_notice": {
+      const inboxDraftNotices = { ...state.inboxDraftNotices };
+      if (action.notice) inboxDraftNotices[action.key] = action.notice;
+      else delete inboxDraftNotices[action.key];
+      return { ...state, inboxDraftNotices };
     }
     case "connection":
       return { ...state, connection: action.state,
@@ -279,12 +337,16 @@ function reduceApp(state: AppState, action: Action): AppState {
           && action.inboxGen === chat.gen && !verifiedChatAccount(chat)
           && (state.account?.signed_in || chat.whyOff !== "signed_out"));
         inbox = inbox.filter((i) => {
-          if (i.visual_id && (state.settledVisuals[i.visual_id] ?? 0) > since) return false;
+          const settled = i.visual_id ? state.settledVisuals[i.visual_id] : undefined;
+          if (settled && settled.event > since && clears(i, i.visual_id!, settled.rev)) return false;
           // The person's own unsent words are theirs with chat off too; no excerpt of anyone else's is.
           if (i.chat) return (currentChat || (i.kind === "chat_unsent" && currentAccount)) && visibleInChat(i, chat, state.deletedMessages);
           return currentAccount || localInboxItem(i);
         });
-        settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
+        if (action.relatedAccount !== undefined && action.relatedAccount !== inboxRelatedAccount(state)) {
+          inbox = inbox.map(clearQuestionLinks);
+        }
+        settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, s]) => s.event > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
       const sessionViews = Object.fromEntries(Object.entries(state.sessionViews)
@@ -301,6 +363,8 @@ function reduceApp(state: AppState, action: Action): AppState {
         inboxActions: action.inbox === undefined ? state.inboxActions : reconcileInboxActions(state.inboxActions, live.inbox, action.began),
         settledVisuals, sessionViews, panes };
     }
+    case "visual_read":
+      return { ...state, inbox: state.inbox.filter((i) => !clears(i, action.id, action.rev)) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
       if (state.snapshotBegan > action.began) return state;
@@ -323,7 +387,7 @@ function reduceApp(state: AppState, action: Action): AppState {
 function reconcileInboxActions(actions: AppState["inboxActions"], inbox: InboxItemDTO[], began?: number): AppState["inboxActions"] {
   if (actions.size === 0) return actions;
   // A read begun before acknowledgment can still carry the original item.
-  // A current read can also confirm a dismissal or mark a replied comment read.
+  // A current read can also confirm a dismissal or removal.
   const next = new Map([...actions].filter(([key, entry]) =>
     entry.phase === "pending" || (began !== undefined && began <= entry.after) ||
     (entry.until !== "snapshot" && inbox.some((item) => itemKey(item) === key && hidesInboxItem(entry, item))),
@@ -338,7 +402,7 @@ export function inboxActionHidden(actions: AppState["inboxActions"], item: Inbox
 
 function hidesInboxItem(entry: InboxActionState, item: InboxItemDTO): boolean {
   return entry.decision === itemDecision(item) &&
-    (entry.phase === "pending" ? entry.hide : entry.until !== "read" || item.read === false);
+    (entry.phase === "pending" ? entry.hide : entry.created == null || entry.created === item.created_at);
 }
 
 /* `rows` with a chat read alone (`row`: its workspace with that agent only) in its place: its agent put
@@ -508,13 +572,17 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
     case "visual.dismissed": {
       // Answered or dismissed, a visual asks nothing more; read, only when the engine says it no longer
       // waits (a question waits for its answer). Out of the Inbox and its badge at once, then read afresh.
-      const id = e.payload.visual;
-      if (typeof id !== "string" || (e.kind === "visual.read" && e.payload.pending !== false)) return { ...state, stale: true };
+      // ``visual_rev`` is the card's revision (a plan's verdict has the plan's own as ``rev``); an event
+      // recorded before it was sent only asks for that fresh read.
+      const { visual: id, visual_rev: said } = e.payload;
+      if (typeof id !== "string" || typeof said !== "number" || (e.kind === "visual.read" && e.payload.pending !== false)) return { ...state, stale: true };
+      // An older revision's event can come after a newer one's: the newest settled stands.
+      const rev = Math.max(said, state.settledVisuals[id]?.rev ?? 0);
       return {
         ...state,
         stale: true,
-        inbox: state.inbox.filter((i) => i.visual_id !== id),
-        settledVisuals: { ...state.settledVisuals, [id]: e.id },
+        inbox: state.inbox.filter((i) => !clears(i, id, rev)),
+        settledVisuals: { ...state.settledVisuals, [id]: { event: e.id, rev } },
       };
     }
     case "workspace.removed":

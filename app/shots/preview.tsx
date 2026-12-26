@@ -22,7 +22,7 @@ import { ORGS, REPO, data } from "./fixtures";
 import { JOURNEY_SESSION, journeyData, startJourney } from "./journeys";
 import { failSession, failedRoutes } from "./failedScenes";
 import { installLibrary, libraryInbox } from "./library";
-import { inboxMain, inboxMany, inboxNews, installThreads, seedDoneToday } from "./inbox";
+import { inboxDesignSteps, inboxMain, inboxMany, inboxNews, installInboxThreads, installThreads, prepareInboxDesign, seedDoneToday } from "./inbox";
 import { installLibraryUx, libraryUxScene, playLibraryUx, prepareLibraryUx } from "./libraryUx";
 import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
@@ -107,6 +107,13 @@ const SCENES: Record<string, Route> = {
   "inbox-loading": { screen: "inbox" },
   "inbox-many": { screen: "inbox" },
   "inbox-thread": { screen: "inbox" },
+  "inbox-rest": { screen: "inbox" },
+  "inbox-plan": { screen: "inbox" },
+  "inbox-related": { screen: "inbox" },
+  "inbox-shelf": { screen: "inbox" },
+  "inbox-empty": { screen: "inbox" },
+  "inbox-offer": { screen: "inbox" },
+  "inbox-chat": { screen: "inbox" },
   // The session itself failed (its supervisor stopped with an error), and one worker that failed: failedScenes.ts.
   "session-failed": failedRoutes(REPO)["session-failed"],
   // Settings is tabs: the key and the sign-in are on Workers & providers, the health list on About.
@@ -325,10 +332,12 @@ if (scene === "knowledge-map") {
   daemon.data.decisions.push({ ...daemon.data.decisions[0], id: "daemon-reads", topic: "Read-only daemon access", scope: ["docs/**", "src/brindle/daemon/**"] });
 }
 // Resize coverage: a goal with enough rows to exercise both sidebar scrollers.
-if (scene === "sidebar-resize" && daemon.data.goal) {
-  daemon.data.goal.summary = "Make the desktop sidebar work at every window size";
-  daemon.data.goal.milestones = Array.from({ length: 15 }, (_, i) => ({
-    ...daemon.data.goal!.milestones[i % 5],
+if (scene === "sidebar-resize" && daemon.data.goal?.milestones) {
+  const goal = daemon.data.goal;
+  const milestones = goal.milestones!;
+  goal.summary = "Make the desktop sidebar work at every window size";
+  goal.milestones = Array.from({ length: 15 }, (_, i) => ({
+    ...milestones[i % 5],
     id: i + 1,
     position: i + 1,
     title: `Milestone ${i + 1}: verify the sidebar layout with several sessions`,
@@ -399,7 +408,7 @@ if (scene === "session-review" || scene.startsWith("session-review-diff")) {
   }
   if (daemon.data.goal) {
     daemon.data.goal.goal_phase = "ready_for_pr";
-    daemon.data.goal.milestones.forEach((m) => { m.status = "passed"; m.state = "passed"; });
+    daemon.data.goal.milestones?.forEach((m) => { m.status = "passed"; m.state = "passed"; });
   }
 }
 if (scene === "settings-login" || scene === "settings-signin") {
@@ -564,7 +573,12 @@ if (libraryScene) {
 // The Inbox's frames (shots/inbox.ts): the queue, news only, all clear, loading, many items.
 const inboxScene = scene.startsWith("inbox");
 if (inboxScene) {
-  daemon.data.inbox = scene === "inbox-clear" ? [] : scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
+  if (scene === "inbox-empty" || scene === "inbox-clear") daemon.data.inbox = [];
+  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon);
+  else daemon.data.inbox = scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
+  if (scene === "inbox-empty" && daemon.data.account?.signed_in) {
+    daemon.data.account = { ...daemon.data.account, orgs: [] };
+  }
   if (scene === "inbox" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
   else localStorage.removeItem("brindle.inbox.triage");
 }
@@ -580,6 +594,7 @@ if (scene === "team-brindle" || scene === "team-brindle-sam") teamBrindleScene(d
 if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (inboxScene) installThreads(client);
+if (inboxDesignSteps[scene] && scene !== "inbox-empty") installInboxThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });
@@ -724,7 +739,10 @@ const THEN: Record<string, () => void> = {
     void screenshot().then((shot) =>
       document.querySelector('[data-testid="terminal-surface"]')?.dispatchEvent(new DragEvent("dragenter", { dataTransfer: carrying(shot), bubbles: true, cancelable: true }))),
   // The Inbox with the comment thread open: read it and reply without leaving.
-  "inbox-thread": () => need(document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]'), "the comment row's summary").click(),
+  "inbox-thread": () => {
+    press("css:.iq-team-toggle");
+    need(document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]'), "the comment row's summary").click();
+  },
   // The PR diff in its Split layout.
   "session-review-diff-split": () => press("Split"),
 };
@@ -733,7 +751,7 @@ const THEN: Record<string, () => void> = {
 // sceneSteps.ts (the page-only scenes) or in OPENS and THEN above; sceneReady.ts runs it and marks the page ready
 // only once the scene's screen shows what it is named after.
 void sync.idle().then(() => {
-  const step = STEPS[scene] ?? {};
+  const step = inboxDesignSteps[scene] ?? STEPS[scene] ?? {};
   runScene(
     scene,
     {

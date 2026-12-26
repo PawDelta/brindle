@@ -490,7 +490,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             intent.prefetch(intent_turn, [row["words"] for row in messages], prefetch)
     for visual_id, rev in closed_prompts:
         bus.publish(db, "visual.dismissed", repo_root=ws.repo_root, root_id=root.id,
-                    visual=visual_id, rev=rev)
+                    visual=visual_id, rev=rev, visual_rev=rev)
     bus.publish(db, "visual.offer_resolved", repo_root=ws.repo_root, root_id=root.id)
     if not fold_only and (scope == "plan" or cancelled):
         from brindle import plans

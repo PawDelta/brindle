@@ -178,7 +178,7 @@ step(1, "UC-35 [dm] the owner starts a direct conversation with the member; it i
   await expect(row).toHaveAttribute("data-mark", "none");
 });
 
-step(1, "UC-20, UC-28 [picker, inbox] the owner @mentions the member from the picker; the member's Inbox has the row, Show opens it and Open goes to the message", async () => {
+step(1, "UC-20, UC-28 [picker, sidebar] the owner @mentions the member from the picker; it stays out of the member's Inbox and Chat opens the message", async () => {
   const owner = page("owner");
   await sidebarRow("owner", made.conv!).click();
   const box = owner.getByTestId("composer").locator("textarea");
@@ -191,19 +191,14 @@ step(1, "UC-20, UC-28 [picker, inbox] the owner @mentions the member from the pi
   await box.press("Enter");
   await expect(messageRow(owner, words)).toContainText("@member");
 
-  // The member, on the Inbox: one row for the mention, one line until Show.
+  // The mention has no Inbox row; the member reaches it through the channel in Chat.
   const member = page("member");
-  await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
-  const row = member.locator('[data-testid="chat-row"][data-kind="chat_mention"]').filter({ hasText: words });
-  await expect(row).toHaveAttribute("data-state", "unread");
-  await expect(row.locator('[data-field="body"]')).toHaveCount(0);
-  await row.getByTestId("chat-row-show").click();
-  await expect(row.locator('[data-field="body"]')).toContainText(words);
-
-  // Open: the channel, at the message.
-  await row.getByTestId("row-go").click();
+  await sidebarRow("member", made.conv!).click();
   await expect(member.locator(`[data-testid="chat-groups"] button[data-conv="${made.conv}"]`)).toHaveAttribute("aria-current", "page");
   await expect(messageRow(member, words)).toBeInViewport();
+  await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
+  await expect(member.locator('[data-testid="chat-row"][data-kind="chat_mention"]').filter({ hasText: words })).toHaveCount(0);
+  await expect(member.getByTestId("inbox-queue")).not.toContainText(words);
 });
 
 step(1, "UC-60 [sidebar] the owner's new message marks the channel bold on the member's sidebar; opening it clears the mark", async () => {
@@ -227,16 +222,15 @@ step(1, "UC-60 [sidebar] the owner's new message marks the channel bold on the m
 step(1, "UC-15 [search] the member searches the channel from its header and finds the owner's message, and jumps to it", async () => {
   const member = page("member");
   const header = member.getByTestId("channel-header");
-  await header.getByRole("button", { name: "Search" }).click();
-  const bar = member.getByTestId("search-bar");
-  await bar.getByRole("searchbox", { name: "Search messages" }).fill(made.first!.split(" ").slice(0, 4).join(" "));
-  const results = bar.getByRole("list", { name: "Results" });
+  const box = header.getByRole("searchbox", { name: "Search messages" });
+  await box.fill(made.first!.split(" ").slice(0, 4).join(" "));
+  const results = member.getByTestId("search-drop").getByRole("list", { name: "Results" });
   await expect(results).toHaveAttribute("data-state", "found");
   const hit = results.getByRole("button").filter({ hasText: made.first! });
   await expect(hit).toHaveCount(1);
   await hit.click();
   await expect(messageRow(member, made.first!)).toBeInViewport();
-  await header.getByRole("button", { name: "Search" }).click();
+  await box.press("Escape");
 });
 
 step(2, "UC-16, UC-19 [channel] the channel offers neither Active work nor Tell, on either screen", async () => {

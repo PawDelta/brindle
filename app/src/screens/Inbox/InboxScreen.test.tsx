@@ -11,6 +11,7 @@ import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO, paneEscalation, permission, permissionInTerminal, question, root, waiting, worker } from "../../test/fixtures";
 import { Permissions } from "../Settings/Permissions";
 import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
+import { useMarkVisualRead } from "../Session/Visuals/chrome";
 import { forgetReclaimable } from "../../store/storage";
 import { InboxScreen, type InboxScreenProps } from "./InboxScreen";
 import { tauriSink, watchInbox } from "./notify";
@@ -53,15 +54,18 @@ const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method ===
 /* The one queue row an item gets, whatever its kind (InboxQueue.tsx). */
 const card = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="inbox-row"][data-kind="${kind}"]`)!;
 /* The row open, where its answers are (one row is open at a time; the first waiting one opens by itself). */
-const openRow = (kind: string) => {
-  if (!card(kind).dataset.open) fireEvent.click(within(card(kind)).getByTestId("row-summary"));
-  return card(kind);
+const expandRow = (row: HTMLElement) => {
+  const fold = row.closest("[data-testid=inbox-team]")?.querySelector('[aria-expanded="false"].iq-team-toggle');
+  if (fold) fireEvent.click(fold);
+  if (!row.dataset.open) fireEvent.click(within(row).getByTestId("row-summary"));
+  return row;
 };
+const openRow = (kind: string) => expandRow(card(kind));
 const opened = async (kind: string) => {
   await waitFor(() => expect(card(kind)).toBeTruthy());
   return openRow(kind);
 };
-const done = (kind: string) => fireEvent.click(within(card(kind)).getByTestId("row-done"));
+const done = (kind: string) => fireEvent.click(within(openRow(kind)).getByTestId("row-done"));
 
 describe("inbox", () => {
   it.each([
@@ -82,7 +86,7 @@ describe("inbox", () => {
       : kind.startsWith("update-") ? await screen.findByTestId("app-update-card")
       : kind === "permission-group" ? await screen.findByRole("article", { name: pushes.title })
       : kind.startsWith("permission") ? await screen.findByTestId("permission-card")
-      : await waitFor(() => { expect(card(kind)).toBeTruthy(); return card(kind); });
+      : await opened(kind);
     // A queue row: Done (an org notice: Mark read, its one action); a card of its own: Dismiss, or for a
     // permission request Later (it stays until it is answered).
     if (target.dataset.testid === "inbox-row") expect(within(target).getByTestId(kind === "org_notice" ? "row-go" : "row-done")).toBeTruthy();
@@ -213,7 +217,7 @@ describe("inbox", () => {
     const counts: number[] = [];
     onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
     await waitFor(() => expect(card("pr_ready")).toBeTruthy()); await act(async () => sync.idle()); vi.spyOn(client, "inbox").mockImplementation(() => new Promise((resolve) => reads.push(resolve))); act(() => { void sync.refresh(); });
-    expect(within(card("pr_failed")).getByTestId("row-done")).toBeTruthy();
+    expect(within(openRow("pr_failed")).getByTestId("row-done")).toBeTruthy();
     done("pr_ready");
     await waitFor(() => expect(posts(daemon)).toEqual([{ method: "POST", path: "/inbox/sup1/pr-not-now", query: {}, body: {} }]));
     await waitFor(() => expect(card("pr_ready")).toBeNull());
@@ -324,9 +328,9 @@ describe("inbox", () => {
     const { sync, onNavigate } = mount(daemon);
     await opened("review_requested");
     expect(card("changes_requested").textContent).toContain(changes.excerpt);
-    fireEvent.click(within(card("review_requested")).getByRole("button", { name: /^Review/ }));
+    fireEvent.click(within(card("review_requested")).getByTestId("review-in-library"));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: "lib-1", title: "Org presets" });
-    fireEvent.click(within(card("changes_requested")).getByTestId("row-go"));
+    fireEvent.click(within(openRow("changes_requested")).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "docs", doc: "lib-2" });
     sync.stop();
   });
@@ -342,12 +346,13 @@ describe("inbox", () => {
     const { onOpen } = mount(daemon, daemon.client(), { openUrl });
     await waitFor(() => expect(card("pr_ready")).toBeTruthy());
     // Waits first (what's stopped leads), the notice under From the team.
-    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "waiting", "pr_ready"]);
+    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "waiting"]);
+    expect(screen.getByTestId("inbox-own").contains(card("pr_ready"))).toBe(true);
     expect(screen.getByTestId("inbox-team").contains(card("org_notice"))).toBe(true);
     // The PR brindle prepared (its checks passed, nothing pushed): one press of Open PR opens it, no review sheet.
     expect(card("pr_ready").textContent).toContain("PR ready");
     expect(card("pr_ready").textContent).toContain("Ship ls --json");
-    expect(within(card("pr_ready")).getByTestId("row-done")).toBeTruthy();
+    expect(within(openRow("pr_ready")).getByTestId("row-done")).toBeTruthy();
     daemon.readyForPr("sup1");
     fireEvent.click(within(card("pr_ready")).getByRole("button", { name: "Open PR" }));
     expect(within(card("pr_ready")).getByRole("button", { name: "Opening…" })).toHaveProperty("disabled", true);
@@ -359,7 +364,7 @@ describe("inbox", () => {
     expect(card("pr_opened").textContent).toContain("PR opened");
     expect(card("pr_opened").textContent).toContain("#1 Ship ls --json");
     expect(within(card("pr_opened")).queryByRole("button", { name: "Review & open PR" })).toBeNull();
-    expect(within(card("pr_opened")).getByTestId("row-done")).toBeTruthy();
+    expect(within(openRow("pr_opened")).getByTestId("row-done")).toBeTruthy();
     fireEvent.click(within(card("pr_opened")).getByRole("button", { name: "Open on GitHub" }));
     expect(openUrl).toHaveBeenCalledWith("https://github.com/example/proj/pull/1");
     expect(onOpen).not.toHaveBeenCalled();
@@ -381,7 +386,7 @@ describe("inbox", () => {
 
     // An org notice has no session: a row to read, with Mark read as its one action.
     expect(within(card("org_notice")).queryByTestId("open-session")).toBeNull();
-    fireEvent.click(within(card("org_notice")).getByTestId("row-go"));
+    fireEvent.click(within(openRow("org_notice")).getByTestId("row-go"));
     await waitFor(() => expect(posts(daemon).filter((p) => p.path.startsWith("/inbox/"))).toEqual([
       { method: "POST", path: "/inbox/sup1/pr-not-now", query: {}, body: {} },   // opening the PR on GitHub dismissed its row
       { method: "POST", path: "/inbox/n-18/read", query: {}, body: {} }]));
@@ -455,10 +460,10 @@ describe("inbox", () => {
     const flowA = screen.getByText("Flow A").closest<HTMLElement>("[data-testid=inbox-row]")!;
     // A visual opens its reader, never its session.
     expect(within(flowA).queryByTestId("open-session")).toBeNull();
+    expect(within(within(flowA).getByTestId("row-summary")).queryByRole("button")).toBeNull();
+    expandRow(flowA);
     fireEvent.click(await within(flowA).findByRole("button", { name: "Open visual" }));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "v_8f2c" });
-    // A closed row's action is a plain button: green follows the open row only.
-    expect(within(flowA).getByTestId("row-go").className).toContain("btn-secondary");
     await act(async () => {
       // While the reader was open, its notice was read and the decision was answered.
       daemon.data.inbox = [visualB, question];
@@ -468,6 +473,52 @@ describe("inbox", () => {
     expect(screen.queryByText("Flow A")).toBeNull();
     expect(screen.getByText("Flow B")).toBeTruthy();
     expect(screen.queryByText("Pick a flow")).toBeNull();
+  });
+
+  it.each([
+    ["a read doc leaves the Inbox before any event says so", {}, false],
+    ["a question stays once read, until it is answered", { options: [{ id: "a", label: "A" }] }, true],
+    ["a doc published again since stays", { unread: true }, true],
+    ["a doc whose newer card came before the older read's reply stays", {}, true, 2],
+  ])("%s", async (_, reply, stays, newest = 1) => {
+    const visual: VisualDTO = { id: "v_8f2c", session: "sup1", kind: "visual", title: "Flow A", rev: 1, unread: true, by: "sup1", created_at: now, kept: false };
+    const item: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: visual.id, visual_rev: 1, reason: "visual is ready", detail: "Flow A" };
+    const compare: InboxItemDTO = { kind: "plan_compare", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: visual.id, request_id: "1", reason: "compare", detail: "Flow A" };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [item, compare] });
+    const client = daemon.client();
+    const { store, sync } = mount(daemon, client);
+    const read = vi.spyOn(client, "markVisualRead").mockImplementation(async () => {
+      // The Inbox is read again before the reply lands, and no publication event has come.
+      daemon.data.inbox = [{ ...item, visual_rev: newest }, compare];
+      await sync.refresh();
+      return { ...visual, unread: false, ...reply };
+    });
+    await waitFor(() => expect(card("visual")).toBeTruthy());
+    const Reader = () => { useMarkVisualRead(client, visual); return null; };
+    await act(async () => { render(inTestContext(<Reader />, { client, store })); });
+    await act(async () => { await read.mock.results[0]!.value; });
+    // Another task about the same visual is its own card, not this read's to clear.
+    expect(store.getState().inbox.some((i) => i.kind === "plan_compare")).toBe(true);
+    const waits = () => store.getState().inbox.some((i) => i.kind === "visual");
+    expect(waits()).toBe(stays);
+    if (newest === 1) return;
+    // The older read's own event, later still and with an Inbox read out, takes neither the card nor its row in that read.
+    const reads: ((items: InboxItemDTO[]) => void)[] = [];
+    const held = vi.spyOn(client, "inbox").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
+    const readEvent = (rev?: number) => daemon.publish("visual.read", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, visual_rev: rev, pending: false } });
+    // Nor does an older plan verdict whose plan had edits of its own, or either one recorded before events named the card's revision.
+    const verdict = (visual_rev?: number) => daemon.publish("visual.answered", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev: 3, visual_rev, option: "redirected" } });
+    await act(async () => { void sync.refresh(); readEvent(1); readEvent(); verdict(1); verdict(); });
+    expect(waits()).toBe(true);
+    await act(async () => reads[0]!(daemon.data.inbox));
+    expect(waits()).toBe(true);
+    // The newer revision's read stands, though an older one's event comes after it: the read still out can't put it back.
+    await act(async () => { readEvent(2); readEvent(1); });
+    await act(async () => reads[1]!(daemon.data.inbox));
+    expect(waits()).toBe(false);
+    held.mockRestore();
+    daemon.data.inbox = [];
+    await act(async () => { reads.slice(2).forEach((resolve) => resolve([])); await sync.idle(); });
   });
 
   it("a waiting plan opens in the planning view and offers no approve/deny here", async () => {
@@ -538,7 +589,7 @@ describe("inbox", () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [], inbox: [visualItem] });
     mount(daemon);
     await screen.findAllByTestId("inbox-row");
-    expect((within(card("visual")).getByRole("button", { name: "Open visual" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(openRow("visual")).getByRole("button", { name: "Open visual" }) as HTMLButtonElement).disabled).toBe(true);
     expect(card("visual").textContent).not.toContain("answered in its session");
   });
 
@@ -651,7 +702,7 @@ describe("inbox", () => {
     await waitFor(() => expect(within(card("proposed_checks")).getByRole("alert").textContent).toContain("no agent sup1"));
     // A branch to review only goes to the session.
     expect(within(card("review")).queryByRole("button", { name: /Request review|Merge/ })).toBeNull();
-    fireEvent.click(within(card("review")).getByTestId("row-go"));
+    fireEvent.click(within(openRow("review")).getByTestId("row-go"));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
   });
 

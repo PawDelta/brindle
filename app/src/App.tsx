@@ -79,6 +79,7 @@ import { confirmLeave, hasUnsaved } from "./media/composer/guard";
 import { SessionScreen } from "./screens/Session";
 import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
+import { IndexedDocument } from "./screens/Knowledge/IndexedDocument";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
 import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
@@ -207,6 +208,10 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
   const openAccount = () => navigate({ screen: "account" });
   switch (route.screen) {
     case "knowledge":
+      if (typeof route.doc === "number" && route.repo) {
+        return <IndexedDocument key={JSON.stringify([route.repo, route.doc, route.section])} client={client}
+          repo={route.repo} id={route.doc} section={route.section} onBack={() => navigate({ screen: "inbox" })} />;
+      }
       return (
         <KnowledgeScreen
           key={`${route.doc ?? ""}|${route.session ?? ""}`}
@@ -233,6 +238,8 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         />
       );
     case "shared-design":
+      if (route.localPlan) return <LibraryDesign key={route.doc} client={client} docId={route.doc} title={route.title}
+        repo={route.repo} localPlan onBack={() => navigate(route.from ?? { screen: "inbox" })} backLabel="Inbox" hideSidebar />;
       return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} fromWorkRequest={!!route.workRequest} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "doc-link":
       return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;

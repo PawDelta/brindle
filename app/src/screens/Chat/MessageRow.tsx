@@ -182,7 +182,13 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
       }}>
         <textarea className={`${field} min-h-16`} aria-label="Edit message" value={editing} autoFocus
           onChange={(e) => setEditing(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEditing(null); } }} />
+          onKeyDown={(e) => {
+            if (e.key === "Escape") { e.stopPropagation(); setEditing(null); return; }
+            // As in the composer: Enter sends, Shift+Enter adds a line, an input method's Enter is its own.
+            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            if (!busy) e.currentTarget.form?.requestSubmit();
+          }} />
         <div className="flex gap-2">
           <button type="submit" className={main} disabled={busy || !editing.trim()}>Save</button>
           <button type="button" className={quiet} onClick={() => setEditing(null)}>Cancel</button>
