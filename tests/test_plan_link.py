@@ -671,3 +671,15 @@ def test_a_link_that_starts_the_build_sends_the_comments_a_build_would(db, sessi
     po.link_session(db, pid, target)        # again: sent once
     told = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (target,))]
     assert sum("Name the owner." in body for body in told) == 1
+
+
+def test_a_link_never_replaces_a_newer_version_the_library_has_not_got(db, session, board):
+    """Version 2 was approved and is building here before the Library heard of it."""
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = po.import_plan(db, DOC, {**VIEW, "markdown": VIEW["markdown"] + "\n\nNewer."}, ownership("build"),
+                         root_id=boss.id)
+    db.conn.execute("UPDATE plan_versions SET library_rev=NULL WHERE plan_id=?", (pid,))
+    refused(po.CONFLICT, lambda: po.link_session(db, DOC, "other"))
+    assert "Newer." in plans.get(db, pid)["markdown"] and plans.get(db, pid)["root_id"] == boss.id
+    assert "POST" not in [method for method, _ in board.calls]

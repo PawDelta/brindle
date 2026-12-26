@@ -405,13 +405,17 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None, client=None, s
     none of its versions is at ``rev``, and as ``plans.build`` refuses otherwise. Answered with the
     block as stored here once it is built, its author the share's account; the board reads the
     Library again after it. A plan marked shipped is claimed on the Library first, which moves it back."""
-    from brindle import approval_sources, plan_parts, plans
+    from brindle import approval_sources, plan_parts, plans, visuals
 
     row = _version_written_here(db, doc_id, rev)
     if row["state"] == plans.V_BUILDING and plan_parts.unclaimed(db, row["id"]):
         return _take_written_here(db, doc_id, rev, None, reply=reply,   # every part was put back: built whole again
                                   client=client, store=store)
-    if row["state"] == plans.V_SHIPPED:
+    if row["state"] == plans.V_SHIPPED:     # what its own Build refuses, first: the mark stays then
+        p, latest = plans._row(db, row["id"]), db.latest_plan_version(row["id"])
+        visuals._unlocked(p["root_id"])
+        _refuse_open_draft(db, p, latest)
+        _refuse_as_built(latest)
         block = _server(BUILD, doc_id, {"rev": rev}, client=client, store=store)
         apply_ownership(db, row["id"], block)
         _drop_own_mark(db, row["id"], block)
@@ -3000,6 +3004,19 @@ def _refuse_as_built_there(db, doc_id: str, view: dict) -> None:
         raise plans.nothing_to_build()
 
 
+def _same_text(p: dict, new: dict) -> bool:
+    """Whether copy ``p`` reads as the Library's revision ``new`` (``_content``) does."""
+    return (p["markdown"], p["split"], p["decisions"]) == (new["markdown"], new["split"], new["decisions"])
+
+
+def _refuse_unsent(p: dict, v: dict | None, new: dict) -> None:
+    """Refuse a link that would put the Library's revision ``new`` over ``v``, a version of copy ``p``
+    that hasn't reached the Library: the session would build the older plan."""
+    if p["state"] != TAKEN and v is not None and v["library_rev"] is None and not _same_text(p, new):
+        raise ServiceError(CONFLICT, f"Version {v['version']} of this plan hasn't reached the Library yet, which "
+                           "still has an earlier one. Link it again once it has.", 409)
+
+
 def _revised_since(v: dict | None, rev: int) -> bool:
     """Whether the Library's revision ``rev`` is newer than ``v``, a version here that is as built."""
     return (v is not None and v["as_built_commit"] is not None and type(v["library_rev"]) is int
@@ -3038,8 +3055,10 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
         view = _read_design(doc_id, client=client, store=store)
         if type(view.get("rev")) is not int:
             raise ServiceError("upstream", "The Library's answer couldn't be read.", 502)
-        _content(view)                          # an unreadable revision stops here, before the claim
+        new = _content(view)                    # an unreadable revision stops here, before the claim
         _refuse_as_built_there(db, doc_id, view)
+        if pid is not None:
+            _refuse_unsent(p, latest, new)
         detail = _detail(doc_id, client=client, store=store)
         view = {**view, "title": detail.get("title")}
         repo_root = None
@@ -3112,8 +3131,9 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
         rev = p["rev"]
         stale = view is not None and (v is None or v["library_rev"] != view["rev"] or plans._draft_open(p, v))
         revised = view is not None and _revised_since(v, view["rev"])
-        if stale and not revised and v is not None and not plans._draft_open(p, v) and (
-                p["markdown"], p["split"], p["decisions"]) == (new["markdown"], new["split"], new["decisions"]):
+        if stale and not revised:
+            _refuse_unsent(p, v, new)   # again: it may have been approved during the Library calls
+        if stale and not revised and v is not None and not plans._draft_open(p, v) and _same_text(p, new):
             c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=? AND version=?",
                       (view["rev"], plan_id, v["version"]))
             stale = False

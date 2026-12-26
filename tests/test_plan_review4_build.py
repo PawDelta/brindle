@@ -4,8 +4,9 @@ signed-out Release or Assign stops no worker."""
 
 import pytest
 
-from brindle import plans
+from brindle import plan_docs, plans
 from brindle import plan_ownership as po
+from brindle.approval_sources import PERSON_IN_APP
 from brindle.pro import shared_docs
 from brindle.service.dto import PlanOwnershipReplyDTO
 from brindle.service.errors import ServiceError
@@ -69,5 +70,10 @@ def test_build_on_a_plan_shipped_mid_build_moves_it_back_to_that_build(db, sessi
         return back
 
     monkeypatch.setattr(po, "_server", server)
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    with pytest.raises(ServiceError):               # refused here, so nothing is asked of the Library
+        po.build_from_board(db, "doc", 1)
+    assert not claims and po.is_shipped(db, pid)
+    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
     po.build_from_board(db, "doc", 1)
     assert claims == [{"rev": 1}] and plans.phase(db, pid) == "building"
