@@ -330,15 +330,21 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     import time as t
     from types import SimpleNamespace
 
-    from brindle import watch_costs
+    from brindle import tmux, watch_costs
     from brindle.db import Agent, Workspace
     start = 1_700_000_000.0
     n, now, db, ticks, reads, shown_at = collections.Counter(), [start], DB(), [0], [], []
-    viewing, back = [""], []
+    viewing, back, stale_touches = [""], [], []
+
+    def panes():
+        found = tmux.PaneSnapshot(tmux.current_server())
+        found.update({"%5": True} if ticks[0] < 32 else {})
+        return found
     hit = lambda name: lambda *a, **k: n.update([name])  # noqa: E731
     # Another session of the repo at work, outside this sidebar's own tree.
     db.add_workspace(Workspace("w", "/repo", "w", "main", "main", None, "/repo", None, "", 0))
-    db.add_agent(Agent("other", "w", "supervisor", "claude", None, "interactive", "processing", "%5", None, 0))
+    db.add_agent(Agent("other", "w", "supervisor", "claude", None, "interactive", "processing", "%5", None, 0,
+                       tmux_server=tmux.current_server()))
 
     class Scr:
         timeout = clear = lambda *a: None
@@ -355,6 +361,8 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
                 shown_at.append((now[0], len(reads), n.copy()))
             if ticks[0] == 32:   # and leaves; nothing is committed from here on
                 viewing[0] = ""
+            if ticks[0] in (65, 90):   # the other agent's pane is long gone, its row still "processing"
+                stale_touches.append(n["touch"])
             if ticks[0] == 91:
                 viewing[0] = "tty"
                 back.append((now[0], len(reads)))
@@ -368,7 +376,7 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
         "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
         "brindle.watch_costs.local": lambda *a: watch_costs.Local(), "brindle.watch.render": lambda *a, **k: [],
         "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
-        "brindle.tmux.list_panes": dict, "brindle.tmux.shared_panes": dict,
+        "brindle.tmux.list_panes": panes, "brindle.tmux.shared_panes": panes,
         "brindle.agents.sidebar_root": lambda pane: "lead", "brindle.agents.sidebar_come_home": hit("home"),
         "brindle.agents.quit_later": lambda root: None, "brindle.check_scope.deliver_notice": hit("notice"),
         "brindle.view.snapshot": lambda *a, **k: reads.append(now[0]) or [],
@@ -385,6 +393,7 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     assert reads[0] == appeared and n["paint"] >= 1
     returned, before = back[0]
     assert reads[before] == returned
+    assert stale_touches[0] == stale_touches[1]
 
 
 @pytest.mark.parametrize("answer, seen", [

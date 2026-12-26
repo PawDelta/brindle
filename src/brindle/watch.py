@@ -1074,12 +1074,20 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         if sidebar and seen_by == "":
             # Nobody is looking: no read and no drawing. What acts outside the
             # pane ran above; the org poll's pace still follows working agents.
-            if poller is not None and any(
-                    a.status in ("processing", "starting")
-                    for ws in view.session_workspaces(db, repo_root) for a in db.list_agents(ws.id)):
-                from brindle.pro import status as org_status
+            busy = [a for ws in view.session_workspaces(db, repo_root) for a in db.list_agents(ws.id)
+                    if a.status in ("processing", "starting") and not view.past_worker(a)] \
+                if poller is not None else []
+            if busy:
+                # A row may outlive its pane: only a running agent counts, as in
+                # the view. The panes are the look's, listed once a minute.
+                try:
+                    alive = view.live_agents(db, look.take(time.time()))
+                except tmux.TmuxError:
+                    alive = set()
+                if any(a.id in alive for a in busy):
+                    from brindle.pro import status as org_status
 
-                org_status.touch()
+                    org_status.touch()
             key = _read_key(stdscr, state)
             version = db.data_version()
             quiet, unseen_version = version == unseen_version, version
