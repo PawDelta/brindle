@@ -43,9 +43,6 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   // Engine is placed by its newest design, the one pinned above.
   expect([...screen.getByTestId("library-list").querySelectorAll("section[data-group]")].map((s) => s.getAttribute("aria-label"))).toEqual(["Needs you", "pawdelta / Engine", "pawdelta / Desktop app", "Not in a folder"]);
   expect(rows()).toEqual(["cloud", "outbox", "coedit", "release"]);
-  // Only what waits on the person has the needs-you mark by its title, here and on the board.
-  const marked = (root: HTMLElement) => [...root.querySelectorAll('[data-doc]:has([data-mark="needs"])')].map((one) => one.getAttribute("data-doc"));
-  expect(marked(screen.getByTestId("library-list"))).toEqual(["cloud"]);
   expect(row("cloud").querySelector("[data-stage]")!.getAttribute("data-stage")).toBe("needs-you");
   expect(row("cloud").querySelector("[data-signed]")!.getAttribute("data-signed")).toBe("1/2");
   // Open choices: a shared design's own (one of two unconfirmed), and a local plan's.
@@ -83,7 +80,6 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   expect(trackerMark?.getAttribute("data-state")).toBe("dot");
   expect(within(screen.getByRole("region", { name: "Building" })).getByRole("img", { name: "1 of 2 tasks merged" })).toBeTruthy();
   expect(all.querySelector('[data-doc="cloud"]')!.getAttribute("data-needs-you")).toBe("review");
-  expect(marked(all)).toEqual(["cloud"]);
 });
 
 it("shows a personally filed team share on the team board for its author and teammate", async () => {

@@ -9,7 +9,6 @@ import type { AnalysisDoc, BulkDocResult, BulkDocsRequest, DaemonClient, DocScop
 import type { RepoDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { FolderIcon, LockIcon } from "../../components/icons";
-import { StateMark } from "../../components/StateMark";
 import { button, card, danger, notice, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import { changedAgo, folderTree, isPlanDoc, needsYou, openItems, scopeName, scopeSpec, stageOf, versionLine, withScopes, type DesignRecord, type DocGroup, type PlacedFolder, type Queue } from "./libraryStages";
@@ -19,7 +18,7 @@ import { archiveCall, ArchivedVersions, PlanArchiveAction, scopeLabel, SignOffs,
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_150px_120px_150px_124px_76px] items-center gap-x-4 px-8";
 // A 1400px window leaves 990px for the Library: beside the 400px sidebar, inside its card's margin and border.
 const TABLE_MIN_WIDTH = 990;
-const checkbox = "absolute left-1.5 top-1/2 z-1 size-4 -translate-y-1/2 accent-pass";
+const checkbox = "absolute left-2 top-1/2 z-1 size-4 -translate-y-1/2 accent-pass";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -90,9 +89,7 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, archi
   );
   const rowClass = `${stacked ? "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-s2 gap-y-1 px-8" : COLUMNS} w-full py-[9px] text-left hover:bg-surface-2`;
   const title = (
-    <span data-field="title" className="relative block min-w-0">
-      {/* In the margin, so every title starts at the same place. */}
-      {need && <StateMark mark="needs" className="absolute -left-[11px] top-1.5 size-2!" />}
+    <span data-field="title" className="block min-w-0">
       <span data-plan-title className={`block text-[13.5px] font-semibold text-ink ${stacked ? "wrap-anywhere" : "truncate"}`}>{doc.title || doc.id}</span>
       {(match || doc.summary) && <span className="block truncate text-[12.5px] text-ink-3">{match || doc.summary}</span>}
       {plan && <VersionTag line={versions} />}
