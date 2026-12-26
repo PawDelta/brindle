@@ -70,6 +70,7 @@ import { InboxScreen } from "./screens/Inbox";
 import { InboxDesign } from "./screens/Inbox/InboxDesign";
 import { KnowledgeScreen } from "./screens/Knowledge";
 import { NewSession } from "./screens/New";
+import { createNewDraft, NewDraftContext } from "./screens/New/draft";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
 import { MediaScreen, MediaSidebar, useMediaEnabled } from "./media";
@@ -406,6 +407,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     const at = moves.current;
     return () => moves.current === at;
   }, []);
+  const [newDraft] = useState(createNewDraft);
   // Warnings of starts and resumes that went through, until dismissed: they stay across pages.
   const [warnings, setWarnings] = useState<string[]>([]);
   const warn = useCallback((notes: Note[]) => {
@@ -514,6 +516,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   return (
     <StayContext.Provider value={stay}>
     <WarnContext.Provider value={warn}>
+    <NewDraftContext.Provider value={newDraft}>
     <TerminalProvider client={client} here={here}>
       <AppUpdateProvider updates={appUpdates}>
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
@@ -605,6 +608,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       </AppCovered.Provider>
       </AppUpdateProvider>
     </TerminalProvider>
+    </NewDraftContext.Provider>
     </WarnContext.Provider>
     </StayContext.Provider>
   );
