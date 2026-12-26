@@ -128,43 +128,50 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
     return () => { live = false; };
   }, [client, conv, currentAccount, open]);
 
-  // A delete or offline sweep can change the cache without changing any conversation row.
-  // Match the answer during render so even the first render after the event hides old snippets.
   const query = q.trim();
-  const request = useMemo(() => ({ client, query, where, sender, since, thread, gen, reread }),
-    [client, query, where, sender, since, thread, gen, reread]);
-  // The team server's request is keyed by what it searches and by the cache's sweeps only: an ordinary message event
-  // redoes the device's search but neither restarts the pause nor drops a fuller answer already on its way. A sweep
-  // can remove rows the server's answer was built from, so it restarts the request and drops the answer.
+  // Ordinary message events refresh the device search. Only a sweep or a change to what's searched
+  // restarts the server pause.
   const fullRequest = useMemo(() => ({ client, query, where, sender, since, thread, swept }),
     [client, query, where, sender, since, thread, swept]);
-  // The device's answer at once, then the team server's fuller one (null: the server could not be asked). Each is
-  // kept with the request it answers, so an answer for a query or filters since changed is never shown.
+  const request = useMemo(() => ({ fullRequest, gen, reread }), [fullRequest, gen, reread]);
+  // Match against the current request during render so a cache change immediately hides old snippets.
   const [answer, setAnswer] = useState<{ request: typeof request; hits: ChatHitDTO[] | null }>();
-  const [fuller, setFuller] = useState<{ request: typeof fullRequest; hits: ChatHitDTO[] | null }>();
+  const [fuller, setFuller] = useState<{ request: typeof fullRequest; reached: boolean }>();
+  const device = useRef<{ request: typeof request; read(): void; show(hits: ChatHitDTO[]): void } | null>(null);
   const current = answer?.request === request ? answer : undefined;
   const full = fuller?.request === fullRequest ? fuller : undefined;
-  const failed = current?.hits === null && !full?.hits;
-  const shown = full?.hits ?? current?.hits;
+  const failed = current?.hits === null && !full?.reached;
+  const shown = current?.hits;
   const hits = shown?.filter((hit) => {
     const at = hit.conv && names[hit.conv];
     return at && (hit.root ?? hit.seq ?? 0) >= (at.floor ?? 0);
   });
 
   useEffect(() => {
-    const { client, query, where, sender, since, thread } = request;
+    const { client, query, where, sender, since, thread } = request.fullRequest;
     const account = currentAccount();
     if (!query || !account) return;
-    let live = true;
     const filters: ChatSearchFilters = {
       conv: where, sender: sender || undefined, thread: thread || undefined,
       after: since ? Math.floor(Date.now() / 1000) - Number(since) : undefined,
     };
-    client.chatSearch(query, filters, account).then(
-      (got) => { if (live && currentAccount()) setAnswer({ request, hits: got.hits }); },
-      () => { if (live && currentAccount()) setAnswer({ request, hits: null }); },
-    );
-    return () => { live = false; };
+    let version = 0;
+    const read = () => {
+      const started = ++version;
+      const finish = (hits: ChatHitDTO[] | null) => {
+        if (started === version && currentAccount()) setAnswer({ request, hits });
+      };
+      client.chatSearch(query, filters, account).then((got) => finish(got.hits), () => finish(null));
+    };
+    device.current = {
+      request, read,
+      show(hits) {
+        version++;  // A device read already in flight can predate these hits.
+        setAnswer({ request, hits });
+      },
+    };
+    read();
+    return () => { version++; device.current = null; };
   }, [request, currentAccount]);
 
   useEffect(() => {
@@ -177,9 +184,20 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
       after: since ? Math.floor(Date.now() / 1000) - Number(since) : undefined, server: 1,
     };
     const pause = setTimeout(() => {
+      const asked = device.current?.request;
       client.chatSearch(query, filters, account).then(
-        (got) => { if (live && currentAccount()) setFuller({ request: fullRequest, hits: got.source === "server" ? got.hits : null }); },
-        () => { if (live && currentAccount()) setFuller({ request: fullRequest, hits: null }); },
+        (got) => {
+          const latest = device.current;
+          if (!live || !currentAccount() || latest?.request.fullRequest !== fullRequest) return;
+          const reached = got.source === "server";
+          setFuller({ request: fullRequest, reached });
+          if (!reached) return;
+          // The server search fills the device's cache. Read it again if an event changed it
+          // while the server search was in flight.
+          if (latest.request === asked) latest.show(got.hits);
+          else latest.read();
+        },
+        () => { if (live && currentAccount()) setFuller({ request: fullRequest, reached: false }); },
       );
     }, SERVER_PAUSE_MS);
     return () => { live = false; clearTimeout(pause); };
@@ -261,7 +279,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
           {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
         {hits && (
           <ul id={resultsId} ref={list} className="-mx-2 mt-1 grid max-h-[min(44vh,400px)] grid-cols-[minmax(0,1fr)] gap-px overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
-            {hits.length === 0 && full && <li className="px-2 pt-1.5 text-sm text-ink-3">{full.hits ? "Nothing found." : "Nothing found on this device."}</li>}
+            {hits.length === 0 && full && <li className="px-2 pt-1.5 text-sm text-ink-3">{full.reached ? "Nothing found." : "Nothing found on this device."}</li>}
             {hits.map((h) => {
               const at = h.conv ? names[h.conv] : undefined;
               return (
