@@ -354,6 +354,7 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
     many were applied."""
     applied, paths = 0, []
     deleted = []
+    request_changed = False
     with db.tx() as c:
         c.execute("INSERT INTO chat_convs (org, conv) VALUES (?, ?) ON CONFLICT (org, conv) DO NOTHING", (org, conv))
         if floor:
@@ -390,13 +391,45 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
                 # then its cached fields are unknown (``CONV_REREAD``).
                 c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
                           (org, conv, CONV_REREAD, seq))
+            elif event.get("t") == "request" and not event.get("deleted"):
+                request_changed = True
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
     _forget_excerpts(db, owner, org, conv, deleted)
+    if owner and request_changed:
+        # The feed may already have been read before this request event was cached.
+        from brindle import bus, inbox_team
+
+        bus.publish(db, inbox_team.CHANGED)
     if paths:
         sweep_files(db, org)
     return applied
+
+
+def request_wait_endings(db: DB, org: str, owner: str, since: int) -> dict[tuple[str, str], int]:
+    """The latest cached transition that ended each kind of wait, at or after ``since``."""
+    me = person(db, org, "me")
+    if not isinstance(me, dict) or me.get("sub") != owner:
+        return {}
+    out = {}
+    for at, payload in db.conn.execute(
+        "SELECT at, message FROM chat_messages WHERE org=? AND at>=? AND kind='request'"
+        " AND thread=0 AND deleted=0 AND message<>'' ORDER BY at", (org, max(since, 1)),
+    ):
+        event = json.loads(payload)
+        request = event.get("request")
+        if not isinstance(request, str):
+            continue
+        state = event.get("state")
+        terminal = state in ("canceled", "rejected", "completed", "failed")
+        if terminal:
+            out[request, "terminal"] = at
+        if state in ("accepted", "working"):
+            out[request, "work_request"] = at
+        if event.get("action") == "answer":
+            out[request, "question"] = at
+    return out
 
 
 def pending_rereads(db: DB, org: str, conv: str) -> list[tuple[int, int]]:

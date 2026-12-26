@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from test_inbox_waiting import add_plan  # noqa: F401 - shared plan fixture
 
-from brindle import inbox_team, inbox_team_work
+from brindle import bus, chat_cache, inbox_team, inbox_team_work
 from brindle.daemon import lifecycle
 from brindle.pro import auth, review_queue
 from brindle.service import inbox
@@ -241,6 +241,77 @@ def test_live_inbox_feed_can_advance_beyond_the_last_shared_read(db, server):
     lifecycle._poll_team_waits()
     row, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:new"]
     assert row.inbox_group == "needs_you"
+
+
+@pytest.mark.parametrize("action, state, role", [
+    ("delete", "canceled", "assignee"),
+    pytest.param("answer", "working", "sender",
+                 marks=pytest.mark.variant("an answered clarification cannot become a waiting card again")),
+])
+def test_cached_request_settlement_outlasts_stale_team_waits(db, server, action, state, role):
+    question = role == "sender"
+    wait = (dict(work("audit", actor="person:me", waiter="person:ana"), need="question", request_state="working")
+            if question else work("audit"))
+    chat_cache.set_person(db, "team", "me", {"sub": "me"})
+    server.received = [wait]
+    server.feed = [request_card("audit", role, waiting=True)]
+    lifecycle._poll_review_queue()
+    lifecycle._poll_team_waits()
+
+    def cards():
+        return [item for item in inbox.items(db, None) if item.chat and item.chat.request == "audit"]
+
+    assert [card.chat.waiting for card in cards()] == [True]
+    server.feed = [request_card("audit", role, waiting=False)] if question else []
+    lifecycle._poll_review_queue()
+    before = len(bus.tail(db, kinds=(inbox_team.CHANGED,)))
+    chat_cache.apply_events(db, "team", "channel", [
+        {"t": "request", "request": "audit", "state": state, "action": action, "seq": 1,
+         "at": 1798286700 if question else 1798286400},
+    ])
+    assert [card.chat.waiting for card in cards()] == ([False] if question else [])
+    assert len(bus.tail(db, kinds=(inbox_team.CHANGED,))) > before
+
+    server.status = 503
+    lifecycle._poll_team_waits()
+    assert [card.chat.waiting for card in cards()] == ([False] if question else [])
+
+    server.status = 200
+    if question:
+        wait["since"] = "2026-12-26T12:10:00Z"
+        lifecycle._poll_team_waits()
+        assert [card.chat.waiting for card in cards()] == [True]
+    else:
+        server.received = [work("audit-again")]
+        lifecycle._poll_team_waits()
+        assert any(item.chat and item.chat.request == "audit-again" for item in inbox.items(db, None))
+
+
+def test_newer_feed_answer_takes_precedence_over_an_old_clarification(db, server):
+    server.received = [dict(work("audit", actor="person:me", waiter="person:ana"),
+                            need="question", request_state="working")]
+    server.feed = [request_card("audit", "sender", waiting=True)]
+    lifecycle._poll_review_queue()
+    lifecycle._poll_team_waits()
+
+    server.feed[0].update(waiting=False, created_at=1798286700)
+    lifecycle._poll_review_queue()
+    card, = [item for item in inbox.items(db, None) if item.chat and item.chat.request == "audit"]
+    assert not card.chat.waiting
+
+
+def test_completed_sent_work_leaves_the_shelf_despite_a_failed_waits_read(db, server):
+    chat_cache.set_person(db, "team", "me", {"sub": "me"})
+    server.sent = [dict(work("audit"), request_state="working")]
+    lifecycle._poll_team_waits()
+    assert [item.request_id for item in sent(db)] == ["audit"]
+
+    chat_cache.apply_events(db, "team", "channel", [
+        {"t": "request", "request": "audit", "state": "completed", "action": "complete", "seq": 1, "at": 1798286700},
+    ])
+    server.status = 503
+    lifecycle._poll_team_waits()
+    assert sent(db) == []
 
 
 def test_wait_metadata_does_not_restore_a_dismissed_work_request(db, server):

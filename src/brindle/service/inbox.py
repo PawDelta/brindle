@@ -620,14 +620,22 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
 
 
 def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
-    from brindle import inbox_team_work
+    from brindle import chat_cache, inbox_team_work
 
+    since = [wait.since for wait in shared.incoming or () if wait.kind == "work_request"]
+    if show_sent:
+        since.extend(item.created_at or 0 for item in shared.sent)
+    ended = chat_cache.request_wait_endings(db, org, me, min(since)) if since else {}
     if shared.incoming is not None:
         plans = {}
         received = {}
         for wait in shared.incoming:
             if wait.kind == "plan":
                 plans.setdefault(wait.id, wait)
+            # Terminal events settle this request ID. A subsequent clarification can reuse it.
+            elif (ended.get((wait.id, "terminal"), wait.since - 1) >= wait.since
+                  or ended.get((wait.id, wait.need), wait.since) > wait.since):
+                continue
             elif wait.need == "question":
                 received[wait.id] = wait
             else:
@@ -648,6 +656,9 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
             if item.kind == "chat_work_request" and chat and chat.org == org and chat.request:
                 known_requests.add(chat.request)
                 wait = received.get(chat.request)
+                if (wait is not None and wait.need == "question" and chat.request_role == "sender"
+                        and not chat.waiting and (item.created_at or 0) > wait.since):
+                    wait = None
                 # The live feed can be newer than this snapshot. Keep its card
                 # even if the last complete shared read didn't include it.
                 fields = {}
@@ -681,7 +692,8 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
     # A clarification needs an answer here. Otherwise the shelf owns the
     # open sent request, even when the feed has news about that same request.
     needs_answer = {item.chat.request for item in team_items if item.chat and item.chat.org == org and item.chat.waiting}
-    sent = [item for item in shared.sent if item.request_id not in needs_answer]
+    sent = [item for item in shared.sent if item.request_id not in needs_answer
+            and ended.get((item.request_id, "terminal"), -1) < (item.created_at or 0)]
     sent_ids = {item.request_id for item in sent}
     return reviews, [item for item in team_items
                      if item.chat is None or item.chat.org != org or item.chat.request not in sent_ids], sent
