@@ -1025,7 +1025,7 @@ describe("the Inbox queue", () => {
     act(() => store.dispatch({ type: "chat_state", state }));
     const found = await screen.findByTestId("chat-row");
     expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
-    const card = within(found).getByTestId("rule-suggestion");
+    const card = await within(found).findByTestId("rule-suggestion");
     await waitFor(() => expect(card.dataset.state).toBe("open"));
     fireEvent.change(within(found).getByRole("combobox"), { target: { value: "org" } });
     await act(async () => { fireEvent.click(within(found).getByRole("button", { name: "Add as a team rule" })); });
