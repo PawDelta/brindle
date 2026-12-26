@@ -94,8 +94,8 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
   expect(screen.queryByTestId("plans-panel")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Plans" }));
   const panel = within(await screen.findByTestId("plans-panel"));
-  fireEvent.click(await panel.findByRole("button", { name: "2 drafting" }));
-  expect(panel.getByRole("button", { name: plan.title })).toBeTruthy();
+  // Drafts are all this channel has: the panel lists them without a click.
+  expect(await panel.findByRole("button", { name: plan.title })).toBeTruthy();
   expect(panel.getByRole("button", { name: older.title })).toBeTruthy();
   fireEvent.click(panel.getByRole("button", { name: "Board" }));
   const board = await screen.findByTestId("library-board");
