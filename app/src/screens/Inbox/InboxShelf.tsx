@@ -4,6 +4,7 @@ import { formatAgo } from "../Session/GoalPanel";
 import { isSentWork, itemKey, type SentWorkItem } from "./items";
 import type { ShelfRemind } from "./Remind";
 import type { ShelfItem } from "./ShelfDetail";
+import { hasUnfinishedReplacement, SetAsideActions, useSetAside, type SetAsideChat } from "./SetAside";
 import "./InboxShelf.css";
 
 type ShelfRow = ShelfItem | SentWorkItem;
@@ -15,6 +16,7 @@ export interface InboxShelfProps {
   remind?: ShelfRemind;
   openWork?(request: string): void;
   unavailable?: boolean;
+  chat?: SetAsideChat;
 }
 
 const askedAt = (item: ShelfRow) => isSentWork(item) ? item.created_at : item.waiting_approval.asked_at;
@@ -91,7 +93,7 @@ export class InboxShelf extends Component<InboxShelfProps> {
 }
 
 /** The bottom shelf owns expansion and selection. The screen supplies session-scoped rows. */
-function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unavailable }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
+function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unavailable, chat }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
   const [open, setOpen] = useState(false);
   const [shelfWidth, setShelfWidth] = useState(0);
   const [selected, setSelected] = useState<ShelfItem>();
@@ -102,6 +104,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
   const savedScroll = useRef(0);
   const focusRow = useRef(false);
   const id = useId();
+  const setAside = useSetAside(chat?.account);
   const selectedKey = selected && versionKey(selected);
   const liveSelection = selectedKey && items.find((item): item is ShelfItem => !isSentWork(item) && versionKey(item) === selectedKey);
   const writingKey = remind?.writing && versionKey(remind.writing);
@@ -159,7 +162,12 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
   const shown = open && selected && !liveSelection ? [...items, selected] : [...items];
   // So does a row being written on, to say there why it can't be sent.
   if (writingKey && !shown.some((item) => versionKey(item) === writingKey)) shown.push(remind!.writing!);
-  const sorted = shown.sort((a, b) => Number(arrivals.has(versionKey(b))) - Number(arrivals.has(versionKey(a)))
+  const alerts = new Map(shown.flatMap((item) => {
+    const alert = isSentWork(item) && setAside(item);
+    return alert ? [[versionKey(item), alert] as const] : [];
+  }));
+  const sorted = shown.sort((a, b) => Number(alerts.has(versionKey(b))) - Number(alerts.has(versionKey(a)))
+    || Number(arrivals.has(versionKey(b))) - Number(arrivals.has(versionKey(a)))
     || (askedAt(a) ?? Infinity) - (askedAt(b) ?? Infinity));
   const namesByFirst = new Map<string, Set<string>>();
   for (const item of items) {
@@ -196,6 +204,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
     const needs = work ? undefined : item.waiting_approval.needs;
     const revision = needs === "revision";
     const person = waiting[0];
+    const alert = open ? alerts.get(key) : undefined;
     const names = waiting.map((p) => {
       const name = p.name?.trim();
       const first = name?.split(/\s+/)[0];
@@ -206,6 +215,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
     const landed = arrivals.has(key);
     const sentAt = open && !work ? remind?.offer(item)?.sentAt : undefined;
     return <button type="button" className="inbox-shelf-row" data-arrived={landed || undefined} data-shelf-key={key}
+      aria-describedby={alert && item.set_aside_note ? `${id}-aside-${key}` : undefined}
       aria-expanded={work ? undefined : open && selectedKey === key} onClick={() => {
         if (work) {
           openWork?.(item.request_id);
@@ -223,7 +233,9 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
       <span className="min-w-0">
         <span className="block truncate font-medium text-ink" data-shelf-title>{item.detail || item.reason}</span>
         <span className="block truncate text-xs text-ink-2">
-          {who} to {work ? "do" : revision ? "revise" : "approve"}{asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
+          {who}{alert ? <> <span className="text-sap">set this aside{alert.date && ` until ${alert.date}`}</span></>
+            : ` to ${work ? "do" : revision ? "revise" : "approve"}`}
+          {asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
           {open && !revision && approved > 0 && ` · ${approved} approved`}
           {sentAt !== undefined && ` · reminded ${formatAgo(sentAt / 1000)}`}
         </span>
@@ -247,9 +259,13 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
         const plan = isSentWork(item) ? undefined : item;
         const offer = plan && open && !writing ? remind?.offer(plan) : undefined;
         const sent = !!offer && (offer.sending || offer.sentAt !== undefined);
+        const alert = open ? alerts.get(key) : undefined;
         return <div key={key} className="inbox-shelf-item min-w-0" data-selected={open && (selectedKey === key || writing) || undefined}
+          data-alert={alert ? true : undefined}
           data-remind-state={offer ? sent ? "sent" : "ready" : undefined}>
           {row(item)}
+          {open && chat && isSentWork(item) && (alert || hasUnfinishedReplacement(chat.account, item))
+            && <SetAsideActions item={item} chat={chat} noteId={`${id}-aside-${key}`} alert={alert} />}
           {offer && plan && <span className="inbox-shelf-remind">
             <button type="button" className="btn btn-quiet text-xs" data-remind={key} aria-disabled={sent || undefined}
               aria-describedby={sent ? `${id}-${key}` : undefined} onClick={() => {

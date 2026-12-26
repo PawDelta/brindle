@@ -545,6 +545,7 @@ class InboxItemDTO(_DTO):
     signoff: SignoffDTO | None = None
     waiting_approval: WaitingApprovalDTO | None = Field(default=None, exclude_if=lambda value: value is None)
     set_aside: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_at: str | None = Field(default=None, exclude_if=lambda value: value is None)
     set_aside_until: str | None = Field(default=None, exclude_if=lambda value: value is None)
     set_aside_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
     access_role: Literal["comment", "edit"] | None = None
