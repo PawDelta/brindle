@@ -708,7 +708,7 @@ def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatc
     assert [row["client_id"] for row in client.get(other).json()["pending"]] == [K1]
 
 
-def test_chat_reliability_sent_message_stays_pending_until_cached(monkeypatch):
+def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
     class SendingThreadApi(ThreadApi):
         def outbox_send(self, conv, tail, body):
             return {}
