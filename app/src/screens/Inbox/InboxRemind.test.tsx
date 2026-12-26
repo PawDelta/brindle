@@ -144,6 +144,36 @@ it.each(["answers", "is cut off by the app quitting"] as const)("gives the day b
   expect((shelf.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Ping");
 });
 
+it("can send another reminder after Team chat discards the first before its post reply arrives", async () => {
+  const { daemon, client, store, open } = setup();
+  const post = client.chatPost.bind(client);
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {
+    const answer = await post(...args);
+    await held;
+    return answer;
+  });
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+  const [row] = daemon.data.chat!.pending;
+  Object.assign(row, { state: "refused", code: "forbidden" });
+  const thread = render(inTestContext(<PendingRow client={client} pending={row} me="owner" />, { store, client }));
+  await act(async () => { fireEvent.click(thread.getByRole("button", { name: "Discard" })); });
+  expect(daemon.data.chat!.pending).toEqual([]);
+  thread.unmount();
+  await act(async () => release());
+
+  open();
+  const shelf = await openShelf();
+  const button = await shelf.findByRole("button", { name: "Remind Ana" });
+  expect(button.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.click(button);
+  await press(shelf.getByRole("textbox"));
+  expect(daemon.chatSent).toHaveLength(2);
+});
+
 it("waits on the original again when a discard fails and Team chat sends it again", async () => {
   const { daemon, client, store, open } = setup();
   const first = open();

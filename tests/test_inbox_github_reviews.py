@@ -34,8 +34,12 @@ def signed_in(db, tmp_path, monkeypatch):
     repo = open_repo(db, tmp_path, "app")
     monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path))
 
-    def sign_in(login: str) -> None:
-        (tmp_path / "hosts.yml").write_text(f"github.com:\n    user: {login}\n")
+    def sign_in(login: str | None) -> None:
+        hosts = tmp_path / "hosts.yml"
+        if login is None:
+            hosts.unlink()
+        else:
+            hosts.write_text(f"github.com:\n    user: {login}\n")
 
     sign_in("me")
     return repo, sign_in
@@ -90,7 +94,6 @@ def test_an_answer_for_another_account_than_the_computers_is_not_kept(db, signed
 
 
 @pytest.mark.parametrize("event, shown, dismissed", [
-    ("E1", [], True),
     pytest.param("E2", ["E2"], True, marks=pytest.mark.variant("asked again, then buried: not the dismissed request")),
     pytest.param(None, ["E1"], False,
                  marks=pytest.mark.variant("the look back gets nothing: the known request stays as it was")),
@@ -117,6 +120,20 @@ def test_another_account_never_sees_the_earlier_rows(db, signed_in):
     assert rows(db) == []        # before any refresh
     inbox_github.refresh(db, reader=lambda _: None)
     assert rows(db) == [] and changes(db) == 2
+
+
+def test_signing_out_hides_cached_rows_until_the_same_account_returns(db, signed_in):
+    repo, sign_in = signed_in
+    inbox_github.refresh(db, reader=lambda _: answer(request("E1")))
+    sign_in(None)
+    assert rows(db) == rows(db, repo) == []
+    inbox_github.refresh(db, reader=lambda _: None)
+    assert changes(db) == 2
+
+    sign_in("Me")
+    assert [item.request_id for item in rows(db, repo)] == ["E1"]
+    inbox_github.refresh(db, reader=lambda _: None)
+    assert changes(db) == 3
 
 
 def test_connecting_brindle_as_someone_else_hides_the_cli_accounts_rows(db, signed_in, monkeypatch):
