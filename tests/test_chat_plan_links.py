@@ -84,6 +84,7 @@ def test_pasted_link_waits_out_a_passing_lookup_failure(db, monkeypatch, failure
     assert [(m["text"], m.get("library")) for m in api.sent] == [(texts[0], "doc_1"), (texts[1], None)]
 
 
+@pytest.mark.variant("a resend after a lost answer must not look the plan up again and change its body")
 def test_pasted_link_delivery_keeps_the_same_body_after_a_lost_answer(db, monkeypatch):
     api = LibraryApi(convs={CONV: []})
     link = signed_in(monkeypatch, api)
