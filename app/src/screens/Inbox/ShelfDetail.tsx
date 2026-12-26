@@ -118,14 +118,18 @@ function OpenShelfDetail({ item, ctx }: ShelfDetailProps) {
         return;
       }
       if (action === "replace") {
-        if (!picker || !replacement || !waiting.some(({ sub }) => sub === replacing)
+        const replaced = waiting.find(({ sub }) => sub === replacing);
+        if (!picker || !replacement || !replaced
           || !eligible(plan, people, viewer).some(({ id }) => id === replacement)) {
           throw new Error("That person is no longer available for this approval request.");
         }
+        const expectedReviewers = reviewers.map(({ sub, required }) => ({ sub, required }));
         const requested = reviewers.map(({ sub, required }) => ({ sub: sub === replacing ? replacement : sub, required }));
-        const changed = await client.setPlanReviewers(id, requested);
+        const changed = await client.setPlanReviewers(id, requested, { expectedVersion: version, expectedReviewers });
+        const after = roster(changed);
         if (changed.id !== id || changed.version?.version !== version || changed.gate?.unconfirmed || changed.gate?.state === "refused"
-          || reviewerKey(roster(changed)) !== reviewerKey(requested)) {
+          || after.some(({ sub }) => sub === replacing)
+          || !after.some(({ sub, required }) => sub === replacement && required === replaced.required)) {
           throw new Error("The Library didn't confirm the reviewer change.");
         }
         if (active()) setNotice({ text: "Approver changed.", failed: false });
