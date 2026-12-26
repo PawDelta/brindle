@@ -3,7 +3,7 @@
    In the rail, the logo; Inbox, the one place anything about attention
    shows in the sidebar (the Inbox page, in the main area, is where it is
    read and answered); Chat and Sessions, which show their list in the
-   panel and leave the page as it is; and the Library. In Chat's panel, its
+   panel and the page last open there; and the Library. In Chat's panel, its
    channels and direct messages. In Sessions', New session; the selected
    session's context (SessionContext: its goal with milestones, progress
    and checks, and the one lifecycle that carries its PR step); a handle
@@ -281,7 +281,7 @@ function PauseMarker() {
 }
 
 /* The rail's places. Inbox and Library open their pages; Chat and Sessions show their list in the
-   panel and leave the page as it is. */
+   panel and open the page the person last had there. */
 type Place = "inbox" | "chat" | "sessions" | "library";
 type List = "chat" | "sessions";
 
@@ -1127,7 +1127,9 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   // keeps it beside its page). Both follow the page until the person picks another.
   const [picked, setPlace] = useState<Place | null>(() => placeOf(route) ?? null);
   const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
-  // The list asked for from Settings or the Library, for when the page it goes back to is there.
+  // The pages last open in Chat and in Sessions, without what was open over them.
+  const lastPages = useRef<Partial<Record<List, Route>>>({});
+  // The place just picked in the rail: a narrow window opens its list over its page once that is there.
   const asked = useRef<List | null>(null);
   // A narrow window has no room for the lists beside the page: a place opens its own over it (`peek`, never
   // set while there is room, or Escape would close nothing instead of what is open on the page).
@@ -1139,6 +1141,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const opener = useRef<HTMLButtonElement>(null);
   useDismiss(peek, () => setPeek(false), opener, frame);
   const chatPlace = useChatPlace();
+  const chatOn = useAppState((s) => s.chat.on);
   const panel: List = chatPlace.shown ? lastPanel : "sessions";
   const place = picked === "chat" ? panel : picked;
   const swapped = railOpen || libraryOpen;
@@ -1146,10 +1149,16 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     opener.current = e.currentTarget;
     setPlace(next);
     setPanel(next);
-    if (swapped) {
-      asked.current = next;
-      back();
-    } else setPeek(narrow && !(peek && place === next));
+    // With Team chat off its list only says so: there is no page to open.
+    if (placeOf(route) === next || (next === "chat" && !chatOn)) {
+      if (swapped) {
+        asked.current = next;
+        back();
+      } else setPeek(narrow && !(peek && place === next));
+      return;
+    }
+    asked.current = next;
+    navigate(pageOf(next));
   };
   const orgName = useAppState((s) => s.account?.orgs?.find((o) => o.id === s.chat.org)?.name);
   const noRefresh = useCallback(() => Promise.resolve(), []);
@@ -1172,6 +1181,15 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     if (here) return listed(here);
     return listed(readLastSession()) ?? (all[0] ? { root: all[0].session.id, repo: all[0].repo } : null);
   }, [route, all]);
+
+  // Where a place in the rail goes: its last page while that is still there, else its first one.
+  const convs = useAppState((s) => s.chat.convs);
+  const pageOf = (next: List): Route => {
+    const last = lastPages.current[next];
+    if (next === "chat") return last && (last.screen !== "chat" || convs[last.conv]) ? last : { screen: "channels" };
+    if (last && (last.screen !== "session" || all.some((r) => r.session.id === last.root && r.repo === last.repo))) return last;
+    return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
+  };
 
   // The model the selected session's own agent last ran on, from the agents the snapshot already lists.
   const workspaces = useAppState((s) => s.workspaces);
@@ -1221,11 +1239,15 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   useLayoutEffect(() => {
     const was = lastRoute.current;
     lastRoute.current = route;
-    // A list opened over the page goes with any move, a sheet's too; one just asked for opens over the page it is back on.
-    setPeek(narrow && asked.current !== null);
-    if (samePage(was, route)) return;
+    // A list opened over the page goes with any move, a sheet's too; one just asked for opens over its page.
     const next = asked.current ?? placeOf(route);
+    setPeek(narrow && asked.current !== null);
     asked.current = null;
+    if (route.screen === "chat") lastPages.current.chat = { screen: "chat", conv: route.conv, thread: route.thread };
+    else if (route.screen === "channels") lastPages.current.chat = route;
+    else if (route.screen === "session") lastPages.current.sessions = { screen: "session", root: route.root, repo: route.repo, agent: route.agent };
+    else if (route.screen === "new") lastPages.current.sessions = { screen: "new" };
+    if (samePage(was, route)) return;
     if (next !== undefined) setPlace(next);
     if (next === "chat" || next === "sessions") setPanel(next);
   }, [route]);
@@ -1478,7 +1500,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           <PauseMarker />
           <span className="flex-1" />
           <TerminalToggle foot />
-          <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
+          <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => (railOpen ? back() : navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) }))}>
             <SettingsToolIcon className={railOpen ? "" : "text-ink-3"} />
           </button>
         </div>

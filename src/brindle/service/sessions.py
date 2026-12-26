@@ -730,6 +730,17 @@ def _launch_checks(db: DB, ws: Workspace, provider: str | None, model: str | Non
     return provider, lead
 
 
+def _with_files(db: DB, ws: Workspace, provider: str, prompt: str | None, attachments: list[dict[str, str]]) -> str:
+    """The first message with its files, saved in ``ws``, as the CLI's file references."""
+    from brindle import attachments as files
+    from brindle import identity_lock, providers
+
+    identity_lock.ensure_workspace(db, ws)
+    cli = providers.get_provider(provider)
+    references = [files.attach(ws.path, cli, a)["text"] for a in attachments]
+    return (prompt or "Look at the attached files.") + "\n" + " ".join(references)
+
+
 def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | None = None,
           watch: bool = True, autopilot: bool | None = None, branch: str | None = None,
           worktree: str | None = None, choice: str | None = None,
@@ -738,7 +749,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
           preset: str | None = None, write_files: bool = False,
           before_launch: Callable[[], None] | None = None,
           on_row: Callable[[Agent], None] | None = None,
-          new_branch: bool = False) -> Started | Opened | Conflict:
+          new_branch: bool = False,
+          attachments: list[dict[str, str]] | None = None) -> Started | Opened | Conflict:
     """A fresh supervisor session in ``repo_root``'s checkout, or (with
     ``branch``/``worktree``) in that worktree. With a session already running
     in the repo, a Conflict until ``choice`` and ``session_id`` say what to do
@@ -759,7 +771,9 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     root there, so a stop after the launch can resume on it); if it raises, the
     session is marked failed and nothing launches. ``new_branch`` (with
     ``branch``): the session gets a new worktree on a new branch, never a
-    checkout that is there already (workspaces.checkout_for)."""
+    checkout that is there already (workspaces.checkout_for). ``attachments``:
+    files ({name, data_base64}) the first message comes with, saved in the
+    session's checkout and named at its end."""
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
@@ -794,6 +808,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
         if not fresh:
             with create_step("pull_main_s"):
                 notes += pull_main(db, ws)
+        if attachments:
+            prompt = _with_files(db, ws, provider, prompt, attachments)
         launch_steps: dict[str, float] = {}
         token = agents._launch_steps.set(launch_steps)
         try:

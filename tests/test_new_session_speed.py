@@ -10,8 +10,10 @@ attached (the app says so): answered, window up, CLI up (its start hook ran),
 and what the launch behind the answer took, step by step."""
 
 import ast
+import base64
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
@@ -20,6 +22,7 @@ from brindle import agents, bus, debuglog, git
 from brindle.daemon import routes_actions
 from brindle.daemon.app import build_app
 from brindle.service import sessions as svc
+from brindle.service.errors import ServiceError
 
 TOKEN = "t" * 43
 
@@ -29,10 +32,12 @@ def nothing_starting(monkeypatch):
     monkeypatch.setattr(svc, "_readying", {}, raising=False)
 
 
-def _start(db, repo, monkeypatch, *, private_at_launch=None) -> str:
+def _start(db, repo, monkeypatch, *, private_at_launch=None, launched=None, **extra) -> str:
     """POST /v1/sessions as the app sends it, its CLI's launch faked: the window it opens is recorded."""
 
     def launch(own, agent, ws, **kw):
+        if launched is not None:
+            launched.update(kw, ws=ws)
         if private_at_launch is not None:
             from brindle.pro import session_log
 
@@ -46,7 +51,7 @@ def _start(db, repo, monkeypatch, *, private_at_launch=None) -> str:
     monkeypatch.setattr(svc, "preflight", lambda *a: [])
     monkeypatch.setattr(agents, "_launch", launch)
     monkeypatch.setattr(svc, "cull_detached", lambda root=None: None)
-    body = {"repo": str(repo)}
+    body = {"repo": str(repo), **extra}
     if private_at_launch is not None:
         body["chat_private"] = True
     got = routes_actions.start_session(db, {}, body)
@@ -60,6 +65,21 @@ def test_private_launch_is_private_before_the_pane_exists(db, repo, monkeypatch)
     observed = []
     _start(db, repo, monkeypatch, private_at_launch=observed)
     assert observed == [True]
+
+
+def test_a_new_session_starts_with_its_attached_files_in_its_checkout(db, repo, monkeypatch):
+    launched = {}
+    _start(db, repo, monkeypatch, launched=launched, prompt="Build the spec",
+           attachments=[{"name": "../the spec.pdf", "data_base64": base64.b64encode(b"%PDF").decode()}])
+    [saved] = (Path(launched["ws"].path) / ".brindle" / "attachments").iterdir()
+    assert saved.read_bytes() == b"%PDF"
+    assert launched["prompt"] == f'Build the spec\n@"{saved.resolve()}"'
+
+
+def test_a_file_that_cannot_be_attached_starts_nothing(db, repo, monkeypatch):
+    with pytest.raises(ServiceError):
+        _start(db, repo, monkeypatch, attachments=[{"name": "spec.pdf", "data_base64": "not base64"}])
+    assert db.list_agents() == []
 
 
 def test_a_new_session_logs_its_ready_detail_once_the_app_has_attached(db, repo, monkeypatch, caplog):

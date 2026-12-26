@@ -290,11 +290,18 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     rule of svc.supervisor_provider: one the org's policy refuses or that is
     turned off is refused (403 / 409, with ``usable``), and with none usable
     nothing starts. Only opening a session that is running now launches
-    nothing, so only that isn't checked."""
+    nothing, so only that isn't checked. ``attachments``: files for the first
+    message ({name, data_base64}), refused before anything is created."""
+    from brindle.attachments import decode_clipboard
+    from brindle.service.dto import ChatAttachmentDTO
+
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
     name = sessions_mod.normalize_name(_get(body, "name"))
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
     chat_private = _get(body, "chat_private", bool, False)
+    attached = [ChatAttachmentDTO.model_validate(a) for a in _get(body, "attachments", list) or []]
+    for a in attached:
+        decode_clipboard(a.name, a.data_base64)
 
     def mark_private(agent):
         # This runs before the pane exists, so no live-session scan can offer it first.
@@ -331,6 +338,7 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                             session_id=_get(body, "session_id"), fetched=fetched, defer=True,
                             # New session's "In brindle" pick (native.leads): what the lead runs on.
                             model=_get(body, "model"), profile=_get(body, "profile"),
+                            **({"attachments": [a.to_json() for a in attached]} if attached else {}),
                             **({"on_row": mark_private} if chat_private else {}))
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}

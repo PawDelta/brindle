@@ -1310,6 +1310,33 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("sup1"));
   });
 
+  it("a place opens its page: Sessions and Chat each go back to the one last open there, and Settings closes on a second click", async () => {
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" },
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 0, read_seq: 0, version: 1, links: [] }] };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [],
+      chat: { state, messages: { c_general: [] }, threads: {}, pending: [], members: {}, people: [] } });
+    const { client, store, sync } = connectDaemon(daemon);
+    store.dispatch({ type: "chat_state", state });
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "chat", conv: "c_general" }} />);
+    const place = (name: string) => document.querySelector<HTMLElement>(`[data-place="${name}"]`)!;
+    await screen.findByTestId("channel-header");
+    await waitFor(() => expect(nav().querySelector('[data-tree-session="sup1"]')).toBeTruthy());
+
+    fireEvent.click(place("sessions"));
+    expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
+    expect(screen.queryByTestId("channel-header")).toBeNull();
+    fireEvent.click(place("chat"));
+    expect(await screen.findByTestId("channel-header")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
+
+    const settings = () => within(nav()).getByRole("button", { name: "Settings" });
+    fireEvent.click(settings());
+    expect(await within(nav()).findByRole("tablist", { name: "Settings" })).toBeTruthy();
+    fireEvent.click(settings());
+    expect(within(nav()).queryByRole("tablist", { name: "Settings" })).toBeNull();
+    expect(screen.getByTestId("channel-header")).toBeTruthy();
+  });
+
   it("restores page and terminal scroll after Settings, navigates with shortcuts and scopes a paused session's goal", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, paused], workspaces: [root, worker], goal });
     const { client, store, sync } = connectDaemon(daemon);

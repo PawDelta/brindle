@@ -9,7 +9,8 @@
    cloud account or a local model, started with provider "native"; each
    row says what pays; then Add a model or a CLI…; with nothing set up,
    Finish setting up stands in the composer's place),
-   Options (session name and branch, opening inside the composer) and
+   Options (session name and branch, opening inside the composer), Attach
+   files (dropped anywhere on the window or pasted too) and
    Send ⌘↵ (SendButton); the practice run's row at the foot. With a session
    already running (or paused) in the repo, Send starts on a new branch in
    its own worktree at once, without asking; the
@@ -28,7 +29,7 @@ import { DaemonError, type DaemonClient, type NativeLead, type Note, type Prefli
 import type { PickFolder } from "../../api/open";
 import type { SessionDTO } from "../../api/schema";
 import { ChipMenu, SEPARATOR } from "../../components/ChipMenu";
-import { BranchIcon, FolderIcon, LinkIcon, PlusIcon, SlidersIcon } from "../../components/icons";
+import { BranchIcon, FolderIcon, LinkIcon, PaperclipIcon, PlusIcon, SlidersIcon } from "../../components/icons";
 import { LoadingButton } from "../../components/LoadingButton";
 import { Preflight } from "../../components/Preflight";
 import { ProjectPicker } from "../../components/ProjectPicker";
@@ -40,6 +41,8 @@ import { useSessions } from "../../store/sessions";
 import { chatServed } from "../../store/chatAccount";
 import { useAppState } from "../../store/useStore";
 import { PracticeRow } from "../Onboarding/Demo";
+import { ChatDrop } from "../Session/Chat/ChatDrop";
+import { FileChip, pastedFiles, readAttached, type Attached } from "../Session/Chat/Composer";
 import { FirstRun } from "./FirstRun";
 import { SendButton, sessionLabel, type SendHow } from "./SendButton";
 
@@ -98,6 +101,9 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   /* The way of adding a project this screen was opened for, until a project is added: the
      composer that mounts once there is one must not open the picker or the clone form again. */
   const [intent, setIntent] = useState(add);
+  // Files dropped anywhere on the window, for the composer to take.
+  const [dropped, setDropped] = useState<File[]>();
+  const [dropping, setDropping] = useState(false);
   const added = (repo: Repo) => {
     setIntent(undefined);
     setChosen(repo.repo_root);
@@ -120,7 +126,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
 
   return (
     <section className="relative flex min-h-0 flex-1" aria-label="New session">
-      <div className="flex min-w-0 flex-1 flex-col overflow-auto px-s4">
+      <ChatDrop enabled={!!repos?.length} onFiles={setDropped} onDragging={setDropping} className="flex min-w-0 flex-1 flex-col overflow-auto px-s4">
         {repos === null ? (
           <p className="mx-auto w-full max-w-[672px] pt-s8 text-sm text-ink-3">Loading…</p>
         ) : repos.length === 0 ? (
@@ -131,13 +137,13 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
           <div className="mx-auto flex min-h-full w-full max-w-[672px] flex-col pb-7 pt-s8">
             <h1 className={title}>Start a session</h1>
             <p className={`${lede} mt-1.5`}>Say what you want done. The supervisor plans it and hands out the work.</p>
-            <Composer client={client} repos={repos} sessions={sessions} reload={reload} refresh={refresh} onOpen={onOpen} onStarted={onStarted} chosen={chosen} onChoose={setChosen} pickFolder={pickFolder} onAdded={added} onSignIn={onSignIn} add={intent} />
+            <Composer client={client} repos={repos} sessions={sessions} reload={reload} refresh={refresh} onOpen={onOpen} onStarted={onStarted} chosen={chosen} onChoose={setChosen} pickFolder={pickFolder} onAdded={added} onSignIn={onSignIn} add={intent} dropped={dropped} dropping={dropping} />
             <div className="mt-auto pt-s4">
               <PracticeRow client={client} refresh={refresh} onStarted={onStarted} />
             </div>
           </div>
         )}
-      </div>
+      </ChatDrop>
     </section>
   );
 }
@@ -153,7 +159,7 @@ function counts(sessions: SessionDTO[] | undefined) {
    project chip, the CLI chip, Options, Start), name and branch behind
    Options inside it. A start that conflicts, or that the engine's
    preflight refuses, asks here what to do. */
-function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted, chosen, onChoose, pickFolder, onAdded, onSignIn, add }: {
+function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted, chosen, onChoose, pickFolder, onAdded, onSignIn, add, dropped, dropping }: {
   client: DaemonClient;
   /* To Settings › Providers, where a CLI is signed in. */
   onSignIn(): void;
@@ -168,12 +174,26 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   pickFolder?: PickFolder;
   onAdded(repo: Repo): void;
   add?: "open" | "clone";
+  /* Files dropped on the window, a new array for each drop; and whether some are over it now. */
+  dropped?: File[];
+  dropping: boolean;
 }) {
   const fallback = useDefaultRepo(repos);
   const repo = repos.some((r) => r.repo_root === chosen) ? chosen! : (fallback ?? "");
   // A project being added from the project menu: how, and which ask (each one opens afresh).
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
   const [prompt, setPrompt] = useState("");
+  const [files, setFiles] = useState<Attached[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const addFiles = async (list: File[], pasted = false) => {
+    if (!list.length) return;
+    const { added, error } = await readAttached(list, pasted);
+    setFiles((now) => [...now, ...added]);
+    setError(error);
+  };
+  useEffect(() => {
+    if (dropped) void addFiles(dropped);
+  }, [dropped]);
   const [options, setOptions] = useState(false);
   const chatOn = useAppState((s) => chatServed(s.chat));
   const [chatPrivate, setChatPrivate] = useState(false);
@@ -348,6 +368,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
         // A choice made stays made, even if chat went away before Start.
         ...(chatPrivate ? { chat_private: true } : {}),
         prompt: prompt.trim() || undefined,
+        ...(files.length ? { attachments: files.map(({ name, data_base64 }) => ({ name, data_base64 })) } : {}),
         // Pause it and start here means this checkout: a Branch given in Options would start elsewhere.
         branch: how === "p" ? undefined : branch.trim() || undefined,
         // In brindle: the lead runs in brindle's own loop, on the picked model.
@@ -358,6 +379,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     );
     if (ok) {
       setPrompt("");
+      setFiles([]);
       setBranch("");
       setSessionName("");
       setChatPrivate(false);
@@ -464,11 +486,11 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   );
   return (
     <>
-    <form aria-label="Start a session" onSubmit={submit} className={`mt-s3 flex flex-col rounded-[10px] border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--canvas))] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(0,0,0,0.16)]`}>
+    <form aria-label="Start a session" onSubmit={submit} data-dropping={dropping || undefined} className={`mt-s3 flex flex-col rounded-[10px] border ${dropping ? "border-[var(--drop)]" : "border-line"} bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--canvas))] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(0,0,0,0.16)]`}>
       <textarea
         className="field-sizing-content max-h-[50vh] min-h-[118px] w-full resize-none rounded-t-[10px] bg-transparent px-4 py-3.5 text-[15px] leading-[24px] text-ink placeholder:text-ink-3 focus:outline-none"
         aria-label="What should brindle work on?"
-        placeholder="What should brindle work on? Describe the task…"
+        placeholder={dropping ? "Drop to attach…" : "What should brindle work on? Describe the task…"}
         value={prompt}
         rows={3}
         autoFocus
@@ -476,7 +498,18 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(e);
         }}
+        onPaste={(e) => {
+          const copied = pastedFiles(e.clipboardData);
+          if (!copied.length) return;
+          e.preventDefault();
+          void addFiles(copied, true);
+        }}
       />
+      {files.length > 0 && (
+        <div className="flex max-h-[20vh] flex-wrap gap-2 overflow-y-auto px-4 pb-3">
+          {files.map((f) => <FileChip key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x !== f))} />)}
+        </div>
+      )}
       <div className="flex items-start gap-2 border-t border-line px-3 py-2.5" role="toolbar" aria-label="Session settings">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <span data-walkthrough="project-picker" className="inline-flex">
@@ -525,6 +558,14 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           <SlidersIcon />
           Options <span className="text-[10px] text-ink-3">{options ? "▴" : "▾"}</span>
         </button>
+        <button type="button" className={quiet} onClick={() => picker.current?.click()}>
+          <PaperclipIcon size={14} />
+          Attach files
+        </button>
+        <input ref={picker} type="file" multiple hidden data-testid="new-session-files" onChange={(e) => {
+          void addFiles(Array.from(e.target.files ?? []));
+          e.target.value = "";
+        }} />
         </div>
         <SendButton
           client={client}

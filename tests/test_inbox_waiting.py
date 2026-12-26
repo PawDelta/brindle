@@ -343,3 +343,18 @@ def test_revision_waits_follow_the_organization_of_the_library_request(db, monke
     assert shelf() == {"ad_a"}
     ent.org_id = None
     assert shelf() == set()
+
+
+def test_revision_waits_upgrade_a_table_from_before_organizations(tmp_path):
+    path = str(tmp_path / "brindle.db")
+    old = DB(path)
+    old.conn.execute("ALTER TABLE inbox_revision_waits DROP COLUMN org_id")
+    old.conn.execute("INSERT INTO inbox_revision_waits (owner, doc_id, title, author, rev, version, thread_id, sent_at,"
+                     " checked_at) VALUES ('me', 'doc', 'Plan', 'ana', 1, 1, 1, 1, 1)")
+    old.conn.close()
+    reopened = DB(path)
+    try:
+        # Its organization is unknown, so it is let go rather than shown in one it may not belong to.
+        assert reopened.conn.execute("SELECT org_id FROM inbox_revision_waits").fetchall() == []
+    finally:
+        reopened.conn.close()

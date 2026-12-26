@@ -27,6 +27,23 @@ const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method ===
 const startButton = () => screen.findByRole("button", { name: "Send" }).then((b) => waitFor(() => expect(b).toHaveProperty("disabled", false)).then(() => b));
 
 describe("NewSession", () => {
+  it("starts with the files dropped on the window and picked with Attach, without one taken off", async () => {
+    const { daemon, onOpen } = setup();
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    const file = (name: string, type = "") => new File(["hi"], name, { type });
+    const files = [file("spec.pdf", "application/pdf"), file("shot.png", "image/png")];
+    fireEvent.drop(screen.getByRole("heading", { name: "Start a session" }), { dataTransfer: { types: ["Files"], files, items: [] } });
+    expect(await screen.findAllByTestId("attachment-chip")).toHaveLength(2);
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [file("notes.md")] } });
+    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(3));
+    fireEvent.click(screen.getByRole("button", { name: "Remove shot.png" }));
+    fireEvent.change(prompt, { target: { value: "Build the spec" } });
+    fireEvent.click(await startButton());
+    await waitFor(() => expect(onOpen).toHaveBeenCalled());
+    const sent = posts(daemon).find((r) => r.path === "/sessions")!.body as { attachments: unknown };
+    expect(sent.attachments).toEqual([{ name: "spec.pdf", data_base64: btoa("hi") }, { name: "notes.md", data_base64: btoa("hi") }]);
+  });
+
   it("asks for a git identity when the repo has none", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
     daemon.gitIdentityMissing.add(REPO);
