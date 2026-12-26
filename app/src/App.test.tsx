@@ -1823,6 +1823,26 @@ describe("App", () => {
     }
   });
 
+  it("a file that could not be saved is said in the opened session", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, connect: daemon.connect, fetch: async (input, init) => {
+      const answer = await daemon.fetch(input, init);
+      if (init?.method !== "POST" || new URL(String(input)).pathname !== "/v1/sessions") return answer;
+      return new Response(JSON.stringify({ ...await answer.json(), notes: [{ text: "! a.md could not be saved", tone: "warn" }] }), { status: answer.status, headers: answer.headers });
+    } });
+    const { store, sync } = connectDaemon(daemon, client);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    try {
+      await screen.findByLabelText("What should brindle work on?");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await screen.findByRole("region", { name: "Session" });
+      expect(document.querySelector("[data-start-warnings]")).toBeTruthy();
+    } finally {
+      sync.stop();
+    }
+  });
+
   it.each(["running", "exited"])("keeps a newly launched pane starting until its own window arrives (%s)", async (registered) => {
     const daemon = new FakeDaemon({
       repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }],

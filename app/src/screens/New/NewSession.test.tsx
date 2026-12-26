@@ -69,6 +69,39 @@ describe("NewSession", () => {
     expect(sent.attachments.map((a) => a.name)).toEqual(["keep.md", "late.md"]);
   });
 
+  it("files cannot change once the start is sent", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
+    daemon.gitIdentityMissing.add(REPO);   // the held request comes back asking, so the composer stays
+    const fetch = daemon.fetch;
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    let asked = false;
+    daemon.fetch = async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/sessions") && init?.method === "POST") {
+        asked = true;
+        await held;
+      }
+      return fetch(input, init);
+    };
+    setup(daemon);
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    const pick = (name: string) => fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["a"], name)] } });
+    pick("keep.md");
+    const remove = await screen.findByRole("button", { name: "Remove keep.md" });
+    fireEvent.click(await startButton());
+    await waitFor(() => expect(asked).toBe(true));
+    pick("picked.md");
+    fireEvent.drop(screen.getByRole("heading", { name: "Start a session" }), { dataTransfer: { types: ["Files"], files: [new File(["b"], "dropped.md")], items: [] } });
+    fireEvent.paste(prompt, { clipboardData: { files: [new File(["c"], "pasted.md")], getData: () => "" } });
+    fireEvent.click(remove);
+    answer();
+    await screen.findByRole("region", { name: "Git identity" });
+    // Files are read in the order given: with this one shown, any taken during the wait would be too.
+    pick("after.md");
+    await screen.findByRole("button", { name: "Remove after.md" });
+    expect(screen.getAllByTestId("attachment-chip").map((c) => c.textContent)).toEqual(["keep.md", "after.md"]);
+  });
+
   it("asks for a git identity when the repo has none", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
     daemon.gitIdentityMissing.add(REPO);
