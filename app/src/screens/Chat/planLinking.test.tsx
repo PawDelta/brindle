@@ -143,8 +143,10 @@ it("sends a loose plan mention as text and attaches only the picked plan in a th
   expect(daemon.data.chat?.pending.at(-1)?.root).toBe(1);
 });
 
-it("shares an attached plan only after the click and only with current members who lack access", async () => {
-  const { client, daemon, store, access, absentMembers, picker } = await openPicker();
+/** Share the attached plan; while the first grant is still being saved, one member leaves and another joins. */
+async function shareWhileMembersChange() {
+  const opened = await openPicker();
+  const { client, daemon, store, access, absentMembers, picker } = opened;
   const grant = vi.mocked(client.inviteDesignPerson).getMockImplementation()!;
   let release!: () => void;
   const hold = new Promise<void>((resolve) => { release = resolve; });
@@ -162,6 +164,23 @@ it("shares an attached plan only after the click and only with current members w
   absentMembers.delete("u_new");
   await act(async () => { daemon.chatArrive(conv, { seq: 2, text: "Another message" }); });
   await waitFor(() => expect(store.getState().chat.convs[conv].head).toBe(2));
+  return { ...opened, release };
+}
+
+it("offers to share again with someone who joined while the plan was being shared", async () => {
+  const { access, release } = await shareWhileMembersChange();
+  await act(async () => { release(); });
+  await waitFor(() => expect([...access]).toEqual(["u_maya", "u_chris"]));
+  const again = await screen.findByRole("button", { name: "Share with channel" });
+  await waitFor(() => expect((again as HTMLButtonElement).disabled).toBe(false));
+  expect(access.has("u_new")).toBe(false);
+  fireEvent.click(again);
+  await waitFor(() => expect(access.has("u_new")).toBe(true));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Share with channel" })).toBeNull());
+});
+
+it("shares an attached plan only after the click and only with current members who lack access", async () => {
+  const { access, release } = await shareWhileMembersChange();
   const composer = within(screen.getByTestId("composer"));
   const box = composer.getByRole("textbox");
   fireEvent.change(box, { target: { value: "Here is the plan" } });
