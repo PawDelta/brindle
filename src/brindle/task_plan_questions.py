@@ -40,12 +40,19 @@ def _read(db: DB, account: str, doc_id: str) -> dict | None:
     try:
         doc = plan_ownership.read_task(doc_id)
     except ServiceError as e:
-        if e.http_status in (403, 404):
-            return None
-        raise
+        if e.http_status not in (403, 404):
+            raise
+        doc = None
     if shared_docs.account() != account:        # whose answer it is can't be said
         raise RuntimeError("the signed-in account changed")
-    suggestions.task_is_mine(db, account, doc)
+    if doc is None:
+        if suggestions.forget(db, account, doc_id):
+            for row in db.conn.execute("SELECT plan_id, tasks FROM plan_task_questions WHERE account=?",
+                                       (account,)).fetchall():
+                if any(t["doc"] == doc_id for t in json.loads(row["tasks"])):
+                    changed(db, row["plan_id"])         # it may be on screen
+    else:
+        suggestions.task_is_mine(db, account, doc)
     return doc
 
 
@@ -80,23 +87,25 @@ def state(db: DB, plan_id: str) -> PlanTaskStateDTO:
         tasks=tasks, effect="fold" if plan["shared"] else "pair"))
 
 
-def none_of_these(db: DB, plan_id: str) -> None:
-    """The person's "None of these": the plan is never asked about again."""
+def none_of_these(db: DB, plan_id: str, tasks: list[str]) -> None:
+    """The person's "None of these" to ``tasks``, the ones shown: the plan is never asked about again."""
+    if not tasks or len(tasks) > 3 or not all(isinstance(t, str) and t for t in tasks):
+        raise ServiceError("invalid", "tasks are the one to three tasks that were shown", 400)
     if not shared_docs.account():
         raise ServiceError("signed_out", "You're signed out of brindle.", 409)
     if suggestions._plan(db, plan_id) is None:
         raise ServiceError("not_found", "no such plan", 404)
-    suggestions.never_ask(db, plan_id)
+    suggestions.never_ask(db, plan_id, tasks)
     changed(db, plan_id)
 
 
-def work_out(db: DB, plan_id: str) -> None:
+def work_out(db: DB, plan_id: str) -> bool:
     """Ask the Library what to ask about the plan now, keep it and tell the app if that changed. An answer
-    the Library couldn't give, or one the account or the plan moved on from, is dropped."""
+    the Library couldn't give (False), or one the account or the plan moved on from, is dropped."""
     account = shared_docs.account()
     plan = account and suggestions._plan(db, plan_id)
     if not plan:
-        return
+        return True
     docs: dict[str, dict | None] = {}
     away = False
 
@@ -112,13 +121,13 @@ def work_out(db: DB, plan_id: str) -> None:
     was_linked = suggestions.link_of(db, plan_id)
     found = suggestions.check(db, plan_id, read_task=read)
     if away:
-        return
+        return False
     tasks = json.dumps([plan_ownership._task_view(t.doc_id, t.title, docs[t.doc_id]["version"], docs[t.doc_id])
                         for t in found])
     with db.tx() as c:
         now = shared_docs.account() == account and suggestions._plan(db, plan_id)
         if not now or now["rev"] != plan["rev"]:
-            return
+            return True         # the change that overtook it is worked out by itself
         kept = c.execute("SELECT account, rev, tasks FROM plan_task_questions WHERE plan_id=?", (plan_id,)).fetchone()
         if found:
             c.execute("INSERT OR REPLACE INTO plan_task_questions (plan_id, account, rev, tasks) VALUES (?,?,?,?)",
@@ -128,6 +137,7 @@ def work_out(db: DB, plan_id: str) -> None:
     new = (account, plan["rev"], tasks) if found else None
     if (tuple(kept) if kept else None) != new or suggestions.link_of(db, plan_id) != was_linked:
         changed(db, plan_id)
+    return True
 
 
 def session_started(db: DB, root_id: str, account: str, task_doc: str, at: float) -> None:
@@ -152,32 +162,46 @@ class Watch:
 
     def __init__(self) -> None:
         self.account: str | None = None
+        self._reset(None)
+
+    def _reset(self, account: str | None) -> None:
+        self.account = account
         self.last_event = 0
         self.assigned: set[tuple[str, int]] = set()
+        # What the Library couldn't answer for. Asked again beside the next new plan or task, never by itself.
+        self.owed_tasks: dict[str, None] = {}
+        self.owed_plans: dict[str, None] = {}
 
     def run(self, db: DB) -> None:
         account = shared_docs.account()
         if not account:
             return
         if account != self.account:     # the last account's work says nothing about this one's
-            self.account, self.last_event, self.assigned = account, 0, set()
-        due = dict.fromkeys(self._changed_plans(db))
-        for row in inbox_team.assigned(account):
-            seen = (row["key"], row["created_at"])
-            if seen in self.assigned:
-                continue
+            self._reset(account)
+        plans_due = dict.fromkeys(self._changed_plans(db))
+        rows = [r for r in inbox_team.assigned(account) if (r["key"], r["created_at"]) not in self.assigned]
+        if not plans_due and not rows:
+            return
+        self.assigned.update((r["key"], r["created_at"]) for r in rows)
+        tasks_due = {**self.owed_tasks, **dict.fromkeys(r["doc_id"] for r in rows)}
+        plans_due = {**self.owed_plans, **plans_due}
+        self.owed_tasks, self.owed_plans = {}, {}
+        for doc_id in tasks_due:
             try:
-                _read(db, account, row["doc_id"])
-            except Exception:  # noqa: BLE001 - not acted on yet: the row is still new to the next pass
+                _read(db, account, doc_id)
+            except Exception:  # noqa: BLE001 - the Library is away
                 log.debug("brindle: couldn't read an assigned task yet", exc_info=True)
+                self.owed_tasks[doc_id] = None
                 continue
-            self.assigned.add(seen)
-            due.update(dict.fromkeys(suggestions.plans_matching(db, account, row["doc_id"])))
-        for plan_id in due:
+            plans_due.update(dict.fromkeys(suggestions.plans_matching(db, account, doc_id)))
+        for plan_id in plans_due:
             try:
-                work_out(db, plan_id)
+                answered = work_out(db, plan_id)
             except Exception:  # noqa: BLE001 - one plan never holds up the rest
                 log.debug("brindle: couldn't work out plan %s's task", plan_id, exc_info=True)
+                answered = False
+            if not answered:
+                self.owed_plans[plan_id] = None
 
     def _changed_plans(self, db: DB) -> list[str]:
         newest = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
@@ -187,4 +211,5 @@ class Watch:
         while events := bus.tail(db, self.last_event, kinds=_PLAN_EVENTS, limit=_PAGE):
             self.last_event = events[-1]["id"]
             found += [e["payload"]["visual"] for e in events if e["payload"].get("visual")]
+        self.last_event = max(self.last_event, newest)      # the other kinds' events aren't read again
         return found

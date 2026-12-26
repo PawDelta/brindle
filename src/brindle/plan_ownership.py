@@ -2549,6 +2549,8 @@ def attach_task(db, plan_id: str, task_doc: str, *, plan_rev: int | None = None,
     except ServiceError as e:
         if e.code == "signed_out":
             raise _task_refused("signed_out", e.message) from e
+        if e.http_status in (403, 404) and shared_docs.account(store) == account:
+            suggestions.forget(db, account, task_doc)
         if e.http_status < 500 and not there:
             raise ServiceError(NOT_FOUND, "no such task", 404) if e.http_status in (403, 404) else e
     listed = db.conn.execute("SELECT title FROM task_link_mine WHERE account=? AND doc_id=?",
@@ -2590,7 +2592,7 @@ def detach_task(db, plan_id: str, *, store=None) -> None:
     account = shared_docs.account(store)
     with db.tx() as c:
         plan = _task_side(db, account, plan_id)
-        link = c.execute("SELECT state FROM plan_task_links WHERE plan_id=? AND account=?",
+        link = c.execute("SELECT state, task_doc FROM plan_task_links WHERE plan_id=? AND account=?",
                          (plan_id, account)).fetchone()
         if link is None:
             return
@@ -2599,7 +2601,7 @@ def detach_task(db, plan_id: str, *, store=None) -> None:
         if plan["shared"]:      # a share whose write may have reached the task's document
             raise _task_refused("plan_busy", "This plan is being shared as its task. Share it again to finish that.")
         c.execute("DELETE FROM plan_task_links WHERE plan_id=?", (plan_id,))
-        suggestions.note_never(c, account, plan)
+        suggestions.note_never(c, account, plan, (link["task_doc"],))
 
 
 def cast_picks(c, p: dict, picks: dict, rev: int, at: float) -> None:

@@ -92,7 +92,7 @@ def test_a_timed_out_first_add_still_searches_and_try_again_lands_on_the_one_doc
 
 def invite(db, parts, who):
     pid, _, net = parts
-    return sa.plan_write(db, pid, lambda call: sa.invite(call, who, "comment", False), first=True, **net)
+    return sa.plan_write(db, pid, lambda call: sa.invite(call, who, "comment", False), first=who, **net)
 
 
 def held_create(parts, backend, meanwhile):

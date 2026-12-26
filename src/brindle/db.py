@@ -1591,6 +1591,23 @@ CREATE TABLE IF NOT EXISTS task_link_asked (
     at INTEGER NOT NULL,
     PRIMARY KEY (account, plan_key)
 );
+-- Pairs the person said no to: unlinked, or shown when they answered "None of these". plan_key as above.
+CREATE TABLE IF NOT EXISTS task_link_answers (
+    account TEXT NOT NULL,
+    plan_key TEXT NOT NULL,
+    task_doc TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (account, plan_key, task_doc)
+);
+-- Who had a task before a share of the plan linked to it gave others access, kept until the plan's text is
+-- in the task or that access is taken back (shared_docs._into_task).
+CREATE TABLE IF NOT EXISTS task_access_undo (
+    account TEXT NOT NULL,
+    task_doc TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    undo TEXT NOT NULL,            -- JSON (shared_docs.Grant.undo)
+    PRIMARY KEY (account, task_doc)
+);
 -- The tasks to ask about for a plan's revision, as last worked out for an account (brindle.task_plan_questions).
 CREATE TABLE IF NOT EXISTS plan_task_questions (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,

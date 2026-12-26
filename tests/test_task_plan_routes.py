@@ -73,8 +73,41 @@ def test_a_task_given_to_me_asks_the_session_with_the_matching_plan_once(db, wor
     assert daemon.asked(plan) == ["snap"] and daemon.asked(other) == []
     assert daemon.reads == reads                        # a read of the plan never asks the Library
 
-    assert daemon.app.post(f"/v1/plans/{plan}/task-suggestion/none", json={}).status_code == 204
+    none = f"/v1/plans/{plan}/task-suggestion/none"
+    assert daemon.app.post(none, json={"tasks": []}).status_code == 400     # which ones were shown is the answer
+    assert daemon.app.post(none, json={"tasks": ["snap"]}).status_code == 204
     assert daemon.asked(plan) == []
+
+
+def test_an_outage_is_waited_out_until_something_new_happens(db, world, daemon):  # noqa: F811
+    plan = world.plan(world.session("boss"))
+    daemon.watch.run(db)
+    daemon.away = True
+    given(world, "snap", SNAPSHOT)
+    daemon.watch.run(db)
+    reads = daemon.reads
+
+    daemon.watch.run(db)
+    daemon.watch.run(db)
+    assert daemon.reads == reads
+
+    daemon.away = False
+    bus.publish(db, "visual.published", visual=world.plan(world.session("other"), "Dictation on the phone", number=2))
+    daemon.watch.run(db)
+    assert daemon.asked(plan) == ["snap"]               # owed from the outage
+
+
+def test_a_task_the_account_lost_is_not_shown_for_any_plan(db, world, daemon):  # noqa: F811
+    plan = world.plan(world.session("boss"))
+    given(world, "snap", SNAPSHOT)
+    daemon.watch.run(db)
+    assert daemon.asked(plan) == ["snap"]
+    del world.library["snap"]
+
+    task_plan_questions.work_out(db, world.plan(world.session("other"), SNAPSHOT, number=2))
+
+    assert daemon.asked(plan) == []
+    assert daemon.events()[-1][1] == plan               # and the app is told to look again
 
 
 def test_a_plan_revised_since_is_asked_about_only_once_worked_out_again(db, world, daemon):  # noqa: F811
@@ -100,7 +133,7 @@ def test_nothing_is_answered_for_another_account(db, world, daemon):  # noqa: F8
     daemon.account = "sam"
 
     assert daemon.asked(plan) == []
-    assert daemon.app.post(f"/v1/plans/{plan}/task-suggestion/none", json={}).status_code >= 400
+    daemon.app.post(f"/v1/plans/{plan}/task-suggestion/none", json={"tasks": ["snap"]})
     daemon.account = "me"
     assert daemon.asked(plan) == ["snap"]               # Sam's answer didn't count for mine
 

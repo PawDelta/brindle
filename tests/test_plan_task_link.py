@@ -120,6 +120,7 @@ def test_a_linked_plan_is_shared_as_its_task_and_leaves_no_second_card(db, plan,
     gone = app.delete(f"/v1/plans/{plan}/task")
     assert (gone.status_code, gone.content) == (204, b"")
     assert task_plan_suggestions.link_of(db, plan) is None
+    assert [tuple(r) for r in db.conn.execute("SELECT DISTINCT account, task_doc FROM task_link_answers")] == [("me", TASK)]
     assert app.post(f"/v1/plans/{plan}/task", json=link).status_code == 200
     linked = app.get(f"/v1/plans/{plan}/task-suggestion").json()["linked"]
     assert (linked["task"]["doc"], linked["task"]["title"], linked["can_unlink"]) == (TASK, "Cold start", True)
@@ -193,7 +194,7 @@ def test_a_task_that_changed_stops_the_share_and_keeps_everything(db, plan, task
 @pytest.mark.parametrize("share", [
     pytest.param(lambda db, plan: shared_docs.share(db, plan, TEAM, now=NOW), id="with a team"),
     pytest.param(lambda db, plan: share_access.plan_write(
-        db, plan, lambda call: share_access.invite(call, "zoe", "view", False), first=True), id="with a person"),
+        db, plan, lambda call: share_access.invite(call, "zoe", "view", False), first="zoe"), id="with a person"),
 ])
 def test_a_refused_share_puts_no_plan_text_in_the_task(db, plan, tasks, share):
     plan_ownership.attach_task(db, plan, TASK)
@@ -216,6 +217,42 @@ def test_a_task_edited_after_the_team_was_added_goes_back_to_who_had_it(db, plan
     refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW)
 
     assert tasks.docs[TASK]["scopes"] == [] and tasks.text(TASK) == "Ana's words."
+
+
+def test_access_given_for_a_write_that_never_landed_is_taken_back_by_the_next_attempt(db, plan, tasks):
+    """The write's outcome was unknown, so the access stood; then a teammate's edit ended the share."""
+    plan_ownership.attach_task(db, plan, TASK)
+    tasks.docs[TASK]["scopes"] = []
+    tasks.on_share = lambda: setattr(tasks, "down", auth.TransportError("no route"))
+    with pytest.raises(auth.TransportError):
+        shared_docs.share(db, plan, TEAM, now=NOW)
+    assert tasks.docs[TASK]["scopes"] == [TEAM]
+    tasks.down = None
+    tasks.docs[TASK]["heads"].append(text("Ana's words."))
+
+    refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW + shared_docs.CLAIM_FOR + 1)
+
+    assert tasks.docs[TASK]["scopes"] == [] and tasks.text(TASK) == "Ana's words."
+    plan_ownership.detach_task(db, plan)
+
+
+def test_access_that_could_not_be_taken_back_at_once_is_taken_back_in_the_background(db, plan, tasks):
+    plan_ownership.attach_task(db, plan, TASK)
+    tasks.docs[TASK]["scopes"] = []
+
+    def cut_off():
+        tasks.down = auth.TransportError("no route")
+        raise tasks.down
+
+    tasks.on_share = cut_off
+    with pytest.raises(auth.TransportError):
+        shared_docs.share(db, plan, TEAM, now=NOW)
+    assert tasks.docs[TASK]["scopes"] == [TEAM]
+    tasks.down = None
+
+    shared_docs.sync_open(db, now=NOW)
+
+    assert tasks.docs[TASK]["scopes"] == [] and shared_docs.link(db, plan) is None
 
 
 def test_a_database_from_before_the_link_kept_a_version_still_opens(tmp_path):

@@ -917,7 +917,7 @@ def plan_task_state(db: DB, request: Request) -> Any:
 def plan_task_none(db: DB, params: dict, body: dict) -> Any:
     from brindle import task_plan_questions
 
-    task_plan_questions.none_of_these(db, params["id"])
+    task_plan_questions.none_of_these(db, params["id"], _get(body, "tasks", list, required=True))
     return Response(status_code=204)
 
 

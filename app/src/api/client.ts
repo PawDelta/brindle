@@ -3265,9 +3265,9 @@ export class DaemonClient {
     return this.get<PlanTaskStateDTO>(`/plans/${encodeURIComponent(id)}/task-suggestion`);
   }
 
-  /* "None of these": the plan is never asked about again. */
-  noneOfPlanTasks(id: string) {
-    return this.post<void>(`/plans/${encodeURIComponent(id)}/task-suggestion/none`, {});
+  /* "None of these" to the tasks shown: the plan is never asked about again. */
+  noneOfPlanTasks(id: string, tasks: string[]) {
+    return this.post<void>(`/plans/${encodeURIComponent(id)}/task-suggestion/none`, { tasks });
   }
 
   /* `expect`: the plan's revision and the task's version on screen; refused (409) once either moved. */
