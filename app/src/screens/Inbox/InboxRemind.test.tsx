@@ -253,3 +253,153 @@ it.each(["the wait ends", "the account changes"] as const)("sends nothing when %
     : screen.getByTestId("remind-status").textContent).toBeTruthy();
   expect(daemon.chatSent).toEqual([]);
 });
+
+it("posts once when the engine accepts a reminder but its reply is lost and the app restarts", async () => {
+  const { daemon, client, open } = setup();
+  const post = client.chatPost.bind(client);
+  vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {
+    await post(...args);
+    throw new DaemonError("unreachable", "No answer from the engine.", 0);
+  });
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  // A fresh process: the in-memory send is gone, the saved reminder is not, and the outbox still has it.
+  clearChatDrafts();
+  open();
+  const shelf = await openShelf();
+  await shelf.findByText("sending…");
+  fireEvent.click(shelf.getByRole("button", { name: "Remind Ana" }));
+  expect(shelf.queryByRole("textbox")).toBeNull();
+
+  expect(daemon.chatSent).toHaveLength(1);
+  await deliver(daemon);
+  expect(daemon.data.chat!.messages.c_dm1.filter((m) => m.text === "Ping")).toHaveLength(1);
+});
+
+it("sends again with the same key when a lost reply means the engine never got the reminder", async () => {
+  const { daemon, client, open } = setup();
+  const post = vi.spyOn(client, "chatPost");
+  post.mockImplementationOnce(() => Promise.reject(new DaemonError("unreachable", "No answer from the engine.", 0)));
+  const first = open();
+  const sent = await write("Ping");
+  fireEvent.click(sent.shelf.getByRole("button", { name: "Remove the Library link" }));
+  await press(sent.box);
+  first.unmount();
+
+  clearChatDrafts();
+  open();
+  const { shelf, box } = await write("Ping");
+  // The restored composer has no link, as the reminder was saved, and so the replay carries none either.
+  expect(shelf.queryByTestId("library-linked")).toBeNull();
+  await press(box);
+
+  expect(post.mock.calls[1][1].library).toBeUndefined();
+  expect(post.mock.calls[1][1].client_id).toBe(post.mock.calls[0][1].client_id);
+  expect(daemon.chatSent).toHaveLength(1);
+  expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
+});
+
+it("does not start a second reminder while the first is still setting up its conversation", async () => {
+  const { daemon, client, open } = setup();
+  const create = client.chatCreate.bind(client);
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  vi.spyOn(client, "chatCreate").mockImplementationOnce(async (...args) => {
+    await held;
+    return create(...args);
+  });
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  open();
+  const { box } = await write("Ping");
+  await press(box);
+  expect(daemon.chatSent).toEqual([]);
+  expect((box as HTMLTextAreaElement).value).toBe("Ping");
+
+  await act(async () => release());
+  expect(daemon.chatSent).toHaveLength(1);
+});
+
+it("posts nothing when the reminder cannot be saved first", async () => {
+  const { daemon, open } = setup();
+  open();
+  const { shelf, box } = await write("Ping");
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
+  await press(box);
+  setItem.mockRestore();
+
+  expect(daemon.chatSent).toEqual([]);
+  expect((box as HTMLTextAreaElement).value).toBe("Ping");
+  expect(shelf.getByRole("alert")).toBeTruthy();
+});
+
+it("keeps the reminder unsent when the engine refuses it before queuing it", async () => {
+  const { daemon, client, open } = setup();
+  vi.spyOn(client, "chatPost").mockRejectedValueOnce(new DaemonError("chat_connecting", "Team chat is connecting.", 503));
+  open();
+  const { shelf, box } = await write("Ping");
+  await press(box);
+  expect(daemon.chatSent).toEqual([]);
+
+  await press(box);
+  expect(daemon.chatSent).toHaveLength(1);
+  expect(rowText(shelf)).not.toContain("reminded");
+});
+
+it.each([
+  ["today", "holds an edited reminder back", 0],
+  ["the next day", "posts an edited reminder under a new key", 86_400_000],
+] as const)("while the unconfirmed reminder is from %s, an edit %s", async (_when, _what, shift) => {
+  const { daemon, client, open } = setup();
+  const post = vi.spyOn(client, "chatPost");
+  post.mockImplementationOnce(() => Promise.reject(new DaemonError("unreachable", "No answer from the engine.", 0)));
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  clearChatDrafts();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + shift);
+  open();
+  const { box } = await write("Pong");
+  await press(box);
+
+  if (shift === 0) {
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(daemon.chatSent).toEqual([]);
+  } else {
+    expect(post.mock.calls[1][1].text).toBe("Pong");
+    expect(post.mock.calls[1][1].client_id).not.toBe(post.mock.calls[0][1].client_id);
+    expect(daemon.chatSent).toHaveLength(1);
+  }
+  vi.useRealTimers();
+});
+
+it("does not offer another reminder the day an unchanged replay is delivered", async () => {
+  const { daemon, client, open } = setup();
+  const post = vi.spyOn(client, "chatPost");
+  post.mockImplementationOnce(() => Promise.reject(new DaemonError("unreachable", "No answer from the engine.", 0)));
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  clearChatDrafts();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 86_400_000);
+  open();
+  const { shelf, box } = await write("Ping");
+  await press(box);
+  expect(post.mock.calls[1][1].client_id).toBe(post.mock.calls[0][1].client_id);
+  await deliver(daemon);
+
+  await shelf.findByRole("button", { name: /Audit log export.*reminded just now/ });
+  expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
+  expect(daemon.chatSent).toHaveLength(1);
+  vi.useRealTimers();
+});

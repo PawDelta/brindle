@@ -71,12 +71,19 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
   };
 }
 
+/* A refusal that came before the outbox took the message, so nothing is queued under its key. */
+export const refusedBeforeQueue = (error: unknown) => error instanceof DaemonError
+  && (error.requestNotSent || error.code === "chat_connecting"
+    || (error.status >= 400 && error.status < 500 && error.status !== 408 && error.code !== "http"));
+
 /* The one send path. `draft` keys the reused client_id when the text is not the conversation's own draft (the
-   Inbox's reminder). Resolves with what the daemon answered. */
+   Inbox's reminder). `clientId` is the key to post under (a saved reminder's, so a replay is the same send), and
+   `posting` runs with that key just before the POST goes out. Resolves with what the daemon answered. */
 export async function postChat(store: ReturnType<typeof useStore>, client: DaemonClient,
-  { conv, root, account, membership, library, notified, draft }: {
+  { conv, root, account, membership, library, notified, draft, clientId, posting }: {
     conv: string; root?: number; account: ReturnType<typeof verifiedChatAccount>; membership?: number;
     library?: () => string | null; notified?: () => number | undefined; draft?: string;
+    clientId?: string; posting?: (client_id: string) => void;
   }, { text, mentions: resolved, here, files = [] }: ComposerSend): Promise<{ client_id: string; state?: string }> {
     // ChatSendDTO counts Unicode code points in the full body, including expanded pastes.
     // Validate before staging any files, since a rejected post would leave them in the outbox.
@@ -104,8 +111,9 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
     // payload and id even across a break, since the daemon may already have accepted it.
     if (!attempt || (!attempt.unresolvedPosts && (attempt.gen !== account.gen || attempt.membership !== membership)) ||
         attempt.text !== text || attempt.here !== here || attempt.doc !== doc || attempt.files.length !== files.length ||
+        (clientId !== undefined && attempt.client_id !== clientId) ||
         attempt.files.some((f, i) => f.name !== files[i].name || f.data_base64 !== files[i].data_base64)) {
-      attempt = { text, mentions: resolved, here, doc, files, keys: [], client_id: newClientId(),
+      attempt = { text, mentions: resolved, here, doc, files, keys: [], client_id: clientId ?? newClientId(),
         gen: account.gen, membership, unresolvedPosts: 0 };
       attempts.set(identity, attempt);
       const count = here ? notified?.() : undefined;
@@ -121,6 +129,7 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
     if (stale()) throw changed();
     let answered: string | undefined;
     await sendChatPending(store, { conv, root, client_id }, async () => {
+      posting?.(client_id);
       attempt.unresolvedPosts++;
       try {
         const row = await client.chatPost(conv, { text, client_id, ...(root ? { root } : {}),
@@ -131,10 +140,7 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
       } catch (error) {
         // A refusal before queue insertion resolves only this POST. An older
         // lost response still requires replaying the identical files and id.
-        if (error instanceof DaemonError && (error.requestNotSent || error.code === "chat_connecting"
-          || (error.status >= 400 && error.status < 500 && error.status !== 408 && error.code !== "http"))) {
-          attempt.unresolvedPosts--;
-        }
+        if (refusedBeforeQueue(error)) attempt.unresolvedPosts--;
         throw error;
       }
     }, () => !stale());
