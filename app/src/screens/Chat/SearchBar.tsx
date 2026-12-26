@@ -99,6 +99,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const gen = useAppState((s) => s.chat.gen);
   const currentAccount = useDirectoryAccount(conv);
   const reread = useAppState((s) => s.chat.reread);
+  const swept = useAppState((s) => s.chat.swept);
   const theme = useAppTheme();
   const where = place || undefined;
   // A session's log is no channel to pick, unless it is the one the bar was opened in.
@@ -125,10 +126,11 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const query = q.trim();
   const request = useMemo(() => ({ client, query, where, sender, since, thread, gen, reread }),
     [client, query, where, sender, since, thread, gen, reread]);
-  // The team server's request is keyed by what it searches only: a cache refresh (a message event, a sweep) redoes
-  // the device's search but neither restarts the pause nor drops a fuller answer already on its way.
-  const fullRequest = useMemo(() => ({ client, query, where, sender, since, thread }),
-    [client, query, where, sender, since, thread]);
+  // The team server's request is keyed by what it searches and by the cache's sweeps only: an ordinary message event
+  // redoes the device's search but neither restarts the pause nor drops a fuller answer already on its way. A sweep
+  // can remove rows the server's answer was built from, so it restarts the request and drops the answer.
+  const fullRequest = useMemo(() => ({ client, query, where, sender, since, thread, swept }),
+    [client, query, where, sender, since, thread, swept]);
   // The device's answer at once, then the team server's fuller one (null: the server could not be asked). Each is
   // kept with the request it answers, so an answer for a query or filters since changed is never shown.
   const [answer, setAnswer] = useState<{ request: typeof request; hits: ChatHitDTO[] | null }>();

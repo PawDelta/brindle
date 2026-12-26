@@ -401,6 +401,45 @@ describe("search_navigation", () => {
     expect(shows("fuller xz")).toBe(true);
   });
 
+  it("search_fuller a retention sweep drops a fuller answer in flight and one already shown, so a deleted snippet never stays", async () => {
+    type Ask = { q: string; answer(hits: ChatHitDTO[]): void };
+    const asks: Ask[] = [];
+    const { client, emit } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
+    client.chatSearch = (q, filters = {}) => {
+      if (!filters.server) return Promise.resolve({ hits: [{ conv: "c_a", seq: 1, snippet: `device ${q}` }], source: "device" as const });
+      return new Promise((resolve) => {
+        asks.push({ q, answer: (hits) => resolve({ hits, source: "server" as const }) });
+      });
+    };
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 2");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const bar = await screen.findByTestId("search-bar");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const pause = () => act(async () => { vi.advanceTimersByTime(1000); });
+    const shows = (text: string) => bar.textContent?.includes(text) ?? false;
+    const sweep = async () => { await act(async () => { emit({ what: "message" }); }); await flush(); };
+
+    fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "xy" } });
+    await flush();
+    await pause();
+    expect(asks).toHaveLength(1);                      // asked before the sweep, still in flight
+    await sweep();                                     // the sweep lands while it is on its way
+    await pause();
+    expect(asks).toHaveLength(2);                      // asked again, for the cache as swept
+    await act(async () => { asks[0].answer([{ conv: "c_a", seq: 2, snippet: "pre-sweep xy" }]); });
+    await flush();
+    expect(shows("pre-sweep xy")).toBe(false);         // a pre-sweep answer arriving late is dropped
+    await act(async () => { asks[1].answer([{ conv: "c_a", seq: 2, snippet: "fresh xy deleted" }]); });
+    await flush();
+    expect(shows("fresh xy deleted")).toBe(true);
+
+    await sweep();                                     // a second sweep drops the answer already shown
+    expect(shows("fresh xy deleted")).toBe(false);
+    expect(shows("device xy")).toBe(true);
+  });
+
   it("search_filter_menu keeps an outline filter menu inside its conversation section, when that is narrower than its clipping pane", async () => {
     const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
     render(<Routed client={client} start="c_a" />);
