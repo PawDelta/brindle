@@ -28,6 +28,13 @@ const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method ===
 const startButton = () => screen.findByRole("button", { name: "Send" }).then((b) => waitFor(() => expect(b).toHaveProperty("disabled", false)).then(() => b));
 
 describe("NewSession", () => {
+  it("keeps start attempts increasing when a sent draft is emptied", () => {
+    const draft = createNewDraft();
+    draft.set({ attempt: 3, prompt: "Done" });
+    draft.sent(REPO);
+    expect(draft.get()).toMatchObject({ attempt: 3, prompt: "", start: null, outcome: null });
+  });
+
   it("starts with the files dropped on the window and picked with Attach, without one taken off", async () => {
     const { daemon, onOpen } = setup();
     const prompt = await screen.findByLabelText("What should brindle work on?");
@@ -71,6 +78,65 @@ describe("NewSession", () => {
     const sent = posts(daemon).filter((r) => r.path === "/sessions").at(-1)!.body as { prompt: string; attachments: { name: string }[] };
     expect(sent.prompt).toBe("Fix login and logout");
     expect(sent.attachments.map((a) => a.name)).toEqual(["keep.md", "late.md"]);
+  });
+
+  it("a sign-in card for one project does nothing to another's draft", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], workspaces: [root], sessions: [], providers: freshProviders({ claude: { path: "/bin/claude", version: "1" }, codex: { path: "/bin/codex", version: "1" } }) });
+    const fetch = daemon.fetch;
+    const starts: { repo?: string; prompt?: string; provider?: string }[] = [];
+    daemon.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (path.endsWith("/sessions") && init?.method === "POST") {
+        starts.push(body);
+        if (body.repo === REPO) {
+          return Response.json({ error: { code: "preflight", message: "Sign in" }, preflight: [{ id: "claude.signin", provider: "claude", kind: "signin", title: "Sign in", detail: "", action: { method: "POST", path: "/v1/providers/claude/login" } }] }, { status: 409 });
+        }
+        return Response.json({ error: { code: "busy", message: "No room to start yet." } }, { status: 503 });
+      }
+      return fetch(input, init);
+    };
+    setup(daemon);
+    fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Project A work" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Session runs on:/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^Claude Code/ }));
+    fireEvent.click(await startButton());
+    const card = await screen.findByTestId("preflight");
+    expect(card).toBeTruthy();
+    const oversized = new File(["x"], "too-big.bin");
+    Object.defineProperty(oversized, "size", { value: 11 * 1024 * 1024 });
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [oversized] } });
+    expect(screen.getByTestId("preflight")).toBeTruthy();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^other/ }));
+    expect(screen.queryByTestId("preflight")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Project: other" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^proj/ }));
+    expect(screen.getByTestId("preflight")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^other/ }));
+    expect(screen.queryByTestId("preflight")).toBeNull();
+    const prompt = screen.getByLabelText("What should brindle work on?");
+    fireEvent.change(prompt, { target: { value: "Project B work" } });
+    expect(prompt).toHaveProperty("value", "Project B work");
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Session runs on:/ })).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: /^Session runs on:/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^Codex/ }));
+    fireEvent.click(await startButton());
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    const sent = starts.at(-1)!;
+    expect(sent).toMatchObject({ repo: OTHER, prompt: "Project B work", provider: "codex" });
+    expect(screen.queryByTestId("preflight")).toBeNull();
+    for (const name of ["too-big.bin", "also-too-big.bin"]) {
+      const oversized = new File(["x"], name);
+      Object.defineProperty(oversized, "size", { value: 11 * 1024 * 1024 });
+      fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [oversized] } });
+      expect(screen.getByRole("alert")).toBeTruthy();
+    }
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["ok"], "notes.md")] } });
+    await screen.findByRole("button", { name: "Remove notes.md" });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("a start that goes through after another project was picked leaves an empty draft", async () => {
@@ -263,6 +329,7 @@ describe("NewSession", () => {
     let usableLookup: "ok" | "hold" | "fail" = "ok";
     let failLookup: (() => void) | null = null;
     const started: (string | undefined)[] = [];
+    const startBodies: { repo?: string; prompt?: string; provider?: string }[] = [];
     const missing = [{ kind: "setup", id: "claude.install", provider: "claude", title: "Install Claude Code", detail: "Claude Code (`claude`) isn't on PATH.", action: null, link: null }];
     const codexSignIn = [{ kind: "signin", id: "codex.signin", provider: "codex", title: "Sign in to Codex", detail: "", action: { name: "check", method: "POST", path: "/v1/providers/codex/preflight" } }];
     const fetch = daemon.fetch;
@@ -277,8 +344,10 @@ describe("NewSession", () => {
         return Response.json(installed ? [] : missing);
       }
       if (path.endsWith("/sessions") && init?.method === "POST") {
-        const provider = JSON.parse(String(init.body)).provider as string | undefined;
+        const body = JSON.parse(String(init.body)) as { repo?: string; prompt?: string; provider?: string };
+        const provider = body.provider;
         started.push(provider);
+        startBodies.push(body);
         if (!provider && !installed) return Response.json({ preflight: missing }, { status: 409 });
         if (instead === "race") return Response.json({ preflight: codexSignIn }, { status: 409 });
         if (instead === "fail" && provider) return Response.json({ error: { code: "internal", message: "Codex didn't start" } }, { status: 500 });
@@ -317,10 +386,17 @@ describe("NewSession", () => {
       await screen.findByText("Couldn't check which CLIs can run here.");
       expect(screen.queryByRole("button", { name: "Start on Codex instead" })).toBeNull();
       expect(started).toEqual([undefined]);
-      // A later lookup answers: Codex is offered again, and starts explicitly.
+      // A later lookup for the other project cannot revive the first project's sign-in choices.
       usableLookup = "ok";
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Start on Codex instead" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
+      expect(screen.queryByRole("button", { name: "Start on Codex instead" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(startBodies.at(-1)?.repo).toBe(OTHER));
+      expect(startBodies.at(-1)).toMatchObject({ repo: OTHER, prompt: "Fix login" });
+      expect(startBodies.at(-1)?.provider).not.toBe("claude");
+      stop();
+      return;
     } else if (instead === "fail") {
       fireEvent.click(await within(card).findByRole("button", { name: "Start on Codex instead" }));
       expect((await screen.findByRole("alert")).textContent).toContain("Codex didn't start");
@@ -328,15 +404,16 @@ describe("NewSession", () => {
     if (instead === "codex") {
       // Without Claude Code: the same start on the CLI this Mac has.
       fireEvent.click(await within(card).findByRole("button", { name: "Start on Codex instead" }));
-    } else if (instead !== "switch") {
+    } else {
       // Installed meanwhile: asked again, the card lets the start go.
       installed = true;
-      fireEvent.click(within(card).getByRole("button", { name: "Check again" }));
-      await waitFor(() => expect(within(card).getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
-      fireEvent.click(within(card).getByRole("button", { name: "Start" }));
+      const current = screen.getByTestId("preflight");
+      fireEvent.click(within(current).getByRole("button", { name: "Check again" }));
+      await waitFor(() => expect(within(current).getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
+      fireEvent.click(within(current).getByRole("button", { name: "Start" }));
     }
-    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("new1", instead === "switch" ? OTHER : REPO));
-    expect(started).toEqual(instead === "fail" ? [undefined, "codex", undefined] : [undefined, instead === "switch" ? "codex" : instead]);
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("new1", REPO));
+    expect(started).toEqual(instead === "fail" ? [undefined, "codex", undefined] : [undefined, instead]);
   });
 
   it.each(["off", "unavailable", "live"] as const)("starts a session from the composer past a running one, and opens it (Team chat: %s)", async (link) => {

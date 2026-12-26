@@ -1486,6 +1486,20 @@ describe("App", () => {
     expect(daemon.data.sessions).toHaveLength(refused ? 0 : 1);
     expect(back.value).toBe(refused ? "Fix login" : "");
     expect(screen.queryAllByTestId("attachment-chip")).toHaveLength(refused ? 1 : 0);
+    if (refused) expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
+  it("keeps a refused Git identity save with the draft after the composer remounts", async () => {
+    const { prompt, saveAndStart, answer } = await drafted({ identity: true, refused: true });
+    await saveAndStart();
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    fireEvent.click(link(/^New session/));
+    const back = await prompt();
+    await answer();
+    expect(await screen.findByRole("region", { name: "Git identity" })).toBeTruthy();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(back.value).toBe("Fix login");
   });
 
   it("restores page and terminal scroll after Settings, navigates with shortcuts and scopes a paused session's goal", async () => {
