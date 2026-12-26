@@ -40,7 +40,7 @@ it("opens a revision request with the plan and note, without author actions", as
   const client = daemon.client();
   const { store, sync } = connectDaemon(daemon, client);
   onTestFinished(() => sync.stop());
-  render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={navigate} />,
+  const { rerender } = render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={navigate} />,
     { store, client }, { daemon: true, sessions: true }));
   const shelf = within(await screen.findByRole("region", { name: "Sent to teammates" }));
   fireEvent.click(shelf.getByRole("button", { name: /Audit log export/ }));
@@ -56,6 +56,8 @@ it("opens a revision request with the plan and note, without author actions", as
 
   daemon.data.inbox = [{ kind: "team_waits_unavailable", reason: "Can't reach Team chat right now", read: true }];
   await act(() => sync.refresh());
+  rerender(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={navigate} session="session" />,
+    { store, client }, { daemon: true, sessions: true }));
   expect(screen.queryByRole("region", { name: "Sent to teammates" })).toBeNull();
   expect(screen.getByText("Can't reach Team chat right now").getAttribute("role")).toBe("status");
   expect(screen.queryByText("Nothing sent to teammates right now")).toBeNull();

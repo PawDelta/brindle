@@ -405,7 +405,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
               "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
-              "related", "waiting_approval", "created_at"):
+              "related", "waiting_approval", "created_at", "set_aside", "set_aside_until", "set_aside_note"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -573,12 +573,12 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         reviews = _review_items(db, repo_root, me) if me is not None else []
         shared = inbox_team_work.current(me, org_id)
         if me and org_id and shared is not None:
-            reviews, team_items, sent = _merge_team_waits(db, me, org_id, shared, reviews, team_items)
-            if repo_root is None:
-                waiting.extend(sent)
-                if shared.incoming is None:
-                    waiting.append(InboxItemDTO(kind=inbox_team.WAITS_UNAVAILABLE, reason="Can't reach Team chat right now",
-                                                read=True))
+            reviews, team_items, sent = _merge_team_waits(db, me, org_id, shared, reviews, team_items,
+                                                        show_sent=repo_root is None)
+            waiting.extend(sent)
+            if shared.incoming is None:
+                waiting.append(InboxItemDTO(kind=inbox_team.WAITS_UNAVAILABLE, reason="Can't reach Team chat right now",
+                                            read=True))
         review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
         requested_docs = {i.doc for i in reviews if i.kind == inbox_team.REVIEW}
         waiting_plans = {i.waiting_approval.plan for i in waiting if i.waiting_approval is not None
@@ -619,7 +619,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     return visible + _media_items(hidden)
 
 
-def _merge_team_waits(db, me, org, shared, reviews, team_items):
+def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
     from brindle import inbox_team_work
 
     if shared.incoming is not None:
@@ -636,15 +636,11 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items):
         for index, item in enumerate(reviews):
             if item.kind != inbox_team.REVIEW or (wait := plans.pop(item.doc, None)) is None:
                 continue
-            who = inbox_team_work.person(wait.waiter, {})
-            if who and item.from_person and who.sub == item.from_person.sub:
-                who = item.from_person
-            reviews[index] = item.model_copy(update={"from_person": who, "created_at": wait.since,
-                                                      "detail": wait.title})
+            reviews[index] = item.model_copy(update={"created_at": wait.since})
         for doc, wait in plans.items():
             reviews.append(InboxItemDTO(kind=inbox_team.REVIEW, reason="Review requested",
                                         doc=doc, detail=wait.title, created_at=wait.since,
-                                        from_person=inbox_team_work.person(wait.waiter, {})))
+                                        from_person=inbox_team_work.person(wait.waiter, shared.names)))
         known_requests = set()
         reconciled = []
         for item in team_items:
@@ -652,22 +648,20 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items):
             if item.kind == "chat_work_request" and chat and chat.org == org and chat.request:
                 known_requests.add(chat.request)
                 wait = received.get(chat.request)
-                reason = item.reason
-                if wait is not None and wait.need == "question":
-                    chat = chat.model_copy(update={"request_role": "sender", "waiting": True})
-                    reason = "Asked you"
-                elif chat.request_role != "sender":
-                    if wait is None and chat.request_role == "assignee" and chat.waiting and not chat.offer:
-                        continue
-                    if wait is not None and wait.state == "working" and chat.waiting:
-                        chat = chat.model_copy(update={"waiting": False})
+                # The live feed can be newer than this snapshot. Keep its card
+                # even if the last complete shared read didn't include it.
+                if chat.request in shared.outgoing_questions and chat.request_role != "sender":
+                    item = item.model_copy(update={"chat": chat.model_copy(update={"waiting": False})})
                 if wait is not None:
-                    item = item.model_copy(update={"chat": chat, "reason": reason, "set_aside": wait.set_aside,
-                                                   "set_aside_until": wait.until, "set_aside_note": wait.note})
+                    fields = {"set_aside": wait.set_aside, "set_aside_until": wait.until, "set_aside_note": wait.note}
+                    if wait.need == "question":
+                        fields.update(chat=chat.model_copy(update={"request_role": "sender", "waiting": True}),
+                                      reason="Asked you")
+                    item = item.model_copy(update=fields)
             reconciled.append(item)
         team_items = reconciled
         for request, wait in received.items():
-            if request in known_requests or (wait.need != "question" and wait.state != "submitted"):
+            if request in known_requests or (wait.need != "question" and wait.state not in ("submitted", "working")):
                 continue
             # The feed can already have hidden this ask after a local act. A
             # wait snapshot taken before that act must not put the card back.
@@ -677,7 +671,9 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items):
                 (me, org.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "/%",
                  f"/requests/{request}/act", f"act-accept-{request}", f"act-reject-{request}", f"act-delete-{request}"),
             ).fetchone() is None:
-                team_items.append(inbox_team_work.incoming_request(wait, org))
+                team_items.append(inbox_team_work.incoming_request(wait, org, shared.names))
+    if not show_sent:
+        return reviews, team_items, []
     # A clarification needs an answer here. Otherwise the shelf owns the
     # open sent request, even when the feed has news about that same request.
     needs_answer = {item.chat.request for item in team_items if item.chat and item.chat.org == org and item.chat.waiting}

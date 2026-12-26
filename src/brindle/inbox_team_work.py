@@ -35,6 +35,8 @@ class Wait:
 class Snapshot:
     incoming: tuple[Wait, ...] | None
     sent: tuple[InboxItemDTO, ...]
+    outgoing_questions: frozenset[str]
+    names: dict[str, str]
 
 
 _lock = Lock()
@@ -60,11 +62,13 @@ def _epoch(text: str) -> int:
     return int(at.timestamp())
 
 
-def _wait(raw: dict) -> Wait:
+def _wait(raw: dict) -> Wait | None:
     kind = raw["kind"]
+    if kind not in ("work_request", "plan"):
+        return None
     id_ = raw["item_id"]
     target = "request" if kind == "work_request" else "library"
-    if not id_ or kind not in ("work_request", "plan") or raw["link_target"] != f"{target}:{id_}":
+    if not id_ or raw["link_target"] != f"{target}:{id_}":
         raise ValueError("invalid wait link")
     since = _epoch(raw["since"])
     set_aside = raw.get("set_aside") is True
@@ -93,8 +97,9 @@ def _pages(read, direction: str) -> tuple[Wait, ...] | None:
             raise ValueError("could not read team waits")
         for raw in body["items"]:
             item = _wait(raw)
-            key = (item.id, item.need, item.actor, item.waiter, item.since)
-            waits[key] = item
+            if item is not None:
+                key = (item.id, item.need, item.actor, item.waiter, item.since)
+                waits[key] = item
         if body.get("complete") is True:
             return tuple(waits.values())
         cursor = body.get("cursor")
@@ -109,17 +114,18 @@ def person(identity: str, names: dict[str, str]) -> PersonDTO | None:
     return PersonDTO(sub=sub, name=names.get(sub)) if kind == "person" and sub else None
 
 
-def _sent(read, waits: tuple[Wait, ...], previous: Snapshot | None) -> tuple[InboxItemDTO, ...]:
-    requests = {w.id: w for w in waits if w.kind == "work_request"}
-    if not requests:
-        return ()
-    names = {}
+def _names(read) -> dict[str, str]:
     try:
         status, body = read("/people")
         if status == 200:
-            names = {p["sub"]: p.get("name") or p.get("handle") for p in body.get("people", [])}
+            return {p["sub"]: name for p in body.get("people", []) if (name := p.get("name") or p.get("handle"))}
     except (KeyError, TypeError, auth.AuthError, OSError):
         pass
+    return {}
+
+
+def _sent(waits: tuple[Wait, ...], names: dict[str, str], previous: Snapshot | None) -> tuple[InboxItemDTO, ...]:
+    requests = {w.id: w for w in waits if w.kind == "work_request" and w.need == "work_request"}
     old_rows = {i.request_id: i for i in previous.sent} if previous else {}
     rows = []
     for request, wait in requests.items():
@@ -155,11 +161,14 @@ def poll(db, signed, *, org: str | None, signin: str | None) -> None:
 
         sent = _pages(read, "i_am_waiting_on")
         incoming = _pages(read, "waiting_on_me") if sent is not None else None
-        result = Snapshot(incoming, _sent(read, sent, previous)) if (
-            incoming is not None and sent is not None) else None
+        result = None
+        if incoming is not None and sent is not None:
+            names = _names(read) if incoming or sent else {}
+            questions = frozenset(w.id for w in sent if w.kind == "work_request" and w.need == "question")
+            result = Snapshot(incoming, _sent(sent, names, previous), questions, names)
     except (AttributeError, KeyError, TypeError, ValueError, auth.AuthError, OSError):
         # A complete empty read is also known. Only a first failure needs a notice.
-        result = previous if previous is not None else Snapshot(None, ())
+        result = previous if previous is not None else Snapshot(None, (), frozenset(), {})
     with _lock:
         # A manual refresh can finish while the watch's read is still in flight.
         if _pending.get(key) is not ticket:
@@ -174,12 +183,12 @@ def poll(db, signed, *, org: str | None, signin: str | None) -> None:
     bus.publish(db, inbox_team.CHANGED)
 
 
-def incoming_request(wait: Wait, org: str) -> InboxItemDTO:
+def incoming_request(wait: Wait, org: str, names: dict[str, str]) -> InboxItemDTO:
     key = f"chat-req:{wait.id}"
     question = wait.need == "question"
     return InboxItemDTO(kind="chat_work_request", reason="Asked you" if question else "Asked for work",
                         excerpt=wait.title, item_key=key,
-                        created_at=wait.asked_at, from_person=person(wait.waiter, {}),
+                        created_at=wait.asked_at, from_person=person(wait.waiter, names),
                         chat=ChatInboxDTO(key=key, org=org, conv="", request=wait.id,
                                           request_role="sender" if question else "assignee", waiting=True),
                         set_aside=wait.set_aside, set_aside_until=wait.until, set_aside_note=wait.note)

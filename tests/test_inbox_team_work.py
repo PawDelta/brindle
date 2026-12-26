@@ -74,9 +74,15 @@ def sent(db):
     return [item for item in inbox.items(db, None) if item.kind == inbox_team.SENT_WORK]
 
 
+def request_card(request, role, *, waiting):
+    return {"item_key": f"chat-req:{request}", "kind": "work_request", "conv": "channel", "org": "team",
+            "request": request, "request_role": role, "created_at": 1798282800, "waiting": waiting}
+
+
 def test_shared_work_waits_enter_and_leave_the_inbox(db, server):
     server.sent = [work("export", asked_at="2026-12-26T11:00:00Z", set_aside=True, set_aside_until="2026-12-30",
-                        set_aside_note="After close", future_field={"example": True})]
+                        set_aside_note="After close", future_field={"example": True}),
+                   {"kind": "future_kind", "item_id": "future"}]
     server.received = [work("audit", actor="person:me", waiter="org:team")]
     lifecycle._poll_review_queue()
 
@@ -183,6 +189,32 @@ def test_server_without_wait_route_keeps_the_legacy_review_queue(db, server):
     assert not any(i.kind in (inbox_team.SENT_WORK, inbox_team.WAITS_UNAVAILABLE) for i in items)
 
 
+def test_live_inbox_feed_can_advance_beyond_the_last_shared_read(db, server):
+    lifecycle._poll_review_queue()
+    server.feed = [request_card("new", "assignee", waiting=True)]
+    inbox_team.poll(db, signed=(server, server.sub, "tok"))
+
+    row, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:new"]
+    assert row.inbox_group == "needs_you"
+
+    server.status = 503
+    lifecycle._poll_review_queue()
+    row, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:new"]
+    assert row.inbox_group == "needs_you"
+
+
+def test_wait_metadata_does_not_restore_a_dismissed_work_request(db, server):
+    server.feed = [request_card("audit", "assignee", waiting=True)]
+    inbox_team.poll(db, signed=(server, server.sub, "tok"))
+    card, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:audit"]
+    inbox.dismiss_item(db, card.to_json())
+
+    server.received = [work("audit", actor="person:me", waiter="person:ana", set_aside=True,
+                            set_aside_until="2026-12-30", set_aside_note="After close")]
+    lifecycle._poll_review_queue()
+    assert not any(item.item_key == "chat-req:audit" for item in inbox.items(db, None))
+
+
 def test_repeated_waits_and_feed_copies_share_one_row(db, server, add_plan):
     ask = work("export")
     review_plan, _ = add_plan(1)
@@ -193,19 +225,19 @@ def test_repeated_waits_and_feed_copies_share_one_row(db, server, add_plan):
     }
     server.received = [
         dict(kind="plan", item_id="doc1", title="Review", need=need, actor_id="person:me",
-             waiting_id="person:ana", since=ask["since"], link_target="library:doc1")
+             waiting_id="person:other-owner", since=ask["since"], link_target="library:doc1")
         for need in ("required_review", "review_rule")
     ]
     server.queue = [{"doc_id": "doc1", "title": "Previous title", "author": "ana"}]
-    server.feed = [{"item_key": "chat-req:export", "kind": "work_request", "conv": "channel", "org": "team",
-                    "request": "export", "request_role": "sender", "created_at": 1798282800}]
+    server.feed = [request_card("export", "sender", waiting=False)]
     lifecycle._poll_review_queue()
 
     items = inbox.items(db, None)
     assert [item.kind for item in items if item.item_key == "chat-req:export"] == [inbox_team.SENT_WORK]
     review, = [item for item in items if item.doc == "doc1" or item.visual_id == review_plan]
-    assert (review.inbox_group, review.detail) == ("needs_you", "Review")
+    assert (review.inbox_group, review.detail, review.from_person.sub) == ("needs_you", "Previous title", "ana")
     assert [item.waiting_approval.plan for item in items if item.waiting_approval] == [owned]
+    assert [item.kind for item in inbox.items(db, "/repo") if item.item_key == "chat-req:export"] == ["chat_work_request"]
 
     server.feed[0]["waiting"] = True
     lifecycle._poll_review_queue()
@@ -232,8 +264,22 @@ def test_repeated_waits_and_feed_copies_share_one_row(db, server, add_plan):
     lifecycle._poll_review_queue()
     card, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:export"]
     assert (card.inbox_group, card.chat.request_role) == ("needs_you", "sender")
+    assert card.from_person.name == "Ana"
 
     server.received = [wait for wait in server.received if wait["need"] != "question"]
     server.sent = [ask]
     lifecycle._poll_review_queue()
     assert [item.kind for item in inbox.items(db, None) if item.item_key == "chat-req:export"] == [inbox_team.SENT_WORK]
+
+    # The assignee's question is an outgoing wait, but the work was sent to them.
+    server.sent = [dict(question, actor_id="person:ana", waiting_id="person:me")]
+    server.feed = [request_card("export", "assignee", waiting=True)]
+    lifecycle._poll_review_queue()
+    card, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:export"]
+    assert (card.kind, card.inbox_group, card.chat.request_role) == ("chat_work_request", "from_team", "assignee")
+
+    server.sent = []
+    server.received.append(dict(question, need="work_request"))
+    lifecycle._poll_review_queue()
+    card, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:export"]
+    assert (card.kind, card.inbox_group, card.chat.request_role) == ("chat_work_request", "needs_you", "assignee")

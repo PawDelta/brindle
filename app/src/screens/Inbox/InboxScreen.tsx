@@ -346,7 +346,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       </div>
       <p aria-live="polite" data-testid="remind-status" className={remind.notice.stopped ? "text-xs text-sap" : "sr-only"}>{remind.notice.text}</p>
       {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue}
-        unavailable={here.some((item) => item.kind === "team_waits_unavailable")}
+        unavailable={eligible.some((item) => item.kind === "team_waits_unavailable")}
         openWork={onNavigate && ((request) => onNavigate({ screen: "chat-request", request }))}
         renderDetail={(item) => <ShelfDetail item={item} ctx={ctx} />} remind={remind.shelf} />}
     </section>
