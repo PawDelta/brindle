@@ -86,9 +86,10 @@ export interface AppState {
      the agent's workspace as the snapshot lists it, the agent alone in it, for rows that don't list it yet
      (a session just started: its tree, hence its pane, would wait for a snapshot that does). */
   panes: Record<string, { event: number; window: string; tmux_server: string | null; row: WorkspaceDTO | null }>;
-  /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
-     begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
-  settledVisuals: Record<string, number>;
+  /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed), and up to which
+     revision: an inbox read begun before that event still has it, and mustn't put it back. Gone once a
+     later read is applied. */
+  settledVisuals: Record<string, { event: number; rev: number }>;
   /* Confirmed message deletions for this chat account, including replies never opened here. */
   deletedMessages: ReadonlySet<string>;
   /* The newest bus events, oldest first (for notifications). */
@@ -111,6 +112,8 @@ export type Action =
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
+  /* The engine confirmed a visual read up to `rev`, and it asks nothing more: its card goes now, ahead of the bus. */
+  | { type: "visual_read"; id: string; rev: number }
   | { type: "error"; message: string }
   | ChatAction;
 
@@ -239,6 +242,10 @@ function chatForAccount({ chat, account, chatAccount }: AppState, next: AccountI
     : { generation, sub: next.subject || sub, org: nextOrg || org } };
 }
 
+/* Whether settling a visual up to `rev` clears this card. A newer revision's still waits, and a card
+   that names none is another task about the same visual (a plan's comparison). */
+const clears = (item: InboxItemDTO, id: string, rev: number) => item.visual_id === id && item.visual_rev != null && item.visual_rev <= rev;
+
 function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
@@ -279,12 +286,13 @@ function reduceApp(state: AppState, action: Action): AppState {
           && action.inboxGen === chat.gen && !verifiedChatAccount(chat)
           && (state.account?.signed_in || chat.whyOff !== "signed_out"));
         inbox = inbox.filter((i) => {
-          if (i.visual_id && (state.settledVisuals[i.visual_id] ?? 0) > since) return false;
+          const settled = i.visual_id ? state.settledVisuals[i.visual_id] : undefined;
+          if (settled && settled.event > since && clears(i, i.visual_id!, settled.rev)) return false;
           // The person's own unsent words are theirs with chat off too; no excerpt of anyone else's is.
           if (i.chat) return (currentChat || (i.kind === "chat_unsent" && currentAccount)) && visibleInChat(i, chat, state.deletedMessages);
           return currentAccount || localInboxItem(i);
         });
-        settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
+        settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, s]) => s.event > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
       const sessionViews = Object.fromEntries(Object.entries(state.sessionViews)
@@ -301,6 +309,8 @@ function reduceApp(state: AppState, action: Action): AppState {
         inboxActions: action.inbox === undefined ? state.inboxActions : reconcileInboxActions(state.inboxActions, live.inbox, action.began),
         settledVisuals, sessionViews, panes };
     }
+    case "visual_read":
+      return { ...state, inbox: state.inbox.filter((i) => !clears(i, action.id, action.rev)) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
       if (state.snapshotBegan > action.began) return state;
@@ -508,13 +518,17 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
     case "visual.dismissed": {
       // Answered or dismissed, a visual asks nothing more; read, only when the engine says it no longer
       // waits (a question waits for its answer). Out of the Inbox and its badge at once, then read afresh.
-      const id = e.payload.visual;
-      if (typeof id !== "string" || (e.kind === "visual.read" && e.payload.pending !== false)) return { ...state, stale: true };
+      // ``visual_rev`` is the card's revision (a plan's verdict has the plan's own as ``rev``); an event
+      // recorded before it was sent only asks for that fresh read.
+      const { visual: id, visual_rev: said } = e.payload;
+      if (typeof id !== "string" || typeof said !== "number" || (e.kind === "visual.read" && e.payload.pending !== false)) return { ...state, stale: true };
+      // An older revision's event can come after a newer one's: the newest settled stands.
+      const rev = Math.max(said, state.settledVisuals[id]?.rev ?? 0);
       return {
         ...state,
         stale: true,
-        inbox: state.inbox.filter((i) => i.visual_id !== id),
-        settledVisuals: { ...state.settledVisuals, [id]: e.id },
+        inbox: state.inbox.filter((i) => !clears(i, id, rev)),
+        settledVisuals: { ...state.settledVisuals, [id]: { event: e.id, rev } },
       };
     }
     case "workspace.removed":
