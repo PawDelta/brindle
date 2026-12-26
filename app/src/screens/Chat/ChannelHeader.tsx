@@ -1,20 +1,21 @@
 /* A conversation's header (Team chat card c1; docs/design/team-chat/spec.md, section 5.8; UC-10): its name,
-   the root address and linked repositories (or its topic), and the conversation's controls. A channel's
-   name can be changed in place. */
+   the search field right after it, and the conversation's controls. A channel's description and linked
+   repositories are in the menu under its name, where the name can be changed too. */
 
-import { Fragment, useRef, useState, type MouseEventHandler, type ReactElement, type Ref } from "react";
+import { useRef, useState, type MouseEventHandler, type ReactElement, type ReactNode, type Ref } from "react";
 import { ChevronDownIcon } from "../../components/icons";
 import { button, field, main, panel, quiet } from "../../components/ui";
 import { useDismiss } from "../../media/useDismiss";
 import type { ChatConvDTO } from "../../store/chat";
 import { ConflictNote } from "./conflict";
 import { memberCountLabel, useChatFeature, useChatPeople } from "./people";
-import { convTitle, privateTo, useConvTitle, useDirectPeople } from "./sidebarPeople";
+import { convTitle, useConvTitle } from "./sidebarPeople";
 
 export interface ChannelHeaderProps {
   conv: ChatConvDTO;
   onMembers(): void;
-  onSearch(q: string): void;
+  /* The search field: it sits right after the name, the same width in every state. */
+  search?: ReactNode;
   onPlans?: MouseEventHandler<HTMLButtonElement>;
   plansOpen?: boolean;
   plansButtonRef?: Ref<HTMLButtonElement>;
@@ -22,7 +23,7 @@ export interface ChannelHeaderProps {
   /* A conflict returns the current conversation for the person to review before submitting again. */
   onEdit?(change: { name: string } | { topic: string }, version: number): Promise<ChatConvDTO | null>;
   onLeave?(): Promise<void>;
-  /* Said before the description. */
+  /* Shown beside search where the header has room. */
   note?: string;
   /* The Slack pop-up's way to the link's settings. */
   onSlackSettings?(): void;
@@ -87,14 +88,9 @@ export function SlackMark({ conv, onManage }: { conv: ChatConvDTO; onManage?(): 
   );
 }
 
-export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, plansButtonRef, onMute, onEdit, onLeave, note, onSlackSettings }: ChannelHeaderProps): ReactElement {
+export function ChannelHeader({ conv, onMembers, search, onPlans, plansOpen, plansButtonRef, onMute, onEdit, onLeave, note, onSlackSettings }: ChannelHeaderProps): ReactElement {
   const channel = conv.type === "channel";
   const name = useConvTitle()(conv);
-  const direct = useDirectPeople()(conv);
-  const only = direct?.length === 1 ? direct[0].handle : undefined;
-  const privacy = privateTo(direct);
-  const about = [note, privacy && (direct!.length > 1 ? `Group conversation, ${privacy}` : `${only ? `@${only} · d` : "D"}irect message, ${privacy}`), conv.topic]
-    .filter((part): part is string => !!part);
   const people = useChatPeople();
   const count = channel ? people?.memberCount : undefined;
   const [menu, setMenu] = useState(false);
@@ -131,21 +127,22 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
     }, fail).finally(() => setBusy(false));
   };
   return (
-    <header className="shrink-0 border-b border-line px-4 min-[420px]:px-8" data-testid="channel-header" data-state={conv.state ?? "active"}>
-      <div className="flex min-h-[51px] items-center gap-3">
-        <div ref={menuArea} className="relative flex min-w-0 items-center gap-3">
+    <header className="@container shrink-0 border-b border-line px-4 min-[420px]:px-8" data-testid="channel-header" data-state={conv.state ?? "active"}>
+      <div className="flex min-h-[51px] items-center gap-3 @max-[480px]:gap-2 @max-[360px]:flex-wrap @max-[360px]:py-2">
+        <div ref={menuArea} className="relative flex min-w-[88px] shrink items-center">
           <h1 className="flex min-w-0 items-baseline text-base font-semibold text-ink">
-            {channel && (onEdit || onLeave) ? (
+            {channel && (onEdit || onLeave || conv.topic) ? (
               <button ref={trigger} type="button" className="flex min-w-0 items-center gap-1.5 text-left hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ink"
                 aria-expanded={menu} title={name}
                 onClick={() => { if (!busy) { closeEditor(); setMenu(!menu); } }}>
                 <span className="min-w-0 truncate">{title}</span><ChevronDownIcon size={12} className="shrink-0 text-ink-3" />
               </button>
             ) : <span className="min-w-0 truncate">{title}</span>}
-            {conv.visibility === "private" && <span className="ml-2 shrink-0 text-xs font-normal text-ink-3" data-visibility="private" title="Only its members can read this channel">private</span>}
+            {channel && conv.visibility === "private" && <span className="ml-2 shrink-0 text-xs font-normal text-ink-3" data-visibility="private" title="Only its members can read this channel">private</span>}
             {conv.state === "archived" && <span className="ml-2 shrink-0 text-xs font-normal text-ink-3">archived</span>}
           </h1>
-          {menu && <div className={`${panel} absolute left-0 top-full z-20 mt-2 grid w-max max-w-xs p-1 shadow-lg`}>
+          {channel && menu && <div className={`${panel} absolute left-0 top-full z-20 mt-2 grid w-max max-w-xs p-1 shadow-lg`}>
+            {conv.topic && <p className="px-2 py-1 text-xs text-ink-3 [overflow-wrap:anywhere]" data-testid="channel-description">{conv.topic}</p>}
             {repos && <p className="px-2 py-1 text-xs text-ink-3 [overflow-wrap:anywhere]">{repos}</p>}
             {onEdit && <>
               {!conv.company && <button type="button" className={`${quiet} justify-start`} disabled={conv.version == null} onClick={() => startEdit("name")}>Rename</button>}
@@ -159,12 +156,10 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
             }}>Leave channel</button>}
           </div>}
         </div>
-        {about.length > 0 && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={about.join(" · ")}>
-          {about.map((part, i) => <Fragment key={part}>{i > 0 && " · "}<span data-note={part === note ? "no-sessions" : undefined}>{part}</span></Fragment>)}
-        </p>}
-        <nav className="ml-auto flex shrink-0 items-center gap-2 min-[420px]:gap-5" aria-label="Conversation">
+        {search}
+        {channel && note && <p className="min-w-0 shrink-[100] truncate text-xs text-ink-3 @max-[760px]:hidden" title={note} data-note="no-sessions">{note}</p>}
+        <nav className="ml-auto flex shrink-0 items-center gap-2 @[480px]:gap-5 @max-[360px]:basis-full @max-[360px]:justify-end" aria-label="Conversation">
           <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : memberCountLabel(count)}</button>
-          <button type="button" className={action} onClick={() => onSearch("")}>Search</button>
           {onMute && <MuteToggle conv={conv} onMute={onMute} />}
           {channel && onPlans && <button ref={plansButtonRef} type="button" className={action} aria-expanded={plansOpen} onClick={onPlans}>Plans</button>}
           {channel && conv.slack && <SlackMark conv={conv} onManage={onSlackSettings} />}

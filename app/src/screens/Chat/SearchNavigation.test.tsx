@@ -89,18 +89,86 @@ const channelLog = () => screen.getByLabelText("Messages");
 const threadLog = () => within(screen.getByTestId("thread-panel")).getByLabelText("Replies");
 const rowIn = (log: HTMLElement, seq: number) => log.querySelector(`[data-seq="${seq}"]`);
 
-/** Open the search bar and search; the results list stays for picking again. `all` picks Everywhere in the Where menu. */
+describe("search beside the channel name", () => {
+  it("leaves focus alone on open and lets the field find results, move focus and clear with Escape", async () => {
+    const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "matching result" },
+      { c_a: conversation("c_a", 1, 0) });
+    const requests = vi.spyOn(client, "chatSearch");
+    render(<Routed client={client} start="c_a" />);
+    const header = within(await screen.findByTestId("channel-header"));
+    const field = within(header.getByRole("search")).getByRole<HTMLInputElement>("searchbox");
+    const composer = within(screen.getByTestId("composer")).getByRole("textbox");
+    expect(document.activeElement).not.toBe(field);
+    expect(screen.queryByTestId("search-drop")).toBeNull();
+    expect(requests).not.toHaveBeenCalled();
+
+    field.focus();
+    fireEvent.change(field, { target: { value: "matching" } });
+    const results = await screen.findByRole("list", { name: "Results" });
+    const result = within(results).getByRole("button");
+    expect(document.getElementById(field.getAttribute("aria-controls")!)).toBe(results);
+    expect(result.tabIndex).toBe(0);
+    expect(result.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(result);
+    fireEvent.keyDown(result, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(field);
+
+    fireEvent.click(header.getByRole("button", { name: "Filters" }));
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Filters" })).toBeNull();
+    expect(field.value).toBe("matching");
+    expect(results.contains(result)).toBe(true);
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(field.value).toBe("");
+    expect(screen.queryByTestId("search-drop")).toBeNull();
+  });
+
+  it("keeps open conversations independent and discards results when switching with an answer in flight", async () => {
+    const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "device match" },
+      { c_a: conversation("c_a", 1, 0), c_b: conversation("c_b", 1, 0), c_c: conversation("c_c", 1, 0) });
+    let answer!: (hits: ChatHitDTO[]) => void;
+    const device = client.chatSearch;
+    client.chatSearch = (q, filters, account) => filters?.server
+      ? new Promise((resolve) => { answer = (hits) => resolve({ hits, source: "server" }); })
+      : device(q, filters, account);
+    const navigate = vi.fn();
+    const pair = (conv: string) => <>
+      <ChannelView client={client} conv={conv} navigate={navigate} />
+      <ChannelView client={client} conv="c_b" navigate={navigate} />
+    </>;
+    const { rerender } = render(pair("c_a"));
+    const first = within(await screen.findByRole("region", { name: "#a" })).getByRole("searchbox");
+    const other = within(await screen.findByRole("region", { name: "#b" }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => { fireEvent.change(first, { target: { value: "match" } }); });
+    expect(screen.getByTestId("search-snippet").textContent).toBe("device match");
+    expect(other.getByRole<HTMLInputElement>("searchbox").value).toBe("");
+    expect(other.queryByRole("list", { name: "Results" })).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(answer).toBeDefined();
+
+    rerender(pair("c_c"));
+    const second = within(screen.getByRole("region", { name: "#c" })).getByRole<HTMLInputElement>("searchbox");
+    expect(second.value).toBe("");
+    expect(screen.queryByRole("list", { name: "Results" })).toBeNull();
+    await act(async () => { answer([{ conv: "c_a", seq: 1, snippet: "late match" }]); });
+    expect(second.value).toBe("");
+    expect(screen.queryByRole("list", { name: "Results" })).toBeNull();
+  });
+});
+
+/** Search and keep the results list for picking again. `all` picks Everywhere in the Where menu. */
 async function search(all = false) {
-  fireEvent.click(await screen.findByRole("button", { name: "Search" }));
   const bar = await screen.findByTestId("search-bar");
   if (all) {
     fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
-    fireEvent.click(await within(bar).findByRole("button", { name: /^Where:/ }));
-    fireEvent.click(await within(bar).findByRole("menuitemradio", { name: "Everywhere" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Where:/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Everywhere" }));
     fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
   }
   fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } });
-  return within(await within(bar).findByRole("list", { name: "Results" }));
+  return within(await screen.findByRole("list", { name: "Results" }));
 }
 
 describe("search_navigation", () => {
@@ -144,26 +212,25 @@ describe("search_navigation", () => {
     };
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 2");
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     const bar = await screen.findByTestId("search-bar");
     fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } });
-    await within(bar).findByRole("list", { name: "Results" });
+    await screen.findByRole("list", { name: "Results" });
 
     fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
-    const row = within(bar).getByRole("group", { name: "Filters" });
+    const row = screen.getByRole("group", { name: "Filters" });
     for (const name of ["Where", "From", "When", "Threads"]) {
       expect(within(row).getByRole("button", { name: new RegExp(`^${name}:`) })).toBeTruthy();
     }
     fireEvent.click(within(row).getByRole("button", { name: /^When:/ }));
-    fireEvent.click(await within(bar).findByRole("menuitemradio", { name: "Past week" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Past week" }));
     await waitFor(() => expect(requests.at(-1)?.after).toBeDefined());
 
     fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
-    expect(within(bar).queryByRole("group", { name: "Filters" })).toBeNull();
-    expect(within(bar).getByTestId("search-filter-on")).toBeTruthy();
-    fireEvent.click(within(bar).getByRole("button", { name: /^Remove filter:/ }));
+    expect(screen.queryByRole("group", { name: "Filters" })).toBeNull();
+    expect(screen.getByTestId("search-filter-on")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Remove filter:/ }));
     await waitFor(() => expect(requests.at(-1)?.after).toBeUndefined());
-    expect(within(bar).queryByTestId("search-filter-on")).toBeNull();
+    expect(screen.queryByTestId("search-filter-on")).toBeNull();
   });
 
   it("marks the searched words as text, whatever regex or HTML characters the query and the message hold", async () => {
@@ -171,13 +238,13 @@ describe("search_navigation", () => {
     const { client } = fakeClient(hit, { c_a: conversation("c_a", 1, 0) });
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 1");
-    const bar = within(await screen.findByRole("button", { name: "Search" }).then((b) => { fireEvent.click(b); return screen.findByTestId("search-bar"); }));
+    const bar = within(await screen.findByTestId("search-bar"));
     fireEvent.change(bar.getByLabelText("Search messages"), { target: { value: "(a.c)+ [CAFE <b" } });
-    const snippet = await bar.findByTestId("search-snippet");
+    const snippet = await screen.findByTestId("search-snippet");
     expect([...snippet.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["a", "c", "café"]);
     expect(snippet.textContent).toBe(hit.snippet);
     expect([...snippet.querySelectorAll("*")].map((e) => e.tagName)).toEqual(["MARK", "MARK", "MARK"]);
-    expect(bar.getByTestId("search-count").dataset.count).toBe("1");
+    expect(screen.getByTestId("search-count").dataset.count).toBe("1");
   });
 
   it("search_actor keeps a same-org daemon switch out of the rendered search and directory", async () => {
@@ -201,13 +268,15 @@ describe("search_navigation", () => {
     };
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 1");
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     const bar = screen.getByTestId("search-bar");
     await act(async () => { fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } }); });
-    expect.soft(bar.textContent).not.toContain(hit.snippet);
-    expect.soft(bar.textContent).not.toContain("B directory");
+    await act(async () => { fireEvent.click(within(bar).getByRole("button", { name: "Filters" })); });
+    fireEvent.click(screen.getByRole("button", { name: /^From:/ }));
+    const drop = screen.getByTestId("search-drop");
+    expect.soft(drop.textContent).not.toContain(hit.snippet);
+    expect.soft(drop.textContent).not.toContain("B directory");
     expect.soft(channelLog().textContent).not.toMatch(/B member|B directory/);
-    expect(bar.querySelector('[data-state="failed"]')).toBeTruthy();
+    expect(drop.querySelector('[data-state="failed"]')).toBeTruthy();
   });
 
   it("filters completed results against channel loss and retention even when search still returns them", async () => {
@@ -357,7 +426,6 @@ describe("search_navigation", () => {
     };
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 2");
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     const bar = await screen.findByTestId("search-bar");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const type = (value: string) => fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value } });
@@ -365,8 +433,8 @@ describe("search_navigation", () => {
     // Past the typing pause: the server is asked for the query in flight.
     const pause = () => act(async () => { vi.advanceTimersByTime(1000); });
     const pick = (q: string) => asks.find((a) => a.q === q)!;
-    // The snippets' searched words sit in marks, so a snippet's text is read from the bar as a whole.
-    const shows = (text: string) => bar.textContent?.includes(text) ?? false;
+    // The snippets' searched words sit in marks, so read the results' text as a whole.
+    const shows = (text: string) => screen.queryByTestId("search-drop")?.textContent?.includes(text) ?? false;
 
     type("x");
     await flush();
@@ -413,12 +481,11 @@ describe("search_navigation", () => {
     };
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 2");
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     const bar = await screen.findByTestId("search-bar");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
     const pause = () => act(async () => { vi.advanceTimersByTime(1000); });
-    const shows = (text: string) => bar.textContent?.includes(text) ?? false;
+    const shows = (text: string) => screen.queryByTestId("search-drop")?.textContent?.includes(text) ?? false;
     const sweep = async () => { await act(async () => { emit({ what: "message" }); }); await flush(); };
 
     fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "xy" } });
@@ -444,10 +511,9 @@ describe("search_navigation", () => {
     const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 2");
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     const bar = await screen.findByTestId("search-bar");
     fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } });
-    await within(bar).findByRole("list", { name: "Results" });
+    await screen.findByRole("list", { name: "Results" });
     fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
 
     // The conversation section ends at 500px; its clipping pane is wider (0 to 1000px). The When chip sits at 430px.
@@ -457,11 +523,11 @@ describe("search_navigation", () => {
     const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 800, width: right - left, height: 800, x: left, y: 0, toJSON() { return this; } }) as DOMRect;
     vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(box(0, 1000));
     vi.spyOn(section, "getBoundingClientRect").mockReturnValue(box(100, 500));
-    const chip = within(bar).getByRole("button", { name: /^When:/ });
+    const chip = within(section).getByRole("button", { name: /^When:/ });
     vi.spyOn(chip, "getBoundingClientRect").mockReturnValue(box(430, 470));
     fireEvent.click(chip);
 
-    const menu = await within(bar).findByRole("menu", { name: "When" });
+    const menu = await within(section).findByRole("menu", { name: "When" });
     const at = 430 + parseFloat(menu.style.left);
     expect(at).toBeGreaterThanOrEqual(100 + 8);
     expect(at + parseFloat(menu.style.width)).toBeLessThanOrEqual(500 - 8);

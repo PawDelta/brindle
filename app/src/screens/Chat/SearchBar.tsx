@@ -1,15 +1,18 @@
-/* Search, from a conversation's header (Team chat card c1; docs/design/team-chat/spec.md, section 5.8;
-   UC-15): live results from the copy of the messages kept on this device, in this conversation or in
-   everything the person can read, narrowed by channel, sender, date and thread (the daemon applies them
-   to the cache), each opening its message (or its thread). An answer for a query or filters the
-   person has since changed is dropped. A message not yet on this device is not found.
+/* Search, in a conversation's header (Team chat card c1; docs/design/team-chat/spec.md, section 5.8;
+   UC-15): live results from the device, followed by a fuller answer from the team server when available.
+   Search covers this conversation or everything the person can read, narrowed by channel, sender, date
+   and thread. Each result opens its message or thread. Answers for a query or filters that have since
+   changed are dropped.
 
-   One field; the sliders button beside it (named Filters) opens one row of four menus under it, and shows
-   how many filters are in use. With the row closed, the filters in use stay under the field, each with its
-   own way off. The field is drawn as the message box under the conversation is (its ground, hairline and
-   corners); focus is a stronger hairline, nothing is tinted but the found words. */
+   One field, right after the conversation's name and the same width in every state; the sliders button
+   beside it (named Filters) opens one row of four menus under the header, and shows how many filters are in
+   use. With the row closed, an active search shows the filters in use, each with its own way off, followed
+   by its results. The field shares the message box's ground and hairline; focus is a stronger
+   hairline, nothing is tinted but the found words. The field, the button, the chips and their menus share
+   one corner (--r-ctl). */
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from "react";
+import { createPortal } from "react-dom";
 import type { DaemonClient } from "../../api/client";
 import { ChipMenu, SEPARATOR, type ChipMenuItem } from "../../components/ChipMenu";
 import { CloseIcon, SearchIcon, SlidersIcon } from "../../components/icons";
@@ -67,6 +70,8 @@ export interface SearchBarProps {
   client: DaemonClient;
   conv?: string;
   onOpen(hit: ChatHitDTO, trigger: HTMLButtonElement): void;
+  /* The place under the header for the filters and what a search found; the field itself is the header's. */
+  drop: HTMLElement | null;
 }
 
 /* The date filter: how far back a message may be, in seconds ("" for any time). */
@@ -77,7 +82,7 @@ const THREADS: ["" | "only" | "none", string][] = [["", "Messages and replies"],
 /* A filter in use, with the row closed: what it is, and its own way off. */
 function InUse({ text, onClear }: { text: string; onClear(): void }): ReactElement {
   return (
-    <span className="inline-flex h-7 items-center gap-1 rounded-[var(--r)] border border-line-strong pl-2.5 pr-1 text-[13px] font-medium text-ink" data-testid="search-filter-on">
+    <span className="inline-flex h-7 items-center gap-1 rounded-[var(--r-ctl)] border border-line-strong pl-2.5 pr-1 text-[13px] font-medium text-ink" data-testid="search-filter-on">
       <span className="max-w-[16rem] truncate">{text}</span>
       <button type="button" className="inline-flex size-5 items-center justify-center rounded-[3px] text-ink-3 hover:bg-ink/8 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
         aria-label={`Remove filter: ${text}`} onClick={onClear}><CloseIcon size={12} /></button>
@@ -85,7 +90,7 @@ function InUse({ text, onClear }: { text: string; onClear(): void }): ReactEleme
   );
 }
 
-export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElement {
+export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): ReactElement {
   const [q, setQ] = useState("");
   const [place, setPlace] = useState(conv ?? "");          // a conversation, or "" for everything the person can read
   const [sender, setSender] = useState("");
@@ -108,9 +113,11 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const row = useId();
+  const resultsId = useId();
 
   // The sender filter's people: from the server, so offline it offers only Anyone.
   useEffect(() => {
+    if (!open) return;
     let live = true;
     const account = currentAccount();
     if (!account) return;
@@ -119,7 +126,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
       () => undefined,
     );
     return () => { live = false; };
-  }, [client, conv, currentAccount]);
+  }, [client, conv, currentAccount, open]);
 
   // A delete or offline sweep can change the cache without changing any conversation row.
   // Match the answer during render so even the first render after the event hides old snippets.
@@ -211,8 +218,16 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
 
   /* ↓ from the field goes into the results, ↑ and ↓ move through them, ↑ on the first goes back to the field. */
   const keys = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape" && (open || q)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (open) setOpen(false); else setQ("");
+      if (drop?.contains(e.target as Node)) field.current?.focus();
+      return;
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     const rows = [...(list.current?.querySelectorAll<HTMLButtonElement>("button[data-hit]") ?? [])];
+    if (!rows.length) return;
     const at = rows.indexOf(document.activeElement as HTMLButtonElement);
     if (document.activeElement !== field.current && at < 0) return;      // a menu's own arrows
     e.preventDefault();
@@ -220,30 +235,11 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
     (next < 0 ? field.current : rows[Math.min(next, rows.length - 1)])?.focus();
   };
 
-  return (
-    <div role="search" className="relative z-[1] shrink-0 border-b border-line px-4 pb-3 pt-3 min-[420px]:px-8" style={{ "--search-field": theme === "dark" ? FIELD_FILL : "var(--field)" } as CSSProperties} data-testid="search-bar" onKeyDown={keys}>
-      <div className="max-w-[760px]">
-        <div className="flex items-center gap-1.5">
-          <label className="flex min-h-[36px] min-w-0 flex-1 items-center gap-2.5 rounded-[4px] border border-line bg-[var(--search-field)] px-3 text-ink-3 transition-colors focus-within:border-line-strong">
-            <SearchIcon size={14} />
-            <input ref={field} className="min-w-0 flex-1 bg-transparent py-1.5 text-sm text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
-              type="search" autoFocus value={q} placeholder="Search messages" aria-label="Search messages"
-              onChange={(e) => setQ(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key !== "Escape" || (!open && !q)) return;
-                e.stopPropagation();
-                if (open) setOpen(false); else setQ("");
-              }} />
-          </label>
-          {/* One name in every state; the number beside the icon says how many filters are in use. */}
-          <button type="button" title="Filters" aria-label="Filters" aria-description={inUse.length ? `${inUse.length} in use` : undefined}
-            className={`${quiet} min-h-[36px] min-w-[36px] justify-center gap-1.5 border border-transparent !px-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong aria-expanded:border-line-strong aria-expanded:text-ink`} aria-expanded={open} aria-controls={row}
-            onClick={() => setOpen(!open)}>
-            <SlidersIcon size={16} />
-            {inUse.length > 0 && <span className="text-xs font-medium tabular-nums text-ink" data-testid="search-filters-count">{inUse.length}</span>}
-          </button>
-        </div>
-
+  const fill = { "--search-field": theme === "dark" ? FIELD_FILL : "var(--field)" } as CSSProperties;
+  const showingFilters = open || (!!query && inUse.length > 0);
+  const details = drop && (showingFilters || hits || failed) && createPortal(
+    <div className="relative z-[1] border-b border-line px-4 pb-3 pt-3 min-[420px]:px-8" style={fill} data-testid="search-drop">
+      <div className="max-w-[760px] [&>*:first-child]:mt-0">
         {open ? (
           <div id={row} role="group" aria-label="Filters" className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="search-filters">
             {filters.map((f) => (
@@ -253,7 +249,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
             ))}
             {inUse.length > 0 && <button type="button" className={`${quiet} -mr-2 ml-auto text-xs`} onClick={clearAll}>Clear</button>}
           </div>
-        ) : inUse.length > 0 && (
+        ) : showingFilters && (
           <div id={row} role="group" aria-label="Filters in use" className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="search-filters">
             {inUse.map((f) => <InUse key={f.name} text={f.text} onClear={f.clear} />)}
             <button type="button" className={`${quiet} -mr-2 ml-auto text-xs`} onClick={clearAll}>Clear</button>
@@ -264,7 +260,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
         {!!hits?.length && <p className="mt-2.5 text-xs text-ink-3" data-testid="search-count" data-count={hits.length}>
           {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
         {hits && (
-          <ul ref={list} className="-mx-2 mt-1 grid max-h-[min(44vh,400px)] grid-cols-[minmax(0,1fr)] gap-px overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
+          <ul id={resultsId} ref={list} className="-mx-2 mt-1 grid max-h-[min(44vh,400px)] grid-cols-[minmax(0,1fr)] gap-px overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
             {hits.length === 0 && full && <li className="px-2 pt-1.5 text-sm text-ink-3">{full.hits ? "Nothing found." : "Nothing found on this device."}</li>}
             {hits.map((h) => {
               const at = h.conv ? names[h.conv] : undefined;
@@ -280,6 +276,26 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
           </ul>
         )}
       </div>
+    </div>, drop);
+
+  // The portal keeps the results in the conversation's Tab order and bubbles their key events here.
+  return (
+    <div role="search" className="flex min-w-[190px] max-w-[520px] flex-[1_10000_280px] items-center gap-1.5 @max-[480px]:min-w-32 @max-[360px]:basis-32" style={fill} data-testid="search-bar" onKeyDown={keys}>
+      <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[var(--r-ctl)] border border-line bg-[var(--search-field)] px-2.5 text-ink-3 transition-colors focus-within:border-line-strong">
+        <SearchIcon size={14} />
+        <input ref={field} className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
+          type="search" value={q} placeholder="Search messages" aria-label="Search messages"
+          aria-controls={drop && hits ? resultsId : undefined}
+          onChange={(e) => setQ(e.target.value)} />
+      </label>
+      <button type="button" title="Filters" aria-label="Filters" aria-description={inUse.length ? `${inUse.length} in use` : undefined}
+        className={`${quiet} h-8 min-w-8 shrink-0 justify-center gap-1.5 rounded-[var(--r-ctl)] border border-transparent !px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong aria-expanded:border-line-strong aria-expanded:text-ink`}
+        aria-expanded={open} aria-controls={drop && showingFilters ? row : undefined}
+        onClick={() => setOpen(!open)}>
+        <SlidersIcon size={16} />
+        {inUse.length > 0 && <span className="text-xs font-medium tabular-nums text-ink" data-testid="search-filters-count">{inUse.length}</span>}
+      </button>
+      {details}
     </div>
   );
 }

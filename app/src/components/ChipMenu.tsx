@@ -55,7 +55,7 @@ const SHAPES = {
       `text-ink focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink ${checked ? "bg-here" : "hover:bg-ink/6 focus-visible:bg-ink/6"}`,
   },
   outline: {
-    chip: "rounded-[var(--r)]", focus: "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong", menu: "rounded-[var(--r-ctl)]", scroll: "max-h-[min(44vh,320px)] max-w-[calc(100vw-2rem)] overflow-y-auto", row: "rounded-[var(--r)]", footer: "leading-[17px]",
+    chip: "rounded-[var(--r-ctl)]", focus: "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong", menu: "rounded-[var(--r-ctl)]", scroll: "max-h-[min(44vh,320px)] max-w-[calc(100vw-2rem)] overflow-y-auto", row: "rounded-[var(--r)]", footer: "leading-[17px]",
     chipAt: (open: boolean) => `border-line-strong bg-transparent ${open ? "text-ink" : "text-ink-2 hover:text-ink"}`,
     search: "border-line bg-[var(--search-field,var(--field))] focus-within:border-line-strong",
     item: (checked?: boolean) =>
@@ -269,7 +269,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
                 <span className="flex w-4 shrink-0 justify-center" aria-hidden>
                   {item.checked ? <CheckIcon /> : item.icon}
                 </span>
-                <span className="max-w-[70%] shrink-0 truncate">{item.label}</span>
+                <span className={outline && !item.detail ? "min-w-0 truncate" : "max-w-[70%] shrink-0 truncate"}>{item.label}</span>
                 {item.detail && <span className="ml-auto min-w-0 truncate pl-4 text-[11.5px] text-ink-3">{item.detail}</span>}
               </button>
             ),

@@ -1384,7 +1384,11 @@ describe("Chat screens", () => {
     fireEvent.change(header.getByRole("textbox"), { target: { value: topic } });
     await act(async () => { fireEvent.click(header.getByRole("button", { name: "Save description" })); });
     expect(other.topic).toBe(topic);
-    expect(header.getByTitle(topic)).toBeTruthy();
+    expect(header.queryByText(topic)).toBeNull();
+    fireEvent.click(header.getByRole("button", { name: /#.*mine/ }));
+    const description = header.getByTestId("channel-description");
+    expect(description.textContent).toBe(topic);
+    expect(description.parentElement?.firstElementChild).toBe(description);
   });
 
   it("rename cannot start without a version, and the company channel offers none, nor leaving", async () => {
@@ -1497,10 +1501,11 @@ describe("Chat screens", () => {
     fireEvent.click(await sidebarRow("c_search"));
     const header = await screen.findByTestId("channel-header");
     const actions = within(header);
-    expect(actions.getByText("Index and ranking")).toBeTruthy();
+    expect(actions.queryByTestId("channel-description")).toBeNull();
     const links = "github.com/acme-search · search, search-ui";
     expect(actions.queryByText(links)).toBeNull();
     fireEvent.click(actions.getByRole("button", { name: /#.*search/ }));
+    expect(actions.getByTestId("channel-description").textContent).toBe("Index and ranking");
     expect(actions.getByText(links)).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
     const roster = await actions.findByRole("button", { name: /^2\b.*members$/i });
@@ -1754,11 +1759,10 @@ describe("Chat screens", () => {
       said(2, "warm oven", "u_jon", now - 3 * 86400), said(3, "warm reply", "u_jon", now - 30, { root: 1 }));
     daemon.data.chat!.messages.c_dm.push(said(1, "warm hello", "u_maya", now - 60));
     fireEvent.click(await sidebarRow("c_search"));
-    fireEvent.click(within(await screen.findByTestId("channel-header")).getByRole("button", { name: "Search" }));
-    const bar = screen.getByTestId("search-bar");
+    const bar = await screen.findByTestId("search-bar");
     fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "warm" } });
     const found = async (texts: string[]) => waitFor(() =>
-      expect(within(bar).queryAllByRole("listitem").flatMap((li) => li.textContent?.match(/warm \w+/)?.[0] ?? [])).toEqual(texts));
+      expect(screen.queryAllByRole("listitem").flatMap((li) => li.textContent?.match(/warm \w+/)?.[0] ?? [])).toEqual(texts));
     await found(["warm cache", "warm oven", "warm reply"]);
 
     const direct = await sidebarRow("c_dm");
@@ -1766,8 +1770,8 @@ describe("Chat screens", () => {
     // The filters sit in one row behind the Filters button; each menu's pick is one click.
     fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
     const pickFrom = async (chip: RegExp, option: RegExp | string) => {
-      fireEvent.click(within(bar).getByRole("button", { name: chip }));
-      fireEvent.click(await within(bar).findByRole("menuitemradio", { name: option }));
+      fireEvent.click(screen.getByRole("button", { name: chip }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: option }));
     };
 
     await pickFrom(/^Threads:/, "Messages only");
@@ -1862,10 +1866,9 @@ describe("Chat screens", () => {
     await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
     expect(daemon.data.chat!.pending[0]?.root).toBe(1);
     expect(daemon.chatSent[0].mentions).toMatchObject([{ handle: "maya", sub: "u_maya" }]);
-    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Search" }));
     const bar = screen.getByTestId("search-bar");
     fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "warm" } });
-    const hit = await within(bar).findByRole("listitem");
+    const hit = await within(await screen.findByRole("list", { name: "Results" })).findByRole("listitem");
     await waitFor(() => expect(hit.querySelector("b")!.textContent).toBe("Maya"));
     const view = screen.getByTestId("channel-view");
     expect(view.textContent).not.toMatch(/u_(maya|jon)/);
