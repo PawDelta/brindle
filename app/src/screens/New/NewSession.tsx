@@ -24,7 +24,7 @@
    repository): in the first run's hero while there is none, and from the
    project menu after. */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { DaemonError, type DaemonClient, type NativeLead, type Note, type PreflightDTO, type Repo, type StartSession } from "../../api/client";
 import type { PickFolder } from "../../api/open";
 import type { SessionDTO } from "../../api/schema";
@@ -43,7 +43,8 @@ import { useAppState } from "../../store/useStore";
 import { useStay, useWarn } from "../../stay";
 import { PracticeRow } from "../Onboarding/Demo";
 import { ChatDrop } from "../Session/Chat/ChatDrop";
-import { FileChip, pastedFiles, readAttached, type Attached } from "../Session/Chat/Composer";
+import { FileChip, pastedFiles, readAttached } from "../Session/Chat/Composer";
+import { useDraftNow, useNewDraft, type NewDraft, type NewDraftStore } from "./draft";
 import { FirstRun } from "./FirstRun";
 import { SendButton, sessionLabel, type SendHow } from "./SendButton";
 
@@ -90,7 +91,8 @@ const paid = (pays: string, last: boolean) => (last ? `${pays} · last used` : p
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-type StartFields = Omit<StartSession, "repo" | "choice" | "session_id" | "attachments">;
+/* What a start runs on, as it was asked for. The rest of it is the draft, as that is when the start goes out. */
+type RunsOn = Pick<StartSession, "provider" | "model" | "profile">;
 
 /* A file, and every file of one start together, as the engine takes them (attachments.MAX_BYTES, MAX_START_BYTES). */
 const MAX_FILE_MB = 10;
@@ -102,8 +104,13 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   /* The practice repo is for the demo flow only: never a project to start in. */
   const repos = useMemo(() => allRepos && pickerOrder(allRepos.filter((r) => !r.demo)), [allRepos]);
   const [attempt, setAttempt] = useState(0);
-  /* The project to start in: as opened, or the one just added. */
-  const [chosen, setChosen] = useState(initialRepo);
+  const draft = useNewDraft();
+  /* The project to start in: as opened, else the one a draft left here was for; or the one just added. */
+  const [chosen, setChosen] = useState(() => initialRepo ?? draft.get().picked);
+  const choose = (repo: string) => {
+    setChosen(repo);
+    draft.set({ picked: repo });
+  };
   /* The way of adding a project this screen was opened for, until a project is added: the
      composer that mounts once there is one must not open the picker or the clone form again. */
   const [intent, setIntent] = useState(add);
@@ -112,7 +119,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   const [dropping, setDropping] = useState(false);
   const added = (repo: Repo) => {
     setIntent(undefined);
-    setChosen(repo.repo_root);
+    choose(repo.repo_root);
     void reload();
   };
   useEffect(() => {
@@ -143,7 +150,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
           <div className="mx-auto flex min-h-full w-full max-w-[672px] flex-col pb-7 pt-s8">
             <h1 className={title}>Start a session</h1>
             <p className={`${lede} mt-1.5`}>Say what you want done. The supervisor plans it and hands out the work.</p>
-            <Composer client={client} repos={repos} sessions={sessions} reload={reload} refresh={refresh} onOpen={onOpen} onStarted={onStarted} chosen={chosen} onChoose={setChosen} pickFolder={pickFolder} onAdded={added} onSignIn={onSignIn} add={intent} dropped={dropped} dropping={dropping} />
+            <Composer client={client} draft={draft} repos={repos} sessions={sessions} reload={reload} refresh={refresh} onOpen={onOpen} onStarted={onStarted} chosen={chosen} onChoose={choose} pickFolder={pickFolder} onAdded={added} onSignIn={onSignIn} add={intent} dropped={dropped} dropping={dropping} />
             <div className="mt-auto pt-s4">
               <PracticeRow client={client} refresh={refresh} onStarted={onStarted} />
             </div>
@@ -165,8 +172,9 @@ function counts(sessions: SessionDTO[] | undefined) {
    project chip, the CLI chip, Options, Start), name and branch behind
    Options inside it. A start that conflicts, or that the engine's
    preflight refuses, asks here what to do. */
-function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted, chosen, onChoose, pickFolder, onAdded, onSignIn, add, dropped, dropping }: {
+function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onStarted, chosen, onChoose, pickFolder, onAdded, onSignIn, add, dropped, dropping }: {
   client: DaemonClient;
+  draft: NewDraftStore;
   /* To Settings › Providers, where a CLI is signed in. */
   onSignIn(): void;
   repos: Repo[];
@@ -188,53 +196,45 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   const repo = repos.some((r) => r.repo_root === chosen) ? chosen! : (fallback ?? "");
   // A project being added from the project menu: how, and which ask (each one opens afresh).
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
-  const [prompt, setPrompt] = useState("");
-  const [files, showFiles] = useState<Attached[]>([]);
-  // The files as they are now, for a start that has waited (on a read, on a Git identity) since it was asked for.
-  const filesNow = useRef(files);
-  const setFiles = (next: (now: Attached[]) => Attached[]) => {
-    filesNow.current = next(filesNow.current);
-    showFiles(filesNow.current);
-  };
+  const { prompt, files, reading, name: sessionName, branch, chatPrivate, start: underWay } = useDraftNow(draft);
+  // Written for the project shown, or the one just added that the list doesn't have yet.
+  const edit = (next: Partial<NewDraft>) => draft.edit({ ...next, picked: chosen ?? repo });
+  useLayoutEffect(() => draft.set({ repo }), [draft, repo]);
+  // Whether the draft is still for this project: another may be picked, here or in a composer opened since.
+  const stillHere = () => draft.get().repo === repo;
+  const busy = underWay !== null;
+  // From the click until the session opens (or the start ends without one): said at once, as a status line,
+  // so a slow start never looks like a frozen screen.
+  const sending = underWay === "out";
   const picker = useRef<HTMLInputElement>(null);
-  // Files still being read: a start waits for them. Their sizes count toward the limit from the moment they are given.
-  const [reading, setReading] = useState<number[]>([]);
-  const reads = useRef<Promise<unknown>>(Promise.resolve());
-  // While a start's request is out, its files are what was sent: none is taken or taken off (one added then would
-  // be lost unsaid as the session opens). The count is read by the handlers, the state drawn.
-  const sends = useRef(0);
-  const [sending, setSending] = useState(false);
-  const sendsBy = (n: number) => setSending((sends.current += n) > 0);
   const addFiles = async (given: File[], pasted = false) => {
-    if (!given.length || sends.current) return;
+    const now = draft.get();
+    if (!given.length || now.start === "out") return;
     const over = given.filter((f) => f.size > MAX_FILE_MB * MB);
     const list = given.filter((f) => !over.includes(f));
     const tooBig = over.length ? `Not attached, over ${MAX_FILE_MB} MB: ${over.map((f) => f.name).join(", ")}.` : null;
     const size = list.reduce((sum, f) => sum + f.size, 0);
-    if ([...reading, size, ...files.map((f) => f.bytes)].reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * MB) {
+    if ([...now.reading, size, ...now.files.map((f) => f.bytes)].reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * MB) {
       setError(`The attached files can total ${MAX_FILES_MB} MB at most.`);
       return;
     }
     setError(tooBig);
     if (!list.length) return;
-    setReading((now) => [...now, size]);
     const read = readAttached(list, pasted).then((got) => {
-      setFiles((now) => [...now, ...got.added]);
+      const then = draft.get();
+      draft.set({ files: [...then.files, ...got.added], reading: then.reading.filter((_, i) => i !== then.reading.indexOf(size)) });
       return got;
     });
-    reads.current = Promise.all([reads.current, read]).then(() => undefined);   // holds no file once read
+    edit({ reading: [...now.reading, size], reads: Promise.all([now.reads, read]).then(() => undefined) });   // holds no file once read
     const { error } = await read;
-    setReading((now) => now.filter((_, i) => i !== now.indexOf(size)));
     if (error) setError(error);
   };
   useEffect(() => {
     if (dropped) void addFiles(dropped);
   }, [dropped]);
-  const [options, setOptions] = useState(false);
+  // Open on a draft come back to that has something in them: none of it is sent unseen.
+  const [options, setOptions] = useState(!!(sessionName || branch || chatPrivate));
   const chatOn = useAppState((s) => chatServed(s.chat));
-  const [chatPrivate, setChatPrivate] = useState(false);
-  const [branch, setBranch] = useState("");
-  const [sessionName, setSessionName] = useState("");
   const [provider, setProvider] = useState(readPick);
   // The CLIs a new session in a repo can run on, tied to the repo they were read for.
   const [got, setGot] = useState<{ repo: string; usable: string[] | null } | null>(null);
@@ -247,22 +247,16 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   const leadsFailed = gotLeads?.repo === repo && gotLeads.leads === null;
   // Only the CLIs' answer, or (with no CLI to fall back on) the models', is worth stopping for.
   const lookupFailed = (got?.repo === repo && got.usable === null) || (leadsFailed && usable?.length === 0);
-  const [busy, setBusy] = useState(false);
-  // A start under way, from the click until its session opens (or it ends without one):
-  // said at once, as a status line, so a slow start never looks like a frozen screen.
-  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
   // A start the engine refused until the CLI is set up: what they asked for, and the items.
   // `attempt`: the start it answers. A card's re-check that answers after a newer start (on
   // another CLI, say) began is that older start's, and is dropped.
-  const [preflight, setPreflight] = useState<{ fields: StartFields; how: SendHow; items: PreflightDTO; attempt: number } | null>(null);
+  const [preflight, setPreflight] = useState<{ on: RunsOn; how: SendHow; items: PreflightDTO; attempt: number } | null>(null);
   const attempts = useRef(0);
   const stay = useStay();
   const warn = useWarn();
-  const currentRepo = useRef(repo);
-  currentRepo.current = repo;
-  const [identity, setIdentity] = useState<{ repo: string; fields: StartFields; how: SendHow } | null>(null);
+  const [identity, setIdentity] = useState<{ repo: string; on: RunsOn; how: SendHow } | null>(null);
   const [gitName, setGitName] = useState("");
   const [gitEmail, setGitEmail] = useState("");
 
@@ -323,42 +317,50 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
      conflict from sessions this screen didn't know of yet is answered at
      once with `how` ("n", or "p": pause it and start here) for the session
      the daemon names as the default. */
-  const post = async (wanted: StartFields, how: SendHow) => {
+  const post = async (on: RunsOn, how: SendHow) => {
     const asked = { clicked: Date.now() / 1000 };   // one click, whichever request starts the session
-    // The files as the composer has them now, every one given read: a start held for a sign-in or a Git identity
-    // goes on without one taken off meanwhile, and with one added.
-    for (let read; read !== reads.current;) await (read = reads.current);
-    const fields = filesNow.current.length ? { ...wanted, attachments: filesNow.current.map(({ name, data_base64 }) => ({ name, data_base64 })) } : wanted;
-    sendsBy(1);
+    // The draft as it is now, every file given read: a start held for a sign-in or a Git identity goes on with
+    // what was changed meanwhile. From here to the answer it stays as sent (draft.edit).
+    await draft.get().reads;
+    const now = draft.get();
+    const fields = {
+      autopilot: true,
+      // A choice made stays made, even if chat went away before Start.
+      ...(now.chatPrivate ? { chat_private: true } : {}),
+      prompt: now.prompt.trim() || undefined,
+      // Pause it and start here means this checkout: a Branch given in Options would start elsewhere.
+      branch: how === "p" ? undefined : now.branch.trim() || undefined,
+      ...on,
+      name: now.name.trim() || undefined,
+      ...(now.files.length ? { attachments: now.files.map(({ name, data_base64 }) => ({ name, data_base64 })) } : {}),
+    };
+    if (how === "n" && (sessions[repo] ?? []).length > 0) return client.startSession({ repo, ...fields, choice: "n" }, asked);
     try {
-      if (how === "n" && (sessions[repo] ?? []).length > 0) return await client.startSession({ repo, ...fields, choice: "n" }, asked);
-      try {
-        return await client.startSession({ repo, ...fields }, asked);
-      } catch (e) {
-        const conflict = e instanceof DaemonError ? e.conflict : undefined;
-        const target = conflict?.kind === "running" && conflict.choices.some((c) => c.key === how) ? (conflict.sessions[conflict.default] ?? conflict.sessions[0]) : undefined;
-        if (!target) throw e;
-        return await client.startSession({ repo, ...fields, choice: how, session_id: target.id }, asked);
-      }
-    } finally {
-      sendsBy(-1);
+      return await client.startSession({ repo, ...fields }, asked);
+    } catch (e) {
+      const conflict = e instanceof DaemonError ? e.conflict : undefined;
+      const target = conflict?.kind === "running" && conflict.choices.some((c) => c.key === how) ? (conflict.sessions[conflict.default] ?? conflict.sessions[0]) : undefined;
+      if (!target) throw e;
+      return client.startSession({ repo, ...fields, choice: how, session_id: target.id }, asked);
     }
   };
 
+  // Every start goes through here, and no two at once (`busy`).
   // `here`: whether the person is still on this page, from when they asked (a Git identity is saved first).
-  const start = async (fields: StartFields, how: SendHow = "n", here = stay()): Promise<boolean> => {
+  const start = async (on: RunsOn, how: SendHow = "n", here = stay()): Promise<void> => {
     const attempt = ++attempts.current;
-    setBusy(true);
-    setStarting(true);
+    draft.set({ start: "out" });
     setError(null);
     setNotes([]);
     let opened: string | null = null;
     let created = false;
     try {
-      const got = await post(fields, how);
-      // Said app-wide before anything else: the session started, whether or not this composer is still on screen.
+      const got = await post(on, how);
+      // Before anything else: the session started, whichever project or page is shown by now. Its draft is
+      // spent, and its warnings are said app-wide.
+      draft.sent(repo);
       if (!("opened" in got)) warn(got.notes);
-      if (currentRepo.current !== repo || attempt !== attempts.current) return false;
+      if (!stillHere()) return;
       setIdentity(null);
       setPreflight(null);
       if ("opened" in got) opened = got.opened.id;
@@ -368,76 +370,53 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
         created = true;
       }
     } catch (e) {
-      if (currentRepo.current !== repo || attempt !== attempts.current) return false;
+      if (!stillHere()) return;
       if (e instanceof DaemonError && e.code === "git_identity_missing") {
-        setIdentity({ repo, fields, how });
-        return false;
+        setIdentity({ repo, on, how });
+        return;
       }
-      if (e instanceof DaemonError && e.preflight) setPreflight({ fields, how, items: e.preflight, attempt });
+      if (e instanceof DaemonError && e.preflight) setPreflight({ on, how, items: e.preflight, attempt });
       // No card of its own: a card still showing stays usable, as this (now latest) start's,
       // so its re-checks apply again; any asked before this start began are still dropped.
       else setPreflight((cur) => cur && { ...cur, attempt });
       if (!(e instanceof DaemonError && e.preflight)) setError(message(e));
     } finally {
-      setBusy(false);
-      // Only this start's own end: a newer one still under way keeps its line.
-      if (attempt === attempts.current) setStarting(false);
+      draft.set({ start: null });
     }
     // Opened as soon as the engine returns the id, for someone still here; the session view shows its own starting state.
     if (opened && here()) (created ? onStarted : onOpen)(opened, repo);
     // Read the list and snapshot behind the navigation. The pane may still be launching.
     void Promise.all([reload().catch((e: unknown) => attempt === attempts.current && setError(message(e))), opened ? refresh?.() : undefined]);
-    return opened !== null;
   };
 
   const saveIdentity = async (e: FormEvent) => {
     e.preventDefault();
-    if (!identity || busy) return;
+    if (identity?.repo !== repo || busy) return;
     const mine = identity;
-    const attempt = attempts.current;
     const here = stay();
-    setBusy(true);
+    draft.set({ start: "waiting" });
     setError(null);
     try {
       await client.setRepoGitIdentity(mine.repo, gitName, gitEmail);
-      if (currentRepo.current !== mine.repo || attempt !== attempts.current) return;
+      if (!stillHere()) return;
       setIdentity(null);
-      await start(mine.fields, mine.how, here);
+      await start(mine.on, mine.how, here);
     } catch (e) {
-      if (currentRepo.current === mine.repo && attempt === attempts.current) setError(message(e));
+      if (stillHere()) setError(message(e));
     } finally {
-      setBusy(false);
+      draft.set({ start: null });
     }
   };
 
-  const send = async (how: SendHow) => {
+  const send = (how: SendHow) => {
     // The same guard as Send's: ⌘↵ in the prompt and the chevron's menu come here too.
     if (busy || !repo || !ready || reading.length) return;
-    const ok = await start(
-      {
-        autopilot: true,
-        // A choice made stays made, even if chat went away before Start.
-        ...(chatPrivate ? { chat_private: true } : {}),
-        prompt: prompt.trim() || undefined,
-        // Pause it and start here means this checkout: a Branch given in Options would start elsewhere.
-        branch: how === "p" ? undefined : branch.trim() || undefined,
-        // In brindle: the lead runs in brindle's own loop, on the picked model.
-        ...(lead ? { provider: "native", model: lead.model, ...(lead.profile ? { profile: lead.profile } : {}) } : { provider: chosenCli || undefined }),
-        name: sessionName.trim() || undefined,
-      },
-      how,
-    );
-    if (ok) {
-      setPrompt("");
-      setFiles(() => []);
-      setBranch("");
-      setSessionName("");
-      setChatPrivate(false);
-    }
+    // In brindle: the lead runs in brindle's own loop, on the picked model.
+    void start(lead ? { provider: "native", model: lead.model, ...(lead.profile ? { profile: lead.profile } : {}) } : { provider: chosenCli || undefined }, how);
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void send("n");
+    send("n");
   };
 
   // A paused session picked from Send's menu: resumed, then opened.
@@ -446,8 +425,8 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     const attempt = ++attempts.current;
     const here = stay();
     // Still this resume's project and the latest action: another project picked meanwhile keeps the screen.
-    const current = () => currentRepo.current === repo && attempt === attempts.current;
-    setBusy(true);
+    const current = () => stillHere() && attempt === attempts.current;
+    draft.set({ start: "waiting" });
     setError(null);
     let resumed = false;
     try {
@@ -456,7 +435,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     } catch (e) {
       if (current()) setError(message(e));
     } finally {
-      setBusy(false);
+      draft.set({ start: null });
       await Promise.all([reload().catch((e: unknown) => current() && setError(message(e))), resumed ? refresh?.() : undefined]);
     }
     if (resumed && current() && here()) onOpen(session.id, repo);
@@ -518,7 +497,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           </div>
         </div>
       )}
-      {starting && <Starting />}
+      {sending && <Starting />}
       {error && (
         <p role="alert" className={alert}>
           {error}
@@ -545,7 +524,8 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
         value={prompt}
         rows={3}
         autoFocus
-        onChange={(e) => setPrompt(e.target.value)}
+        readOnly={sending}
+        onChange={(e) => edit({ prompt: e.target.value })}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(e);
         }}
@@ -558,7 +538,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       />
       {files.length > 0 && (
         <div className="flex max-h-[20vh] flex-wrap gap-2 overflow-y-auto px-4 pb-3">
-          {files.map((f) => <FileChip key={f.id} file={f} locked={sending} onRemove={() => setFiles((now) => now.filter((x) => x !== f))} />)}
+          {files.map((f) => <FileChip key={f.id} file={f} locked={sending} onRemove={() => edit({ files: draft.get().files.filter((x) => x !== f) })} />)}
         </div>
       )}
       <div className="flex items-start gap-2 border-t border-line px-3 py-2.5" role="toolbar" aria-label="Session settings">
@@ -625,7 +605,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           sessions={inRepo}
           busy={busy && !identity}
           disabled={busy || !repo || !ready || reading.length > 0}
-          onSend={(how) => void send(how)}
+          onSend={send}
           onOpen={(s) => onOpen(s.id, repo)}
           onResume={(s) => void resume(s)}
         />
@@ -640,17 +620,17 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
         <div className="grid grid-cols-2 gap-x-5 gap-y-1.5 border-t border-line px-4 pb-3.5 pt-3" data-testid="start-options">
           <label className="flex flex-col gap-1.5 text-xs text-ink-2">
             Session name
-            <input className={field} placeholder="Named from the goal" value={sessionName} onChange={(e) => setSessionName(e.target.value)} />
+            <input className={field} placeholder="Named from the goal" value={sessionName} readOnly={sending} onChange={(e) => edit({ name: e.target.value })} />
           </label>
           <label className="flex flex-col gap-1.5 text-xs text-ink-2">
             Branch
-            <input className={`${field} font-mono`} placeholder="brindle picks one" value={branch} onChange={(e) => setBranch(e.target.value)} />
+            <input className={`${field} font-mono`} placeholder="brindle picks one" value={branch} readOnly={sending} onChange={(e) => edit({ branch: e.target.value })} />
           </label>
           <span className="text-[11.5px] text-ink-3">Shown in the sidebar. Empty: named from the goal.</span>
           <span className="text-[11.5px] text-ink-3">Its own worktree. Empty: brindle picks one.</span>
           {chatOn && (
             <label className="col-span-2 mt-2 flex items-center gap-2 text-xs text-ink-2">
-              <input type="checkbox" checked={chatPrivate} disabled={busy} onChange={(e) => setChatPrivate(e.target.checked)} />
+              <input type="checkbox" checked={chatPrivate} disabled={busy} onChange={(e) => edit({ chatPrivate: e.target.checked })} />
               Keep this session private in Team Chat
             </label>
           )}
@@ -680,12 +660,12 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           // Only while this card's start is still the latest one, and its card still shows.
           if (mine === attempts.current) setPreflight((cur) => (cur?.attempt === mine ? { ...cur, items } : cur));
         }}
-        onLaunch={() => void start(preflight.fields, preflight.how)}
+        onLaunch={() => void start(preflight.on, preflight.how)}
         onUseInstead={(other) => {
           // Only a CLI the current repo's lookup says can run.
           if (!usable?.includes(other)) return;
           if (many || lead) setProvider(other);
-          void start({ ...preflight.fields, provider: other, model: undefined, profile: undefined }, preflight.how);
+          void start({ provider: other }, preflight.how);
         }}
         usable={usable ?? []}
         launchLabel="Start"
