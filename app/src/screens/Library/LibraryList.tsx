@@ -16,8 +16,8 @@ import { archiveCall, ArchivedVersions, PlanArchiveAction, scopeLabel, SignOffs,
 
 /* The table's columns: design, stage, sign-offs, open, shared with, changed. */
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_150px_120px_150px_124px_76px] items-center gap-x-4 px-8";
-// A 1400px window leaves 1048px for the Library beside the 352px sidebar.
-const TABLE_MIN_WIDTH = 1048;
+// A 1400px window leaves 990px for the Library: beside the 400px sidebar, inside its card's margin and border.
+const TABLE_MIN_WIDTH = 990;
 const checkbox = "absolute left-2 top-1/2 z-1 size-4 -translate-y-1/2 accent-pass";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

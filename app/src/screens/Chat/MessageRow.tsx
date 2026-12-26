@@ -118,6 +118,9 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
   );
 }
 
+/* Once, as the field opens: a browser starts a filled one at its first letter. */
+const cursorAtEnd = (field: HTMLTextAreaElement | null) => field?.setSelectionRange(field.value.length, field.value.length);
+
 export function MessageRow({ message, me, thread = false, continued = false, threadOpen = false, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
   const by = message.by;
@@ -150,7 +153,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const head = (
     <div className="flex flex-wrap items-baseline gap-x-2">
       {continued ? <span className="sr-only">{name}</span> : carded ? (
-        <button type="button" className="text-sm font-semibold text-ink hover:underline" aria-haspopup="dialog" aria-expanded={!!card}
+        <button type="button" className="text-left text-sm font-semibold text-ink hover:underline" aria-haspopup="dialog" aria-expanded={!!card}
           onClick={(e) => { const at = e.currentTarget; setCard((open) => (open ? null : at)); }}>{name}</button>
       ) : <b className="text-sm font-semibold text-ink">{name}</b>}
       {ai && !continued && <AiBadge />}
@@ -180,7 +183,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
         if (!text || !onEdit) return;
         act(() => onEdit(text), () => setEditing(null));
       }}>
-        <textarea className={`${field} min-h-16`} aria-label="Edit message" value={editing} autoFocus
+        <textarea className={`${field} min-h-16`} aria-label="Edit message" value={editing} autoFocus ref={cursorAtEnd}
           onChange={(e) => setEditing(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.stopPropagation(); setEditing(null); return; }
@@ -270,7 +273,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
       title={continued && at ? at.toLocaleString() : undefined}
       id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
       {!continued && <PersonAvatar name={name} sub={by?.sub} kind={avatarKind(by?.kind)} quiet you={mine} />}
-      <div className="col-start-2 row-start-1 min-w-0 max-w-[640px]">
+      <div className="col-start-2 row-start-1 min-w-0 max-w-[960px]">
         {head}
         {body}
         {brindle && !message.deleted && <SourcesLink sources={message.sources} conv={message.id?.split(":")[0] ?? people?.conv} navigate={navigate} />}

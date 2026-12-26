@@ -197,7 +197,8 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   // A channel's mention picker (c2, Mentions.tsx): open only where `people` is given.
   const mentions = useChatMentions({ scope: disabled ? undefined : people, value: text, onText, box: editor });
   const picker = useRef<HTMLInputElement>(null);
-  const caret = useRef<number | null>(null);
+  // A box that opens on a saved draft carries on at its end.
+  const caret = useRef<number | null>(text.length || null);
   const shown = useRef({ draftKey, mounted: true });
   shown.current.draftKey = draftKey;
   useEffect(() => {
@@ -441,7 +442,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
 
   return (
     <div
-      className={`relative shrink-0 ${compact ? "max-w-[760px]" : ""}`}
+      className="relative shrink-0"
       data-testid={testId}
       data-busy={busy || undefined}
       // Esc closes the open preview from wherever the focus is: the draft (where it stays), the chip or the preview.
@@ -527,7 +528,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
           </div>
         )}
         {compact ? (
-          <div className="flex min-h-10 shrink-0 items-center gap-2 py-[5px] pl-3 pr-[5px]">
+          <div className={`flex min-h-10 shrink-0 items-center gap-1.5 py-[5px] pr-[5px] ${attach || addSlot ? "pl-[5px]" : "pl-3"}`}>
             {(attach || addSlot) && (
               <div ref={add} className="relative shrink-0">
                 <button type="button" aria-label="Add to message" aria-expanded={addOpen} disabled={disabled}

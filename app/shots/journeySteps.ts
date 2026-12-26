@@ -19,7 +19,7 @@ export interface Page {
   refocus(): Promise<void>;
   /* Hovering shows `shows`. */
   hover(css: string, shows: string): Promise<void>;
-  /* `parts` share one line of `row`, none cut off, in a sidebar 352px wide. */
+  /* `parts` share one line of `row`, none cut off, in a sidebar 328px wide. */
   oneLine(row: string, parts: string[]): Promise<void>;
   /* Types `value` into a field, or swaps `from` for `to` in what it holds. */
   fill(css: string, value: string): Promise<void>;
@@ -337,32 +337,33 @@ export const JOURNEYS: Journey[] = [
     },
   },
   {
-    name: "J9 the sidebar's footer fits one line and agrees with Agents",
+    name: "J9 the sidebar's footer fits one line, and the header's usage agrees with Agents",
     open: "session",
     scenario: "usage-75",
     transcript: "J9",
     themes: ["dark", "light"],
     async run(page) {
       const pill = id("profile-pill");
-      const named = `${pill} ${id("usage-provider")}`;
+      const usage = id("session-usage");
+      const named = `${usage} ${id("usage-provider")}`;
       const name = (of: string) => `${named}[data-provider="${of}"]`;
       const tip = (of: string) => `${id("usage-tip")} [data-provider="${of}"]`;
       await page.count(named, 2);
       // Both forecast to run out, neither at its limit: no warning.
       await page.attr(name("claude"), "data-state", "ok");
       await page.attr(name("codex"), "data-state", "ok");
-      await page.oneLine(id("sidebar-foot-row"), [pill, id("library-button"), id("terminal-toggle")]);
-      await page.hover(pill, id("usage-tip"));
-      await page.text(tip("claude"), /^Claude.*84%.*Resets/);
-      await page.text(tip("codex"), /^Codex.*75%.*Resets/);
+      await page.oneLine(id("sidebar-foot-row"), [pill, id("terminal-toggle")]);
+      await page.hover(usage, id("usage-tip"));
+      await page.text(tip("claude"), /84%/);
+      await page.text(tip("codex"), /75%/);
 
-      await page.click(pill);
+      await page.click(usage);
       await page.count(id("usage"), 1);
       await page.press("Agents", '[role="tablist"][aria-label="Settings"]');
       await page.attr(provider("claude"), "data-state", "shortfall");
       await page.attr(provider("codex"), "data-state", "shortfall");
 
-      // Codex's window has room again, then Claude nears its limit and hits it: Agents and the footer move together.
+      // Codex's window has room again, then Claude nears its limit and hits it: Agents and the header move together.
       await page.advance();
       await page.press("← Sessions");
       await openAgents(page);

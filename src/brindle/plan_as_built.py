@@ -874,9 +874,9 @@ def _finish(db: DB, c: sqlite3.Connection, p: dict, row: dict, at: float) -> tup
     ``plans`` rev and markdown to the text (as ``plans.discard_draft`` moves it back), record the
     ``verdict:<rev>`` event, comparison ``done``.
 
-    It never calls ``plans.build``, ``claim_at_build`` or ``_dispatch_approved_tasks``, and the
+    It never starts a build, claims it in the Library or dispatches approved tasks, and the
     session isn't told to start anything. ``plans.build`` refuses an as-built version that isn't
-    building (``as_built``), before ``claim_at_build``; every way to build goes through it. So if N
+    building (``as_built``) before the Library claim. Every way to build goes through it. So if N
     was never built, the plan becomes ``approved``, holding nothing: the work queued behind it is
     held for the session to decide (``plans.hold_unbuildable``). Returns N+1 and the message naming
     that work, for ``plans.push_queued`` after the transaction."""

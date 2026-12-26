@@ -10,6 +10,7 @@
       "last_move": {"stage": "shipped", "by": {"id": "u_priya", "name": "Priya"}, "at": 1796000400},
       "last_release": null,
       "awaiting_owner_sync": false,
+      "parts": null,
       "can": {"take": false, "assign": false, "build": true, "release": false, "admin_release": false,
               "move": ["approved"]}
     }

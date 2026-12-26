@@ -12,6 +12,7 @@
       "moved": null,
       "last_move": null, "last_release": null,
       "awaiting_owner_sync": false,
+      "parts": null,
       "can": {"take": false, "assign": false, "build": false, "release": false, "admin_release": false,
               "move": ["shipped"]}
     }

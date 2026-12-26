@@ -41,6 +41,51 @@ DIRECTORY_KEPT_SECONDS = 30
 log = logging.getLogger(__name__)
 
 
+def _pasted_library_doc(text: str, api: ChatApi) -> str | None:
+    """Library metadata for a queued message, as its own account. A lookup that failed for the moment
+    raises ``ChatLookupUnanswered``; a permanent answer gives None."""
+    from brindle import plan_outbox
+    from brindle.pro import analysis_docs, auth, shared_reader
+
+    org = api.org
+    urls = re.findall(r'''(?<![\w:/])(?:brindle://(?:doc|plan)/|https://plans\.pawdelta\.com/)[^\s<>\[\]()"'`*]+''', text)
+    remaining = 3  # one message carries one attachment; bound the work for long lists of links
+    for url in dict.fromkeys(url.rstrip(".,;!?:") for url in urls):
+        doc_match = re.fullmatch(rf"brindle://doc/({shared_reader.DOC_ID.pattern})(?:\?org=([^?]+))?", url)
+        token_match = re.fullmatch(r"(?:brindle://plan/|https://plans\.pawdelta\.com/)"
+                                   rf"(?:b/|(?:[A-Za-z0-9_-]{{1,100}}/){{2,3}})({shared_reader.LINK_TOKEN.pattern})/?", url)
+        if not token_match and (not doc_match or doc_match[2] not in (None, org)):
+            continue
+        if not remaining:
+            break
+        remaining -= 1
+        try:
+            pin = api.library_pin()
+            if token_match:
+                plan = analysis_docs.api("GET", f"/share-links/{token_match[1]}/design", **pin)
+                doc = plan.get("doc_id")
+                if not isinstance(doc, str) or not shared_reader.DOC_ID.fullmatch(doc) or plan.get("org_id") not in (None, org):
+                    continue
+            else:
+                doc = doc_match[1]
+            item = analysis_docs.api("GET", analysis_docs._doc_path(doc), **pin)
+            scope = item.get("scope") or {}
+            if (item and item.get("org_id") in (None, org) and scope.get("org") in (None, org)
+                    and (scope.get("kind") != "org" or scope.get("id") == org)):
+                return doc
+        except analysis_docs.Refused as e:
+            if (e.status in (401, 408, 429) or e.status >= 500
+                    or analysis_docs.temporary_refusal_status(e.status, e.code) is not None):
+                raise plan_outbox.ChatLookupUnanswered from e
+            if e.status not in (403, 404):
+                break
+        except (auth.AuthError, analysis_docs.SignInBusy, analysis_docs.SignInUnconfirmed, ChatError) as e:
+            raise plan_outbox.ChatLookupUnanswered from e      # offline, or the sign-in can't be used yet
+        except Exception:  # noqa: BLE001 - anything else would not change: send the original text
+            break
+    return None
+
+
 def fill_thread(db: DB, org: str, conv: str, root: int, fetch: Callable[[int, int], dict],
                 keep: Callable[[dict, int], int | None], *, live: Callable[[], bool],
                 through: int | None = None, max_pages: int = THREAD_PAGES) -> int:
@@ -101,7 +146,7 @@ def _settled_here(view: dict, request: str, action: str, sub: str | None, device
     if view.get("request") != request or (view.get("to") or {}).get("sub") != sub:
         return False
     if action == "accept":
-        if view.get("state") != "completed" or view.get("offer") != "plan":
+        if view.get("state") != "completed" or view.get("offer") not in ("plan", "part"):
             return False
         event_type = "accepted"
     else:
@@ -990,6 +1035,8 @@ class ChatLink:
         self._tasks: set[asyncio.Task] = set()
         self._outbound: dict[str, asyncio.Task] = {}  # conversation -> its one delivery in flight
         self._outbound_again: set[str] = set()      # conversations woken while their delivery was in flight
+        self._plan_syncs: dict[str, asyncio.Task] = {}
+        self._plans_again: set[str] = set()
         self._session_out: dict[str, asyncio.Task] = {}     # session root -> its one delivery in flight
         self._session_again: set[str] = set()       # roots woken while their delivery was in flight
         self._missed: dict[str, asyncio.Task] = {}  # the read after AppSync failed to deliver an event
@@ -1878,10 +1925,13 @@ class ChatLink:
         How many events were applied, or ``_REMOVED``."""
         if page is None:
             return _REMOVED
-        got = await self._db(self._apply, conv, epoch, page)
+        changed: list[str] = []
+        got = await self._db(self._apply, conv, epoch, page, changed)
         if not got:
             return got
         self.stats["applied"] += got
+        for doc in changed:
+            self._one_delivery(self._plan_syncs, self._plans_again, doc, self._sync_plan)
         # A conv event says what changed (a name, a Slack link: b2) and never the new value: the page
         # left the conversation owed a read, made here with the edits'.
         await self.reread_pending(conv, epoch)
@@ -2024,7 +2074,33 @@ class ChatLink:
 
         return await self._db(put)
 
-    def _apply(self, db: DB, conv: str, epoch: tuple[int, int], page: dict) -> Any:
+    async def _sync_plan(self, doc: str) -> None:
+        """Sync a local build off the chat cache thread. A notice during a read needs another pass."""
+        from brindle.pro import shared_docs
+
+        owner, gen = self.me.get("sub"), self._gen
+
+        def sync() -> None:
+            db = self._db_factory()
+            try:
+                share = shared_docs.plan_share_for_doc(db.conn, doc, owner)
+                if (share and share["org_id"] in (None, self.org) and gen == self._gen
+                        and not self._stopping and not self.off):
+                    shared_docs.sync(db, share["plan_id"], background=True)
+            finally:
+                if self._db_factory is DB:
+                    db.conn.close()
+
+        while not self._stopping and gen == self._gen:
+            self._plans_again.discard(doc)
+            try:
+                await asyncio.to_thread(sync)
+            except Exception:  # noqa: BLE001 - a later notice or the regular sync can pick it up
+                log.debug("brindle: channel plan sync failed", exc_info=True)
+            if doc not in self._plans_again:
+                return
+
+    def _apply(self, db: DB, conv: str, epoch: tuple[int, int], page: dict, changed: list[str] | None = None) -> Any:
         """A fetched page, unless the conversation was removed since it was asked for."""
         if self._epoch_of(conv) != epoch or conv not in self.members:
             return 0
@@ -2039,7 +2115,17 @@ class ChatLink:
             new = [e for e in events if have < e["seq"] <= int(row.get("have") or 0)]
             if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
                 self.forget_directory()
-            self._publish(db, "message", conv=conv, seq=row.get("have"))
+            if floor > int(before.get("floor") or 0) or any(e.get("t") != "plan" for e in new):
+                self._publish(db, "message", conv=conv, seq=row.get("have"))
+            docs = dict.fromkeys(e["doc"] for e in new if e.get("t") == "plan" and isinstance(e.get("doc"), str))
+            if docs:
+                from brindle.daemon.library_listings import forget_listings
+
+                forget_listings()
+                if changed is not None:
+                    changed.extend(docs)
+                for doc in docs:
+                    self._publish(db, "plan", conv=conv, doc=doc)
             # ``@here`` writes no Inbox row (the client notifies), so each new one is said. History is what was
             # there before the person joined, or before chat came on here (a wiped cache reads it all again);
             # with no join date, so is all of a first read (``have`` 0).
@@ -2407,7 +2493,8 @@ class ChatLink:
                         read_roots.append(root if type(root) is int and root > 0 else None)
                     return reply
 
-                result = plan_outbox.deliver_chat(db, owner, doc, dispatch)
+                result = plan_outbox.deliver_chat(db, owner, doc, dispatch,
+                                                  resolve_library=lambda text: _pasted_library_doc(text, self.api))
                 # Take request locks only after releasing the conversation's delivery lock.
                 for request in plan_outbox.confirmed_launches(db, owner, doc):
                     from brindle.daemon.routes_chat import resume_accept

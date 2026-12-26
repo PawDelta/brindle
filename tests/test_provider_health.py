@@ -409,10 +409,9 @@ def test_lift_evidence_a_limit_recorded_at_the_same_time_survives_a_lift(health,
     assert health.limit("antigravity", None).until == NOW + DAY
 
 
-def test_lift_evidence_a_cancelled_opencode_prompt_lifts_no_limit(db, repo, health, monkeypatch):
-    """PR 644 review: a prompt cancelled in OpenCode (MessageAbortedError) ended its turn as a
-    success, though no model request was made, and lifted the provider's limit. Replayed
-    through the real plugin."""
+def _opencode_turn(db, repo, monkeypatch, during: str) -> None:
+    """One OpenCode turn replayed through the real plugin into brindle's hooks: a prompt, the
+    ``during`` events (JavaScript). OpenCode goes idle only once aborted, or as ``during`` says."""
     from brindle import antigravity, opencode
 
     node = shutil.which("node")
@@ -427,13 +426,14 @@ globalThis.fakeSpawn = (cmd, args) => { const p = new EventEmitter(); p.stdout =
 process.env.BRINDLE_AGENT_ID = 'w';
 let source = ''; for await (const chunk of process.stdin) source += chunk;
 const {Brindle} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-const hooks = await Brindle({client: {}});
+const hooks = await Brindle({client: {session: {abort: async ({path}) => {
+  await hooks.event({event: {type: 'session.error', properties: {sessionID: path.id,
+    error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}});
+  await hooks.event({event: {type: 'session.idle', properties: {sessionID: path.id}}}); }}}});
 await hooks['chat.message']({sessionID: 's'}, {parts: [{type: 'text', text: 'go on'}]});
-await hooks.event({event: {type: 'session.error', properties: {sessionID: 's',
-  error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}});
-await hooks.event({event: {type: 'session.idle', properties: {sessionID: 's'}}});
+__DURING__
 console.log(JSON.stringify(sent));
-"""
+""".replace("__DURING__", during)
     source = opencode.PLUGIN.replace('import { spawn } from "node:child_process"',
                                      'const spawn = globalThis.fakeSpawn').replace("__BRINDLE__", '["fake"]')
     sent = json.loads(subprocess.run([node, "--input-type=module", "-e", program], input=source, text=True,
@@ -442,12 +442,35 @@ console.log(JSON.stringify(sent));
     _profile(repo, "oc-default", "---\nextends: developer\nprovider: opencode\n---\n")
     ws = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("w", ws.id, "oc-default", "opencode", None, "interactive", "idle", "@1", None, NOW - DAY))
-    quota.record_limit("opencode", now=NOW - HOUR)
-
     for event, payload in sent:
         opencode.hook_main(db, "w", event, json.dumps(payload))
 
+
+def test_lift_evidence_a_cancelled_opencode_prompt_lifts_no_limit(db, repo, health, monkeypatch):
+    """PR 644 review: a prompt cancelled in OpenCode (MessageAbortedError) ended its turn as a
+    success, though no model request was made, and lifted the provider's limit."""
+    quota.record_limit("opencode", now=NOW - HOUR)
+
+    _opencode_turn(db, repo, monkeypatch, """await hooks.event({event: {type: 'session.error', properties: {
+      sessionID: 's', error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}});
+      await hooks.event({event: {type: 'session.idle', properties: {sessionID: 's'}}});""")
+
     assert health.limit("opencode", None).state == "limited"
+
+
+@pytest.mark.variant("the fix is in the OpenCode plugin's JavaScript, which coverage doesn't see: a worker held at its "
+                     "limit looked busy for hours (2026-12-26)")
+def test_an_opencode_turn_held_at_a_usage_limit_ends_and_records_it(db, repo, health, monkeypatch):
+    """At a usage limit OpenCode holds the turn open and sends a status, never an error, so the
+    worker showed as working and the limit was never recorded."""
+    lifts = NOW + 2 * DAY
+
+    _opencode_turn(db, repo, monkeypatch, f"""await hooks.event({{event: {{type: 'session.status', properties: {{
+      sessionID: 's', status: {{attempt: 1, message: 'Free usage exceeded, subscribe to Go', next: {lifts * 1000},
+                                action: {{reason: 'free_tier_limit'}}}}}}}}}});""")
+
+    assert health.limit("opencode", None).until == lifts
+    assert db.get_agent("w").status != "processing"
 
 
 @pytest.mark.variant("PR 644 review: a stored entry with limited_at but no limit_source (an earlier build's "

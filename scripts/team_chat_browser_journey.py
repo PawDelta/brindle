@@ -68,7 +68,9 @@ ENGINES = ("chromium", "webkit")
 # --draft-findings: write a draft finding for each unmarked failure. Off by default, so a check run (a merge
 # gate, a milestone check) never leaves the checkout dirty with drafts from failures under load.
 DRAFTS = False
-NOT_IN_BROWSER = ("UC-80",)                 # a system notification and the dock's number: not a page's
+# UC-80: a system notification and the dock's number, not a page's. UC-70: the sidebar no longer suggests a
+# channel (team_chat_e2e.py's REMOVED).
+NOT_IN_BROWSER = ("UC-70", "UC-80")
 # A spec's server settings beyond the run's own, by the spec's file name, and one part's by "<name>#<part>"
 # on top: the board's Take it (UC-50) needs the server's plan ownership, off unless set (pawdelta-web's
 # config.plan_ownership_on). Every part of library-rules runs at the server's own rate limits
@@ -76,6 +78,7 @@ NOT_IN_BROWSER = ("UC-80",)                 # a system notification and the dock
 # its 120 signed-in calls a minute (`bearer_ip`) are everyone's: inbox-supervisors, settings-off and
 # threads-attachments, which test no limit, run with five times them.
 SERVER_ENV = {"library-rules.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"},
+              "plan-parts.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1", "BRINDLE_E2E_RATE_LIMIT_SCALE": "5"},
               **{spec: {"BRINDLE_E2E_RATE_LIMIT_SCALE": "5"}
                  for spec in ("inbox-supervisors.real.ts", "settings-off.real.ts", "threads-attachments.real.ts")}}
 LOG_LINES = 30                              # of the server's and each daemon's log, in a draft finding
@@ -158,7 +161,8 @@ def _part(engine: str, spec: Path, part: str, keep: bool, script: str | None = N
     run's folder, and carries the folder and its logs' last lines for its draft finding. ``script``: the
     owner's Claude Code script (journeys.json's ``scripted_claude``), for a spec that starts a session."""
     env = {**SERVER_ENV.get(spec.name, {}), **SERVER_ENV.get(f"{spec.name}#{part}", {})}
-    with mock.patch.dict(os.environ, env), tc.Run(keep, per_caller=True, make=scripted.daemons(script)) as run:
+    make = scripted.daemons(script, both=spec.name == "plan-parts.real.ts")
+    with mock.patch.dict(os.environ, env), tc.Run(keep, per_caller=True, make=make) as run:
         for d in run.daemons.values():
             tc.wait_link_settled(d, "connect, subscribe and catch up")
         httpd = Driver(run).serve()

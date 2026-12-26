@@ -24,7 +24,7 @@ import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isAsBuilt,
 import { archiveCall, Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
-import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
+import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, partsOf, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
 import { BoardTaskWindow, type TaskClient, type TaskDraft } from "./BoardTaskWindow";
 import { givenName, useWho } from "./people";
 
@@ -344,8 +344,8 @@ type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<strin
   /* The open requests to take a plan, answered or withdrawn on its card (absent while Team chat is off). */
   takes?: (RequestsClient & PlanRequestClient) | null;
   /* r2: the channel's stored order (absent without a channel: newest first); a card to bring into view and
-     light (a plan @brindle named). */
-  order?: BoardOrderProps | null; card?: string };
+     light (a plan @brindle named); one of its parts, to open the card at (an Inbox notice's). */
+  order?: BoardOrderProps | null; card?: string; part?: string };
 
 export function LibraryBoard(props: LibraryBoardProps) {
   const chat = useLibraryChat();
@@ -363,7 +363,7 @@ const NO_INBOX: InboxItemDTO[] = [];
 const noStore = () => () => undefined;
 const BOTH = ["assignee", "sender"] as const;
 
-function Board({ docs, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, proposals: proposing, chat,
+function Board({ docs, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, part: focusPart, proposals: proposing, chat,
   taskClient, taskRepo, taskDraftState, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const who = useWho();
@@ -393,7 +393,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
       owner: approved ? <><OwnerLine ownership={ownership} viewer={means.viewer} /><ShippedBy ownership={ownership} viewer={means.viewer} /></> : undefined,
       mine: approved && isMine(ownership, means.viewer),
       footer: needsFooter(ownership, stage, means.request(d.id))
-        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} asBuilt={isAsBuilt(record)} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,
+        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} parts={partsOf(record?.design)} rev={record?.design?.rev} asBuilt={isAsBuilt(record)} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,
     };
   };
   const parts = (d: AnalysisDoc) => {
@@ -413,10 +413,18 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   useEffect(() => {
     if (task && !selected) setTask(undefined);
   }, [task, selected]);
-  const openCard = (id: string, trigger: HTMLButtonElement) => {
+  // A notice about a part opens its plan's card at that part, once the card is here; closed, it stays closed.
+  const arrived = useRef<string>(undefined);
+  const arriving = focus && focusPart && sorted.some((doc) => doc.id === focus) ? JSON.stringify([focus, focusPart]) : undefined;
+  useEffect(() => {
+    if (!arriving || arrived.current === arriving) return;
+    arrived.current = arriving;
+    openCard(focus!);
+  });
+  const openCard = (id: string, trigger?: HTMLButtonElement) => {
     if (!taskClient) return onOpen(id);
     setTask({ id, restoreFocus: () => {
-      const card = trigger.isConnected ? trigger : [...(boardElement.current?.querySelectorAll<HTMLButtonElement>("button[data-doc]") ?? [])]
+      const card = trigger?.isConnected ? trigger : [...(boardElement.current?.querySelectorAll<HTMLButtonElement>("button[data-doc]") ?? [])]
         .find((button) => button.dataset.doc === id);
       card?.focus({ preventScroll: true });
     } });
@@ -534,7 +542,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
       </ul>}
       {taskClient && task && selected && <BoardTaskWindow key={selected.id} client={taskClient} doc={selected}
         repo={selected.draft?.repo ?? taskRepo?.(selected.id) ?? selected.plan_repo} record={records.get(selected.id)} queue={queue}
-        folder={folderOf(selected.id)?.label} means={means} me={me} question={question} refresh={refresh} restoreFocus={task.restoreFocus}
+        folder={folderOf(selected.id)?.label} means={means} me={me} ask={ask} part={selected.id === focus ? focusPart : undefined} question={question} refresh={refresh} restoreFocus={task.restoreFocus}
         draft={drafts.get(selected.id)} updateDraft={(update) => setDrafts((current) => {
           const changed = new Map(current);
           changed.set(selected.id, update(current.get(selected.id) ?? { text: "" }));

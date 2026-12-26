@@ -218,7 +218,7 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
         <span className="whitespace-nowrap pt-0.5 text-xs text-ink-3">{age}</span>
       </div>
       <p className="flex items-center gap-2 text-[13px] text-ink-2" data-testid="permission-why">
-        <StateMark mark="waiting" label="Needs you" />
+        <StateMark mark="needs" label="Needs you" />
         <span className="text-ink">{why}</span>
       </p>
       {note}

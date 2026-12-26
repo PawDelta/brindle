@@ -13,9 +13,9 @@ import { OWNERSHIP_KINDS, isWaitingApproval, itemKey, prDecision } from "./items
 
 export type Part = "wait" | "team";
 
-/* inbox_team.TEAM_KINDS: team news by default (a plan assigned to the person waits on them). */
+/* inbox_team.TEAM_KINDS: team news by default (a plan assigned to the person, or a part ready to start, waits on them). */
 const TEAM_KINDS = ["signoff_progress", "shared_doc_comment", "signed_off", "changes_requested", "org_notice", "shared_with_you", "plan_approved",
-  "plan_compared", "plan_taken", "plan_released", "plan_moved", "plan_admin_released", "plan_as_built"];
+  "plan_compared", "plan_taken", "plan_released", "plan_moved", "plan_admin_released", "plan_as_built", "part_moved"];
 
 export function partOf(item: InboxItemDTO): Part {
   if (isWaitingApproval(item)) return "team";

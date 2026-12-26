@@ -13,6 +13,7 @@ const scrolled: Element[] = [];
 const original = Element.prototype.scrollIntoView;
 beforeEach(() => {
   scrolled.length = 0;
+  vi.stubGlobal("innerWidth", 1280);   // wide enough for a thread beside the conversation
   Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
 });
 afterEach(() => {
@@ -52,6 +53,7 @@ function fakeClient(hit: ChatHitDTO, data: Record<string, ReturnType<typeof conv
   let held = hold;
   let listener: ((event: { kind: string; payload: Record<string, unknown> }) => void) | null = null;
   const client = {
+    docs: async () => ({ docs: [] }),
     chatState: async () => ({ on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
       conversations: Object.keys(data).map((conv) => ({ conv, type: "channel", name: conv.slice(2), head: 130, floor: data[conv].floor })) }),
     chatMessages: async (conv: string, query: Query = {}) => {

@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type { ChatLibraryReviewDTO } from "../../api/schema";
 import { button } from "../../components/ui";
 import type { ChatLibraryLinkDTO } from "../../store/chat";
@@ -18,13 +18,15 @@ function kindLabel(kind: string | undefined, plan: boolean) {
 export interface LibraryCardProps {
   link: ChatLibraryLinkDTO;
   postedPlan: boolean;
+  inChannel?: boolean;
+  share?: ReactNode;
   review?: ChatLibraryReviewDTO | null;
   me?: string;
   request: ReturnType<typeof useRequestAccess>;
   onOpen(): void;
 }
 
-export function LibraryCard({ link, postedPlan, review, me, request, onOpen }: LibraryCardProps): ReactElement {
+export function LibraryCard({ link, postedPlan, inChannel, share, review, me, request, onOpen }: LibraryCardProps): ReactElement {
   const closed = link.access === false;
   const title = link.title || "Untitled";
   const label = kindLabel(link.kind, postedPlan || !!(link.stage || review));
@@ -37,7 +39,7 @@ export function LibraryCard({ link, postedPlan, review, me, request, onOpen }: L
   return (
     <div className={attachmentLine} data-testid="chat-library-card" data-doc={link.doc}
       data-access={closed ? "closed" : link.access ? "open" : "unknown"}>
-      <span className={attachmentLabel}>{label}</span>
+      <span className={attachmentLabel}>{inChannel && label === "Plan" ? "Linked plan" : label}</span>
       <div>
         {closed ? <span className={attachmentTitle}>{title}</span>
           : <button type="button" data-action="library-open" className={`${attachmentTitle} ${attachmentLink}`} onClick={onOpen}>{title}</button>}
@@ -53,6 +55,7 @@ export function LibraryCard({ link, postedPlan, review, me, request, onOpen }: L
               onClick={() => void request.ask()}>Ask for access</button>)}
           {canAsk && request.state === "failed" && <span role="alert">Couldn’t request access.</span>}
         </div>}
+        {!closed && label === "Plan" && share}
       </div>
     </div>
   );

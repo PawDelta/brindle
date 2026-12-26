@@ -519,6 +519,15 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(row("plan_moved").dataset.read).toBe("true"));
   });
 
+  it.each([["part_ready", "inbox-waiting"], ["part_moved", "inbox-team"]])("opens the plan's card at the part a %s notice is about", async (kind, group) => {
+    const { onNavigate } = mount([{ kind, reason: "Part", doc: "ad_9", part: "index", detail: "Rate limits",
+      from_person: { sub: "u_ana", name: "Ana Ruiz" }, item_key: "part:ad_9:index", read: false }]);
+    await waitFor(() => expect(within(screen.getByTestId(group)).getByTestId("inbox-row").dataset.kind).toBe(kind));
+    await opened(kind);
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onNavigate).toHaveBeenCalledWith({ screen: "knowledge", view: "docs", card: "ad_9", part: "index" });
+  });
+
   it.each(["click", "J"])("Enter runs the notice action after opening the row with %s", async (openWith) => {
     const notice: InboxItemDTO = { kind: "org_notice", reason: "Policy updated", notice_id: "n1" };
     const { daemon } = mount(openWith === "J" ? [asked, notice] : [notice]);

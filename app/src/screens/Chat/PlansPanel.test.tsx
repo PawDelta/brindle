@@ -124,7 +124,6 @@ it("uses a channel plan link outside the loaded messages in both Plans and its B
   render(inTestStore(<App />, store));
   const panel = screen.getByTestId("plans-panel");
   await within(panel).findByText(titleOnly.title);
-  fireEvent.click(within(panel).getByRole("button", { name: /drafting/ }));
   const titles = within(panel).getAllByRole("button").map((button) => button.textContent);
   expect(titles).toEqual(expect.arrayContaining([firstPlan.title, teamPlan.title]));
   expect(titles).not.toContain(secondPlan.title);
@@ -176,8 +175,6 @@ it("does not match a question by session when another readable plan is outside t
   await waitFor(() => {
     expect(panel.queryByRole("button", { name: /drafting/ }) ?? panel.queryByRole("button", { name: firstPlan.title })).toBeTruthy();
   });
-  const drafting = panel.queryByRole("button", { name: /drafting/ });
-  if (drafting) fireEvent.click(drafting);
   fireEvent.click(await panel.findByRole("button", { name: firstPlan.title }));
   await panel.findByText("Build a smaller index.");
   expect.soft(panel.queryByText(question.detail!)).toBeNull();
@@ -221,8 +218,10 @@ it("keeps a drafted Board answer while refreshed Library records are pending", a
 });
 
 it("keeps an open plan and its typed answer through a failed re-read, and says when the plans can't be read at all", async () => {
-  const { client, view } = mount();
+  const { client, sharedDesign, view } = mount();
+  sharedDesign.mockRejectedValueOnce(new DaemonError("rate_limited", "busy", 429));
   fireEvent.click(await screen.findByRole("button", { name: firstPlan.title }));
+  expect(await within(screen.getByTestId("plans-panel")).findByRole("status")).toBeTruthy();
   fireEvent.click(await screen.findByTestId("question-other"));
   const answer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
   fireEvent.change(answer, { target: { value: "Keep both indexes during rollout." } });
@@ -295,8 +294,7 @@ it("drops the old plan read and question failure after switching channels", asyn
   expect(within(panel).queryByText("Old plan details")).toBeNull();
   expect(within(panel).queryByText(titleOnly.title)).toBeNull();
   expect(within(panel).queryByRole("alert")).toBeNull();
-  fireEvent.click(await within(panel).findByRole("button", { name: "1 drafting" }));
-  expect(within(panel).getByRole("button", { name: secondPlan.title })).toBeTruthy();
+  expect(await within(panel).findByRole("button", { name: secondPlan.title })).toBeTruthy();
 });
 
 it("shows a comment's recorded time and attachments and the files behind a possible clash", async () => {

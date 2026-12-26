@@ -167,42 +167,64 @@ def _row(db: DB, plan_id: str, claim: int):
 
 def _send(db: DB, plan_id: str, doc_id: str, item: dict, *, client=None, store=None) -> bool:
     """PUT the progress item and record what became of it. Never raises."""
+    from brindle import plan_parts
+
+    status, resp = _put(db, plan_id, doc_id, item, client=client, store=store)
+    if not _forbidden(status, resp):
+        return status == 200
+    took = plan_parts.after_refusal(db, plan_id, item, client=client, store=store)
+    if took is None:
+        # Not the current claim (released, assigned on, built by someone else) or not this
+        # account's build: nothing more is sent for this claim.
+        _record(db, plan_id, item["claim"], item, sent=False, error=f"403 {po.FORBIDDEN}", stopped=True)
+    return bool(took)
+
+
+def _forbidden(status: int, resp: dict) -> bool:
+    return status == 403 and resp.get("error") == po.FORBIDDEN
+
+
+def _put(db: DB, plan_id: str, doc_id: str, item: dict, *, action: str = po.PROGRESS, client=None,
+         store=None) -> tuple[int, dict]:
+    """PUT the item by ``action``'s route: the answer's status (0 without one) and body, its outcome
+    recorded, except a 403 ``forbidden``, whose meaning the caller finds out. Never raises."""
     from brindle.pro import analysis_docs as ad
 
-    req = po.request(po.PROGRESS, doc_id, item)
+    req = po.request(action, doc_id, item)
     try:
         status, resp = ad._call(req["method"], req["path"], req["body"], client=client, store=store)
     except Exception as e:  # noqa: BLE001 - offline, signed out, not entitled: sent again at the next pass
         log.info("brindle: couldn't publish plan %s's progress", plan_id, exc_info=True)
         _record(db, plan_id, item["claim"], item, sent=False, owed=FAILED, error=type(e).__name__)
-        return False
+        return 0, {}
     if status == 200:
         _record(db, plan_id, item["claim"], item, sent=True)
-        return True
+        return status, resp
     code = resp.get("error") if isinstance(resp.get("error"), str) else None
     error = f"{status} {code}" if code else f"HTTP {status}"
-    if status == 403 and code == po.FORBIDDEN:
-        # Not the current claim (released, assigned on, built by someone else) or not this
-        # account's build: nothing more is sent for this claim.
-        _record(db, plan_id, item["claim"], item, sent=False, error=error, stopped=True)
-    elif status == 422:     # the body itself (a worker id not in the built split): the same body fails again
+    if status == 422:     # the body itself (a worker id not in the built split): the same body fails again
         _record(db, plan_id, item["claim"], item, sent=False, owed=REFUSED, error=error)
-    else:   # the sign-in, a race lost, a write gate, a server error: worth sending again as it is
-        _record(db, plan_id, item["claim"], item, sent=False, owed=FAILED, error=error)
+    elif not _forbidden(status, resp):   # the sign-in, a race lost, a write gate, a server error: worth
+        _record(db, plan_id, item["claim"], item, sent=False, owed=FAILED, error=error)     # sending as it is
     log.info("brindle: the Library didn't take plan %s's progress (%s)", plan_id, error)
-    return False
+    return status, resp
 
 
 def publish_progress(db: DB, plan_id: str, *, giving_up: bool = False, client=None, store=None) -> bool:
     """PUT progress with ``plans._board``'s states, the claim they belong to (``build.at``,
     unchanged) and the supervisor's agent id as ``session``. True once the Library took it;
     False without a build claim, for a claim the Library refused for good, or when this
-    attempt didn't land (recorded, and sent again at the next event). Never raises."""
+    attempt didn't land (recorded, and sent again at the next event). Never raises. Of a build
+    split between people, this account's parts (``plan_parts.publish``); True with none to report."""
+    from brindle import plan_parts
+
     try:
         share = _share(db, plan_id)
         claim = claim_here(db, plan_id, share[1], giving_up) if share else None
         if share is None or claim is None:
             return False
+        if plan_parts.is_split(db, plan_id):
+            return plan_parts.publish(db, plan_id, giving_up=giving_up, client=client, store=store) is not False
         row = _row(db, plan_id, claim)
         if row is not None and row["stopped"]:
             return False
@@ -220,7 +242,11 @@ def publish_stopped(db: DB, plan_id: str, *, client=None, store=None) -> bool:
     under this claim and so are all in the built revision's split, each with its state on the board
     now (a worker the board no longer names: as it was, or ``queued`` where it was running). True once
     the Library took it; False when nothing was due or it didn't land (recorded). Never raises."""
+    from brindle import plan_parts
+
     try:
+        if plan_parts.is_split(db, plan_id):
+            return False        # its report names only parts of the split the Library answered with
         share = _share(db, plan_id)
         claim = claim_here(db, plan_id, share[1], giving_up=True) if share else None    # only a release sends it
         row = _row(db, plan_id, claim) if share is not None and claim is not None else None
@@ -244,11 +270,15 @@ def publish_due(db: DB, plan_id: str, *, client=None, store=None) -> bool | None
     """Publish plan ``plan_id``'s progress if there is something to send: its board changed
     since the Library last took it (an event), or a publish that failed is owed. None when
     nothing was due; else as :func:`publish_progress`. Never raises."""
+    from brindle import plan_parts
+
     try:
         share = _share(db, plan_id)
         claim = claim_here(db, plan_id, share[1]) if share else None
         if share is None or claim is None:
             return None
+        if plan_parts.is_split(db, plan_id):
+            return plan_parts.publish(db, plan_id, due=True, client=client, store=store)
         row = _row(db, plan_id, claim)
         item = body(db, plan_id, claim)
         text = json.dumps(item, sort_keys=True)
@@ -262,10 +292,12 @@ def publish_due(db: DB, plan_id: str, *, client=None, store=None) -> bool | None
 
 
 def built_here(db: DB, sub: str, org_id: str | None = None) -> list[str]:
-    """The plans shared from this machine whose build claim account ``sub`` holds: approved, or
-    revised by a draft while their build runs on. ``org_id``: only shares from that org (a share
-    older than plan_shares.org_id is kept)."""
-    rows = db.conn.execute("SELECT s.plan_id, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+    """The plans shared from this machine whose build claim account ``sub`` holds, or parts of whose
+    build: approved, or revised by a draft while their build runs on. ``org_id``: only shares from
+    that org (a share older than plan_shares.org_id is kept)."""
+    from brindle import plan_parts
+
+    rows = db.conn.execute("SELECT s.plan_id, s.owner, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
                            " JOIN agents a ON a.id=p.root_id"
                            f" WHERE s.doc_id IS NOT NULL AND p.state IN ({','.join('?' * len(BUILT_STATES))})"
                            " AND (? IS NULL OR s.org_id IS NULL OR s.org_id=?)",
@@ -276,7 +308,8 @@ def built_here(db: DB, sub: str, org_id: str | None = None) -> list[str]:
             review = json.loads(r["review"] or "{}")
         except ValueError:
             continue
-        if builder_of(review) == sub and claim_here(db, r["plan_id"], review) is not None:
+        holds = builder_of(review) == sub or (r["owner"] == sub and plan_parts.held_ids(review, sub))
+        if holds and claim_here(db, r["plan_id"], review) is not None:
             out.append(r["plan_id"])
     return out
 

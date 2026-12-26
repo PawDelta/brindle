@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { useReaderDoc } from "../../store/libraryReader";
+import { libraryChanged, useReaderDoc } from "../../store/libraryReader";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,6 +71,16 @@ const view = (d: (typeof DOCS)[number], extra: object = {}) => {
 };
 
 describe("docs view", () => {
+  it("keeps the loaded listing after a failed refresh", async () => {
+    const api = client((id) => view(DOCS.find((d) => d.doc_id === id)!));
+    render(<DocsView client={api} repo="/r" />);
+    await waitFor(() => expect(shown().length).toBeGreaterThan(0));
+    const before = shown();
+    vi.spyOn(api, "docs").mockRejectedValueOnce(new Error("offline"));
+    await act(async () => libraryChanged());
+    await waitFor(() => expect(api.docs).toHaveBeenCalled());
+    expect(shown()).toEqual(before);
+  });
   it("library search", async () => {
     const docs = [
       listed("d1", "Recovery", "Design", "root1", { created_by: "person", updated_at: Date.now() / 1000, used_in_briefs: 3 }),
