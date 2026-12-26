@@ -1,18 +1,18 @@
-/* The app: the merged sidebar (components/Sidebar.tsx): the Inbox at its
-   head, the selected session's context (its goal and milestones, what it
-   asks of the person, its PR status: components/SessionContext.tsx) above
-   a draggable split, and under it the CLI-style tree of every open session
-   and its agents; beside it the provider session fills the main area: the
+/* The app: the sidebar (components/Sidebar.tsx): a rail of places (Inbox,
+   Chat, Sessions, Library) and the panel of the one picked. Sessions' panel
+   is the selected session's context (its goal and milestones, its PR status:
+   components/SessionContext.tsx) above a draggable split, and under it the
+   CLI-style tree of every open session and its agents; beside the sidebar the provider session fills the main area: the
    app lands straight on the last-used session's provider session (the one
    kept from the previous launch, else the first live one), or on the calm
    empty state with the New session composer when there is none
    (screens/New). No home board and no right-hand panel: the sidebar is the
    overview and brindle's layer, and the Inbox page (screens/Inbox, from
-   the sidebar's head) lists every decision across sessions, each row
+   the rail) lists every decision across sessions, each row
    jumping to its session with the item's review sheet over it, permission
    and sign-in items completable in the row. The Library (designs, a repo's
-   decisions and document sources) opens from the sidebar foot's button or ⌘L and takes the
-   sidebar for its navigation (components/LibraryRail.tsx). The pages behind the profile button's rail: Agents (which model or custom agent runs
+   decisions and document sources) opens from the rail or ⌘L and takes the
+   panel for its navigation (components/LibraryRail.tsx). The pages behind the profile button's rail: Agents (which model or custom agent runs
    each kind of work, what takes over at a limit, and making a custom
    agent) and Settings, one place in tabs (the plan, sign-in and spend,
    usage, keys and providers, permission rules, storage, the repo's
@@ -53,7 +53,7 @@ import Logo from "./components/Logo";
 import { PrivacyNotice } from "./components/PrivacyNotice";
 import { AppCovered, ReconnectOverlay, useReconnect } from "./components/ReconnectOverlay";
 import type { LibraryCounts } from "./components/LibraryRail";
-import { Sidebar } from "./components/Sidebar";
+import { firstRunRail, Sidebar } from "./components/Sidebar";
 import { readWalkthroughDone, Walkthrough, type WalkthroughStep } from "./components/Walkthrough";
 import { TerminalPanel, TerminalProvider, shellPlace } from "./components/TerminalPanel";
 import { alert, button } from "./components/ui";
@@ -83,6 +83,7 @@ import { IndexedDocument } from "./screens/Knowledge/IndexedDocument";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
 import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
+import { chatListed } from "./store/chatAccount";
 import { isPaused } from "./store/overview";
 import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
 import { OpenSessionContext, PanesReadyContext, type PanesReady, type VerifiedWorkerTarget } from "./store/panes";
@@ -408,7 +409,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     restoreScroll.current = settingsFrom?.scroll ?? 0;
     navigate(settingsFrom?.route ?? HOME);
   }, [navigate, settingsFrom]);
-  /* The sidebar foot's Library button and ⌘L: open the Library, or from it, go back to where the person was. */
+  /* The rail's Library button and ⌘L: open the Library, or from it, go back to where the person was. */
   const toggleLibrary = useCallback(() => {
     const now = routeNow.current;
     if (!now || !inLibrary(now)) navigate({ screen: "knowledge" });
@@ -487,6 +488,8 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // A session visual or a plan opened from the Inbox takes the whole window.
   // The sidebar stays mounted so Back restores its folds, scroll and split.
   const reading = shown.screen === "shared-design" || shown.screen === "doc-link" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryReading) || (shown.screen === "session" && shown.sheet?.kind === "visual");
+  const chat = useAppState((s) => chatListed(s.chat));
+  const carded = !reading && !mediaOpen && !firstRunRail(repos, shown, chat);
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
   const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "chat" || shown.screen === "channels" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
   // Where a shell of the person's own starts: the open session's worktree, else the repo's root.
@@ -498,7 +501,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
       <AppCovered.Provider value={held}>
       <DirectPeopleProvider client={client}>
-      <div className="relative flex h-full bg-canvas text-ink">
+      <div className={`relative flex h-full text-ink ${carded ? "bg-canvas-2" : "bg-canvas"}`}>
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
         <div className="contents" hidden={reading || mediaOpen} inert={held}>
           <Sidebar route={shown} navigate={navigate} onBackFromSettings={backFromSettings} onToggleLibrary={toggleLibrary} libraryCounts={libraryCounts} refresh={refresh ?? noop} openUrl={openUrl} />
@@ -508,7 +511,8 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
             <MediaSidebar key={mediaSession} client={client ?? undefined} view={shown.view ?? "today"} draftCount={draftCount} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} />
           </div>
         )}
-        <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>
+        {/* Beside the sidebar the page is a raised card; with nothing beside it (or the first run's slim rail) it is the window. */}
+        <div className={`relative flex min-w-0 flex-1 flex-col ${carded ? "page-card" : ""}`} inert={held}>
           {/* The sidebar is hidden over a full-window visual: its logo keeps a row of its own above the reader, and still goes Home. */}
           {reading && (
             <div className="flex shrink-0 items-center px-s3 pt-s2">
