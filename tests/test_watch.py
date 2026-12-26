@@ -401,8 +401,7 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
-@pytest.mark.parametrize("stage", [True, False])
-def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_path, monkeypatch, stage):
+def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_path, monkeypatch):
     """A file staged after the view counted its worktree, but before the sidebar
     takes its baseline, is a change the view did not show: the first idle check
     reads it, rather than taking the count's stamp for the current one."""
@@ -423,11 +422,21 @@ def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_
     start = 1_700_000_000 - 1_700_000_000 % 60 + 29.0
     now, reads, db, ticks = [start], [], DB(), [0]
 
-    def snapshot(*a, **k):
-        dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
-        if stage and not reads:                  # staged after the count recorded its baseline: that invalidates it
+    real_compute = status_cache._compute_status
+    staged = []
+
+    def compute(*a, **k):                        # a stage right after git counted, before the fingerprint
+        st = real_compute(*a, **k)
+        if not staged:
+            staged.append(True)
             (repo / "b.txt").write_text("b\n")
             git.run(["add", "b.txt"], repo)
+        return st
+
+    monkeypatch.setattr(status_cache, "_compute_status", compute)
+
+    def snapshot(*a, **k):
+        dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
         reads.append((now[0], dirty))
         return shown
 
@@ -458,10 +467,9 @@ def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_
     }.items():
         monkeypatch.setattr(target, value)
     watch._loop(Scr(), None)
-    assert len(reads) == (2 if stage else 1)     # a stage reads at the first idle check; nothing else does
-    if stage:
-        assert reads[1][0] - reads[0][0] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
-        assert reads[1][1] == reads[0][1] + 1    # the first count had nothing staged; the next read has it
+    assert len(reads) == 2                       # the count the stage raced with is unbaselined: read at the first idle check
+    assert reads[1][0] - reads[0][0] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+    assert reads[1][1] == reads[0][1] + 1        # the first count had nothing staged; the next read has it
 
 
 def _repo_on_main(tmp_path, monkeypatch):

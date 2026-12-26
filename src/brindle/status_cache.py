@@ -818,11 +818,13 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
         wt_gitdir = _worktree_gitdir(path)
         common = _common_gitdir(wt_gitdir)
     except OSError:
+        _record(path, None, now)
         return git.status(path, base)
     ref = _cached_base_ref(path, base, common)
     try:
         fp = _fingerprint(path, wt_gitdir, common, ref)
     except OSError:
+        _record(path, None, now)
         return _compute_status(path, base, ref)
     key = str(path)
     hit = _status_cache.get(key)
@@ -830,10 +832,12 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     refs = _refs_key(wt_gitdir, common, ref, used)
     if hit is not None and hit.fp == fp and hit.refs == refs:
         if now - hit.checked_at < TTL:
+            _record(path, (key, fp, refs), now)
             return hit.status
         # The safety look is due: below the root, by stat, before any git.
         if hit.deep is not None and _deep_fingerprint(path, wt_gitdir, common, hit.ignored) == hit.deep:
             _status_cache[key] = hit._replace(checked_at=now)
+            _record(path, (key, fp, refs), now)
             return hit.status
     # What git is about to look at, stat'ed just before it does, so that a
     # change made while it looks shows next time. Only what the last look
@@ -856,10 +860,16 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     # even when nothing changed, so re-fingerprint *after* computing: caching
     # the pre-call fingerprint would make every call look stale.
     try:
-        fp = _fingerprint(path, wt_gitdir, common, ref)
+        after = _fingerprint(path, wt_gitdir, common, ref)
     except OSError:
+        _record(path, None, now)
         return st
-    _status_cache[key] = _Entry(fp, refs, now, st, deep, upstream, ignored)
+    # A change between the count and this fingerprint would pair the count with
+    # a state it never saw: then the entry keeps the pre-count fingerprint, so the
+    # next lookup finds the state moved and counts again. (Git's own index refresh
+    # can also move it: that costs one more count, then the fingerprint settles.)
+    _status_cache[key] = _Entry(after if after == fp else fp, refs, now, st, deep, upstream, ignored)
+    _record(path, None if after != fp else (key, after, refs), now)
     return st
 
 
@@ -902,8 +912,6 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
         _record(path, after, now)
         raise
     _failed.pop(str(path), None)
-    hit = _status_cache.get(str(path))
-    _record(path, None if hit is None else (str(path), hit.fp, hit.refs), now)
     return st
 
 
