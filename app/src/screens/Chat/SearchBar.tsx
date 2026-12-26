@@ -189,11 +189,9 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
         (got) => {
           const latest = device.current;
           if (!live || !currentAccount() || latest?.request.fullRequest !== fullRequest) return;
-          const reached = got.source === "server";
-          setFuller({ request: fullRequest, reached });
-          if (!reached) return;
-          // The server search fills the device's cache. Read it again if an event changed it
-          // while the server search was in flight.
+          // Even when the server could not be fully searched, replies it did name may now be in the device's
+          // cache. Read it again if an event changed it while the server search was in flight.
+          setFuller({ request: fullRequest, reached: got.source === "server" });
           if (latest.request === asked) latest.show(got.hits);
           else latest.read();
         },

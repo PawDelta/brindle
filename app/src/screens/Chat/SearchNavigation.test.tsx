@@ -19,6 +19,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   Element.prototype.scrollIntoView = original;
 });
 
@@ -511,20 +512,21 @@ describe("search_navigation", () => {
     expect(shows("device xy")).toBe(true);
   });
 
-  it("search_fuller removes a deleted hit whether the conversation event follows or precedes the server answer", async () => {
+  it("search_fuller removes a deleted hit whether the event follows or precedes the server answer, and shows what a partial answer loaded", async () => {
     const deleted: ChatHitDTO = { conv: "c_a", seq: 2, snippet: "deleted match" };
     const kept: ChatHitDTO = { conv: "c_a", seq: 1, snippet: "kept match" };
     const data = { c_a: conversation("c_a", 2, 0) };
     const { client, emit } = fakeClient(kept, data);
     const answers: (() => void)[] = [];
     let cached = [deleted];
+    let source: "server" | "device" = "server";
     client.chatSearch = (_q, filters) => {
       if (!filters?.server) return Promise.resolve({ hits: cached, source: "device" });
       return new Promise((resolve) => {
         const hits = [...cached, kept];
         answers.push(() => {
           if (!cached.includes(kept)) cached = [...cached, kept];
-          resolve({ hits, source: "server" });
+          resolve({ hits, source });
         });
       });
     };
@@ -555,9 +557,25 @@ describe("search_navigation", () => {
     expect.soft(snippets()).toEqual([kept.snippet]);
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(answers).toHaveLength(2);
+
+    // A search the server could only partly answer still shows the replies it did load, with no event to say so.
+    cached = [];
+    source = "device";
+    await act(async () => { fireEvent.change(field, { target: { value: "ma" } }); });
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(snippets()).toEqual([]);
+    await act(async () => { answers[2](); });
+    expect.soft(snippets()).toEqual([kept.snippet]);
   });
 
-  it("search_filter_menu keeps an outline filter menu inside its conversation section, when that is narrower than its clipping pane", async () => {
+  it("search_filter_menu keeps an outline filter menu inside its conversation section, when that is narrower than its clipping pane and when it narrows", async () => {
+    const watchers: { target: Element; notify(): void }[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) {}
+      observe(target: Element) { watchers.push({ target, notify: () => this.callback() }); }
+      unobserve() {}
+      disconnect() {}
+    });
     const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 2");
@@ -572,14 +590,23 @@ describe("search_navigation", () => {
     pane.style.overflow = "hidden";
     const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 800, width: right - left, height: 800, x: left, y: 0, toJSON() { return this; } }) as DOMRect;
     vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(box(0, 1000));
-    vi.spyOn(section, "getBoundingClientRect").mockReturnValue(box(100, 500));
+    const sectionBox = vi.spyOn(section, "getBoundingClientRect").mockReturnValue(box(100, 500));
     const chip = within(section).getByRole("button", { name: /^When:/ });
-    vi.spyOn(chip, "getBoundingClientRect").mockReturnValue(box(430, 470));
+    const chipBox = vi.spyOn(chip, "getBoundingClientRect").mockReturnValue(box(430, 470));
     fireEvent.click(chip);
 
     const menu = await within(section).findByRole("menu", { name: "When" });
-    const at = 430 + parseFloat(menu.style.left);
-    expect(at).toBeGreaterThanOrEqual(100 + 8);
-    expect(at + parseFloat(menu.style.width)).toBeLessThanOrEqual(500 - 8);
+    const inside = (chipLeft: number, right: number) => {
+      const at = chipLeft + parseFloat(menu.style.left);
+      expect(at).toBeGreaterThanOrEqual(100 + 8);
+      expect(at + parseFloat(menu.style.width)).toBeLessThanOrEqual(right - 8);
+    };
+    inside(430, 500);
+
+    // The Plans panel opens beside it: the section ends at 300px and the chip has wrapped under the others.
+    sectionBox.mockReturnValue(box(100, 300));
+    chipBox.mockReturnValue(box(110, 150));
+    act(() => watchers.filter((w) => w.target === section).forEach((w) => w.notify()));
+    inside(110, 300);
   });
 });

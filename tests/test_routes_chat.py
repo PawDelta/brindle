@@ -805,6 +805,7 @@ class SearchApi(ThreadApi):
                 "cursor": str(end) if end < len(hits) else None}
 
 
+@pytest.mark.variant("over HTTP: without server=1 the reply stays unfound, and a post ranked first must not use up a limit of one")
 def test_search_finds_unopened_thread(monkeypatch):
     conv = "c" * 32
     api = SearchApi(convs={conv: [{"t": "message", "seq": 1, "id": f"{conv}:1", "at": 100, "by": ME, "text": "root"}]})
@@ -933,6 +934,7 @@ def test_search_answers_device_hits_after_thread_read_failure(monkeypatch, statu
     assert {hit["root"] for hit in got.json()["hits"]} == set(roots)
 
 
+@pytest.mark.variant("the first lookup fails, and a bound past the calendar must not fail before it is asked")
 def test_search_answers_the_device_hits_when_the_server_cannot_be_reached(monkeypatch):
     api = SearchApi(convs={"c_general": []})
     api.error = OSError("offline")

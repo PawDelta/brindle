@@ -123,8 +123,9 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
   // An outline menu stays inside its room: horizontally the conversation section (and any clipping pane it sits
   // in), vertically the clipping pane. Its width is capped to that room and its left edge is clamped into it;
   // it opens upward when there is more room above the chip, and its height is capped to the room it opens into.
-  // Measured before paint; reset on close.
+  // Measured before paint, again from its natural size when the section changes size; reset on close.
   const [place, setPlace] = useState<{ left: number; up: boolean; w: number; maxW: number; maxH: number }>();
+  const [resized, setResized] = useState(0);
   useLayoutEffect(() => {
     const m = menu.current;
     const b = button.current;
@@ -143,7 +144,14 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
     const w = Math.min(width, maxW);
     const at = Math.min(Math.max(c.left, left + OUTLINE_GAP), right - OUTLINE_GAP - w);
     setPlace({ left: at - c.left, up, w, maxW, maxH: up ? above : below });
-  }, [open, outline, width]);
+  }, [open, outline, width, resized]);
+  useEffect(() => {
+    const section = button.current?.closest("section");
+    if (!open || !outline || !section || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => { setPlace(undefined); setResized((n) => n + 1); });
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, [open, outline]);
 
   useEffect(() => {
     if (!open) {
