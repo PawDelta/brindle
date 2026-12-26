@@ -1903,7 +1903,8 @@ describe("Chat screens", () => {
       me="u_me" onEdit={onEdit} client={{} as DaemonClient} navigate={vi.fn()} />);
     const row = screen.getByTestId("message-row");
     fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
-    const box = within(row).getByLabelText("Edit message");
+    const box = within(row).getByLabelText<HTMLTextAreaElement>("Edit message");
+    expect(box.selectionStart).toBe("before".length);     // typing goes on from the end
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     fireEvent.keyDown(box, { key: "Enter", isComposing: true });
     fireEvent.change(box, { target: { value: "  " } });

@@ -118,6 +118,9 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
   );
 }
 
+/* Once, as the field opens: a browser starts a filled one at its first letter. */
+const cursorAtEnd = (field: HTMLTextAreaElement | null) => field?.setSelectionRange(field.value.length, field.value.length);
+
 export function MessageRow({ message, me, thread = false, continued = false, threadOpen = false, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
   const by = message.by;
@@ -180,7 +183,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
         if (!text || !onEdit) return;
         act(() => onEdit(text), () => setEditing(null));
       }}>
-        <textarea className={`${field} min-h-16`} aria-label="Edit message" value={editing} autoFocus
+        <textarea className={`${field} min-h-16`} aria-label="Edit message" value={editing} autoFocus ref={cursorAtEnd}
           onChange={(e) => setEditing(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.stopPropagation(); setEditing(null); return; }
