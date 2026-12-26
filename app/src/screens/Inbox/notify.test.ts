@@ -89,6 +89,56 @@ function heardHere(id: number, payload: { seq: number; root?: number; reply?: nu
 const signedIn = (me: object = {}, conv: object = {}): ChatStateDTO => ({ on: true, org: "o_acme",
   me: { sub: "u_me", notify: "mentions", ...me }, conversations: [{ conv: "c_general", name: "general", ...conv }] });
 
+it("chat_reliability announces missed mentions and DMs once on the first owned read", async () => {
+  vi.useFakeTimers();
+  try {
+    const links: unknown[] = [];
+    const opened: string[] = [];
+    let tap!: (url: unknown) => void;
+    const { notify } = tauriSink({
+      isPermissionGranted: async () => true,
+      requestPermission: async () => "granted",
+      sendNotification: ({ extra }) => links.push(extra?.url),
+      registerActionTypes: async () => {},
+      onAction: async (cb) => { tap = (url) => cb({ actionId: "tap", notification: { extra: { url } } }); },
+    }, async () => {}, null, (link) => opened.push(link), () => {});
+    const launch = async (at: number, inbox: InboxItemDTO[], me = {}) => {
+      vi.setSystemTime(at * 1000);
+      const store = createAppStore();
+      const stop = watchInbox(store, { notify, count: () => {} });
+      store.dispatch({ type: "snapshot", workspaces: [], inbox: [], chatOwner: null });
+      store.dispatch({ type: "chat_state", state: { ...signedIn(me), conversations: [
+        { conv: "c_general" }, { conv: "c_dm", type: "dm" }, { conv: "quiet", muted: true },
+      ] } });
+      store.dispatch({ type: "snapshot", workspaces: [], inbox });
+      store.dispatch({ type: "snapshot", workspaces: [], inbox: [...inbox] });
+      await vi.advanceTimersByTimeAsync(0);
+      stop();
+    };
+    const message = (seq: number, conv = "c_general"): InboxItemDTO => ({
+      kind: conv === "c_dm" ? "chat_direct" : "chat_mention", reason: "", created_at: seq, read: false,
+      item_key: `chat:${conv}:${seq}`, chat: { key: `chat:${conv}:${seq}`, org: "o_acme", conv, seq },
+    });
+    await launch(100, [message(90)]);
+    expect(links).toHaveLength(0);
+    await launch(200, [message(100), message(110, "quiet"), { ...message(120), read: true },
+      { ...message(130), kind: "chat_thread_reply" }, message(150)]);
+    expect(links).toEqual(["brindle://chat/o_acme/c_general?seq=150"]);
+    const missed = [message(150), message(210), message(220, "c_dm")];
+    await launch(300, missed);
+    expect(links).toHaveLength(2);
+    tap(links[1]);
+    expect(opened).toEqual(["brindle://inbox"]);
+    await launch(400, missed);
+    await launch(500, [message(450)], { notify: "nothing" });
+    expect(links).toHaveLength(2);
+    await launch(600, [message(550, "c_dm")]);
+    expect(links[2]).toBe("brindle://chat/o_acme/c_dm?seq=550");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 const READER = {
   chatMessages: async () => ({ messages: [{ seq: 4, text: "@here ship it", by: { kind: "person", sub: "u_maya" } }] }),
   chatThread: async () => ({ messages: [{ seq: 2, root: 7, text: "@here in here", by: { kind: "person", sub: "u_maya" } }] }),

@@ -151,7 +151,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
             className={`flex flex-col ${continued ? "mt-1" : pause && !divider ? "mt-6" : spacing}`}>
             {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
             {divider && <div className="mb-4">{divider}</div>}
-            {unread && <div role="separator" aria-label="New" className="mb-4 flex items-center gap-3 text-xs font-medium text-ink-2">
+            {unread && <div role="separator" aria-label="New" className="mb-4 flex items-center gap-3 text-xs font-semibold text-ink">
               New<span className="h-px flex-1 bg-line-strong" />
             </div>}
             {renderRow(m, continued)}
