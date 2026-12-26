@@ -630,10 +630,10 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             msg = got and _Input(got.source.id, got.source.text, got.source.prefix, got.source.sender,
                                  got.source.display_content, got.source.worker)
         else:
-            # The model reads the body as queued; who sent it (the person, brindle, an agent) is for the view.
             msg = db.pop_pending(agent_id)
             if msg is not None:
-                msg = _Input(msg.id, msg.body, "", supervisor.view_sender(db, msg.sender_id))
+                source = supervisor.worker_input(db, msg)
+                msg = _Input(source.id, source.text, source.prefix, source.sender)
         if msg is None:
             if exit_when_idle:
                 return 0
@@ -716,5 +716,5 @@ def _drain(db: DB, agent_id: str) -> list[InboxInput]:
         return [got.source for got in supervisor.drain_inputs(db, agent_id)]
     out = []
     while (msg := db.pop_pending(agent_id)) is not None:
-        out.append(InboxInput(msg.id, msg.body, sender=supervisor.view_sender(db, msg.sender_id)))
+        out.append(supervisor.worker_input(db, msg))
     return out
