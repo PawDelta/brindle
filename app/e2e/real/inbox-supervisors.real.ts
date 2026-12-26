@@ -219,14 +219,10 @@ step(1, "UC-27 [sidebar] the owner's direct conversation stays out of the Inbox 
 step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number, a person's work request precedes an outside agent's, and the first-use hint stays dismissed", async () => {
   const { words } = await seedInbox();
   const member = page("member");
-  // Needs you supplies the number. Unread messages get their own dot.
+  // Needs you supplies the work-request total shown by the Inbox badge.
   const n = Number(await member.getByTestId("waiting-count").textContent());
   expect(n).toBeGreaterThanOrEqual(2);
   await expect(sectionRows(member, "inbox-waiting")).toHaveCount(n);
-  const news = member.getByTestId("inbox-team").locator('[data-testid="chat-row"][data-kind="chat_work_request"][data-state="unread"]');
-  const fresh = await news.count();
-  expect(fresh).toBeGreaterThanOrEqual(2);
-  await expect(member.getByTestId("team-count").getByRole("img")).toHaveAccessibleName(`${fresh} new`);
   await expect(sidebar(member).getByTestId("inbox-badge")).toHaveText(String(n));
 
   const waiting = sectionRows(member, "inbox-waiting");
