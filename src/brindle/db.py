@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 import weakref
+from collections.abc import Iterable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -287,8 +288,11 @@ CREATE TABLE IF NOT EXISTS provider_switches (
     to_provider TEXT NOT NULL,   -- where Switch moves it
     state TEXT NOT NULL,         -- open | switching | done | dismissed | failed | withdrawn
     limited_until REAL,          -- when from_provider's limit lifts (switch); when it lifted (back)
-    new_root_id TEXT,            -- the supervisor started on to_provider (state done)
+    new_root_id TEXT,            -- the supervisor on to_provider (done), or one launched and still to stop (failed)
     back_of TEXT,                -- a back offer: the switch it undoes
+    pause_pending TEXT,          -- the pane of the supervisor whose stop is owed (provider_switch.settle): done, the
+                                 -- old one's; before that, the one new_root_id was launched in. '' when a switch
+                                 -- that launched nothing still owes the session its held queue
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -453,6 +457,20 @@ CREATE TABLE IF NOT EXISTS session_routing_goals (
     weights TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+-- A session only stores the off choice, bounded by the affected quota cycle.
+CREATE TABLE IF NOT EXISTS session_token_saving_overrides (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    resets_at REAL NOT NULL,
+    PRIMARY KEY (root_id, provider, scope, resets_at)
+);
+CREATE TRIGGER IF NOT EXISTS session_token_saving_clear_on_end
+AFTER UPDATE OF status, dismissed_at ON agents
+WHEN NEW.status = 'done' OR NEW.dismissed_at IS NOT NULL
+BEGIN
+    DELETE FROM session_token_saving_overrides WHERE root_id = NEW.id;
+END;
 -- A reviewer agent's verdict on a branch at one commit. A merge gate only
 -- accepts an approval of the commit it is about to merge.
 CREATE TABLE IF NOT EXISTS reviews (
@@ -883,6 +901,12 @@ CREATE INDEX IF NOT EXISTS permission_asks_policy ON permission_asks(ts) WHERE a
 -- learning, which it used, and how the task went (see brindle.savings). Local
 -- only, and like history it has no foreign keys, so it survives session
 -- pruning.
+CREATE TABLE IF NOT EXISTS agent_doctor_acknowledgements (
+    repo TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    finding TEXT NOT NULL,
+    PRIMARY KEY (repo, scope, finding)
+);
 CREATE TABLE IF NOT EXISTS routing_decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     repo_root TEXT NOT NULL,
@@ -1570,7 +1594,7 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     rev INTEGER NOT NULL,
     author TEXT NOT NULL,          -- supervisor | person | teammate:<sub> (from the Library)
-    source TEXT NOT NULL,          -- proposal | edit | suggestion | restore
+    source TEXT NOT NULL,          -- proposal | edit | suggestion | restore | as_built
     title TEXT,
     lede TEXT NOT NULL,
     sections TEXT NOT NULL,        -- JSON [{id, title, kind, markdown, caption}]
@@ -1597,7 +1621,42 @@ CREATE TABLE IF NOT EXISTS plan_versions (
     paused_at REAL,                -- set while a draft pauses it; NULL once it resumes
     archived_at REAL,
     library_rev INTEGER,           -- the Library's frozen revision (POST /design/freeze); NULL unshared
+    as_built_commit TEXT,          -- set: the plan as built (brindle.plan_as_built), checked against this commit
+    as_built_by TEXT,              -- the session (root agent id) that wrote its text
     PRIMARY KEY (plan_id, version)
+);
+-- "Compare with the code" (brindle.plan_as_built): one version's comparison, and whose turn it is.
+CREATE TABLE IF NOT EXISTS plan_comparisons (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,      -- the plan_versions row compared
+    state TEXT NOT NULL,           -- comparing | review | updating | proposed | done | closed
+    turn INTEGER NOT NULL,         -- +1 on every move, so a press from an older screen is refused
+    asked_at REAL NOT NULL,        -- the person's last Compare
+    reported_at REAL,              -- the session's last report; NULL: none yet
+    commit_sha TEXT,               -- the commit the last report checked the version against
+    as_built_rev INTEGER,          -- the held as-built text (plan_revisions, source as_built)
+    as_built_by TEXT,              -- the session (root agent id) that wrote it
+    library_rev INTEGER,           -- the live draft's revision when a freeze of that text was asked
+    note TEXT,                     -- what the person asked to have written differently in that text
+    PRIMARY KEY (plan_id, version)
+);
+-- One difference: the session writes what it found, only the person writes choice and note.
+CREATE TABLE IF NOT EXISTS plan_differences (
+    plan_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    id TEXT NOT NULL,              -- the session's stable id: reporting it again updates this row
+    section TEXT,                  -- the plan section's id; NULL: the plan has nothing about it
+    kind TEXT NOT NULL,            -- missing | different | extra
+    plan_says TEXT NOT NULL,
+    code_does TEXT NOT NULL,
+    refs TEXT NOT NULL,            -- JSON: ["src/a.py:12", ...]
+    state TEXT NOT NULL,           -- open | to_fix | accepted | fixed
+    choice TEXT,                   -- fix | accept: the person's last choice
+    note TEXT,
+    reported_at REAL NOT NULL,
+    chosen_at REAL,
+    PRIMARY KEY (plan_id, version, id),
+    FOREIGN KEY (plan_id, version) REFERENCES plan_comparisons(plan_id, version) ON DELETE CASCADE
 );
 -- Keep deleted request numbers reserved so an old reader cannot act on a replacement request.
 CREATE TABLE IF NOT EXISTS plan_version_watermarks (
@@ -2143,11 +2202,13 @@ CREATE TABLE IF NOT EXISTS background_command_runs (
     max_progress_gap_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
--- The refs a retained build used before its supervisor was removed.
+-- Where a plan's code was when its supervisor was removed. tip: the commit its branch was at, as
+-- the branch may be deleted and its name taken by another session.
 CREATE TABLE IF NOT EXISTS retained_plan_refs (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
-    base_branch TEXT
+    base_branch TEXT,
+    tip TEXT
 );
 -- What a plan worker left that outlives its workspace (plan_ownership: a build given up records
 -- it): its branch, once its worker launched, and the commit its merge landed on the session branch
@@ -3509,6 +3570,9 @@ class DB:
             with self.tx() as c:
                 if not any(r["name"] == "at" for r in c.execute("PRAGMA table_info(chat_files)")):
                     c.execute("ALTER TABLE chat_files ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
+        switch_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(provider_switches)")}
+        if "pause_pending" not in switch_cols:
+            self.conn.execute("ALTER TABLE provider_switches ADD COLUMN pause_pending TEXT")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_share_threads)")}
         if "delivered_at" not in share_cols:
             self.conn.execute("ALTER TABLE plan_share_threads ADD COLUMN delivered_at REAL")
@@ -3585,7 +3649,14 @@ class DB:
             self.conn.execute("UPDATE plan_shares SET review_asked=1")
         self.migrate_plan_versions()        # after the plans, plan_revisions and plan_shares columns above
         self.migrate_automatic_shipped()
-        self.migrate_reviewed_drafts()      # after the versions it gives frozen plans
+        for name in {"as_built_commit", "as_built_by"} - {
+                r["name"] for r in self.conn.execute("PRAGMA table_info(plan_versions)")}:
+            self.conn.execute(f"ALTER TABLE plan_versions ADD COLUMN {name} TEXT")
+        if "note" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_comparisons)")}:
+            self.conn.execute("ALTER TABLE plan_comparisons ADD COLUMN note TEXT")
+        if "tip" not in {r[1] for r in self.conn.execute("PRAGMA table_info(retained_plan_refs)")}:
+            self.conn.execute("ALTER TABLE retained_plan_refs ADD COLUMN tip TEXT")
+        self.migrate_reviewed_drafts()     # after the versions it gives frozen plans
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
@@ -4117,17 +4188,31 @@ class DB:
         return _load(Workspace, row) if row else None
 
     @staticmethod
-    def _close_root_plans(c: sqlite3.Connection, root_id: str) -> None:
+    def _close_root_plans(c: sqlite3.Connection, root_id: str, tip: str | None) -> None:
         """Close locally before removing the root so sync never sees an orphaned open plan."""
-        c.execute("INSERT OR REPLACE INTO retained_plan_refs (plan_id, branch, base_branch) "
-                  "SELECT p.id, w.branch, w.base_branch FROM plans p JOIN agents a ON a.id=p.root_id "
-                  "JOIN workspaces w ON w.id=a.workspace_id JOIN plan_shares s ON s.plan_id=p.id "
-                  "WHERE p.root_id=?", (root_id,))
+        c.execute("INSERT OR REPLACE INTO retained_plan_refs (plan_id, branch, base_branch, tip) "
+                  "SELECT p.id, w.branch, w.base_branch, ? FROM plans p JOIN agents a ON a.id=p.root_id "
+                  "JOIN workspaces w ON w.id=a.workspace_id WHERE p.root_id=?", (tip, root_id))
         c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
                   " AND state IN ('open','redirected','writing')", (time.time(), root_id))
 
+    def _plan_tip(self, column: str, value: str) -> str | None:
+        """The commit the branch of a workspace whose session has plans is at, asked before the
+        transaction that removes the session: ``column`` names the agent or its workspace."""
+        row = self.conn.execute("SELECT w.repo_root, w.branch FROM plans p JOIN agents a ON a.id=p.root_id"
+                                f" JOIN workspaces w ON w.id=a.workspace_id WHERE a.{column}=? LIMIT 1", (value,)).fetchone()
+        if row is None:
+            return None
+        from brindle import disk, git
+
+        try:
+            return disk.kept_tip(row["repo_root"], row["branch"])
+        except (git.GitError, OSError):     # the repository is gone
+            return None
+
     def delete_workspace(self, ws_id: str, *, expected_agents: set[str] | None = None) -> bool:
         """Delete a workspace unless an agent joined after the caller chose it."""
+        tip = self._plan_tip("workspace_id", ws_id)
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
         with self._goal_archive_tx(kept) as c:
             ws = self.get_workspace(ws_id)
@@ -4138,7 +4223,7 @@ class DB:
             # written plans survive, but no longer have a session to act on them.
             roots = [a["id"] for a in members if a["parent_id"] is None]
             for root_id in roots:
-                self._close_root_plans(c, root_id)
+                self._close_root_plans(c, root_id, tip)
             for a in members:
                 self.cancel_unstarted_tasks(a["id"])
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
@@ -4437,6 +4522,31 @@ class DB:
                           "ON CONFLICT(root_id) DO UPDATE SET weights=excluded.weights, "
                           "updated_at=excluded.updated_at", (root_id, json.dumps(weights), time.time()))
 
+    def session_token_saving(self, root_id: str, *, now: float | None = None) -> bool:
+        """Whether new assignments should save tokens for this session. Off lasts
+        until every limit it covers has reset."""
+        now = time.time() if now is None else now
+        reset, = self.conn.execute(
+            "SELECT MAX(resets_at) FROM session_token_saving_overrides WHERE root_id=?", (root_id,),
+        ).fetchone()
+        return reset is None or reset <= now
+
+    def set_session_token_saving(self, root_id: str, cycles: Iterable[tuple[str, str, float]] = ()) -> None:
+        """Record the provider, scope and reset of each window at its limit. Empty enables saving."""
+        now = time.time()
+        cycles = tuple(cycles)
+        with self.tx() as c:
+            if cycles and not self.session_token_saving(root_id, now=now):
+                return  # A repeated off action leaves the original cycles bound to the choice.
+            c.execute("DELETE FROM session_token_saving_overrides WHERE root_id=?", (root_id,))
+            if cycles and all(math.isfinite(reset) and reset > now for _, _, reset in cycles):
+                c.executemany(
+                    "INSERT OR IGNORE INTO session_token_saving_overrides (root_id, provider, scope, resets_at) "
+                    "SELECT id, ?, ?, ? FROM agents WHERE id=? AND parent_id IS NULL "
+                    "AND mode='interactive' AND status!='done' AND dismissed_at IS NULL",
+                    ((provider, scope, reset, root_id) for provider, scope, reset in cycles),
+                )
+
     def get_session_credentials(self, session_id: str) -> dict[str, str]:
         rows = self.conn.execute(
             "SELECT key, value FROM session_credentials WHERE session_id=?",
@@ -4599,6 +4709,11 @@ class DB:
                               "ON CONFLICT(agent_id) DO UPDATE SET agent=excluded.agent", (agent, agent_id))
             if fields:
                 c.execute(f"UPDATE agents SET {cols} WHERE id=?", (*fields.values(), agent_id))
+            if fields.get("tmux_window"):
+                # The first pane of a supervisor a quota switch launched is that launch's. Should the
+                # switch fail, only that one is brindle's to stop: a resume opens another.
+                c.execute(f"UPDATE provider_switches SET pause_pending=(SELECT {self.PANE} FROM agents a WHERE a.id=?) "
+                          "WHERE new_root_id=? AND state='switching' AND pause_pending IS NULL", (agent_id, agent_id))
         if "pipeline" in fields:   # the review / merge pipeline's step for this worker
             bus.publish_agent(self, "agent.pipeline", agent_id, pipeline=fields["pipeline"],
                               merge_failed=bool(fields.get("merge_failed")))
@@ -4731,7 +4846,7 @@ class DB:
         # Preparation can outlive a sign-in change or a competing delivery.
         # Authorize the current recipient under the same lock as notification,
         # inside the transaction, immediately before writing any message.
-        with agents.delivery_lock(message[0]) if message else nullcontext():
+        with agents.delivery_lock(self.live_recipient(message[0])) if message else nullcontext():
             return self._outbox_deliver(row_id, message, agent_fields, nothing, identity_lock)
 
     def _outbox_deliver(self, row_id, message, agent_fields, nothing, identity_lock) -> bool:
@@ -4747,6 +4862,8 @@ class DB:
                         or row["delivery"] != f"review {worker.reviewing_since}"):
                     return False
             if message is not None:
+                # Prepared for the supervisor it began with: a switch can have moved the worker since.
+                message = (self.live_recipient(message[0]), *message[1:])
                 parent = self.get_agent(message[0])
                 if parent is None:
                     return False
@@ -4877,12 +4994,16 @@ class DB:
 
     def set_mark(self, agent_id: str, kind: str, value: str | None) -> None:
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
-            if value is None:
-                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, kind))
-            else:
-                c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
-                          "ON CONFLICT(agent_id, kind) DO UPDATE SET value=excluded.value",
-                          (agent_id, kind, value))
+            self.set_mark_tx(c, agent_id, kind, value)
+
+    @staticmethod
+    def set_mark_tx(c: sqlite3.Connection, agent_id: str, kind: str, value: str | None) -> None:
+        if value is None:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, kind))
+        else:
+            c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
+                      "ON CONFLICT(agent_id, kind) DO UPDATE SET value=excluded.value",
+                      (agent_id, kind, value))
 
     def clear_mark_if(self, agent_id: str, kind: str, value: str) -> None:
         """Clear the mark only while it still holds the value the caller set."""
@@ -5100,6 +5221,7 @@ class DB:
     def delete_agent(self, agent_id: str, *, opened: bool = True) -> None:
         """``opened`` False: its launch never opened a pane, so the task it was
         registered for has no worker and may start again."""
+        tip = self._plan_tip("id", agent_id)
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
         with self._goal_archive_tx(kept) as c:
             if not opened:
@@ -5108,7 +5230,7 @@ class DB:
                           (agent_id,))
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
-            self._close_root_plans(c, agent_id)
+            self._close_root_plans(c, agent_id, tip)
             parent = c.execute("SELECT parent_id FROM agents WHERE id=?", (agent_id,)).fetchone()
             if parent and parent[0] and self.task_owner_open(parent[0]):
                 # A nested supervisor's session goes on, and so does the work queued for it.
@@ -5188,6 +5310,8 @@ class DB:
         ``generated_startup`` marks launch input that should never be replayed as a later instruction."""
         now = time.time()
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
+            if not generated_startup:
+                agent_id = self.live_recipient(agent_id)
             cur = c.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at) VALUES (?,?,?,?,?)",
                 (agent_id, sender_id, mask(body), now, now if notice else None),
@@ -5244,8 +5368,10 @@ class DB:
     def release_delivery(self, message_id: int, claimed_at: float) -> None:
         """Put back a message whose send failed, only if the claim is still this one's."""
         with self.tx() as c:
-            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
-                      (message_id, claimed_at))
+            row = c.execute("SELECT agent_id FROM inbox WHERE id=? AND delivered_at=?",
+                            (message_id, claimed_at)).fetchone()
+            if row is not None:
+                self._requeue_tx(c, message_id, row["agent_id"])
         self.finish_delivery(message_id)
 
     # A supervisor's handoff to another, sent by an older brindle that held it
@@ -5330,8 +5456,9 @@ class DB:
             c.execute("DELETE FROM inbox WHERE id=?", (msg.id,))
             # An inbox send (born delivered) never marked the original read: a read in its tick is the agent's own.
             if msg.delivered_at is None:
-                c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
-                          (original.id, msg.created_at))
+                if c.execute("SELECT 1 FROM inbox WHERE id=? AND delivered_at=?",
+                             (original.id, msg.created_at)).fetchone():
+                    self._requeue_tx(c, original.id, msg.agent_id)
             c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) "
                       "SELECT id, 'handoff-retry', ? FROM agents WHERE id=? AND stop_reminded_at>=?",
                       (str(original.id), msg.agent_id, original.created_at))
@@ -5517,8 +5644,8 @@ class DB:
             if not c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?",
                              (agent_id, kind, value)).rowcount:
                 return False
-            c.executemany("UPDATE inbox SET delivered_at=NULL WHERE id=? AND agent_id=?",
-                          [(i, agent_id) for i in json.loads(value)["ids"]])
+            for i in json.loads(value)["ids"]:
+                self._requeue_tx(c, i, agent_id)
         return True
 
     def settle_pane_delivery(self, agent_id: str, saved: str) -> bool:
@@ -5551,7 +5678,10 @@ class DB:
         return _restart_holds(self.conn, agent_id)
 
     def queue_held(self, agent_id: str, now: float | None = None) -> bool:
-        """Whether mail must wait for a restart or Claude's startup prompt."""
+        """Whether mail must wait for a restart, Claude's startup prompt or a
+        quota switch: the supervisor the switch leaves live gets it."""
+        if self.quota_switching(agent_id):
+            return True
         launch = self.conn.execute(
             "SELECT 1 FROM agent_marks m JOIN agents a ON a.id=m.agent_id "
             "WHERE m.agent_id=? AND m.kind=? AND m.value LIKE ? "
@@ -5559,6 +5689,60 @@ class DB:
             (agent_id, CLAUDE_LAUNCH, ARGV_PENDING + "%"),
         ).fetchone()
         return launch is not None or _restart_holds(self.conn, agent_id, now)
+
+    def quota_switching(self, agent_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM provider_switches WHERE root_id=? AND state='switching'",
+                                 (agent_id,)).fetchone() is not None
+
+    def unused_launch(self, agent_id: str) -> bool:
+        """Whether this is a supervisor a quota switch or a handover launched
+        and gave no work, or the old one a handover has yet to stop: brindle's
+        to stop. One the person has resumed since is theirs: a switch's is
+        then in another pane than it was launched in, a handover's has lost
+        its mark (sessions.STOP_OWED)."""
+        if self.mark(agent_id, "handover-stop") is not None:
+            return True
+        return self.conn.execute(
+            "SELECT 1 FROM provider_switches s JOIN agents a ON a.id=s.new_root_id WHERE a.id=? "
+            f"AND s.state IN ('switching', 'failed', 'dismissed') AND (COALESCE(a.tmux_window, '')='' OR s.pause_pending={self.PANE})",
+            (agent_id,)).fetchone() is not None
+
+    def manual_switch_open(self, agent_id: str) -> bool:
+        """Whether a manual provider switch of this session has begun and not
+        finished. It pauses the session first, so nobody is at work until it
+        ends, and mail for either supervisor waits for the one it leaves."""
+        return self.conn.execute(
+            "SELECT 1 FROM session_switches WHERE (root_id=? OR new_root_id=?) "
+            "AND state IN ('switching', 'handed_over', 'resuming')", (agent_id, agent_id)).fetchone() is not None
+
+    # An agent's launched process, as SQL on ``agents a``: a resume opens another pane.
+    PANE = "COALESCE(a.tmux_server, '') || '|' || COALESCE(a.tmux_window, '')"
+
+    def live_recipient(self, agent_id: str) -> str:
+        """Who gets mail sent to ``agent_id``: see ``live_recipient_tx``."""
+        return self.live_recipient_tx(self.conn, agent_id)
+
+    @classmethod
+    def live_recipient_tx(cls, c: sqlite3.Connection, agent_id: str) -> str:
+        """The supervisor that took ``agent_id``'s work in a provider switch,
+        quota or manual, however many switches on, while the old one is stopped
+        or about to be (its own hooks may still say it's at work). One the
+        person has resumed since gets its own mail, and so does everyone else.
+        Ask in the transaction that writes the inbox row."""
+        seen = {agent_id}
+        while True:
+            row = c.execute(
+                "SELECT n.id FROM agents a JOIN agent_marks m ON m.agent_id=a.id AND m.kind='session-transferred-to' "
+                "JOIN agents n ON n.id=m.value WHERE a.id=? "
+                "AND (EXISTS (SELECT 1 FROM provider_switches s WHERE s.root_id=a.id AND s.state='done' "
+                f"AND (a.status='paused' OR s.pause_pending={cls.PANE})) "
+                "OR (a.status='paused' AND EXISTS (SELECT 1 FROM session_switches s WHERE s.root_id=a.id "
+                "AND s.state IN ('handed_over', 'resuming', 'done'))))",
+                (agent_id,)).fetchone()
+            if row is None or row["id"] in seen:
+                return agent_id
+            agent_id = row["id"]
+            seen.add(agent_id)
 
     def deliveries_in_flight(self, agent_id: str) -> bool:
         """Whether mail to ``agent_id`` is part way to it: a pane delivery
@@ -5575,11 +5759,30 @@ class DB:
             if state.get("message_id") == message_id and state.get("stage") is None:
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
 
+    @classmethod
+    def _requeue_tx(cls, c: sqlite3.Connection, message_id: int, agent_id: str) -> None:
+        """Put a message claimed for ``agent_id`` back in the queue. A provider
+        switch moves only unread mail, so one that finished while this was being
+        sent left it behind: it goes to the supervisor that has the session now."""
+        live = cls.live_recipient_tx(c, agent_id)
+        row = c.execute("UPDATE inbox SET delivered_at=NULL, agent_id=? WHERE id=? AND agent_id=? "
+                        "RETURNING body, sender_id", (live, message_id, agent_id)).fetchone()
+        if row is not None and live != agent_id:
+            cls.move_full_text_tx(c, row, agent_id, live)
+
+    @staticmethod
+    def move_full_text_tx(c: sqlite3.Connection, row: sqlite3.Row, old_id: str, new_id: str) -> None:
+        """agents._message_text stores a long report's full text as already
+        delivered: it follows ``row``, the one-liner that names it, to ``new_id``."""
+        pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", row["body"])
+        if pointer:
+            c.execute("UPDATE inbox SET agent_id=? WHERE id=? AND agent_id=? AND sender_id IS ? "
+                      "AND held=1 AND delivered_at IS NOT NULL", (new_id, pointer[1], old_id, row["sender_id"]))
+
     def release_pending(self, message_id: int, agent_id: str) -> None:
         """Put a message pop_pending claimed back in the queue, as it was."""
         with self.tx() as c:
-            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND agent_id=?",
-                      (message_id, agent_id))
+            self._requeue_tx(c, message_id, agent_id)
             self._drop_unwritten_pane_mark(c, agent_id, message_id)
 
     def hold_native_recovery(self, agent_id: str, message_ids: list[int]) -> None:
@@ -5642,8 +5845,7 @@ class DB:
         Both releases are atomic.
         """
         with self.tx() as c:
-            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND agent_id=?",
-                      (message_id, agent_id))
+            self._requeue_tx(c, message_id, agent_id)
             self._drop_unwritten_pane_mark(c, agent_id, message_id)
             changed = self._unclaim_idle(c, agent_id, claim)
         if changed:
@@ -5705,6 +5907,7 @@ class DB:
         """Keep ``body`` for read_messages. ``publish=False``: it is only the
         full text of a message delivered as another row, so no event."""
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
+            agent_id = self.live_recipient(agent_id)
             cur = c.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at, held) VALUES (?,?,?,?,1)",
                 (agent_id, sender_id, mask(body), time.time()),
@@ -5845,8 +6048,11 @@ class DB:
         pushed (the person's, say) but the one a pane delivery is typing,
         marked read: whichever path runs first delivers each once. A Stop's
         reminder covered only the held ones (claim_stop_reminder): mail after
-        them gets its own."""
+        them gets its own. Nothing while a quota switch is moving the session:
+        a supervisor about to stop must not take what its successor should get."""
         with self.tx() as c:
+            if self.quota_switching(agent_id):
+                return []
             typing = _pane_delivery_message(c, agent_id)
             rows = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND delivered_at IS NULL AND (held=1 OR "
@@ -6264,8 +6470,9 @@ class DB:
             if job.exit_code is not None:
                 outcome += f", exit code {job.exit_code}"
             message = f"{message_head}: {row['description']} ({outcome}). Continue with the next step."
+            # The job outlives a switch that moved its owner's session.
             c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
-                      (agent_id, mask(message), now))
+                      (self.live_recipient(agent_id), mask(message), now))
         if moved:
             bus.publish_agent(self, "agent.status", agent_id, status="idle")
         return True
@@ -8410,10 +8617,10 @@ class DB:
 
     def plan_versions(self, plan_id: str) -> list[dict]:
         """The plan's versions, oldest first: ``{version, rev, state, asked_at, asked_by,
-        approved_at, built_at, paused_at, archived_at, library_rev}``."""
+        approved_at, built_at, paused_at, archived_at, library_rev, as_built_commit, as_built_by}``."""
         return [dict(r) for r in self.conn.execute(
             "SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
-            " library_rev FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
+            " library_rev, as_built_commit, as_built_by FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
 
     def latest_plan_version(self, plan_id: str) -> dict | None:
         """The plan's newest version (a plan_versions row as plan_versions gives it), or

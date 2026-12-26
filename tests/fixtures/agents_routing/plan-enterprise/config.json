@@ -1,0 +1,18 @@
+{
+  "agent_models": {
+    "reviewer": {
+      "light": [
+        "review.gpt-luna"
+      ],
+      "medium": [
+        "review.gpt-luna"
+      ],
+      "heavy": [
+        "review.gpt-luna"
+      ],
+      "advanced": [
+        "review.gpt-luna"
+      ]
+    }
+  }
+}

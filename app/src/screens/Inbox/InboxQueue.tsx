@@ -159,6 +159,7 @@ function titleOf(row: Row): string {
     case "plan_assigned":
     case "plan_moved":
     case "plan_admin_released":
+    case "plan_as_built":
       return item.detail || "Plan";
     case "pr_ready":
       return item.detail?.trim() ? `Open the PR for ${item.detail.trim()}` : describeItem(item);
@@ -215,6 +216,7 @@ const OWNERSHIP_DID: Record<string, string> = {
   plan_assigned: "assigned it to you",
   plan_moved: "moved it to",
   plan_admin_released: "released it as an admin",
+  plan_as_built: "updated it to match the code",
 };
 
 function ownershipMeta(item: InboxItemDTO): ReactNode[] {
@@ -244,6 +246,9 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
     case "plan_approved":
       return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
+    case "plan_compare":
+    case "plan_compared":
+      return [<span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>, describeItem(item)];
     case "access_requested":
       return [<><b>{personName(item.from_person)}</b> asked to {item.access_role}</>];
     case "signoff_progress": {
@@ -1070,6 +1075,8 @@ function goOf({ row, ctx, actions, settle, markRead, refresh, client }: RowProps
     case "plan":
     case "plan_paused":
     case "plan_approved":
+    case "plan_compare":
+    case "plan_compared":
     case "visual":
       // Every plan card opens its reader, where Build is: no card builds on its own.
       if (!opensVisual(item)) return null;

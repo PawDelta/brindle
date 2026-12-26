@@ -184,7 +184,7 @@ export function snapshotTicket(): number {
 const accountKinds = new Set([
   "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved", "waiting_approval",
   "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
-  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released",
+  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built",
 ]);
 
 function localInboxItem(item: InboxItemDTO): boolean {

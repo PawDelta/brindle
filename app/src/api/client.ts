@@ -66,7 +66,9 @@ export interface TeamRulesDTO {
 }
 import type {
   AccountDTO,
+  AgentDoctorFindingDTO,
   AgentDTO,
+  AgentsDoctorDTO,
   AllowAllPlanDTO,
   AskDecisionDTO,
   AskGroupDTO,
@@ -74,6 +76,11 @@ import type {
   ChatResultDTO,
   CloudOptionsDTO,
   DecisionDTO,
+  DefinitionAuditDTO,
+  DefinitionDTO,
+  DefinitionReadDTO,
+  DefinitionResultDTO,
+  DefinitionSuggestionDTO,
   DesignTaskDTO,
   GoalDTO,
   InboxItemDTO,
@@ -93,6 +100,8 @@ import type {
   PermissionPolicyDTO,
   PermissionRuleDTO,
   PlanCommentDTO,
+  PlanComparisonDTO,
+  PlanDifferenceDTO,
   PlanDTO,
   PlanOwnershipDTO,
   PlanOwnershipReplyDTO,
@@ -109,9 +118,12 @@ import type {
   SharePeopleDTO,
   SharePersonDTO,
   RoutingDTO,
+  RoutingRule,
+  RoutingRuleUpdateDTO,
   RoutingSavedOrderDTO,
   SavedActionDTO,
   SessionDTO,
+  SessionTokenSavingDTO,
   WorkspaceDTO,
 } from "./schema";
 import { engineAttachment, type Attachment } from "./attachments";
@@ -136,6 +148,9 @@ export interface Transcript {
    .brindle/config.local.json, "repo" its committed .brindle/config.json. */
 export type RoutingScope = "user" | "local" | "repo";
 
+/* An agent's pinned order by job size; null for none. */
+export type PinOrders = Record<string, { model: string; fallbacks?: string[] } | null>;
+
 export interface RoutingPut {
   repo: string;
   scope: RoutingScope;
@@ -150,7 +165,13 @@ export interface RoutingPut {
   kinds?: Record<string, KindPut>;
   /* An agent's own model for a job size (config agent_models), over the
      shared table: null for a size goes back to following the job size. */
-  agents?: Record<string, { models: Record<string, { model: string; fallbacks?: string[] } | null> }>;
+  agents?: Record<string, { models: PinOrders }>;
+  /* The pins this changes, per agent, as the caller saw them; the daemon refuses
+     the change (409) if one differs now. A role's own name is its older
+     review_profile / supervisor_profile pin. */
+  base?: Record<string, PinOrders>;
+  /* Undo: these pins were saved before, so a model no longer there is accepted. */
+  undo?: true;
   /* Remove only these saved entries in scope, leaving locks and learning alone. */
   clear_orders?: Record<string, Pick<RoutingSavedOrderDTO, "setting" | "agent" | "order">[]>;
 }
@@ -206,6 +227,29 @@ export interface ProfileEdit {
 export interface ProfileCreated {
   name: string;
   path: string;
+}
+
+/* A personal agent as its Markdown file says it (agents.Definition). */
+export type AgentDefinition = Required<DefinitionDTO>;
+/* The saved definition, the version a save must name, the ignored suggestions and the file's own rule packs. */
+export type DefinitionRead = Required<Omit<DefinitionReadDTO, "definition">> & { definition: AgentDefinition };
+export type DefinitionSuggestion = DefinitionSuggestionDTO;
+export type DefinitionResult = Required<DefinitionResultDTO>;
+export type DefinitionAudit = DefinitionAuditDTO;
+
+export type DefinitionDisposition = Pick<DefinitionSuggestion, "field" | "category" | "key"> & { choice: "accept" | "ignore" | "edit" };
+
+export interface DefinitionSave {
+  repo: string;
+  definition: AgentDefinition;
+  /* null: a new agent. */
+  expected_version: string | null;
+  source: "create" | "edit" | "import" | "update";
+  rules: string[];
+  accept_warning: boolean;
+  dispositions: DefinitionDisposition[];
+  /* Undo: publish the file a save or removal replaced instead of these fields. */
+  restore?: string;
 }
 
 /* GET / PUT /routing/goal (engine branch feat/routing-goal-api): what routing
@@ -602,6 +646,15 @@ export type SharedDesign = Omit<SharedDesignDTO, "outbox"> & { outbox?: PlanDeli
 export type PlanVersionSummary = PlanVersionSummaryDTO;
 export type PlanVersion = PlanVersionDTO;
 export type PlanVersionAction = Omit<PlanVersionActionDTO, "plan"> & { plan: Plan };
+/* The latest version compared with the code (brindle/plan_as_built.py): whose turn it is, the
+   differences, and the person's choice on each as it is sent. */
+export type PlanComparison = PlanComparisonDTO;
+export type PlanDifference = PlanDifferenceDTO;
+export interface PlanDifferenceChoice {
+  id: string;
+  choice: "fix" | "accept";
+  note?: string;
+}
 
 /* The person's verdict on the plan revision on screen: approve, or redirect with what to change. */
 export interface PlanVerdict {
@@ -901,6 +954,7 @@ interface WireListedDoc {
   draft?: LocalPlanDraft;
   local_plan_id?: string;
   archived?: boolean;
+  archived_at?: number | null;
   kept_plan_id?: string;
   plan_repo?: string;
   local_only?: boolean;
@@ -947,6 +1001,9 @@ export interface AnalysisDoc {
   /* The plan this device can archive or restore from the Library. */
   local_plan_id?: string;
   archived?: boolean;
+  /* When the person archived it on the server (null: they haven't). Absent for a local draft, a doc
+     kept on this device, and from a server that keeps no archive. */
+  archived_at?: number | null;
   /* The retained local plan this row can delete, including any approval record. */
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
@@ -1116,6 +1173,8 @@ export interface DesignVersion {
 /* GET /analysis-docs/{id}: the files as written and what the server read from them. */
 export interface AnalysisDocDetail extends AnalysisDoc {
   plan_phase?: Plan["phase"];
+  /* This machine's plan is as the code has it and was never built. */
+  as_built?: boolean;
   files: { name: string; md: string }[];
   /* The files, symbols and services it names, in that order. */
   mentions: string[];
@@ -1123,7 +1182,7 @@ export interface AnalysisDocDetail extends AnalysisDoc {
   shared_with: DocScope[];
   /* Optional plan record fields, using the plan engine's DTO names. */
   revisions?: { rev: number; author: string; source: string; title?: string | null; changed: string[]; at: number }[];
-  threads?: { id: number; author: string; text: string; replies: { text: string }[]; status?: string }[];
+  threads?: { id: number; author: string; author_name?: string | null; text: string; replies: { text: string }[]; status?: string }[];
   decisions?: { id: string; title: string; mine?: string | null; confirmed?: string | null; options: { id: string; label: string }[] }[];
   verdict?: { approved: boolean; picks?: Record<string, string> } | null;
   /* A shared design's review state (shared-designs-api.md: GET /analysis-docs/{id} `design`):
@@ -1554,6 +1613,8 @@ export interface UserSettings {
   /* Whether launched CLIs get the login shell's proxy and certificate settings
      (on unless turned off). Absent from an engine older than this setting. */
   login_shell_env?: "on" | "off";
+  /* Whether a saved agent's instructions go to Claude Haiku for review: null until the person has said. */
+  definition_review?: "on" | "off" | null;
 }
 
 /* GET and PUT /debug (staff-only debug logging, owner decision): whether
@@ -2545,6 +2606,11 @@ export class DaemonClient {
     return this.get<ChatChannelPlansResponse>(`${chatConvPath(conv)}/plans`, expectedAccount(account));
   }
 
+  /* The person is using brindle: the daemon's next presence heartbeat counts it. */
+  chatPresence(account?: ChatAccount) {
+    return this.post<Record<string, never>>("/chat/presence", {}, expectedAccount(account));
+  }
+
   chatAddMembers(conv: string, add: Who[], notifySeq?: number, account?: ChatAccount) {
     return this.post<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`,
       { add, ...(notifySeq ? { notify_seq: notifySeq } : {}) }, expectedAccount(account));
@@ -3072,6 +3138,33 @@ export class DaemonClient {
     return this.delete<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/draft`, {});
   }
 
+  /* Compare the latest version with the code, review the differences, update the plan to as-built
+     (brindle/plan_as_built.py). `turn` is the comparison's on screen (0 before the first Compare):
+     another is a 409 (stale). Each answers with the plan as it is now, its `comparison` with it. */
+  comparePlan(id: string, version: number, turn: number) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/compare`, { turn });
+  }
+
+  /* The person's choices, one for every open difference. */
+  choosePlanDifferences(id: string, version: number, turn: number, choices: PlanDifferenceChoice[]) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/compare/choices`, { turn, choices });
+  }
+
+  /* Ask for the as-built text; `note` says what to write differently in the one on screen. */
+  updatePlanAsBuilt(id: string, version: number, turn: number, note?: string) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/as-built`, { turn, note });
+  }
+
+  /* The as-built text waiting for the person, against the version. */
+  planAsBuiltChanges(id: string, version: number) {
+    return this.get<DocRevisionComparison>(`/plans/${encodeURIComponent(id)}/versions/${version}/as-built`);
+  }
+
+  /* The as-built text becomes the next version; the build goes on as it is. */
+  approvePlanAsBuilt(id: string, version: number, turn: number) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/as-built/approve`, { turn });
+  }
+
   /* The design doc's writes (brindle/plan_docs.py). Each names the revision on screen where the
      engine checks it (a newer one is a 409) and answers with the plan as it is now. */
   commentPlan(id: string, rev: number, anchor: PlanAnchor, text: string, question = false, submissionId?: string) {
@@ -3523,6 +3616,14 @@ export class DaemonClient {
     return this.delete<{ deleted: string }>(`/plans/${encodeURIComponent(id)}`, {});
   }
 
+  archiveDoc(id: string) {
+    return this.post(`/analysis-docs/${encodeURIComponent(id)}/archive`, {});
+  }
+
+  unarchiveDoc(id: string) {
+    return this.post(`/analysis-docs/${encodeURIComponent(id)}/unarchive`, {});
+  }
+
   archivePlan(id: string) {
     return this.post(`/plans/${encodeURIComponent(id)}/archive`, {});
   }
@@ -3801,6 +3902,36 @@ export class DaemonClient {
     return this.put<ProfileCreated>(`/profiles/${encodeURIComponent(name)}`, body);
   }
 
+  definition(repo: string, name: string) {
+    return this.get<DefinitionRead>(`/profiles/${encodeURIComponent(name)}/definition`, { repo });
+  }
+
+  /* An imported file as a draft; an invalid one is refused with what to correct. */
+  previewDefinition(repo: string, text: string, update?: string) {
+    return this.post<{ draft: AgentDefinition }>("/definitions/preview", { repo, text, update });
+  }
+
+  exportDefinition(repo: string, definition: AgentDefinition) {
+    return this.post<{ markdown: string }>("/definitions/export", { repo, definition });
+  }
+
+  definitionSuggestions(repo: string, definition: AgentDefinition) {
+    return this.post<{ suggestions: DefinitionSuggestion[] }>("/definitions/suggestions", { repo, definition });
+  }
+
+  saveDefinition(body: DefinitionSave) {
+    return this.put<DefinitionResult>(`/definitions/${encodeURIComponent(body.definition.name)}`, body);
+  }
+
+  /* A personal agent only; the revision it returns restores the file. */
+  removeDefinition(repo: string, name: string, expected_version: string) {
+    return this.delete<{ previous: string }>(`/definitions/${encodeURIComponent(name)}`, { repo, expected_version });
+  }
+
+  definitionAudit(repo: string, seq: number) {
+    return this.get<DefinitionAudit>(`/definitions/audit/${seq}`, { repo });
+  }
+
   /* Every rule pack that would load for the repo (profiles.list_rule_packs),
      each with its one-line description. Ahead of the engine: GET /rules. */
   rulePacks(repo: string) {
@@ -3827,6 +3958,36 @@ export class DaemonClient {
 
   putRouting(body: RoutingPut) {
     return this.put<RoutingUpdated>("/routing", body);
+  }
+
+  /* Keep the "What's changed" notice (RoutingDTO.migration) closed, in every repo;
+     `false` brings it back (Undo). */
+  dismissRoutingMigration(dismissed = true) {
+    return this.post<{ dismissed: boolean }>("/routing/migration/dismiss", { dismissed });
+  }
+
+  /* `base`: the rule the change was made against; the daemon refuses it (409) if that has changed.
+     `restore`: given for Undo only, what the save being undone answered in `was`. */
+  putRoutingRule(repo: string, size: string, rule: RoutingRule | null, scope?: RoutingScope, base?: RoutingRule, restore?: RoutingRuleUpdateDTO["was"]) {
+    return this.put<RoutingRuleUpdateDTO>(`/routing/rules/${encodeURIComponent(size)}`, { repo, scope, rule, base, restore: restore ?? undefined, undo: restore !== undefined || undefined });
+  }
+
+  agentsDoctor(repo: string, scope?: "user") {
+    return this.get<AgentsDoctorDTO>("/agents/doctor", { repo, scope });
+  }
+
+  acknowledgeAgentsDoctor(repo: string, finding: AgentDoctorFindingDTO, scope?: "user") {
+    const params = new URLSearchParams({ repo });
+    if (scope) params.set("scope", scope);
+    return this.put<AgentsDoctorDTO>(`/agents/doctor?${params}`, finding);
+  }
+
+  sessionTokenSaving(root: string) {
+    return this.get<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`);
+  }
+
+  putSessionTokenSaving(root: string, enabled: boolean) {
+    return this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, { enabled });
   }
 
   /* What routing aims for in the repo, with the preview at that point. */

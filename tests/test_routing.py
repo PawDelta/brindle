@@ -111,6 +111,7 @@ def test_priors_current_names_routing_label_actual_model(db, repo, boss, launche
     monkeypatch.setattr("brindle.antigravity.tool_names", lambda: [])
     monkeypatch.setattr(provider_health, "check", lambda *a, **kw: provider_health.Health("ok"))
     monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
+    monkeypatch.setattr(providers, "_auth_probe", lambda *args: (0, "gemini-4-argon\ngemini-4-neon\n"))
     monkeypatch.setattr(agents, "_model_checker", model_availability.ModelAvailabilityChecker(
         discover=lambda request, limit: model_availability.Catalog(
             frozenset({"gemini-4-argon", "gemini-4-neon"}), "antigravity")))
@@ -180,7 +181,7 @@ def test_default_reviewer_pick(db, repo, boss, monkeypatch, unavailable, expecte
                        "assign", "done", "@0", "done", time.time()))
     monkeypatch.setattr(agents, "unusable", lambda provider, env=None:
                         "not signed in" if unavailable == "codex" and provider == "codex" else None)
-    monkeypatch.setattr(policy, "check_assign", lambda cfg, root, name, *args:
+    monkeypatch.setattr(policy, "check_assign", lambda cfg, root, name, *args, **kwargs:
                         policy.Decision(allowed=not (unavailable == "policy" and name == "review.claude-sonnet.high")))
     if unavailable == "codex":
         path = repo / ".brindle" / "agents" / "review.claude-sonnet.high.md"
@@ -214,7 +215,7 @@ def test_an_exhausted_cascade_refuses_and_says_why(db, repo, boss, monkeypatch, 
         monkeypatch.setattr(autopilot, "_unavailable", lambda name, *args: "unavailable"
                             if name == "dev.claude-sonnet" else unavailable(name, *args))
         config(repo, default_agent="dev.gpt", routing={"medium": ["dev.claude-sonnet"]},
-               routing_locked={"medium": True})
+               routing_locked={"medium": True}, routing_rules=False)
     else:
         monkeypatch.setattr("shutil.which", lambda cli: None)
         monkeypatch.setattr(quota, "headroom",
@@ -281,7 +282,7 @@ def test_assign_routes_an_agent_by_size(db, repo, boss, monkeypatch, launches, d
     out = asyncio.run(mcp_server.assign(agent_profile=named, task="cover the parser", branch="feat-qa",
                                         weight="light"))
     assert "Started worker" in out
-    assert "retired-worker" not in out
+    assert ("retired-worker" in out) == override
     [t] = db.list_tasks(str(repo), state="started")
     worker = db.get_agent(t.agent_id)
     assert (t.profile, worker.profile, worker.agent) == (expected, expected, "qa")

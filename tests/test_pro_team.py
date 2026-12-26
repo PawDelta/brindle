@@ -250,9 +250,9 @@ def org_launch(db, repo, team, monkeypatch, launches, profile, allowed, listed, 
     pytest.param("claude", ("claude-sonnet-4",), None, marks=pytest.mark.variant(
         "a known default outside the allowlist must be refused by its actual model")),
     pytest.param("antigravity", ("claude-sonnet-5-6",), "developer", marks=pytest.mark.variant(
-        "an unknown default must be refused while the next allowed profile can run")),
+        "a Gemini default outside the allowlist must be refused while the next allowed profile can run")),
 ])
-@pytest.mark.variant("each row is an allowlist case: allowed, refused, or unknown default")
+@pytest.mark.variant("each row is an allowlist case: allowed, refused, or refused with a fallback")
 def test_unpinned_model_policy_and_launch(db, repo, team, monkeypatch, launches, detached,
                                          provider, allowed, expected):
     from types import SimpleNamespace
@@ -291,7 +291,7 @@ def test_unpinned_model_policy_and_launch(db, repo, team, monkeypatch, launches,
     assert medium["values"] == order
     models = {row["profile"]: (row["model"], row["allowed"]) for row in medium["models"]}
     if provider == "antigravity":
-        assert models["unpinned"] == (None, False)
+        assert models["unpinned"] == ("gemini-helium", False)
         assert not policy.assign_decision(config.load_repo_config(root), root, "unpinned", "task", "assign").allowed
     if expected:
         why = []
@@ -383,7 +383,7 @@ def test_unpinned_antigravity_does_not_borrow_a_stale_models_permission(team, re
     monkeypatch.setattr(p, "policy", lambda: org)
     info = assign(provider=provider, model=model, profile="unpinned")
     assert not p.check_assign(info).allowed
-    assert model is None  # the CLI, not brindle's catalog, chooses this default
+    assert model == "gemini-helium"  # judged by the model the launch passes
     org = replace(org, allowed_models=None)
     assert p.check_assign(info).allowed
     provider, model = policy._profile_fields("dev.gemini", str(repo))
