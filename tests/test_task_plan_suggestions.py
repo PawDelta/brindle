@@ -123,6 +123,7 @@ def test_only_a_shared_plan_keeps_its_session_task_as_a_question(db, world, save
     started = world.session("s")
     world.task("low", "Dictation")
     world.task("snap", SNAPSHOT)
+    world.library["shared"] = {"doc_id": "shared", "kind": "design"}     # the plan's own document
     suggestions.started_from_task(db, started, "me", "low")
     plan = world.plan(started)
     with db.tx() as c:
@@ -153,13 +154,21 @@ def test_a_plan_that_changes_during_the_read(db, world, from_task_session, chang
     assert suggestions.link_of(db, plan) is None
 
 
-def test_a_plan_opened_from_a_task_missing_from_the_list_is_left_alone(db, world):
+@pytest.mark.parametrize("listed, readable, source", [
+    pytest.param(False, True, "UPDATE plans SET library_doc_id='own'", id="not in the task list"),
+    pytest.param(True, False, "UPDATE plans SET library_doc_id='own'", id="access lost"),
+    pytest.param(False, False, "INSERT INTO plan_shares (plan_id, doc_id, owner) SELECT id, 'own', 'me' FROM plans",
+                 id="shared source unreadable"),
+])
+def test_a_plan_that_may_be_a_task_already_is_left_alone(db, world, listed, readable, source):
     started = world.session("s")
-    world.task("win", "Cold start is slow on Windows")
-    world.library["snap"] = doc("snap", SNAPSHOT)     # readable, but never noted in the task list
-    suggestions.started_from_task(db, started, "me", "snap")
+    world.task("win", "Cold start is slow on Windows")     # would match, and is the session's start
+    if listed:
+        world.task("own", SNAPSHOT)
+    world.library["own"] = doc("own", SNAPSHOT) if readable else None
+    suggestions.started_from_task(db, started, "me", "win")
     plan = world.plan(started)
     with db.tx() as c:
-        c.execute("UPDATE plans SET library_doc_id='snap' WHERE id=?", (plan,))
+        c.execute(source)
     assert world.ask(plan) == []
     assert suggestions.link_of(db, plan) is None

@@ -155,7 +155,7 @@ def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.
     if not (mine or fact):
         return []
     try:
-        if _opened_from_a_task(plan, read_task):
+        if _opened_from_a_task(plan, {task.doc_id for task in mine}, read_task):
             return []
         if fact and not plan["shared"] and _confirmed(read_task, fact, account):
             _link_known(db, plan_id, account, fact)
@@ -177,11 +177,18 @@ def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.
     return [task for task in shown if not _taken(db, task.doc_id)]
 
 
-def _opened_from_a_task(plan: dict, read_task: ReadTask) -> bool:
-    """Whether the plan's own document is a task, so the plan is that task already. Asked of
-    the Library: the local task list may not hold it."""
-    docs = {plan["library_doc_id"], plan["shared_id"]} - {None, ""}
-    return any((doc := read_task(doc_id)) is not None and is_task(doc) for doc_id in docs)
+def _opened_from_a_task(plan: dict, listed: set[str], read_task: ReadTask) -> bool:
+    """Whether the plan's own document may be a task, so the plan could be that task already.
+
+    The local list or the Library saying so is enough, as each can miss it: the list may not
+    hold it yet, and access may be gone. A shared document that can't be read counts too."""
+    for doc_id in {plan["library_doc_id"], plan["shared_id"]} - {None, ""}:
+        if doc_id in listed:
+            return True
+        doc = read_task(doc_id)
+        if doc_id == plan["shared_id"] if doc is None else is_task(doc):
+            return True
+    return False
 
 
 def _link_known(db: DB, plan_id: str, account: str, task_doc: str) -> None:
