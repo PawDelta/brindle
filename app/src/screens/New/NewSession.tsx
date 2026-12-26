@@ -216,10 +216,10 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     const tooBig = over.length ? `Not attached, over ${MAX_FILE_MB} MB: ${over.map((f) => f.name).join(", ")}.` : null;
     const size = list.reduce((sum, f) => sum + f.size, 0);
     if ([...now.reading, size, ...now.files.map((f) => f.bytes)].reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * MB) {
-      draft.set({ outcome: { repo, attempt: draft.get().attempt, error: `The attached files can total ${MAX_FILES_MB} MB at most.` } });
+      setOutcomeError(`The attached files can total ${MAX_FILES_MB} MB at most.`);
       return;
     }
-    if (tooBig) draft.set({ outcome: { repo, attempt: draft.get().attempt, error: tooBig } });
+    setOutcomeError(tooBig);
     if (!list.length) return;
     const read = readAttached(list, pasted).then((got) => {
       const then = draft.get();
@@ -228,7 +228,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     });
     edit({ reading: [...now.reading, size], reads: Promise.all([now.reads, read]).then(() => undefined) });   // holds no file once read
     const { error } = await read;
-    if (error) draft.set({ outcome: { repo, attempt: draft.get().attempt, error } });
+    if (error) setOutcomeError(error);
   };
   useEffect(() => {
     if (dropped) void addFiles(dropped);
@@ -261,6 +261,18 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     setGitName("");
     setGitEmail("");
   }, [repo]);
+
+  const setOutcomeError = (error: string | null, owner = repo, attempt = draft.get().attempt) => {
+    const current = draft.get().outcome;
+    if (current?.repo !== owner) {
+      if (error) draft.set({ outcome: { repo: owner, attempt, error } });
+      return;
+    }
+    const next = { ...current };
+    if (error) next.error = error;
+    else delete next.error;
+    draft.set({ outcome: next.preflight || next.identity || next.notes?.length ? next : null });
+  };
 
   // The engine answers from its last look and checks the CLIs again behind it: a changed
   // answer comes as a "providers.usable" event, and this repo's list is asked for again.
@@ -370,15 +382,15 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
       if (e instanceof DaemonError && e.preflight) draft.set({ outcome: { repo, attempt, preflight: { on, how, items: e.preflight } } });
       // No card of its own: a card still showing stays usable, as this (now latest) start's,
       // so its re-checks apply again; any asked before this start began are still dropped.
-      else if (previous?.preflight && previous.repo === repo) draft.set({ outcome: { ...previous, attempt, error: message(e) } });
-      if (!(e instanceof DaemonError && e.preflight) && !previous?.preflight) draft.set({ outcome: { repo, attempt, error: message(e) } });
+      else if (previous?.repo === repo) draft.set({ outcome: { ...previous, attempt, error: message(e) } });
+      else if (!(e instanceof DaemonError && e.preflight)) draft.set({ outcome: { repo, attempt, error: message(e) } });
     } finally {
       draft.set({ start: null });
     }
     // Opened as soon as the engine returns the id, for someone still here; the session view shows its own starting state.
     if (opened && here()) (created ? onStarted : onOpen)(opened, repo);
     // Read the list and snapshot behind the navigation. The pane may still be launching.
-    void Promise.all([reload().catch((e: unknown) => draft.get().attempt === attempt && draft.set({ outcome: { repo, attempt, error: message(e) } })), opened ? refresh?.() : undefined]);
+    void Promise.all([reload().catch((e: unknown) => draft.get().attempt === attempt && setOutcomeError(message(e), repo, attempt)), opened ? refresh?.() : undefined]);
   };
 
   const saveIdentity = async (e: FormEvent) => {
@@ -390,9 +402,10 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     try {
       await client.setRepoGitIdentity(mine.repo, gitName, gitEmail);
       if (!stillHere()) return;
+      draft.set({ outcome: null });
       await start(mine.on, mine.how, here);
     } catch (e) {
-      if (stillHere()) draft.set({ outcome: { ...outcome!, error: message(e) } });
+      if (stillHere()) setOutcomeError(message(e), mine.repo, draft.get().attempt);
     } finally {
       draft.set({ start: null });
     }
@@ -413,7 +426,11 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   const resume = async (session: SessionDTO) => {
     if (busy) return;
     const attempt = draft.get().attempt + 1;
-    draft.set({ attempt, outcome: null });
+    const previous = draft.get().outcome;
+    const kept = previous?.repo === repo
+      ? (previous.preflight || previous.identity ? { ...previous, error: undefined, notes: undefined, attempt } : null)
+      : previous;
+    draft.set({ attempt, outcome: kept ?? null });
     const here = stay();
     // Still this resume's project and the latest action: another project picked meanwhile keeps the screen.
     const current = () => stillHere() && attempt === draft.get().attempt;
@@ -423,10 +440,10 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
       warn((await client.continueSession(session.id)).notes);
       resumed = true;
     } catch (e) {
-      if (current()) draft.set({ outcome: { repo, attempt, error: message(e) } });
+      if (current()) setOutcomeError(message(e), repo, attempt);
     } finally {
       draft.set({ start: null });
-      await Promise.all([reload().catch((e: unknown) => current() && draft.set({ outcome: { repo, attempt, error: message(e) } })), resumed ? refresh?.() : undefined]);
+      await Promise.all([reload().catch((e: unknown) => current() && setOutcomeError(message(e), repo, attempt)), resumed ? refresh?.() : undefined]);
     }
     if (resumed && current() && here()) onOpen(session.id, repo);
   };

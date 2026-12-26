@@ -29,6 +29,8 @@ export interface NewDraft {
   /* The project the person chose, to come back to: the last one picked, added or written for. Not one only shown. */
   picked?: string;
   attempt: number;
+  /* Latest outcome, shown only for its project. Switching away and back preserves it; a later outcome
+     replaces it. Project actions never reuse it for the newly selected project. */
   outcome: NewDraftOutcome | null;
   /* One start or resume at a time. "waiting": something comes first (a Git identity being saved) or a session is
      being resumed, and the draft can still change. "out": this draft is being sent, and changes no more. */
@@ -52,7 +54,7 @@ export function createNewDraft() {
       if (now.start !== "out") set(next);
     },
     /* It went through, in `repo`: nothing of it is left to send again. Another project picked meanwhile stays picked. */
-    sent: (repo: string) => set({ ...EMPTY, picked: now.picked === repo ? undefined : now.picked }),
+    sent: (repo: string) => set({ ...EMPTY, attempt: now.attempt, picked: now.picked === repo ? undefined : now.picked }),
     watch: (tell: () => void) => {
       watchers.add(tell);
       return () => void watchers.delete(tell);
