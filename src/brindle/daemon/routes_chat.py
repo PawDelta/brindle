@@ -1592,7 +1592,7 @@ def _suggestion_rule(db: DB, org: str, conv: str | None, suggestion: str, field:
     """The cached suggestion card's ``rule`` (``{suggestion, text, repo, branches, people}``), or {}. With
     ``field`` "proposal", an outside agent's proposal card (``{proposal, area, title, text, proposed_by,
     scope?, repo?, what?}``, server.md "The propose body per area"). ``conv`` None searches the org's
-    cached cards: a team suggestion is decided without naming its channel."""
+    cached cards, for a proposal decided without naming its conversation."""
     where, args = ("org=?", (org,)) if conv is None else ("org=? AND conv=?", (org, conv))
     row = db.conn.execute("SELECT message FROM chat_messages WHERE " + where + " AND "
                           f"{_rule_field(field)}=? LIMIT 1",
@@ -1865,24 +1865,51 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
         return _decide_proposal(db, org, sub, link, suggestion, card, want)
     if want.action == "add" and want.scope is None:
         raise ServiceError("invalid", "adding a rule names its scope")
-    rule = _suggestion_rule(db, org, conv, suggestion)
-    address, root = rule.get("repo"), None
-    if want.action == "add" and want.scope == "repo":
-        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+    # A team suggestion is decided without a conversation: the server answers one with a 409. Listed and
+    # undecided, its repository must be checked out here before the server decides it; a decided one is
+    # not listed, and the server answers that.
+    rule = _team_suggestion(link, suggestion)
+    root = None
+    if want.action == "add" and want.scope == "repo" and rule:
+        root = _checkout_of(db, rule.get("repo"))
         if root is None:
             raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
                                               "or choose the channel or org scope", 409)
-    # A team suggestion is decided without a conversation: the server answers one with a 409.
     got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
     committed = None
     apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
-    if apply and root:
+    if apply and root is None:
+        root = _checkout_of(db, apply.get("repo"))
+        if root is None:
+            raise ServiceError("no_checkout", "the rule is decided, but this machine has no checkout of that "
+                                              "repository to write it in", 409)
+    if apply:
         reviews = rule.get("branches")
         committed = str(learned_rules.write_team_rule(db, root, suggestion, str(apply.get("text") or want.text or ""),
                                                       reviews if isinstance(reviews, int) else 0))
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=committed).to_json()
+
+
+def _checkout_of(db: DB, address: Any) -> str | None:
+    """This machine's checkout of a repository address, or None when it has none (or the address is missing)."""
+    return _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+
+
+def _team_suggestion(link: Any, suggestion: str) -> dict:
+    """The server's row for an undecided team suggestion (GET /v1/chat/suggestions): its repository, branch
+    count and text. Empty when it is no longer listed, or the server has no list (its 404)."""
+    from brindle.pro.chat_link import ChatError
+
+    try:
+        got = link.api.suggestions()
+    except ChatError as e:
+        if e.status == 404:
+            return {}
+        raise _refusal(e) from None
+    row = next((s for s in got.get("suggestions") or [] if isinstance(s, dict) and s.get("suggestion") == suggestion), None)
+    return row or {}
 
 
 def _refetch_library(org: str) -> None:

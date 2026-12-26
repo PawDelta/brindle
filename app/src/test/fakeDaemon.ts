@@ -4635,6 +4635,8 @@ export class FakeDaemon {
   chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
   /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
   chatDecisions: { suggestion: string; action: string; scope?: string; conv: string; expect_undecided?: boolean }[] = [];
+  /* The team's undecided rule suggestions, as GET /chat/suggestions lists them. */
+  chatSuggestions: { suggestion: string; text: string; repo: string | null; branches: number; people: string[] | number; at: number | null }[] = [];
   /* What each rule suggestion's card reads as, by "suggestion conv". */
   chatRuled = new Map<string, { decision: string; rule: string | null; committed: string | null }>();
   /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
@@ -4907,13 +4909,10 @@ export class FakeDaemon {
       Object.assign(rules, { version: rules.version + 1, updated_by: me ?? null, updated_at: now() });
       return { name, version: rules.version };
     };
-    // r2: what a channel decided on a rule suggestion's card, as the server keeps it.
-    const card = path.match(/^\/chat\/suggestions\/([^/]+)$/);
-    if (card && method === "GET") {
-      if (!inConv(query.conv ?? "")) return notMember();
-      const made = this.chatRuled.get(`${decodeURIComponent(card[1])} ${query.conv}`);
-      const rule = chat.rules?.rules.find((r) => r.name === made?.rule);
-      return json({ decision: made?.decision ?? null, rule: rule ?? null, waiting: !made, committed: made?.committed ?? null });
+    // r2: the team's undecided rule suggestions (GET /chat/suggestions): a decided one is no longer listed.
+    if (path === "/chat/suggestions" && method === "GET") {
+      const decided = [...this.chatRuled.keys()].map((key) => key.split(" ")[0]);
+      return json({ suggestions: this.chatSuggestions.filter((s) => !decided.includes(s.suggestion)) });
     }
     // r2: a rule suggestion's decision (Add, with a scope, Not now, or undo), or an outside agent's proposal's (Add
     // accepts it, Not now rejects it). What lands in a checkout (scope repo, a learning) needs one here.

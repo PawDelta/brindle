@@ -128,7 +128,7 @@ function SuggestedRule({ suggestion: s, busy, onAdd, onNotNow }: {
       </div>
       {scope === "repo"
         ? <p className="text-xs text-ink-3">Adding it writes it into this machine's checkout, for you to commit. Widen it if it holds everywhere.</p>
-        : <p className="text-xs text-ink-3">Adding it shares it with every member's agents. Any member can edit or remove it under Team rules in the Library.</p>}
+        : <p className="text-xs text-ink-3">Adding it shares it with every member's agents.</p>}
     </li>
   );
 }

@@ -1791,6 +1791,11 @@ class ProposalsApi(FakeApi):
             reply["create_in_library"] = {"what": "backlog_item", "title": "Nightly fuzzing", "text": "Fuzz it nightly."}
         return reply
 
+    def suggestions(self) -> dict:
+        """The team's undecided suggestions: the one the repo-add tests decide, with its repository."""
+        return {"suggestions": [{"suggestion": "sg_1", "text": "Pin the parser.", "repo": "github.com/acme/search",
+                                 "branches": 1, "people": [], "at": 1}]}
+
     def decide(self, suggestion: str, body: dict) -> dict:
         """A pooled finding's suggestion added with scope ``repo``: the text, for the person's checkout."""
         return {"decided": "added", "apply_in_repo": {"kind": "rule", "repo": "github.com/acme/search", "text": body["text"]}}
@@ -1876,6 +1881,28 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     committed = Path(added.json()["committed"])
     assert committed.resolve().is_relative_to(checkout.resolve())
     assert "Pin the parser." in committed.read_text()
+
+
+def test_a_new_team_suggestion_added_for_one_repository_is_written_in_its_checkout(db, tmp_path, monkeypatch):
+    """A team suggestion has no cached card on this machine: its repository comes from the server's list, so a
+    repo-scope Add is written in the checkout the list names (it answered no_checkout while it read the card)."""
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    listed = {"suggestions": [{"suggestion": "sg_new", "text": "Pin the parser.", "repo": "github.com/acme/search",
+                               "branches": 2, "people": [], "at": 1}]}
+    monkeypatch.setattr(api, "suggestions", lambda: listed, raising=False)
+    from brindle import chat_cache
+
+    # The conversation is cached, but holds no card for this suggestion: only the server's list names it.
+    chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "message",
+                                             "text": "hello", "by": {"kind": "brindle"}}])
+    checkout = _checkout(db, tmp_path)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    added = client.post("/v1/chat/suggestions/sg_new/decide",
+                        json={"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True,
+                              "conv": CONV})
+    assert added.status_code == 200, added.text
+    assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
 
 
 def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):
