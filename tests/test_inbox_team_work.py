@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from test_inbox_waiting import add_plan  # noqa: F401 - shared plan fixture
 
-from brindle import inbox_team, inbox_team_work
+from brindle import inbox_team, inbox_team_work, plan_outbox
 from brindle.daemon import lifecycle
 from brindle.pro import auth, review_queue
 from brindle.service import inbox
@@ -282,8 +282,14 @@ def test_repeated_waits_and_feed_copies_share_one_row(db, server, add_plan):
     server.received.append(dict(question, need="work_request"))
     lifecycle._poll_review_queue()
     card, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:export"]
-    assert (card.kind, card.inbox_group, card.chat.request_role) == ("chat_work_request", "from_team", "assignee")
+    assert (card.kind, card.inbox_group, card.chat.request_role) == ("chat_work_request", "needs_you", "assignee")
 
-    server.feed.clear()
-    lifecycle._poll_review_queue()
+    # A confirmation on this device still takes precedence over both server reads.
+    doc = "team/channel"
+    plan_outbox.queue_chat(db, server.sub, doc, ("act-accept-export", "/requests/export/act", {"action": "accept"}),
+                           kind="request")
+    plan_outbox.deliver_chat(db, server.sub, doc, lambda tail, body: {
+        "request": {"request": "export", "state": "working", "conv": "channel", "to": {"sub": server.sub},
+                    "exchange": [{"type": "accepted", "by": {"kind": "person", "sub": server.sub}, "at": 1798282800}]},
+    })
     assert not any(item.item_key == "chat-req:export" for item in inbox.items(db, None))
