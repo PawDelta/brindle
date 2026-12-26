@@ -125,12 +125,16 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const query = q.trim();
   const request = useMemo(() => ({ client, query, where, sender, since, thread, gen, reread }),
     [client, query, where, sender, since, thread, gen, reread]);
+  // The team server's request is keyed by what it searches only: a cache refresh (a message event, a sweep) redoes
+  // the device's search but neither restarts the pause nor drops a fuller answer already on its way.
+  const fullRequest = useMemo(() => ({ client, query, where, sender, since, thread }),
+    [client, query, where, sender, since, thread]);
   // The device's answer at once, then the team server's fuller one (null: the server could not be asked). Each is
   // kept with the request it answers, so an answer for a query or filters since changed is never shown.
   const [answer, setAnswer] = useState<{ request: typeof request; hits: ChatHitDTO[] | null }>();
-  const [fuller, setFuller] = useState<{ request: typeof request; hits: ChatHitDTO[] | null }>();
+  const [fuller, setFuller] = useState<{ request: typeof fullRequest; hits: ChatHitDTO[] | null }>();
   const current = answer?.request === request ? answer : undefined;
-  const full = fuller?.request === request ? fuller : undefined;
+  const full = fuller?.request === fullRequest ? fuller : undefined;
   const failed = current?.hits === null && !full?.hits;
   const shown = full?.hits ?? current?.hits;
   const hits = shown?.filter((hit) => {
@@ -155,7 +159,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   }, [request, currentAccount]);
 
   useEffect(() => {
-    const { client, query, where, sender, since, thread } = request;
+    const { client, query, where, sender, since, thread } = fullRequest;
     const account = currentAccount();
     if (!query || !account) return;
     let live = true;
@@ -165,12 +169,12 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
     };
     const pause = setTimeout(() => {
       client.chatSearch(query, filters, account).then(
-        (got) => { if (live && currentAccount()) setFuller({ request, hits: got.source === "server" ? got.hits : null }); },
-        () => { if (live && currentAccount()) setFuller({ request, hits: null }); },
+        (got) => { if (live && currentAccount()) setFuller({ request: fullRequest, hits: got.source === "server" ? got.hits : null }); },
+        () => { if (live && currentAccount()) setFuller({ request: fullRequest, hits: null }); },
       );
     }, SERVER_PAUSE_MS);
     return () => { live = false; clearTimeout(pause); };
-  }, [request, currentAccount]);
+  }, [fullRequest, currentAccount]);
 
   const words = new Set(query.split(WORD).filter((_, i) => i % 2).map(plain));
   const cut = (shown?.length ?? 0) >= MOST;

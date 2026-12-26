@@ -17,6 +17,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   Element.prototype.scrollIntoView = original;
 });
@@ -344,10 +345,10 @@ describe("search_navigation", () => {
     expect(scrolled).not.toContain(rowIn(channelLog(), 55));
   });
 
-  it("search_fuller shows the device's hits at once, then the team server's fuller answer; a late answer to an older query is ignored", async () => {
+  it("search_fuller shows the device's hits at once, then the team server's fuller answer; a newer answer is kept when an older one arrives late", async () => {
     type Ask = { q: string; answer(hits: ChatHitDTO[]): void };
     const asks: Ask[] = [];
-    const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
+    const { client, emit } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
     client.chatSearch = (q, filters = {}) => {
       if (!filters.server) return Promise.resolve({ hits: [{ conv: "c_a", seq: 1, snippet: `device ${q}` }], source: "device" as const });
       return new Promise((resolve) => {
@@ -358,32 +359,46 @@ describe("search_navigation", () => {
     await screen.findByText("c_a message 2");
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     const bar = await screen.findByTestId("search-bar");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const type = (value: string) => fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value } });
-    const asked = (q: string) => waitFor(() => expect(asks.some((a) => a.q === q)).toBe(true));
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    // Past the typing pause: the server is asked for the query in flight.
+    const pause = () => act(async () => { vi.advanceTimersByTime(1000); });
     const pick = (q: string) => asks.find((a) => a.q === q)!;
     // The snippets' searched words sit in marks, so a snippet's text is read from the bar as a whole.
     const shows = (text: string) => bar.textContent?.includes(text) ?? false;
-    const until = (text: string) => waitFor(() => expect(shows(text)).toBe(true));
 
     type("x");
-    await until("device x");
-    await asked("x");
+    await flush();
+    expect(shows("device x")).toBe(true);
+    await pause();
+    expect(asks.map((a) => a.q)).toEqual(["x"]);
+
+    // A message event while the fuller answer is on its way refreshes the device's hits only: no second ask.
+    await act(async () => { emit({ what: "message", conv: "c_a", seq: 2 }); });
+    await flush();
+    await pause();
+    expect(asks.map((a) => a.q)).toEqual(["x"]);
     await act(async () => { pick("x").answer([{ conv: "c_a", seq: 2, snippet: "fuller x" }]); });
-    await until("fuller x");
+    await flush();
+    expect(shows("fuller x")).toBe(true);
     expect(shows("device x")).toBe(false);
 
-    // A query asked of the server, then changed before the server answers: the late answer is dropped.
+    // The query changes: its server answer is asked after the pause. The newer one arrives first, then the older
+    // one for the query before it: the older must not replace the newer.
     type("xy");
-    await until("device xy");
-    await asked("xy");
+    await flush();
+    await pause();
     type("xz");
-    await until("device xz");
-    await asked("xz");
-    await act(async () => { pick("xy").answer([{ conv: "c_a", seq: 2, snippet: "stale xy" }]); });
-    expect(shows("stale xy")).toBe(false);
+    await flush();
+    await pause();
     await act(async () => { pick("xz").answer([{ conv: "c_a", seq: 2, snippet: "fuller xz" }]); });
-    await until("fuller xz");
+    await flush();
+    expect(shows("fuller xz")).toBe(true);
+    await act(async () => { pick("xy").answer([{ conv: "c_a", seq: 2, snippet: "stale xy" }]); });
+    await flush();
     expect(shows("stale xy")).toBe(false);
+    expect(shows("fuller xz")).toBe(true);
   });
 
   it("search_filter_menu keeps an outline filter menu inside its conversation section, when that is narrower than its clipping pane", async () => {
