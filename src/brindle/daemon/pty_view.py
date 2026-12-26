@@ -116,6 +116,7 @@ CLOSE_SECONDS = 5.0             # the client's time to exit once its session has
 LOCAL_PEERCRED, XUCRED_SIZE = 1, 76     # macOS <sys/un.h>, <sys/ucred.h>: the peer's struct xucred
 
 _views = itertools.count(1)
+_control_views: set[ControlView] = set()    # those open in this process, which opens all of them on psmux
 
 
 class ViewError(Exception):
@@ -850,6 +851,14 @@ def seed(history: list[bytes], screen: list[bytes], rows_shown: int, cursor: tup
     return b"".join(out)
 
 
+def view_on(pane: str) -> bool:
+    """Whether the app shows ``pane`` now. psmux can only say that its session has a
+    view (Psmux.app_view_on), so there it is the daemon, which holds the views, that knows."""
+    if isinstance(tmux.DIALECT, tmux.Psmux):
+        return any(view.pane == pane for view in _control_views.copy())
+    return tmux.DIALECT.app_view_on(pane)
+
+
 class ControlView:
     """One open view on psmux: a control-mode client (``psmux -C``) over pipes, with
     PtyView's methods. It has no session, prefix, key table or crop of its own:
@@ -928,6 +937,7 @@ class ControlView:
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             view = cls(dialect, proc, window, pane, (_clamp(cols), _clamp(rows)), int(width))
             view.fit()
+            _control_views.add(view)
             return view
         except (tmux.TmuxError, spawn.Busy, OSError, ValueError) as e:
             if proc is not None:
@@ -1223,6 +1233,7 @@ class ControlView:
 
     def close(self) -> None:
         """The client is killed: it outlives its stdin. The window then is sized by whoever is left."""
+        _control_views.discard(self)
         self.proc.kill()
         self.proc.wait()
         if self._reader is not None:

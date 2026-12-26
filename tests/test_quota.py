@@ -8,12 +8,63 @@ from pathlib import Path
 import pytest
 from starlette.requests import Request
 
-from brindle import filelock, providers, quota, spawn, subscription_usage
+from brindle import doctor, filelock, model_availability, providers, quota, spawn, subscription_usage
+
+# tests/conftest.py stubs both for every test; the sidebar test below needs the real ones.
+SIGNED_IN_PROVIDERS, REPORTABLE_MODELS = doctor.signed_in_providers, model_availability.reportable_models
 
 
-def test_antigravity_usage_reaches_settings(monkeypatch):
-    from brindle import antigravity, watch_costs
-    from brindle.daemon import routes_read
+def test_antigravity_login_quiet_sidebar_starts_no_provider_cli(monkeypatch):
+    """There is a sidebar per session. Its costs thread and its status poller (each a
+    thread of its own) read usage and renew the Pro entitlement: neither may start a CLI."""
+    from brindle import watch, watch_costs
+    from brindle.pro import auth
+
+    started, asked = [], []
+
+    def start(argv, **kw):
+        started.append(argv)
+        raise OSError("no CLI here")
+
+    monkeypatch.setattr(spawn, "read", start)
+    monkeypatch.setattr(spawn, "start", start)
+    monkeypatch.setattr(providers, "_auth_probe", lambda argv, env=None: started.append(argv))
+    monkeypatch.setattr(providers, "which_cli", lambda name: f"/bin/{Path(name).name}")
+    monkeypatch.setattr(doctor, "signed_in_providers", SIGNED_IN_PROVIDERS)
+    monkeypatch.setattr(model_availability, "reportable_models", REPORTABLE_MODELS)
+    monkeypatch.setattr(subscription_usage, "identity", lambda: "test-subscription")
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
+    monkeypatch.setattr(quota, "_claude_usage_at", 0.0)
+    monkeypatch.setattr(quota, "_antigravity_usage_at", 0.0)
+    monkeypatch.setattr(spawn, "exit_on_hangup", lambda: None)
+    monkeypatch.setattr(watch, "_log_to_file", lambda: None)
+
+    class Server:
+        base = "https://example.invalid"
+
+        def get(self, path, token=None):
+            asked.append(path)
+            return 401, {}
+
+    monkeypatch.setattr(auth, "_capped", lambda client: client)
+
+    def screen(*args):
+        for work in (lambda: watch_costs.collect(None),
+                     lambda: auth._fetch_entitlement(Server(), "access", None, "org_1")):
+            thread = threading.Thread(target=work)
+            thread.start()
+            thread.join()
+
+    monkeypatch.setattr(watch.curses, "wrapper", screen)
+    watch._run(None, sidebar=False)
+    assert started == []
+    assert asked == ["/entitlement?org_id=org_1"]     # renewed all the same, with nothing to report
+    assert providers.probing()
+
+
+def test_antigravity_login_quiet_usage_reaches_settings(monkeypatch):
+    from brindle import antigravity
+    from brindle.daemon import lifecycle, routes_read
 
     # Print-mode /usage envelope; no agent turn or real CLI is involved.
     answer = json.dumps({"status": "SUCCESS", "num_turns": 0, "command": {
@@ -30,12 +81,17 @@ def test_antigravity_usage_reaches_settings(monkeypatch):
     monkeypatch.setattr(quota, "refresh_claude_usage", lambda: False)
     monkeypatch.setattr(quota, "_antigravity_usage_at", 0.0, raising=False)
     monkeypatch.setattr(quota, "_refresh_codex_lazily", lambda: None)
-    monkeypatch.setattr(watch_costs, "_org", lambda *args: None)
     monkeypatch.setattr(antigravity, "binary", lambda: "agy")
     runs = []
-    monkeypatch.setattr(spawn, "read", lambda argv, **kw: runs.append(argv) or
-                        subprocess.CompletedProcess(argv, 0, answer, ""))
-    watch_costs.collect(None)
+
+    def read(argv, **kw):
+        # agy's print mode starts a browser sign-in when its silent one fails; its subcommands don't.
+        assert "-p" not in argv, "a background run could open a sign-in"
+        runs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, answer, "")
+
+    monkeypatch.setattr(spawn, "read", read)
+    assert quota.refresh_antigravity_usage()
     result = routes_read.get_usage.__wrapped__(None, Request({"type": "http", "query_string": b""}))
     agy = next(p for p in result["providers"] if p["provider"] == "antigravity")
     assert agy["known"]
@@ -43,17 +99,25 @@ def test_antigravity_usage_reaches_settings(monkeypatch):
         (25, 300, 1794866400.0), (50, 10080, 1795384800.0),
         (87.5, 10080, 1795388400.0)]
     assert len({w["name"] for w in agy["windows"]}) == 3
-    watch_costs.collect(None)
+    lifecycle._refresh_provider_usage()
     assert len(runs) == 1
     # A second process also uses the shared stamp, not just its local clock.
     monkeypatch.setattr(quota, "_antigravity_usage_at", 0.0)
-    watch_costs.collect(None)
+    lifecycle._refresh_provider_usage()
     assert len(runs) == 1
     # A failed or unrecognizable answer must not erase the last good reading.
     for bad_answer in ('not json', '{}', '{"status":"ERROR"}'):
         answer = bad_answer
         assert not quota.refresh_antigravity_usage(force=True)
         assert len(quota.get("antigravity").windows) == 3
+    # Once it is due, the daemon asks: no sidebar does.
+    asked = len(runs)
+    [stamp] = quota.brindle_home().glob(f"{quota.ANTIGRAVITY_USAGE_STAMP}.default")
+    due = stamp.stat().st_mtime + quota.CLAUDE_USAGE_REFRESH_SECONDS
+    monkeypatch.setattr(quota.time, "time", lambda: due)
+    monkeypatch.setattr(quota, "_antigravity_usage_at", 0.0)
+    lifecycle._refresh_provider_usage()
+    assert len(runs) == asked + 1
 
 
 @pytest.mark.variant("the spawn source measured live: several sidebars each started their own usage run")
