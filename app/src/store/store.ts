@@ -86,9 +86,10 @@ export interface AppState {
      the agent's workspace as the snapshot lists it, the agent alone in it, for rows that don't list it yet
      (a session just started: its tree, hence its pane, would wait for a snapshot that does). */
   panes: Record<string, { event: number; window: string; tmux_server: string | null; row: WorkspaceDTO | null }>;
-  /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
-     begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
-  settledVisuals: Record<string, number>;
+  /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed), and up to which
+     revision: an inbox read begun before that event still has it, and mustn't put it back. Gone once a
+     later read is applied. */
+  settledVisuals: Record<string, { event: number; rev: number }>;
   /* Confirmed message deletions for this chat account, including replies never opened here. */
   deletedMessages: ReadonlySet<string>;
   /* The newest bus events, oldest first (for notifications). */
@@ -241,6 +242,9 @@ function chatForAccount({ chat, account, chatAccount }: AppState, next: AccountI
     : { generation, sub: next.subject || sub, org: nextOrg || org } };
 }
 
+/* Whether a visual's card is about revision `rev` or an older one: a newer one still waits. */
+const upTo = (item: InboxItemDTO, rev: number) => (item.visual_rev ?? 0) <= rev;
+
 function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
@@ -281,12 +285,13 @@ function reduceApp(state: AppState, action: Action): AppState {
           && action.inboxGen === chat.gen && !verifiedChatAccount(chat)
           && (state.account?.signed_in || chat.whyOff !== "signed_out"));
         inbox = inbox.filter((i) => {
-          if (i.visual_id && (state.settledVisuals[i.visual_id] ?? 0) > since) return false;
+          const settled = i.visual_id ? state.settledVisuals[i.visual_id] : undefined;
+          if (settled && settled.event > since && upTo(i, settled.rev)) return false;
           // The person's own unsent words are theirs with chat off too; no excerpt of anyone else's is.
           if (i.chat) return (currentChat || (i.kind === "chat_unsent" && currentAccount)) && visibleInChat(i, chat, state.deletedMessages);
           return currentAccount || localInboxItem(i);
         });
-        settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
+        settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, s]) => s.event > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
       const sessionViews = Object.fromEntries(Object.entries(state.sessionViews)
@@ -304,9 +309,7 @@ function reduceApp(state: AppState, action: Action): AppState {
         settledVisuals, sessionViews, panes };
     }
     case "visual_read":
-      // Published again while the reply was on its way, the card is a newer revision's and stays.
-      return { ...state, inbox: state.inbox.filter((i) =>
-        i.visual_id !== action.id || i.visual_rev == null || i.visual_rev > action.rev) };
+      return { ...state, inbox: state.inbox.filter((i) => i.visual_id !== action.id || !upTo(i, action.rev)) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
       if (state.snapshotBegan > action.began) return state;
@@ -516,11 +519,12 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       // waits (a question waits for its answer). Out of the Inbox and its badge at once, then read afresh.
       const id = e.payload.visual;
       if (typeof id !== "string" || (e.kind === "visual.read" && e.payload.pending !== false)) return { ...state, stale: true };
+      const rev = typeof e.payload.rev === "number" ? e.payload.rev : Infinity;
       return {
         ...state,
         stale: true,
-        inbox: state.inbox.filter((i) => i.visual_id !== id),
-        settledVisuals: { ...state.settledVisuals, [id]: e.id },
+        inbox: state.inbox.filter((i) => i.visual_id !== id || !upTo(i, rev)),
+        settledVisuals: { ...state.settledVisuals, [id]: { event: e.id, rev } },
       };
     }
     case "workspace.removed":

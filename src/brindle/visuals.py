@@ -502,11 +502,12 @@ def mark_read(db: DB, visual_id: str, rev: int | None = None) -> dict:
     # Both entry points use this state: the Inbox card and the session's list.
     # Tell connected clients to refresh their Inbox after either opens the reader;
     # ``pending``: whether it still waits there (a question until answered, a
-    # revision published since), so a client can drop the card at once when not.
+    # revision published since), so a client can drop the card of ``rev`` at once when not.
     read = get(db, v["id"])
     pending = (read["answer"] is None and read["dismissed_rev"] < read["rev"]) if read["options"] or read["choices"] \
         else read["read_rev"] < read["rev"]
-    bus.publish(db, "visual.read", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], pending=pending)
+    bus.publish(db, "visual.read", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=read["rev"],
+                pending=pending)
     return read
 
 
