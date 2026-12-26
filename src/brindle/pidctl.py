@@ -17,6 +17,8 @@ import sys
 from collections.abc import Callable, Collection
 
 WINDOWS = sys.platform == "win32"
+# What a message to the person calls the machine brindle runs on (the app's own: app/src/lib/platform.ts).
+THIS_MACHINE = "this Mac" if sys.platform == "darwin" else "this computer"
 
 
 def probe(pid: int) -> None:

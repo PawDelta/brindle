@@ -8,18 +8,21 @@ Real tmux on the suite's private socket (see conftest.py), since the
 behaviour under test is genuine tmux pane/hook plumbing.
 """
 
+import sys
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from brindle import agents, filelock, sidebar_follow, tmux, workspaces
+from brindle.daemon import pty_view
 from brindle.db import Agent, Workspace
 from brindle.sidebar_follow import sidebar_here
 
-# A test that needs a sidebar pane: psmux has none (tmux.Psmux.sidebar), so _ensure_sidebar opens nothing there.
-NEEDS_SIDEBAR = pytest.mark.skipif(not tmux.DIALECT.sidebar, reason="psmux has no in-terminal sidebar "
-                                   "(tmux.Psmux.sidebar): _ensure_sidebar opens none there")
+# A test that moves the sidebar to another session.
+BETWEEN_SESSIONS = pytest.mark.skipif(isinstance(tmux.DIALECT, tmux.Psmux), reason="psmux runs each session as a "
+                                      "process of its own: no pane moves to another (Psmux.place_sidebar)")
 
 ROOT_SESSION = "brindle_recovertest"
 WORKER_SESSION = "brindle_recovertest_worker"
@@ -61,7 +64,9 @@ def inert_sidebar(monkeypatch):
     workers, closing their windows (and a sidebar in one) mid-test."""
     from brindle import providers
 
-    monkeypatch.setattr(providers, "brindle_invocation", lambda: ["sh", "-c", "exec sleep 3600"])
+    monkeypatch.setattr(providers, "brindle_invocation",
+                        lambda: [sys.executable, "-c", "import threading; threading.Event().wait()"])
+    monkeypatch.setattr(agents, "TERMINAL_LAUNCH", True)    # on psmux no other launch opens one
 
 
 @pytest.fixture
@@ -79,7 +84,7 @@ def wait_dead(pane):
     assert not tmux.window_alive(pane)
 
 
-@NEEDS_SIDEBAR
+@BETWEEN_SESSIONS
 def test_sidebar_killed_with_a_workers_session_comes_back_in_the_root_session(db, tmp_path):
     """The sidebar follows the person into a worker's session; closing that
     session (remove_workspace, a finished worker) takes the sidebar with it.
@@ -115,7 +120,6 @@ def test_sidebar_killed_with_a_workers_session_comes_back_in_the_root_session(db
             tmux.kill_session(worker_s)
 
 
-@NEEDS_SIDEBAR
 def test_a_dismissed_sidebar_stays_gone_until_a_relaunch(db, tmp_path, session, monkeypatch):
     win_a = make_window(session, "winA")
     ws = make_workspace(db, tmp_path, "winA", session)
@@ -158,7 +162,6 @@ def test_a_dismissed_sidebar_stays_gone_until_a_relaunch(db, tmp_path, session, 
     assert len(window_panes(session, "winA")) == 2
 
 
-@NEEDS_SIDEBAR
 def test_follow_moves_a_sidebar_left_alone_in_its_window(db, tmp_path, session):
     """Whatever it sat beside exited (e.g. `exit` in the shell window), so
     the sidebar is the only pane there: switching away must still bring it
@@ -181,10 +184,116 @@ def test_follow_moves_a_sidebar_left_alone_in_its_window(db, tmp_path, session):
     assert "winA" not in tmux.windows(session)
 
 
+# The real `brindle watch --sidebar`, less the sweeps that would act on the fake agents. It
+# crashes once brindle's home has a file `crash`.
+REAL_SIDEBAR = """
+import os, pathlib, threading
+from brindle import config, watch
+def crash():
+    while not (config.brindle_home() / "crash").exists():
+        threading.Event().wait(0.1)
+    os._exit(3)
+threading.Thread(target=crash, daemon=True).start()
+watch._cull_in_background = watch._start_status = lambda: None
+watch.run(None, sidebar=True)
+"""
+
+
+@pytest.mark.skipif(tmux.DIALECT.hooks, reason="tmux's hooks keep the sidebar's place; its own loop does on psmux")
+@pytest.mark.slow("the real sidebar in real psmux panes, which looks for the person every 2 s")
+@pytest.mark.variant("psmux's own join-pane, percent resize and pane closing, which only Windows runs")
+def test_on_psmux_the_sidebar_keeps_its_own_place(db, tmp_path, session, monkeypatch, brindle_home):
+    from brindle import providers
+
+    monkeypatch.setattr(providers, "brindle_invocation", lambda: [sys.executable, "-c", REAL_SIDEBAR])
+    win_a, win_b = make_window(session, "winA"), make_window(session, "winB")
+    ws = make_workspace(db, tmp_path, "winA", session)
+    fake_agent(db, ws, win_a, "root1")
+    fake_agent(db, ws, win_b, "w1", parent="root1", mode="assign")
+    window_a, window_b = tmux.pane_window(win_a), tmux.pane_window(win_b)
+
+    def geometry(pane):
+        return tmux._tmux("display-message", "-p", "-t", pane, "#{window_id}\t#{pane_left}\t#{pane_width}\t"
+                          "#{window_width}\t#{window_zoomed_flag}").stdout.split()
+
+    def settles(what, *seen):
+        end = time.monotonic() + 20
+        while not what():
+            assert time.monotonic() < end, (seen, [geometry(p) for p in (win_a, win_b, sidebar)],
+                                            tmux.capture(sidebar), tmux.active_window(session))
+            threading.Event().wait(0.1)
+
+    def placed(window):
+        at, left, width, _, _ = geometry(sidebar)
+        return (at, left) == (window, "0") and 29 <= int(width) <= 31
+
+    tmux._tmux("select-window", "-t", window_a)
+    tmux._tmux("resize-window", "-t", window_a, "-x", "120", "-y", "40")
+    tmux.unset_window_size(window_a)        # else no client could size it (Psmux._sized)
+    # The app shows the chat meanwhile: the sidebar takes no columns from it there.
+    monkeypatch.setattr(pty_view, "own_servers", lambda: {tmux.current_server()})
+    view = pty_view.PtyView.open(tmux.current_server(), win_a, 90, 40)
+    try:
+        view.start_reading(lambda item: None)
+        view.resize(100, 40)
+        sidebar = win_b     # until there is one
+        settles(lambda: geometry(win_a)[2] == "100", "the app's columns with no sidebar")
+
+        def shown(columns):
+            view.look()
+            return geometry(win_a)[2] == str(columns) and placed(window_a)
+
+        agents._ensure_sidebar(db, "root1", ws, win_a)
+        sidebar = db.get_sidebar_pane("root1")
+        settles(lambda: placed(window_a), "on the chat's left")
+        assert tmux.agent_pane_in_window(window_a, None) == win_a       # the chat keeps the keys
+        settles(lambda: "root1" in tmux.capture(sidebar), "the dashboard is drawn")
+        settles(lambda: shown(100), "the app's columns beside a sidebar that opened")
+        for columns in (150, 97):
+            view.resize(columns, 40)
+            settles(lambda: shown(columns), "the app's columns after a resize", columns)
+        threading.Event().wait(5)       # two of the sidebar's looks: it leaves them as they are
+        assert shown(97), (geometry(win_a), geometry(sidebar))
+        tmux.toggle_sidebar(sidebar)
+        settles(lambda: view.look() or geometry(win_a)[2:] == ["97", "97", "1"], "the app's columns, zoomed")
+        view.take()
+        tmux.toggle_sidebar(sidebar)
+        settles(lambda: shown(97), "the app's columns once shown again")
+    finally:
+        view.close()
+
+    tmux._tmux("resize-window", "-t", window_a, "-x", "200", "-y", "40")
+    settles(lambda: geometry(sidebar)[3] == "200" and placed(window_a), "its width after a resize")
+
+    tmux._tmux("select-window", "-t", window_b)
+    settles(lambda: placed(window_b), "the window gone to")
+    assert tmux.agent_pane_in_window(window_b, None) == win_b
+    for window in (window_a, window_b, window_a):       # a quick next and previous
+        tmux._tmux("select-window", "-t", window)
+    settles(lambda: placed(window_a), "the last window gone to")
+
+    tmux.toggle_sidebar(sidebar)
+    assert geometry(win_a)[4] == "1"
+    tmux._tmux("resize-window", "-t", window_a, "-x", "150", "-y", "40")
+    threading.Event().wait(5)       # two of its looks
+    assert geometry(win_a)[4] == "1"        # the width check leaves a zoomed chat zoomed
+    tmux.toggle_sidebar(sidebar)
+    settles(lambda: geometry(sidebar)[4] == "0" and placed(window_a), "its width once shown again")
+
+    (brindle_home / "crash").touch()
+    settles(lambda: tmux.pane_window(sidebar) is None, "a crashed sidebar's pane closes")
+    # What is meant for a pane that has gone reaches no chat (its look at it can come too late).
+    tmux.kill_pane(sidebar)
+    tmux.set_pane_tag(sidebar, agents.SIDEBAR_TAG, "root1")
+    assert window_panes(session, "winA") == [win_a] and tmux.window_alive(win_a)
+    assert tmux.get_pane_tag(win_a, agents.SIDEBAR_TAG) is None
+    assert "status 3" in (brindle_home / "sidebar.log").read_text(encoding="utf-8")
+
+
 # -- following the person (serial: real hooks fire across sessions) ----------
 
 
-@NEEDS_SIDEBAR
+@BETWEEN_SESSIONS
 @pytest.mark.serial
 def test_sidebar_follow_stays_with_the_person_when_an_unwatched_session_changes_window(
         db, tmp_path, session, monkeypatch):
@@ -224,7 +333,6 @@ def test_sidebar_follow_stays_with_the_person_when_an_unwatched_session_changes_
         tmux.kill_session(worker_session)
 
 
-@NEEDS_SIDEBAR
 @pytest.mark.serial
 def test_second_supervisor_in_the_same_repo_gets_its_own_sidebar(db, tmp_path):
     """Keyed by session root, not repo_root: a second supervisor working in
@@ -360,7 +468,7 @@ def stranded(db, tmp_path):
     tmux.kill_session(WORKER_SESSION)
 
 
-@NEEDS_SIDEBAR
+@BETWEEN_SESSIONS
 def test_sidebar_here_pulls_it_from_another_session(stranded):
     db, root_win, _, sidebar = stranded
     assert sidebar_here(db, ROOT_SESSION) == "sidebar brought here"
@@ -369,7 +477,7 @@ def test_sidebar_here_pulls_it_from_another_session(stranded):
     assert sidebar_here(db, ROOT_SESSION) == "the sidebar is already here"
 
 
-@NEEDS_SIDEBAR
+@BETWEEN_SESSIONS
 def test_removing_a_workspace_rescues_the_sidebar(stranded):
     db, root_win, worker_ws, sidebar = stranded
     worker_ws.kind = "main"  # no real git repo here; this path kills the session just the same
@@ -378,7 +486,7 @@ def test_removing_a_workspace_rescues_the_sidebar(stranded):
     assert tmux.pane_session(sidebar) == ROOT_SESSION
 
 
-@NEEDS_SIDEBAR
+@BETWEEN_SESSIONS
 def test_a_stranded_sidebar_comes_home_to_the_attached_root_session(stranded, monkeypatch):
     """The hook that should have brought it back was missed: the sidebar's own
     loop moves it to the session the person is attached to, and only then."""

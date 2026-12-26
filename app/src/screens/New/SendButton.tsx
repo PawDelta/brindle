@@ -12,6 +12,7 @@ import type { SessionDTO } from "../../api/schema";
 import { LoadingButton } from "../../components/LoadingButton";
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { CheckIcon, ChevronDownIcon } from "../../components/icons";
+import { onMac, shortcut } from "../../lib/platform";
 import { isPaused } from "../../store/overview";
 import { useStore } from "../../store/useStore";
 import { completion, useGoal } from "../Session/GoalPanel";
@@ -104,12 +105,12 @@ export function SendButton({ client, repo, project, sessions, busy, disabled, on
           wrapClassName="inline-flex"
           busy={busy}
           disabled={busy || disabled}
-          aria-keyshortcuts="Meta+Enter"
+          aria-keyshortcuts={onMac() ? "Meta+Enter" : "Control+Enter"}
           className={`inline-flex h-full items-center gap-2 pl-3 pr-2.5 text-[13px] font-medium tracking-[-0.005em] hover:bg-pass/10 focus-visible:relative focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-2 disabled:cursor-not-allowed disabled:opacity-45 ${others ? "rounded-l-[3px]" : "rounded-[3px]"}`}
         >
           Send
           <kbd className="font-sans text-[11px] font-medium tracking-[0.06em] opacity-[var(--dim)]" aria-hidden>
-            ⌘↵
+            {shortcut("⌘↵")}
           </kbd>
         </LoadingButton>
         {others && (
@@ -144,7 +145,7 @@ export function SendButton({ client, repo, project, sessions, busy, disabled, on
           onKeyDown={keys}
         >
           <div className="px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">{heading}</div>
-          <Row role="menuitemradio" checked disabled={disabled} mark={<CheckIcon size={12} />} title="Send on a new branch" detail="Beside it, in its own worktree. The default." end="⌘↵" onClick={pick(() => onSend("n"))} />
+          <Row role="menuitemradio" checked disabled={disabled} mark={<CheckIcon size={12} />} title="Send on a new branch" detail="Beside it, in its own worktree. The default." end={shortcut("⌘↵")} onClick={pick(() => onSend("n"))} />
           {running.length > 0 && (
             <Row
               role="menuitemradio"

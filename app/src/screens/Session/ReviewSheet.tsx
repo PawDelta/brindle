@@ -36,6 +36,7 @@ import { openExternal, type OpenUrl } from "../../api/open";
 import { LoadingButton } from "../../components/LoadingButton";
 import { Sheet } from "../../components/Sheet";
 import { button, field, label, main, mono, quiet } from "../../components/ui";
+import { shortcut } from "../../lib/platform";
 import { useAppState, useStore } from "../../store/useStore";
 import { BUSY } from "../Branch/DiffView";
 import { useJob } from "../Branch/useJob";
@@ -291,7 +292,7 @@ function PrStep({ client, root, diff, openUrl, onClose }: { client: DaemonClient
         ) : (
           <>
             <LoadingButton className={main} busy={job.busy} disabled={!loaded || job.busy || !title.trim()} onClick={open} data-testid="open-pr">
-              Open PR <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">⌘↵</kbd>
+              Open PR <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">{shortcut("⌘↵")}</kbd>
             </LoadingButton>
           </>
         )}

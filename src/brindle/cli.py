@@ -13,7 +13,7 @@ from typing import Annotated, Callable, Optional, TextIO
 
 import typer
 
-from brindle import agents, git, identity_lock, tmux, workspaces
+from brindle import agents, git, identity_lock, pidctl, tmux, workspaces
 from brindle import history as history_mod
 from brindle import db_compact, keys_cmds, repo_cmds
 from brindle.usage import format_tokens
@@ -464,6 +464,7 @@ def start(
     _pause_transferred(db, ws)
     _check_updates(ws.repo_root)
     _say(svc.pull_main(db, ws))
+    agents.TERMINAL_LAUNCH = True
     started = _run(svc.launch, db, ws, provider=provider, prompt=prompt, watch=watch, autopilot=autopilot,
                    **({"route": route} if route is not None else {}))
     a = started.agent
@@ -733,6 +734,7 @@ def continue_cmd(
     db = DB()
     ws = _run(svc.continue_workspace, db, os.getcwd())
     _check_updates(ws.repo_root)
+    agents.TERMINAL_LAUNCH = True
     got = _run(svc.continue_, db, ws, session_id, ask=attach and sys.stdin.isatty())
     if isinstance(got, svc.Conflict):
         chosen = _ask_about_paused(db, got.sessions)
@@ -1232,7 +1234,6 @@ def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: 
     # no app, this interpreter with its flags (the packaged launcher's -I -B).
     # It inherits ``owned``, the lock that reserves the pending send for it
     # (active_ping._reserved_pending), held until it ends.
-    from brindle import pidctl
     from brindle.providers import own_invocation
 
     handed: dict = {"start_new_session": True, "pass_fds": (owned,)}
@@ -3237,7 +3238,7 @@ def _docs_switch(on: bool, name: str) -> None:
         _fail(f"library: {e}")
     if name == "store":
         left = got.get("left", 0) if isinstance(got, dict) else 0
-        typer.echo(f"library location: {'brindle servers' if on else 'this Mac'}"
+        typer.echo(f"library location: {'brindle servers' if on else pidctl.THIS_MACHINE}"
                    + (f" ({left} plans not moved yet: run this again to move them)" if left else ""))
         return
     typer.echo(f"library: {name} is {'on' if on else 'off'}")
@@ -3255,7 +3256,7 @@ def docs_on(switch: str = typer.Option("store", "--switch", help=_SWITCH_HELP)) 
 
 @docs_app.command("off")
 def docs_off(switch: str = typer.Option("store", "--switch", help=_SWITCH_HELP)) -> None:
-    """Turn one of your switches off; without --switch, keep your Library of approved plans on this Mac."""
+    """Turn one of your switches off; without --switch, keep your Library of approved plans on this computer."""
     _docs_switch(False, switch)
 
 
@@ -4459,7 +4460,7 @@ def sidebar_cmd(session: Optional[str] = typer.Option(None, "--session", hidden=
     left behind in another session (say a worker's that has since been
     removed). Run this from the chat's tmux session to pull it back; if it was
     closed it is started again. In tmux, `prefix S` does the same when this
-    window has no sidebar, and otherwise hides/shows it."""
+    window has no sidebar, and otherwise hides/shows it (not on Windows)."""
     from brindle.sidebar_follow import sidebar_here
 
     name = session or tmux.current_session()
@@ -4467,7 +4468,7 @@ def sidebar_cmd(session: Optional[str] = typer.Option(None, "--session", hidden=
         _fail("not inside a brindle tmux session: run this from the chat's window")
     try:
         typer.echo(sidebar_here(DB(), name))
-    except ValueError as e:
+    except (ValueError, tmux.TmuxError) as e:
         _fail(str(e))
 
 

@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { connectOnceStarted, tooOldToStart } from "../../api/engine";
 import type { Detection, Setup } from "../../api/setup";
 import { plain } from "../../api/wording";
+import { machine } from "../../lib/platform";
 import { ProgressCard } from "../../components/ProgressCard";
 import { plainText } from "../../components/ProviderSignIn";
 import { alert, mainTone, quiet } from "../../components/ui";
@@ -157,7 +158,7 @@ export function FirstRun({ setup, reason, onReady }: FirstRunProps) {
       narrow
       kicker="Starting"
       title="Set up brindle's engine"
-      lede={`This app runs on brindle's engine, which isn't running on this Mac yet. Installing it adds ${installSteps(detection)}, takes about a minute and needs the network.`}
+      lede={`This app runs on brindle's engine, which isn't running on this ${machine()} yet. Installing it adds ${installSteps(detection)}, takes about a minute and needs the network.`}
     >
       <p className="text-xs text-ink-3" data-testid="first-run-reason">
         {readableReason(reason)}

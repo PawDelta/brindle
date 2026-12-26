@@ -8,6 +8,7 @@ import { verifiedChatAccount } from "../../store/chatAccount";
 import { StoreContext } from "../../store/useStore";
 import { button as mediaButton, main as mediaMain } from "../../media/parts";
 import { plain } from "../../api/wording";
+import { machine } from "../../lib/platform";
 import { LoadingButton } from "../LoadingButton";
 import { Sheet } from "../Sheet";
 import { notice, danger, main, quiet } from "../ui";
@@ -248,8 +249,8 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
         {(unshared || (accountKey && pendingFor === accountKey)) && (
           <p role="status" className={notice}>
             {kept
-              ? unshared ? "Saved on this Mac. The new photo wasn’t shared with your team." : "Saved on this Mac. Your team can’t see the new photo yet."
-              : "Removed from this Mac. Your team may still see the old photo."}
+              ? unshared ? `Saved on this ${machine()}. The new photo wasn’t shared with your team.` : `Saved on this ${machine()}. Your team can’t see the new photo yet.`
+              : `Removed from this ${machine()}. Your team may still see the old photo.`}
           </p>
         )}
         {problem && (

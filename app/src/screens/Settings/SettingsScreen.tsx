@@ -83,6 +83,7 @@ import { MediaAutomation } from "../../media/outreach/AutomationView";
 import type { Install } from "../../api/providersInstall";
 import type { About as AboutInfo, AppUpdater, AppUpdates, CliLink, ReleaseBuildUpdater } from "../../api/tauri";
 import { plain } from "../../api/wording";
+import { keyPlace } from "../../lib/platform";
 import { UpgradeCard, useEngineUpgrade } from "../../components/EngineUpgrade";
 import { GithubConnectCard, useGithub } from "../../components/GithubConnect";
 import { PageHeader } from "../../components/PageHeader";
@@ -1655,7 +1656,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         )}
         {/* Keys a profile names (api_key_env) that no provider reads: stored, replaced and removed here. */}
         {config && config.keys.some(otherKey) && (
-          <Row label="Other keys" help="Keys your profiles name that no provider reads. Stored in your keychain." wide testId="other-keys">
+          <Row label="Other keys" help={`Keys your profiles name that no provider reads. Stored ${keyPlace()}.`} wide testId="other-keys">
             <ul className="flex w-full flex-col divide-y divide-line">
               {config.keys.filter(otherKey).map((k) => (
                 <li key={k.name} className="flex flex-col gap-s1 py-1" data-testid={`other-key-${k.name}`} data-set={k.set}>

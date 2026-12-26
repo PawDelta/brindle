@@ -66,7 +66,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from brindle import airgap, filelock, keystore, library_timing, private_file, spawn
+from brindle import airgap, filelock, keystore, library_timing, pidctl, private_file, spawn
 from brindle.pro import license, loopback
 
 log = logging.getLogger(__name__)
@@ -397,7 +397,7 @@ class _KeepAliveHTTPHandler(_KeepAlive, urllib.request.HTTPHandler):
 NETWORK_SLOW, NETWORK_OFFLINE = "slow", "offline"
 NETWORK_MESSAGES = {
     NETWORK_SLOW: "Couldn't reach brindle Pro: the connection is too slow right now. Try again.",
-    NETWORK_OFFLINE: "Couldn't reach brindle Pro: this Mac looks offline. Try again.",
+    NETWORK_OFFLINE: f"Couldn't reach brindle Pro: {pidctl.THIS_MACHINE} looks offline. Try again.",
 }
 _NETWORK_ERRNOS = frozenset({errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN,
                              errno.EHOSTDOWN})

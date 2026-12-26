@@ -263,12 +263,11 @@ RULES = [
             "(tmux.socket_dir raises) and its server ends with its last session."},
     {"match": r"^tests/test_chat_ctrl_c\.py::", "class": "feature-absent",
      "why": "The fix is brindle's copy-mode key bindings, checked through a real attached tmux client on a pty. "
-            "psmux is sent no bind-key (conformance.json: 'bind-key ...' off-on-windows), the left sidebar split "
-            "it uses is off too, and Windows has no pty."},
+            "psmux is sent no bind-key (conformance.json: 'bind-key ...' off-on-windows), and Windows has no pty."},
     {"match": r"^tests/test_sessions\.py::test_a_resumed_chat_is_shown_with_its_conversation_and_sidebar",
      "class": "feature-absent",
-     "why": "A real tmux client on a pty showing the chat beside its sidebar: no pty on Windows, and the sidebar "
-            "split is off on psmux (conformance.json: 'split-window -d -h -b ...' off-on-windows)."},
+     "why": "A real tmux client on a pty showing the chat beside its sidebar: no pty on Windows, where "
+            "test_sidebar_persist.py's test_on_psmux_the_sidebar_keeps_its_own_place covers the sidebar."},
     {"match": r"^tests/test_daemon_pty_view\.py::test_an_older_servers_client", "class": "feature-absent",
      "why": "Finds the tmux client binary from its Unix socket's listening peer; psmux has no AF_UNIX socket, and "
             "its view (Psmux ControlView) needs no client binary."},
@@ -279,16 +278,15 @@ RULES = [
     {"match": r"^tests/test_daemon_pty_view\.py::", "class": "feature-absent",
      "why": "daemon/pty_view.PtyView: a real tmux client on a pty, resized by SIGWINCH. Windows has neither; the "
             "app's view there is psmux's ControlView (tested in test_mux_windows.py)."},
-    {"match": r"^tests/test_(chat_selection|sidebar_persist)\.py::", "class": "feature-absent",
-     "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at "
-            "once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the "
-            "same sessions."},
-    {"match": r"^tests/test_(sidebar_nav|watch|sidebar_logo)\.py::", "class": "feature-absent",
-     "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises "
-            "NotImplementedError there (no termios); psmux has no sidebar pane to run it in."},
+    {"match": r"^tests/test_sidebar_persist\.py::", "class": "feature-absent",
+     "why": "Moves the sidebar to another session. psmux runs each session as a process of its own, so no pane "
+            "leaves its session (Psmux.place_sidebar refuses)."},
+    {"match": r"^tests/test_sidebar_logo\.py::", "class": "feature-absent",
+     "why": "The sidebar's logo image: sidebar_logo.probe raises NotImplementedError on Windows (no termios), and "
+            "the sidebar draws without it."},
     {"match": r"^tests/test_upgrade\.py::", "class": "feature-absent",
-     "why": "The curses sidebar re-executing itself after an upgrade: Windows has no curses sidebar and no exec "
-            "in place (a new install starts beside the old one)."},
+     "why": "Waits for an exec in place that fails while the old install is gone: Windows has none, and runs the "
+            "new install under the old process (spawn.in_console)."},
     {"match": r"^tests/test_codemap\.py::test_graphify_single_flight$", "class": "feature-absent",
      "why": "Hands a held lock to the runner by descriptor; codemap._HANDS_LOCK_OVER is False on Windows, where "
             "a lock is its process's, and test_runners_claim_the_lock_themselves_where_it_cannot_be_handed_over "

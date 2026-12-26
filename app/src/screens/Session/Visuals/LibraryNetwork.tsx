@@ -4,13 +4,14 @@
 
 import { useEffect, useState } from "react";
 import { DaemonError } from "../../../api/client";
+import { machine } from "../../../lib/platform";
 
 export type LibraryNetwork = "slow" | "offline";
 
 const CODES: Record<string, LibraryNetwork> = { library_slow: "slow", library_offline: "offline" };
 const SAY: Record<LibraryNetwork, string> = {
   slow: "The connection to the Library is slow right now.",
-  offline: "This Mac looks offline, so the Library can't be reached.",
+  offline: `This ${machine()} looks offline, so the Library can't be reached.`,
 };
 export const SLOW_NOTE_AFTER_MS = 3000;
 

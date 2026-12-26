@@ -22,9 +22,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, cull, doctor, pidctl, spawn, tmux, view, workspaces
+from brindle import agents, cull, doctor, pidctl, sidebar_follow, spawn, tmux, view, workspaces
 from brindle.daemon import pty_view
-from brindle.db import Agent
+from brindle.db import Agent, Workspace
 
 PANE_INPUT = tmux.pane_input    # before conftest's nobody_typing
 
@@ -67,7 +67,8 @@ class FakePsmux:
         elif m := re.fullmatch(r"(\$\d+):\.?([%@])(\d+)", target):
             session, kind, number = m[1], m[2], int(m[3])
         elif target:
-            return next(p for p in self.panes if target.strip("=:") in (p["session_name"], p["session_id"]))
+            panes = [p for p in self.panes if target.strip("=:") in (p["session_name"], p["session_id"])]
+            return next((p for p in panes if p.get("window_active") == "1"), None) or next(iter(panes))
         else:
             return self.panes[-1]
         key = "pane_id" if kind == "%" else "window_id"
@@ -90,8 +91,25 @@ class FakePsmux:
         if command == "list-panes" and "-a" in args:
             out = "".join(self.render(args[args.index("-F") + 1], {**p, "window_panes": str(len(self.window(p)))})
                           + "\n" for p in self.panes if p["session_id"] not in self.unanswering)
+        elif command == "list-panes" and "-s" in args:
+            session = self.find(args)["session_id"]
+            out = "".join(self.render(args[args.index("-F") + 1], p) + "\n"
+                          for p in self.panes if p["session_id"] == session)
         elif command in ("display-message", "list-panes"):
-            out = self.render(next(a for a in args if "#{" in a), self.find(args)) + "\n"
+            try:
+                pane = self.find(args)
+            except StopIteration:       # one that has gone answers as the active pane
+                pane = self.panes[0]
+            out = self.render(next(a for a in args if "#{" in a),
+                              {**pane, "window_panes": str(len(self.window(pane)))}) + "\n"
+        elif command == "join-pane":    # -b puts it on the left; -l is ignored, so it takes half
+            pane = self.find(("-t", args[args.index("-s") + 1]))
+            beside = self.find(args)
+            pane.update(window_id=beside["window_id"], window_active=beside.get("window_active", ""),
+                        pane_width=str(int(beside.get("window_width", "0")) // 2), side="left" if "-b" in args else "right")
+        elif command == "resize-pane" and "-x" in args:     # a percent of the window
+            pane = self.find(args)
+            pane["pane_width"] = str(int(pane["window_width"]) * int(args[args.index("-x") + 1]) // 100)
         elif command == "new-window":
             self.panes.append(new := {**self.find(args), "pane_id": "%9", "window_id": "@9",
                                       "pane_start_command": " ".join(args[args.index("--") + 1:])})
@@ -743,14 +761,16 @@ def state(width=90, alternate=0, height=25, history=0):
 @pytest.fixture
 def control(psmux, monkeypatch):
     """A psmux control client that is only its answers: each command it is sent goes to
-    ``asked`` and is answered from ``replies`` (by its first word); ``lines`` is its output."""
-    lines, asked = queue.Queue(), queue.Queue()
+    ``asked`` and is answered from ``replies`` (by its first word); ``lines`` is its output.
+    ``said`` is what it was sent, a write at a time."""
+    lines, asked, said = queue.Queue(), queue.Queue(), queue.Queue()
     replies = {"display-message": state(), "capture-pane": "now\n"}
 
     class Stdin(io.BytesIO):
         sent = 0
 
         def write(self, data):
+            said.put(data.decode())
             for command in data.decode().splitlines():
                 self.sent += 1
                 asked.put(command.split()[0])
@@ -761,7 +781,7 @@ def control(psmux, monkeypatch):
     monkeypatch.setattr(spawn, "start", lambda argv, **kwargs: SimpleNamespace(
         pid=1, stdin=Stdin(), stdout=iter(lines.get, None), wait=lambda: 0, kill=lambda: lines.put(None)))
     monkeypatch.setattr(pty_view, "own_servers", lambda: {tmux.current_server()})
-    return SimpleNamespace(lines=lines, asked=asked, replies=replies,
+    return SimpleNamespace(lines=lines, asked=asked, said=said, replies=replies,
                            open=lambda: pty_view.PtyView.open(tmux.current_server(), "%300001", 90, 25))
 
 
@@ -910,6 +930,61 @@ def dragged(control, monkeypatch, history, history_after, screen, typed=b""):
     return again, len(settled), asked
 
 
+def beside(side=29, zoomed=0):
+    """What psmux says of a 120-column window: a sidebar of ``side`` columns, and the chat."""
+    return (f"$3:.%9 root 0 {side - 1} 0 39 120 40 {zoomed} 0 0\n"
+            f"$3:.%1  {side + 1} 119 0 39 120 40 {zoomed} 1 3\n")
+
+
+def test_a_chat_beside_the_sidebar_has_the_views_columns(control, psmux, monkeypatch):
+    """The app shows the chat's pane alone, so a sidebar beside it must not take columns from it."""
+    monkeypatch.setattr(pty_view, "SETTLE", 0)
+
+    def sized():
+        """The chat's columns by the next size sent (psmux rounds a percent down), and whether the sidebar has one."""
+        while "refresh-client" not in (sent := control.said.get(True, 5)):
+            pass
+        wide = int(re.search(r"@1:(\d+)x", sent)[1])
+        percent = re.search(r"resize-pane -t \$3:\.%9 -x (\d+)", sent)
+        return (wide - 1 - (wide - 1) * int(percent[1]) // 100 if percent else wide), bool(percent)
+
+    def now(layout, line=b"%layout-change @1 b25f,120x40,0,0,1\n"):
+        control.replies["list-panes"] = layout
+        control.lines.put(line)
+
+    psmux.answers["list-panes"] = (0, beside(), "")
+    control.replies["list-panes"] = beside()
+    view = control.open()
+    assert sized() == (90, True)
+    view.start_reading(lambda item: None)
+    view.resize(150, 40)
+    assert sized() == (150, True)
+    now(beside(zoomed=1))
+    assert sized() == (150, False)          # a resize of the sidebar would unzoom the chat
+    control.replies["list-panes"] = beside()
+    monkeypatch.setattr(pty_view, "CROP_SECONDS", 0)
+    view.look()                             # psmux tells no one of a pane that was tagged
+    assert sized() == (150, True)
+    control.replies["display-message"] = state(width=160)
+    now(beside(side=20))                    # its border dragged: the chat is wider than the view
+    assert sized() == (150, True)
+    now(beside().splitlines(True)[1], b"%window-close @1\n")
+    assert sized() == (150, False)
+    view.close()
+
+
+@pytest.mark.variant("a percent is a whole one: at some widths the sidebar's own size left the chat 3 columns short")
+def test_the_view_and_the_sidebar_agree_on_every_width(psmux):
+    """Else the sidebar's own look would undo what the view set, and the view that."""
+    for columns in range(20, 500):
+        window, percent = tmux.DIALECT.beside_sidebar(columns, sidebar_follow.SIDEBAR_COLUMNS)
+        side = (window - 1) * percent // 100
+        assert window - 1 - side == columns
+        psmux.answers["display-message"] = (0, f"0\t2\t{side}\t{window}\t$3%1\n", "")
+        tmux.DIALECT.fit_sidebar("%300001", sidebar_follow.SIDEBAR_COLUMNS, "left")
+        assert not psmux.sent("resize-pane"), (columns, side, window)
+
+
 HINT = b" " * 90 + b"right-aligned hint"
 
 
@@ -958,10 +1033,110 @@ def test_what_is_typed_in_a_view_is_the_panes_last_input(psmux):
 
 # ---- the rest of brindle ----
 
-@workaround
-def test_a_chat_opens_without_the_sidebar(psmux):
-    agents._ensure_sidebar(None, "root", None, "%300001")
-    assert psmux.calls == []
+@pytest.fixture
+def chat(psmux, running_sessions, db, tmp_path):
+    """A root's chat in the active window of a 120-column session, a worker's in window @2."""
+    def window(number, active):
+        return psmux.pane("$3", "brindle_a", number, window_active=active, window_width="120", window_height="40",
+                          window_zoomed_flag="0", pane_width="120")
+
+    psmux.panes[0:1] = [window(1, "1"), window(2, "0")]
+    ws = Workspace("w", str(tmp_path), "w", "main", "main", None, str(tmp_path), None, "brindle_a", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root", "w", "supervisor", "claude", None, "interactive", "idle", "%300001", None, 0))
+    db.add_agent(Agent("work", "w", "developer", "claude", "root", "assign", "idle", "%300002", None, 0))
+    return ws
+
+
+@pytest.mark.parametrize("terminal", [
+    pytest.param(True, marks=pytest.mark.variant("a sidebar on the chat's right, too wide, or taking its keys")),
+    pytest.param(False, marks=pytest.mark.variant("a chat the app launches keeps its whole window"))])
+def test_a_chat_launched_from_a_terminal_opens_with_the_sidebar_on_its_left(psmux, chat, db, monkeypatch, terminal):
+    monkeypatch.setattr(agents, "TERMINAL_LAUNCH", terminal)
+    agents._ensure_sidebar(db, "root", chat, "%300001")
+    if not terminal:
+        assert db.get_sidebar_pane("root") is None and not psmux.sent("new-window")
+        return
+    side = psmux.panes[-1]
+    assert db.get_sidebar_pane("root") == "%300009" and side[agents.SIDEBAR_TAG] == "root"
+    assert (side["window_id"], side["side"], side["pane_width"]) == ("@1", "left", "30")
+    assert all("-d" in call for call in psmux.sent("new-window") + psmux.sent("join-pane"))     # the chat keeps the keys
+
+
+def test_the_sidebar_keeps_its_width_and_goes_where_the_person_goes(psmux, chat, db, monkeypatch):
+    monkeypatch.setattr(agents, "TERMINAL_LAUNCH", True)
+    agents._ensure_sidebar(db, "root", chat, "%300001")
+    first, second, side = psmux.panes[0], psmux.panes[1], psmux.panes[-1]
+    keeper = sidebar_follow.SidebarKeeper("root", "%300009")
+    keeper.look(db)
+    del psmux.calls[:]
+    side["pane_width"] = "45"           # the person drags the border
+    keeper.look(db)
+    assert side["pane_width"] == "45" and len(psmux.calls) == 1     # one call while nothing changed
+
+    for pane in (first, side):
+        pane.update(window_width="200", window_zoomed_flag="1")
+    keeper.look(db)
+    assert side["pane_width"] == "45" and not psmux.sent("resize-pane")     # it would unzoom the chat
+    for pane in (first, side):
+        pane["window_zoomed_flag"] = "0"
+    keeper.look(db)
+    assert side["pane_width"] == "30"
+
+    def go(to, away):
+        to["window_active"] = "1"
+        for pane in away:
+            pane["window_active"] = "0"
+
+    go(second, [first, side])
+    keeper.look(db)
+    assert side["window_id"] == "@2"
+    db.set_sidebar_pane("root", agents.SIDEBAR_DISMISSED)       # quit meanwhile: it stays where it is
+    go(first, [second, side])
+    keeper.look(db)
+    assert side["window_id"] == "@2" and len(psmux.sent("new-window")) == 0
+
+
+@pytest.mark.parametrize("theirs", [
+    pytest.param("gone", marks=pytest.mark.variant("a crashed one was opened again every look")),
+    pytest.param("there", marks=pytest.mark.variant("one that is there was sent a redraw every look"))])
+def test_a_sidebar_leaves_another_supervisors_alone(psmux, chat, db, monkeypatch, theirs):
+    """Two supervisors in one session, the person in the other's window: a sidebar of theirs
+    that crashed isn't opened again every look, and one that is there isn't typed into."""
+    monkeypatch.setattr(agents, "TERMINAL_LAUNCH", True)
+    agents._ensure_sidebar(db, "root", chat, "%300001")
+    first, side = psmux.panes[0], psmux.panes[-1]
+    other = psmux.pane("$3", "brindle_a", 3, window_active="1", window_width="120", window_height="40",
+                       window_zoomed_flag="0", pane_width="90")
+    psmux.panes.append(other)
+    db.add_agent(Agent("rootb", "w", "supervisor", "claude", None, "interactive", "idle", "%300003", None, 0))
+    db.set_sidebar_pane("rootb", "%300008")
+    if theirs == "there":
+        psmux.panes.append({**other, "pane_id": "%8", "pane_width": "29", agents.SIDEBAR_TAG: "rootb"})
+    first["window_active"] = side["window_active"] = "0"
+    del psmux.calls[:]
+    keeper = sidebar_follow.SidebarKeeper("root", "%300009")
+    for _ in range(3):
+        keeper.look(db)
+    assert [c[0] for c in psmux.calls] == ["list-panes"] * 3
+    assert side["window_id"] == "@1" and db.get_sidebar_pane("rootb") == "%300008"
+
+
+@pytest.mark.variant("a pane or target that is gone, or in another session, joined or sized all the same")
+@pytest.mark.parametrize("pane, target", [("%300007", "%300002"), ("%300001", "%300007"), ("%400001", "%300001")])
+def test_no_chat_is_moved_for_a_sidebar_that_has_gone(psmux, chat, pane, target):
+    with pytest.raises(tmux.TmuxError):
+        tmux.move_pane(pane, target)
+    assert not psmux.sent("join-pane") and not psmux.sent("resize-pane")
+
+
+def test_a_crashed_sidebar_closes_its_pane_and_leaves_its_error_in_the_log(psmux, chat, monkeypatch, tmp_path, brindle_home):
+    pane = tmux.split_left("%300001", str(tmp_path), [sys.executable, "-c", "raise SystemExit('it broke')"], {**os.environ})
+    call, = psmux.sent("new-window")
+    monkeypatch.setattr(tmux.Psmux, "own_pane", lambda self: pane)
+    assert tmux.DIALECT.pane_main(list(call[call.index("--") + 5:])) == 1
+    assert [p["pane_id"] for p in psmux.panes if p["session_id"] == "$3"] == ["%1", "%2"]
+    assert "it broke" in (brindle_home / "sidebar.log").read_text()
 
 
 @workaround

@@ -24,6 +24,7 @@ import { DaemonError, type DaemonClient } from "../api/client";
 import { usePtyViews, type PtyViewTarget } from "../api/ptyView";
 import type { SessionDTO, WorkspaceDTO } from "../api/schema";
 import { plain } from "../api/wording";
+import { shortcut } from "../lib/platform";
 import { readLastSession, type Route } from "../routes";
 import { chatContrast, chatTheme } from "../screens/Session/Chat/ChatPane";
 import { TerminalToolIcon } from "./placeIcons";
@@ -303,7 +304,7 @@ export function TerminalToggle({ foot = false }: { foot?: boolean }) {
   if (foot) {
     return (
       <button type="button" className={`${FOOT_TOOL} ${open ? "bg-here text-ink" : ""}`} aria-pressed={open} aria-label="Terminal" disabled={!here}
-        title="Show or hide the Terminal (⌃`)" data-testid="terminal-toggle" onClick={toggle}>
+        title={`Show or hide the Terminal (${shortcut("⌃`")})`} data-testid="terminal-toggle" onClick={toggle}>
         <TerminalToolIcon className={open ? "" : "text-ink-3"} />
       </button>
     );
@@ -314,7 +315,7 @@ export function TerminalToggle({ foot = false }: { foot?: boolean }) {
       className={`ml-auto inline-flex h-5 flex-none items-center gap-1.5 rounded-md border pl-1.5 pr-[7px] text-[11.5px] disabled:opacity-50 ${open ? "border-line-strong bg-here text-ink" : "border-line text-ink-3 hover:border-ink-3 hover:text-ink"}`}
       aria-pressed={open}
       disabled={!here}
-      title="Show or hide the Terminal (⌃`)"
+      title={`Show or hide the Terminal (${shortcut("⌃`")})`}
       data-testid="terminal-toggle"
       onClick={toggle}
     >
@@ -323,7 +324,7 @@ export function TerminalToggle({ foot = false }: { foot?: boolean }) {
       </span>
       <span>Terminal</span>
       <span className="font-mono text-[10px] opacity-[var(--dim)]" aria-hidden>
-        ⌃`
+        {shortcut("⌃`")}
       </span>
     </button>
   );
@@ -442,8 +443,8 @@ export function TerminalPanel() {
               starting && <span>Starting a shell…</span>
             )}
           </span>
-          <button type="button" className="mr-1 flex-none self-center rounded-sm border border-shell-line px-1.5 py-px font-mono text-[10.5px] leading-[1.5] text-shell-dim hover:text-shell-ink" title="Hide the Terminal (⌃`)" aria-label="Hide the Terminal" onClick={collapse}>
-            ⌃`
+          <button type="button" className="mr-1 flex-none self-center rounded-sm border border-shell-line px-1.5 py-px font-mono text-[10.5px] leading-[1.5] text-shell-dim hover:text-shell-ink" title={`Hide the Terminal (${shortcut("⌃`")})`} aria-label="Hide the Terminal" onClick={collapse}>
+            {shortcut("⌃`")}
           </button>
         </div>
         {/* A start or close that failed, whichever shell is shown: that one stays as it was. */}

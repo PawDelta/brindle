@@ -113,16 +113,16 @@
       "name": "display -p (alias) with client formats and pane_bg / window-style", "group": "format", "ok": false,
       "resolution": "off-on-windows",
       "call_sites": ["sidebar_logo.py"],
-      "how": "client_termfeatures is a fixed list even with no client. Only the sidebar's logo reads it, and the sidebar is off. Lost: the logo image in the in-terminal sidebar."
+      "how": "client_termfeatures is a fixed list even with no client. Only the sidebar's logo reads it, and sidebar_logo.probe is off on Windows (no termios). Lost: the logo image in the in-terminal sidebar."
     },
     {"name": "-u keeps non-ASCII text", "group": "format", "ok": true},
     {"name": "list-windows / list-sessions formats", "group": "format", "ok": true},
     {"name": "list-clients with no client prints nothing", "group": "client", "ok": true},
     {
       "name": "split-window -d -h -b -l 30 -e: left sidebar, focus kept", "group": "layout", "ok": false,
-      "resolution": "off-on-windows",
-      "call_sites": ["tmux.split_left", "tmux.start_sidebar", "agents._ensure_sidebar", "sidebar_follow.py"],
-      "how": "-b puts the new pane on the right. Dialect.sidebar is False and agents._ensure_sidebar returns at once (written). Lost: the sidebar beside a chat in a terminal; the app shows the same sessions."
+      "resolution": "workaround",
+      "call_sites": ["tmux.split_left", "tmux.move_pane", "agents._ensure_sidebar", "sidebar_follow.py"],
+      "how": "-b puts the new pane on the right. Psmux.open_sidebar opens it in a window of its own and Psmux.place_sidebar joins it with join-pane -d -h -b, which does put it on the left but ignores -l, so Psmux.fit_sidebar sizes it after. Only a chat started from a terminal gets one (agents.TERMINAL_LAUNCH). The app's control client shows the chat's pane alone, never the sidebar, and makes the window wider by the sidebar's columns (ControlView._fit, Psmux.beside_sidebar), so the chat has the view's width as on macOS. Lost: a sidebar that goes to another session, as each is its own process."
     },
     {"name": "split-window -v -l 12: bottom sidebar", "group": "layout", "ok": true},
     {"name": "join-pane -d -h -b -l 30 -s -t moves the pane and closes its window", "group": "layout", "ok": true},
@@ -149,7 +149,7 @@
       "name": "kill-pane / kill-window / kill-session remove their target", "group": "kill", "ok": false,
       "resolution": "workaround",
       "call_sites": ["tmux.kill_window", "tmux.kill_pane", "tmux.close", "daemon/terminal.py"],
-      "how": "A bare @N is refused, or means the newest session's. kill-window -t $3:@2 and kill-pane -t $3:.%4 (Psmux.native) removed exactly their target with another session present. kill-window -t $3:.%4 kills the session's active window, whichever pane is named: Psmux.send reads list-panes -a right before and sends the pane's window id, or nothing when the pane has gone. kill-pane ends the launcher and its child. It leaves a remain-on-exit pane that is alone in its window behind, dead, and a second kill-pane does nothing; a pane that shares its window goes, live or dead. Psmux._close_pane reads list-panes -a right before and sends kill-window for a window's only pane."
+      "how": "A bare @N is refused, or means the newest session's. kill-window -t $3:@2 and kill-pane -t $3:.%4 (Psmux.native) removed exactly their target with another session present. kill-window -t $3:.%4 kills the session's active window, whichever pane is named: Psmux.send reads list-panes -a right before and sends the pane's window id, or nothing when the pane has gone. kill-pane ends the launcher and its child. It leaves a remain-on-exit pane that is alone in its window behind, dead, and a second kill-pane does nothing; a pane that shares its window goes, live or dead. Psmux._close_pane reads list-panes -a right before and sends kill-window for a window's only pane. For a pane that has gone, kill-pane, set-option -p, resize-pane and join-pane (either pane) answer \"can't find pane\" and touch no other (display-message answers for the active pane instead)."
     },
     {
       "name": "chained kill-pane ; kill-window ; kill-session", "group": "kill", "ok": false,
@@ -165,9 +165,9 @@
     },
     {
       "name": "resize-pane -x / -y and -Z zoom toggle", "group": "layout", "ok": false,
-      "resolution": "off-on-windows",
-      "call_sites": ["tmux._pin_sidebar", "tmux.move_pane", "tmux.toggle_sidebar"],
-      "how": "resize-pane -x has no effect; -Z works. Only the sidebar's width is set this way. Lost: a sidebar that keeps its width (there is no sidebar)."
+      "resolution": "workaround",
+      "call_sites": ["tmux.split_left", "tmux.move_pane", "tmux.toggle_sidebar"],
+      "how": "resize-pane reads -x N and -y N as a percent of the window; -Z works. The pane gets that percent of the window's columns less the border's, rounded down (measured at 14 widths from 62 to 460). Psmux.fit_sidebar turns the columns into the nearest percent (29 to 31 columns for 30) and leaves a zoomed window alone, as a resize would unzoom it."
     },
     {"name": "select-pane / select-window, including <window>.+ and :.+", "group": "layout", "ok": true},
     {"name": "session options: the theme apply_theme sets", "group": "option", "ok": true},
@@ -199,27 +199,27 @@
     {"name": "run-shell -b runs a command, ## stays literal, formats expand", "group": "hook", "ok": true},
     {
       "name": "hook session-window-changed fires (set-hook -t session)", "group": "hook", "ok": false,
-      "resolution": "off-on-windows",
+      "resolution": "workaround",
       "call_sites": ["tmux follow hooks", "sidebar_follow.py"],
-      "how": "Psmux.send leaves set-hook out. Lost: the sidebar following the active window."
+      "how": "Psmux.send leaves set-hook out (Dialect.hooks is False). The sidebar's own refresh loop looks where the person is every 2 s and follows them (sidebar_follow.SidebarKeeper). Lost: following at once."
     },
     {
       "name": "hook window-resized pins the sidebar; set-hook -u removes it", "group": "hook", "ok": false,
-      "resolution": "off-on-windows",
+      "resolution": "workaround",
       "call_sites": ["tmux._pin_sidebar", "tmux._unpin_sidebar"],
-      "how": "Psmux.send leaves set-hook out. Lost: the sidebar's pinned width."
+      "how": "No hook fires on a resize. sidebar_follow.SidebarKeeper sizes the sidebar again within 2 s of its window's size changing. Lost: the width back at once."
     },
     {
       "name": "hook window-layout-changed with if-shell -F pins the sidebar", "group": "hook", "ok": false,
-      "resolution": "off-on-windows",
+      "resolution": "workaround",
       "call_sites": ["tmux._pin_sidebar", "tmux._unpin_sidebar"],
-      "how": "Psmux.send leaves set-hook out. Lost: the sidebar's pinned width."
+      "how": "As for window-resized: sidebar_follow.SidebarKeeper."
     },
     {
       "name": "pane-died hook (set-hook -p): gets #{pane_dead_status} and respawns the pane", "group": "hook", "ok": false,
       "resolution": "off-on-windows",
       "call_sites": ["tmux.start_sidebar", "tmux.sidebar_respawn_script"],
-      "how": "The hook runs, but its exit status is always 0. Only the sidebar uses it. Lost: a sidebar that restarts itself after a crash."
+      "how": "The hook runs, but its exit status is always 0. Only the sidebar uses it. On psmux a sidebar that ends closes its pane (Psmux.pane_main), so the chat has its width back, and a crash's error is in sidebar.log. Lost: a sidebar that restarts itself after a crash; `brindle sidebar` opens it again."
     },
     {
       "name": "command strings quoted as shlex.quote does; ## in if-shell's command", "group": "hook", "ok": false,
@@ -282,7 +282,7 @@
       "name": "a bound key fires for a client: prefix S, guarded by if-shell -F @brindle", "group": "client", "ok": false,
       "resolution": "off-on-windows",
       "call_sites": ["tmux key bindings", "tmux.toggle_sidebar"],
-      "how": "prefix S shows or hides the sidebar, which is off. Lost: that key."
+      "how": "Psmux.send leaves bind-key out. Lost: prefix S to show or hide the sidebar; h in the sidebar hides it, and psmux's own prefix z in the chat shows it again."
     },
     {
       "name": "switch-client -c / -E and the client-session-changed hook", "group": "client", "ok": false,

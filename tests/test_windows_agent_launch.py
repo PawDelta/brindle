@@ -130,7 +130,9 @@ def test_codex_switch_context_is_paged_when_its_windows_command_does_not_fit(db,
     provider = providers.Codex()
     fresh = agents._fresh_start_prompt(db, agent, ws, provider, agents.RESUME_NOTE)
     oversized = provider.command(LaunchContext(agent.id, profile, fresh, cwd=ws.path, mode=agent.mode))
-    assert instruction in oversized[-1] and not providers._fits_windows(agent.id, oversized)
+    [spilled] = providers.task_files(oversized)     # too long: Codex.command alone would use a file
+    with open(spilled, encoding="utf-8") as f:
+        assert instruction in f.read()
 
     agents._launch_resolved(db, agent, ws, prompt=fresh, resume=None, watch_pane=False, model_checked=True)
 
@@ -147,6 +149,58 @@ def test_codex_switch_context_is_paged_when_its_windows_command_does_not_fit(db,
 
 
 LONG_TASK = "".join(f'line {i}: "quoted" %PATH% ^caret^ & | < > naïve 日本語 ☃\n' for i in range(1800))[:100_000]
+
+
+@pytest.mark.parametrize("name", [
+    pytest.param("codex", marks=pytest.mark.variant(
+        "Codex leads its argument with the profile prompt and takes the task file in its own sandbox profile")),
+    pytest.param("opencode", marks=pytest.mark.variant(
+        "OpenCode takes the task after --prompt and its permissions in the environment; unasked, its plugin decides")),
+])
+def test_a_long_first_message_reaches_the_other_clis_on_windows(db, ws, tmp_path, monkeypatch, name):
+    """The text goes through a private file, exactly as it would have been passed,
+    and the CLI is let read it: without a prompt nobody would answer."""
+    import tomllib
+
+    from brindle import codex_hook, opencode
+
+    worktree = str(tmp_path / "worktree")     # brindle's home, and so the file, is outside it
+    os.mkdir(worktree)
+    db.conn.execute("UPDATE workspaces SET path=?, repo_root=?", (worktree, worktree))
+    monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [])     # no CLI is run
+    monkeypatch.setattr(codex_hook, "launch_flags", lambda *a, **k: [])
+    cli = providers.get_provider(name)
+    ctx = LaunchContext("w1", load_profile("developer"), LONG_TASK, mode="assign")
+    with monkeypatch.context() as m:     # as the command line would have carried it
+        m.setattr(pidctl, "WINDOWS", False)
+        whole = cli.command(ctx)[-1]
+    assert LONG_TASK in whole
+
+    argv = cli.command(ctx)
+
+    assert providers._fits_windows("w1", argv)
+    [path] = providers.task_files(argv)
+    assert argv[-1] == providers._task_pointer(path)
+    with open(path, encoding="utf-8", newline="") as f:
+        assert f.read() == whole
+    folder = os.path.dirname(path)
+    if name == "codex":
+        [table] = [a.split("=", 1)[1] for a in argv
+                   if a.startswith(f"permissions.{providers.CODEX_PROFILE}.filesystem=")]
+        assert tomllib.loads(f"t={table}")["t"][path] == "read"
+        ctx.mode = "doc_question"     # it may run no command, so it couldn't read the file
+        with pytest.raises(agents.AgentError):
+            cli.command(ctx)
+    else:
+        config_env = next(a for a in argv if a.startswith("OPENCODE_CONFIG_CONTENT="))
+        rules = json.loads(config_env.split("=", 1)[1])["permission"]["external_directory"]
+        assert rules[os.path.realpath(folder) + "/*"] == "allow" and os.listdir(folder) == [os.path.basename(path)]
+        set_local(worktree, "permission_policy", "on")
+        monkeypatch.setenv(opencode.UNASKED_ENV, "1")
+        assert agents.permission_request_decision(db, db.get_agent("w1"), {
+            "tool": "read", "args": {"filePath": path}}, provider="opencode") is None
+    providers.forget_tasks("w1")
+    assert not os.path.exists(path)
 
 
 @pytest.mark.parametrize("task, inline", [

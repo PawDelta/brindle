@@ -18,6 +18,7 @@ import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { ago } from "../../../components/ProviderConnect";
 import { ChevronRightIcon, CommentIcon } from "../../../components/icons";
 import { StateMark } from "../../../components/StateMark";
+import { shortcut } from "../../../lib/platform";
 import { button, field, label, main, quiet } from "../../../components/ui";
 import { WorkItems, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
@@ -264,7 +265,7 @@ export function DraftCard({ draft, number, stale, busy, text, pickedMentions, on
         <button type="submit" className={`${draft.kind === "suggest" ? main : button} text-xs`} disabled={!ready || busy}>{asComment ? "Send as comment" : words.send}</button>
         <button type="button" className={`${quiet} text-xs`} onClick={onCancel}>{draft.kind === "suggest" ? "Discard" : "Cancel"}</button>
         <span className="flex-1" />
-        <kbd className="rounded-sm border border-line-strong px-1 font-mono text-[10.5px] text-ink-3">⌘↵</kbd>
+        <kbd className="rounded-sm border border-line-strong px-1 font-mono text-[10.5px] text-ink-3">{shortcut("⌘↵")}</kbd>
       </div>
     </form>
   );

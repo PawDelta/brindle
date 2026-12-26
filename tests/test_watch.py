@@ -280,7 +280,43 @@ def test_errors_go_to_a_log_file_not_over_the_screen(brindle_home, capsys):
     assert "boom" not in capsys.readouterr().err
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
+@pytest.mark.skipif(sys.platform != "win32", reason="drives the dashboard through a Windows console and PDCurses")
+@pytest.mark.slow("runs the dashboard in a console of its own, fed real console input")
+@pytest.mark.variant("the real PDCurses dashboard and its wheel mask: only Windows runs it")
+def test_the_dashboard_draws_and_answers_in_a_windows_console(db, tmp_path):
+    """With windows-curses the real dashboard draws in a console, and answers
+    keys, the mouse wheel, a click, a resize and the keypad's Enter, whose
+    attach leaves curses and comes back; inside a psmux pane the attach says
+    why not (tests/watch_console.py)."""
+    import json
+    from pathlib import Path
+
+    import watch_console
+
+    from brindle import spawn
+    from brindle.db import Agent, Workspace
+
+    db.add_workspace(Workspace("w", str(tmp_path), "w", "main", "main", None, str(tmp_path), "s", "", 0))
+    for i in range(40):     # more rows than the console has, so there is something to scroll
+        db.add_agent(Agent(f"agent{i:02}", "w", "developer", "claude", None, "interactive", "idle",
+                           f"%{i}", None, 0))
+    out = tmp_path / "console.json"
+    child = spawn.start([sys.executable, str(Path(watch_console.__file__)), "drive", str(out)],
+                        creationflags=0x10)     # CREATE_NEW_CONSOLE
+    try:
+        code = child.wait(60)
+    finally:
+        child.kill()
+    assert out.exists(), f"the console child ended with {code} and reported nothing"
+    result = json.loads(out.read_text(encoding="utf-8"))
+    stacks = out.with_suffix(".stacks")
+    seen = "\n".join([f"exit {code}, passed {result['passed']}", *result["screen"], *result["waited"],
+                      str(result["error"]),
+                      result["log"], stacks.read_text() if stacks.exists() else ""])
+    assert result["passed"] == watch_console.STEPS, seen
+    assert result["error"] is None and result["started"] is True and "Traceback" not in result["log"], seen
+
+
 def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
     """An idle minute (30 ticks 2 s apart, a minute rollover, one outside commit) skips quiet ticks."""
     import collections
@@ -321,7 +357,6 @@ def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
     assert seen[2] == seen[1] and seen[3] == seen[2] + 1  # idle: nothing; the commit: a refresh
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
 def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brindle_home, tmp_path, monkeypatch):
     """A quiet sidebar reads the view once, not on every 10 s tick, and the tmux look
     is out of reach here, so only what can change reads. Over a minute of ticks
@@ -419,7 +454,6 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
     assert [dirty for at, dirty in reads if at >= marks["restored"]] == [reads[3][1]]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
 @pytest.mark.variant("a stage that lands between git's count and the fingerprint taken after it")
 def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_path, monkeypatch):
     """A file staged after the view counted its worktree, but before the sidebar
@@ -506,7 +540,6 @@ def _repo_on_main(tmp_path, monkeypatch):
     return repo
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")
 @pytest.mark.variant("a base that is missing, or comes back while git is failing on it")
 def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_path, monkeypatch):
     """A worktree whose base names no commit fails without git: the baseline its
@@ -514,8 +547,6 @@ def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_pa
     and a ref move (a new stamp) reads again. A base restored while git was failing
     on it is not what the read showed: that baseline differs from the live stamp.
     So does a checkout removed right after its count, until a read shows it gone."""
-    import shutil
-
     from brindle import git, status_cache, view
     from brindle.db import Workspace
     repo = _repo_on_main(tmp_path, monkeypatch)
@@ -542,13 +573,12 @@ def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_pa
     ws = Workspace("w", str(repo), "w", "worktree", "main", "main", str(repo), None, "", 0)
     shown = [{"path": ws.path, "base_branch": ws.base_branch}]
     assert view.git_counts(ws).dirty == 0
-    shutil.rmtree(repo)
+    repo.rename(tmp_path / "removed")   # not rmtree: Windows won't delete git's read-only objects
     assert watch._git_observed(shown) != watch._git_stamp(shown)
     assert view.git_counts(ws).dirty is None
     assert watch._git_observed(shown) == watch._git_stamp(shown)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")
 @pytest.mark.variant("a count that comes due between the view's read and the idle check")
 def test_a_safety_look_due_after_the_view_read_is_a_change(brindle_home, tmp_path, monkeypatch):
     """A count that was fresh when the view read it, and came due before the idle

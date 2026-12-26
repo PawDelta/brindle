@@ -503,8 +503,10 @@ def _github_check() -> list[Check]:
 
 
 def _sidebar_check() -> list[Check]:
-    return [Check(OK, "sidebar",
-                  "`brindle sidebar` (or prefix S in tmux) brings a lost sidebar back to the session you're in")]
+    from brindle import tmux
+
+    key = " (or prefix S in tmux)" if tmux.DIALECT.hooks else ""
+    return [Check(OK, "sidebar", f"`brindle sidebar`{key} brings a lost sidebar back to the session you're in")]
 
 
 def _update_check() -> list[Check]:

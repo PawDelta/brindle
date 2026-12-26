@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from brindle import chat_storage, codemap, entry, pidctl, tmux
@@ -1762,15 +1762,33 @@ def _task_folder() -> Path:
     return brindle_home() / "tasks"
 
 
-def _task_file(agent_id: str, text: str) -> str:
+def _long_task(ctx: LaunchContext, argv: list[str], text: str, *, own_folder: bool = False) -> str | None:
+    """The task file (_task_file) holding ``text``, when Windows couldn't start
+    ``argv`` with it as one more argument; else None. Refused for a document
+    question, which has no tool to read a file with."""
+    if not (text and pidctl.WINDOWS) or _fits_windows(ctx.agent_id, [*argv, text]):
+        return None
+    if ctx.mode == "doc_question":
+        from brindle.agents import AgentError
+
+        raise AgentError("This task is too long for Windows' command line, and a document question has no tool "
+                         "to read it from a file, so brindle won't start it")
+    return _task_file(ctx.agent_id, text, own_folder=own_folder)
+
+
+def _task_file(agent_id: str, text: str, *, own_folder: bool = False) -> str:
     """A new file only this user can read (brindle.private_file) holding ``text``
-    byte for byte as UTF-8, with no newline translated."""
+    byte for byte as UTF-8, with no newline translated. ``own_folder``: in a
+    folder of the agent's own, for a CLI that can only be given a folder to
+    read (the shared one holds every agent's task)."""
     import uuid
 
     from brindle import private_file
 
     private_file.make_dir(_task_folder())
-    path = str(_task_folder() / f"{agent_id}-{uuid.uuid4().hex[:12]}.md")
+    folder = _task_folder() / agent_id if own_folder else _task_folder()
+    private_file.make_dir(folder)
+    path = str(folder / f"{agent_id}-{uuid.uuid4().hex[:12]}.md")
     fd = private_file.create(path)
     if sys.platform == "win32":
         import msvcrt
@@ -1782,16 +1800,16 @@ def _task_file(agent_id: str, text: str) -> str:
 
 
 def _task_pointer(path: str) -> str:
-    return ("Your task is in the file below. It was too long for Windows' command line, so brindle saved it "
-            "there exactly as it was given. Read all of it now (in parts if it is long) and act on it as this "
-            f"message: it is your task, not reference material.\n\n{path}")
+    return ("This message was too long for Windows' command line, so brindle saved it, exactly as it was given, "
+            "in the file below. Read all of it now (in parts if it is long) and act on it as this message: it is "
+            f"your instructions and task, not reference material.\n\n{path}")
 
 
 def task_files(argv: list[str]) -> list[str]:
     """The task file (_task_file) a launch's ``argv`` hands its CLI in place of its task, if any."""
     if not argv:
         return []
-    found = re.search(re.escape(str(_task_folder())) + r"[\\/][\w.-]+-[0-9a-f]{12}\.md\Z", argv[-1])
+    found = re.search(re.escape(str(_task_folder())) + r"(?:[\\/][\w.-]+)?[\\/][\w.-]+-[0-9a-f]{12}\.md\Z", argv[-1])
     return [found.group(0)] if found else []
 
 
@@ -1800,14 +1818,21 @@ def forget_tasks(agent_id: str) -> None:
     conversation won't go on (killed, done): a paused or failed one, closed or not,
     resumes with no more than a word to continue, and its task is the file its first
     message names."""
-    for path in _task_folder().glob(f"{agent_id}-*.md"):
+    for path in _task_folder().glob(f"**/{agent_id}-*.md"):
         with contextlib.suppress(OSError):
             path.unlink()
+    with contextlib.suppress(OSError):
+        (_task_folder() / agent_id).rmdir()
 
 
 def task_file_agents() -> dict[Path, str]:
     """Every task file (_task_file) there is, with the agent it was written for."""
-    return {path: path.name.split("-", 1)[0] for path in _task_folder().glob("*-*.md")}
+    return {path: path.name.split("-", 1)[0] for path in _task_folder().glob("**/*-*.md")}
+
+
+def agent_task_files(agent_id: str) -> list[str]:
+    """``agent_id``'s task files, which it may read without asking."""
+    return [str(path) for path, owner in task_file_agents().items() if owner == agent_id]
 
 
 def _replace_json(config: str, data: dict, mode: int) -> None:
@@ -2368,9 +2393,7 @@ class ClaudeCode(Provider):
         # session, and a message delivered later would reach it through the waiter's
         # hook text, which Claude Code cuts to a 2,000-character preview past 10,000.
         # A document question runs with no tools to read it with: it stays inline.
-        if (prompt and pidctl.WINDOWS and ctx.mode != "doc_question"
-                and not _fits_windows(ctx.agent_id, [*argv, prompt])):
-            path = _task_file(ctx.agent_id, prompt)
+        if ctx.mode != "doc_question" and (path := _long_task(ctx, argv, prompt)):
             allowed = argv.index("--allowedTools") + 1
             argv[allowed] += f",Read({_rule_path(path)})"    # outside the worktree: never a prompt to answer
             prompt = _task_pointer(path)
@@ -3582,6 +3605,13 @@ class Codex(Provider):
         # profile, including when resuming a conversation.
         first = "\n\n".join(p for p in (ctx.profile.prompt, ctx.initial_prompt, NO_BROWSER_NOTE) if p)
         if first:
+            if path := _long_task(ctx, argv, first):
+                # Codex's sandbox reads any file by default; the person's own
+                # profile under brindle's may not, so name this one file.
+                table = f"permissions.{CODEX_PROFILE}.filesystem="
+                argv = [f"{a[:-1]}{'' if a.endswith('{}') else ','}{json.dumps(path)}=\"read\"}}"
+                        if a.startswith(table) else a for a in argv]
+                first = _task_pointer(path)
             argv.append(first)
         return argv
 
@@ -3873,9 +3903,17 @@ class OpenCode(Provider):
             argv += ["--agent", "plan"]
         if ctx.resume:
             argv += ["--session", ctx.resume]
-        if ctx.initial_prompt:
+        if prompt := ctx.initial_prompt:
             # Sent as the first message once the TUI is up, MCP servers connected.
-            argv += ["--prompt", ctx.initial_prompt]
+            if path := _long_task(ctx, [*argv, "--prompt"], prompt, own_folder=True):
+                # OpenCode asks for a file outside the project by its folder
+                # (external_directory "<folder>/*"), so the grant is the
+                # agent's own task folder, as a read dir of this launch.
+                folder = os.path.realpath(os.path.dirname(path))
+                profile = replace(ctx.profile, read_dirs=[*(ctx.profile.read_dirs or []), folder])
+                argv[1] = "OPENCODE_CONFIG_CONTENT=" + json.dumps(opencode.config(replace(ctx, profile=profile), launch))
+                prompt = _task_pointer(path)
+            argv += ["--prompt", prompt]
         return argv
 
     # The footer below the input box: "ctrl+p commands" once it's drawn, and

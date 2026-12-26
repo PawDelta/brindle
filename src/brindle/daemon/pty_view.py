@@ -54,6 +54,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from brindle import pidctl, spawn, sweep_timing, tmux
 from brindle.daemon import peer
+from brindle.sidebar_follow import SIDEBAR_COLUMNS
 
 try:
     import fcntl
@@ -411,6 +412,14 @@ def crop_of(panes: str, visible: int, client: tuple[int, int] | None) -> Crop:
                 at_left = min(cursor - panned + 1 - visible, end - visible)
         return Crop(cols, at_left, shown if shown < visible else None)
     return Crop()
+
+
+def sidebar_beside(rows: list[str]) -> tuple[str, int] | None:
+    """The target of the sidebar crop_of would crop from the window ControlView.LAYOUT lists as
+    ``rows``, and its columns with its border."""
+    panes = [row.partition(" ") for row in rows]
+    cols = crop_of("\n".join(rest.replace(" ", "\t") for _, _, rest in panes), 1, None).cols
+    return next(((target, cols) for target, _, rest in panes if cols and not rest.startswith(" ")), None)
 
 
 def crop_now(server: list[str], view: str, visible: int, client: int | None, binary: str) -> Crop | None:
@@ -855,7 +864,8 @@ class ControlView:
     PtyView's methods. It has no session, prefix, key table or crop of its own:
     the pane's output comes as the program wrote it, what is typed goes to the pane
     byte for byte, and the client sizes the pane's window alone. While it is open the
-    window is no larger than it (psmux takes the smallest of its control clients').
+    window is no larger than it (psmux takes the smallest of its control clients'),
+    but for the columns of a sidebar beside the pane, which the view doesn't show.
 
     A view starts from the screen as capture-pane gives it. psmux sends a first
     control client what it kept of the pane's output before (up to 64 KB), only once
@@ -880,9 +890,14 @@ class ControlView:
     for REDRAW_WAIT the pane is seeded again whenever it has printed and is still, until
     the redraw is found (repeated); the earlier copy of what it repeats isn't shown again."""
 
+    # The window's panes: what crop_of reads, after each pane's own target. A space between: @brindle_sidebar has none.
+    LAYOUT = f"#{{session_id}}:.#{{pane_id}}\t{LAYOUT_FORMAT}".replace("\t", " ")
+
     def __init__(self, dialect: tmux.Psmux, proc: subprocess.Popen, window: str, pane: str,
-                 size: tuple[int, int], width: int) -> None:
+                 size: tuple[int, int], width: int, sidebar: tuple[str, int] | None = None) -> None:
         self.dialect, self.proc, self.window, self.pane, self.size = dialect, proc, window, pane, size
+        self._sidebar = sidebar                     # brindle's sidebar beside the pane (sidebar_beside)
+        self._looked = time.monotonic()             # when look last asked for the layout
         self.view = f"control-{proc.pid}"
         self.last_input = 0.0
         self._width = width                         # the pane's columns now
@@ -921,12 +936,13 @@ class ControlView:
             # psmux answers for the active pane when the target is gone.
             if target[0] in "%@" and target not in (window, pane):
                 raise ViewError(f"the pane isn't there: {target}")
+            layout = tmux._tmux("list-panes", "-t", window, "-F", cls.LAYOUT, check=False, server=name).stdout.splitlines()
             dialect.keep_no_view_log()
             env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "PSMUX_SESSION")}
             proc = spawn.start(dialect.view_command(session, name), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, env=env,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            view = cls(dialect, proc, window, pane, (_clamp(cols), _clamp(rows)), int(width))
+            view = cls(dialect, proc, window, pane, (_clamp(cols), _clamp(rows)), int(width), sidebar_beside(layout))
             view.fit()
             return view
         except (tmux.TmuxError, spawn.Busy, OSError, ValueError) as e:
@@ -945,10 +961,12 @@ class ControlView:
         self.proc.stdin.flush()
 
     def _ask(self, *replies: str) -> None:
-        """Ask for the pane's ``state``, ``screen`` or its screen ``before`` a resize: the reader reads the replies."""
+        """Ask for the pane's ``state``, ``screen`` or its screen ``before`` a resize, or its window's ``layout``:
+        the reader reads the replies."""
         target = self.dialect.native(self.pane)
         capture = ("capture-pane", "-e", "-p", "-S", "-", "-t", target)    # its history too
         commands = {"state": ("display-message", "-p", "-t", target, f"'{STATE_FORMAT}'"),
+                    "layout": ("list-panes", "-t", self.dialect.native(self.window), "-F", f"'{self.LAYOUT}'"),
                     "screen": capture, "before": capture}
         try:
             with self._lock:
@@ -1043,6 +1061,8 @@ class ControlView:
                         self._redraw = (start, now(), REDRAW_SEEDS, self._settled_writes)
                     log.debug("brindle: %s resized to %s with %d rows of history", self.view, self.size, len(self._history))
                     self._sized()
+                elif reply == "layout":
+                    self._laid_out([row.decode(errors="replace") for row in body])
                 elif reply == "screen":
                     asking = False
                     hurry = wanted is not None and not showing and now() - wanted > STILL_MAX
@@ -1056,7 +1076,7 @@ class ControlView:
                 block = (line.rstrip().replace(b"%begin", b"%end", 1), reply, [])
                 continue
             if line.startswith((b"%layout-change ", b"%window-close ")):
-                self._ask("state")
+                self._ask("state", "layout")
                 continue
             output = self.dialect.view_output(line)
             if output is None or output[0] != self._own:
@@ -1166,13 +1186,30 @@ class ControlView:
         size sent (_sized)."""
         with self._lock:
             self.size = (_clamp(cols), _clamp(rows))
-            if self._settle is not None:
-                self._settle.cancel()
-            self._sizing = True
-            self._settle = later(SETTLE, self._settled, (self._settle_count + 1,))
-            self._settle_count += 1
-            self._settle.daemon = True
-            self._settle.start()
+            self._resize()
+
+    def _resize(self) -> None:
+        """The window is to be sized to the view, once that has stood SETTLE (the lock held)."""
+        if self._settle is not None:
+            self._settle.cancel()
+        self._sizing = True
+        self._settle = later(SETTLE, self._settled, (self._settle_count + 1,))
+        self._settle_count += 1
+        self._settle.daemon = True
+        self._settle.start()
+
+    def _laid_out(self, rows: list[str]) -> None:
+        """What LAYOUT says of the window now. Its size is the view's and the sidebar's: it is sized
+        again when the sidebar came or went (or was zoomed out of sight, or shown again), or when a
+        narrower one left the pane wider than the view."""
+        if not any(row.startswith(f"{self.dialect.native(self.pane)} ") for row in rows):
+            return      # no answer, or the pane has gone, which its state says
+        sidebar = sidebar_beside(rows)
+        with self._lock:
+            before, self._sidebar = self._sidebar, sidebar
+            came_or_went = (before and before[0]) != (sidebar and sidebar[0])
+            if came_or_went or sidebar != before and self._width > self.size[0]:
+                self._resize()
 
     def _settled(self, count: int) -> None:
         with self._lock:
@@ -1200,9 +1237,17 @@ class ControlView:
             self._fit()
 
     def _fit(self) -> None:
-        """fit, the lock held. A default-size change (no window named) would size every window of the session."""
+        """fit, the lock held. A default-size change (no window named) would size every window of the session.
+        A window with a sidebar is wider by it, as PtyView's client is, for the pane to have the view's columns.
+        psmux scales both panes with the window, so the sidebar's percent is sent right behind the size."""
         window = self.dialect.native(self.window).partition(":")[2]
-        self._send(("refresh-client", "-C", f"{window}:{self.size[0]}x{self.size[1]}"))
+        cols, rows = self.size
+        if self._sidebar is None:
+            self._send(("refresh-client", "-C", f"{window}:{cols}x{rows}"))
+            return
+        wide, percent = self.dialect.beside_sidebar(cols, SIDEBAR_COLUMNS)
+        self._send(("refresh-client", "-C", f"{window}:{_clamp(wide)}x{rows}"),
+                   ("resize-pane", "-t", self._sidebar[0], "-x", str(percent)))
 
     def take(self) -> None:
         """The person is at the view: the window is sized to it, unless a size of its own is on its way."""
@@ -1210,11 +1255,16 @@ class ControlView:
             self.fit()
 
     def _crop(self) -> Crop:
-        """No columns hidden: there is no sidebar. The pane's, when fewer than the view's."""
+        """No columns hidden: only the pane's own output is shown, never a sidebar beside it.
+        The pane's, when fewer than the view's."""
         return Crop(width=self._width if self._width < self.size[0] else None)
 
     def look(self) -> Crop | None:
-        """The crop, when it has changed: psmux says when the window's layout does."""
+        """The crop, when it has changed: psmux says when the window's layout does, but not when
+        a pane in it is tagged the sidebar, so the layout is asked for each CROP_SECONDS besides."""
+        if time.monotonic() - self._looked >= CROP_SECONDS:
+            self._looked = time.monotonic()
+            self._ask("layout")
         crop = self._crop()
         if crop == self.crop:
             return None

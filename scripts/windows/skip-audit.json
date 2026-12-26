@@ -4,11 +4,12 @@
   "id": 47962336353,
   "branch": "main",
   "commit": "2fe9acf9",
-  "skipped": 118
+  "skipped": 110,
+  "edited_since": "The run skipped 118. The dashboard and the terminal sidebar came to Windows after it: 8 of their tests run there now and were taken out, and the reasons of the others were rewritten by hand."
  },
  "elsewhere_counts": null,
  "counts": {
-  "feature-absent": 110,
+  "feature-absent": 102,
   "also-skipped-elsewhere": 8,
   "blocked": 0,
   "could-run": 0
@@ -306,13 +307,7 @@
    "test": "tests/test_chat_ctrl_c.py::test_ctrl_c_reaches_the_chat_after_a_drag_left_it_in_copy_mode",
    "reason": "a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty",
    "class": "feature-absent",
-   "why": "The fix is brindle's copy-mode key bindings, checked through a real attached tmux client on a pty. psmux is sent no bind-key (conformance.json: 'bind-key ...' off-on-windows), the left sidebar split it uses is off too, and Windows has no pty."
-  },
-  {
-   "test": "tests/test_chat_selection.py::test_toggle_sidebar_hides_and_restores",
-   "reason": "psmux has no in-terminal sidebar to hide (Psmux.sidebar; toggle_sidebar is off-on-windows in scripts/windows/conformance.json)",
-   "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+   "why": "The fix is brindle's copy-mode key bindings, checked through a real attached tmux client on a pty. psmux is sent no bind-key (conformance.json: 'bind-key ...' off-on-windows), and Windows has no pty."
   },
   {
    "test": "tests/test_codemap.py::test_graphify_single_flight",
@@ -653,73 +648,43 @@
    "test": "tests/test_sessions.py::test_a_resumed_chat_is_shown_with_its_conversation_and_sidebar",
    "reason": "a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty",
    "class": "feature-absent",
-   "why": "A real tmux client on a pty showing the chat beside its sidebar: no pty on Windows, and the sidebar split is off on psmux (conformance.json: 'split-window -d -h -b ...' off-on-windows)."
+   "why": "A real tmux client on a pty showing the chat beside its sidebar: no pty on Windows, where test_sidebar_persist.py's test_on_psmux_the_sidebar_keeps_its_own_place covers the sidebar."
   },
   {
    "test": "tests/test_sidebar_logo.py::test_pane_style_background_beats_osc11",
    "reason": "the sidebar's braid image is not supported on Windows yet: sidebar_logo.probe raises NotImplementedError there (no termios)",
    "class": "feature-absent",
-   "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises NotImplementedError there (no termios); psmux has no sidebar pane to run it in."
-  },
-  {
-   "test": "tests/test_sidebar_nav.py::test_sidebar_survives_a_resize_that_leaves_a_frame_off_screen_and_an_unexpected_error",
-   "reason": "curses sidebar: watch.run refuses on Windows (no curses module)",
-   "class": "feature-absent",
-   "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises NotImplementedError there (no termios); psmux has no sidebar pane to run it in."
-  },
-  {
-   "test": "tests/test_sidebar_nav.py::test_watch_wheel_down_scrolls_under_ncurses_mouse_version_1",
-   "reason": "curses sidebar: watch.run refuses on Windows (no curses module)",
-   "class": "feature-absent",
-   "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises NotImplementedError there (no termios); psmux has no sidebar pane to run it in."
-  },
-  {
-   "test": "tests/test_sidebar_persist.py::test_a_dismissed_sidebar_stays_gone_until_a_relaunch",
-   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
-   "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+   "why": "The sidebar's logo image: sidebar_logo.probe raises NotImplementedError on Windows (no termios), and the sidebar draws without it."
   },
   {
    "test": "tests/test_sidebar_persist.py::test_a_stranded_sidebar_comes_home_to_the_attached_root_session",
-   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "reason": "psmux runs each session as a process of its own: no pane moves to another (Psmux.place_sidebar)",
    "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
-  },
-  {
-   "test": "tests/test_sidebar_persist.py::test_follow_moves_a_sidebar_left_alone_in_its_window",
-   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
-   "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+   "why": "Moves the sidebar to another session. psmux runs each session as a process of its own, so no pane leaves its session (Psmux.place_sidebar refuses)."
   },
   {
    "test": "tests/test_sidebar_persist.py::test_removing_a_workspace_rescues_the_sidebar",
-   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "reason": "psmux runs each session as a process of its own: no pane moves to another (Psmux.place_sidebar)",
    "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
-  },
-  {
-   "test": "tests/test_sidebar_persist.py::test_second_supervisor_in_the_same_repo_gets_its_own_sidebar",
-   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
-   "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+   "why": "Moves the sidebar to another session. psmux runs each session as a process of its own, so no pane leaves its session (Psmux.place_sidebar refuses)."
   },
   {
    "test": "tests/test_sidebar_persist.py::test_sidebar_follow_stays_with_the_person_when_an_unwatched_session_changes_window",
-   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "reason": "psmux runs each session as a process of its own: no pane moves to another (Psmux.place_sidebar)",
    "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+   "why": "Moves the sidebar to another session. psmux runs each session as a process of its own, so no pane leaves its session (Psmux.place_sidebar refuses)."
   },
   {
    "test": "tests/test_sidebar_persist.py::test_sidebar_here_pulls_it_from_another_session",
-   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "reason": "psmux runs each session as a process of its own: no pane moves to another (Psmux.place_sidebar)",
    "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+   "why": "Moves the sidebar to another session. psmux runs each session as a process of its own, so no pane leaves its session (Psmux.place_sidebar refuses)."
   },
   {
    "test": "tests/test_sidebar_persist.py::test_sidebar_killed_with_a_workers_session_comes_back_in_the_root_session",
-   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "reason": "psmux runs each session as a process of its own: no pane moves to another (Psmux.place_sidebar)",
    "class": "feature-absent",
-   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+   "why": "Moves the sidebar to another session. psmux runs each session as a process of its own, so no pane leaves its session (Psmux.place_sidebar refuses)."
   },
   {
    "test": "tests/test_spawn.py::test_spawn_overload_and_request_deadline[hung-up-sidebar-read]",
@@ -789,22 +754,10 @@
    "why": "tmux's AF_UNIX socket files: psmux keeps none, and tmux.socket_dir raises there."
   },
   {
-   "test": "tests/test_upgrade.py::test_an_upgraded_sidebar_runs_again_in_its_pane",
-   "reason": "the curses sidebar re-exec: Windows has no curses and watch.run refuses there",
-   "class": "feature-absent",
-   "why": "The curses sidebar re-executing itself after an upgrade: Windows has no curses sidebar and no exec in place (a new install starts beside the old one)."
-  },
-  {
    "test": "tests/test_upgrade.py::test_sidebar_upgrade_waits_for_the_new_install_instead_of_exiting",
-   "reason": "exec in place and the curses sidebar: Windows starts the new install beside itself and has no curses",
+   "reason": "exec in place: Windows runs the new install under this process instead (spawn.in_console)",
    "class": "feature-absent",
-   "why": "The curses sidebar re-executing itself after an upgrade: Windows has no curses sidebar and no exec in place (a new install starts beside the old one)."
-  },
-  {
-   "test": "tests/test_watch.py::test_idle_sidebar_ticks_do_no_work",
-   "reason": "curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)",
-   "class": "feature-absent",
-   "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises NotImplementedError there (no termios); psmux has no sidebar pane to run it in."
+   "why": "Waits for an exec in place that fails while the old install is gone: Windows has none, and runs the new install under the old process (spawn.in_console)."
   }
  ]
 }

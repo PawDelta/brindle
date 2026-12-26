@@ -14,6 +14,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { DaemonError, type DaemonClient, type Repo } from "../api/client";
 import type { OpenUrl, PickFolder } from "../api/open";
 import { plain } from "../api/wording";
+import { machine } from "../lib/platform";
 import { useJob } from "../screens/Branch/useJob";
 import { GithubConnectCard, githubReady, useGithub } from "./GithubConnect";
 import { FolderIcon, LinkIcon } from "./icons";
@@ -259,7 +260,7 @@ export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = fals
       <div className="grid gap-s2 sm:grid-cols-2">
         <section className={`${card} flex flex-col gap-s1 p-s2`} aria-label="Open a folder">
           <p className="font-semibold">Open a folder</p>
-          <p className="text-sm text-ink-2">A project already on this Mac: brindle works in it where it is.</p>
+          <p className="text-sm text-ink-2">A project already on this {machine()}: brindle works in it where it is.</p>
           {!plainFolder && (
             <div className="mt-auto pt-s1">
               <button type="button" className={button} disabled={!pickFolder || opening || busy} onClick={() => void openFolder()}>
@@ -370,7 +371,7 @@ function Rows({ cloneOpen, openButton, openProblems, clone }: { cloneOpen: boole
       <section className="flex items-start gap-3 border-t border-line p-s2" aria-label="Open a folder">
         <FolderIcon size={20} className="mt-0.5 shrink-0 text-ink-2" />
         <div className="flex min-w-0 flex-1 flex-col items-start">
-          <div className="font-medium">A folder on this Mac</div>
+          <div className="font-medium">A folder on this {machine()}</div>
           {!cloneOpen && <p className="mb-3 mt-0.5 text-xs text-ink-3">brindle works in it where it is.</p>}
           {openButton}
           <div className="mt-s1 flex flex-col items-start gap-s1 empty:hidden">{openProblems}</div>

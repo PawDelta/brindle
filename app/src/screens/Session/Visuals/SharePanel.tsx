@@ -6,6 +6,7 @@
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import type { DocScope, LibraryPerson, Plan, PolicyPreviewRow, ShareAccess, ShareAccessLevel, ShareQueued } from "../../../api/client";
+import { machine } from "../../../lib/platform";
 import type { PlanGateRowDTO } from "../../../api/schema";
 import type { Writes } from "./PlanReader";
 import { displayName, initials } from "./PlanCards";
@@ -508,7 +509,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
           <AccessOptions level={adding.access} onSelect={(next) => setAdding({ ...adding, access: next })} />
           <button className="mi box sep" role="menuitemcheckbox" aria-checked={adding.signOff} onClick={() => setAdding({ ...adding, signOff: !adding.signOff })}>
             <i className={`bx ${adding.signOff ? "on" : ""}`} aria-hidden>{adding.signOff && <ShareCheck />}</i><span className="grow">Must approve<span className="mx"> · the build waits for {firstWord(adding.name)}</span></span></button>
-          {!listed && <p className="hint up">{access?.kept_here === false ? "Adding them shares this plan: it is saved to your Library on brindle servers." : "Adding them shares this plan: it is uploaded from this Mac to brindle servers. Your other plans stay here."}</p>}
+          {!listed && <p className="hint up">{access?.kept_here === false ? "Adding them shares this plan: it is saved to your Library on brindle servers." : `Adding them shares this plan: it is uploaded from this ${machine()} to brindle servers. Your other plans stay here.`}</p>}
           <div className="acts"><button className="sp-btn q" onClick={() => setAdding(null)}>Cancel</button>
             <button className="sp-btn main" data-testid="share-add-confirm" disabled={!accessReady || onPlan.has(adding.sub) || busy[`person:${adding.sub}`]?.state === "saving"} onClick={add}>Add {firstWord(adding.name)}</button></div>
         </div>
@@ -554,7 +555,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {rules?.plan === plan.id && rules.rev === plan.rev && rules.rows.length > 0 && <><div className="lab"><b>{org} asks for</b></div><PolicyPreview rows={rules.rows} /></>}
         {target && <p className="hint" data-testid="share-upload">{access?.kept_here === false
           ? "Sharing saves this plan to your Library on brindle servers."
-          : "This plan is kept on this Mac. Sharing uploads this one plan to brindle servers; your other plans stay here."}</p>}
+          : `This plan is kept on this ${machine()}. Sharing uploads this one plan to brindle servers; your other plans stay here.`}</p>}
       </>}
     </section>
     {children}

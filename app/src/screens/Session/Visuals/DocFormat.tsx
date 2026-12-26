@@ -7,6 +7,7 @@
    bar acts on the last one focused, keeping the selection: its buttons never take the focus. */
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { shortcut } from "../../../lib/platform";
 
 export type FormatCommand = "bold" | "italic" | "h1" | "h2" | "h3" | "ul" | "ol" | "link" | "quote" | "code";
 
@@ -145,14 +146,14 @@ export function textareaTarget(el: HTMLTextAreaElement | null, onChange: (value:
 }
 
 const BUTTONS: { command: FormatCommand; title: string; face: ReactNode; gap?: boolean }[] = [
-  { command: "bold", title: "Bold (⌘B)", face: <b>B</b> },
-  { command: "italic", title: "Italic (⌘I)", face: <i className="font-serif text-sm">I</i> },
+  { command: "bold", title: `Bold (${shortcut("⌘B")})`, face: <b>B</b> },
+  { command: "italic", title: `Italic (${shortcut("⌘I")})`, face: <i className="font-serif text-sm">I</i> },
   { command: "h1", title: "Heading 1", face: "H1", gap: true },
   { command: "h2", title: "Heading 2", face: "H2" },
   { command: "h3", title: "Heading 3", face: "H3" },
   { command: "ul", title: "Bulleted list", gap: true, face: <svg viewBox="0 0 16 16" className="size-3.5 fill-none stroke-current stroke-[1.5]" strokeLinecap="round"><path d="M6 4h8M6 8h8M6 12h8" /><circle cx="2.8" cy="4" r=".7" /><circle cx="2.8" cy="8" r=".7" /><circle cx="2.8" cy="12" r=".7" /></svg> },
   { command: "ol", title: "Numbered list", face: <svg viewBox="0 0 16 16" className="size-3.5 fill-none stroke-current stroke-[1.5]" strokeLinecap="round" strokeLinejoin="round"><path d="M6.5 4h7.5M6.5 8h7.5M6.5 12h7.5M2 3l1-.6V6M2 10.2c.3-.5 1.8-.6 1.8.3 0 .7-1.8 1.4-1.8 2.3h1.9" /></svg> },
-  { command: "link", title: "Link (⌘K)", gap: true, face: <svg viewBox="0 0 16 16" className="size-3.5 fill-none stroke-current stroke-[1.5]" strokeLinecap="round"><path d="M6.8 9.2a2.6 2.6 0 003.7 0l2.2-2.2a2.6 2.6 0 00-3.7-3.7l-.8.8M9.2 6.8a2.6 2.6 0 00-3.7 0L3.3 9a2.6 2.6 0 003.7 3.7l.8-.8" /></svg> },
+  { command: "link", title: `Link (${shortcut("⌘K")})`, gap: true, face: <svg viewBox="0 0 16 16" className="size-3.5 fill-none stroke-current stroke-[1.5]" strokeLinecap="round"><path d="M6.8 9.2a2.6 2.6 0 003.7 0l2.2-2.2a2.6 2.6 0 00-3.7-3.7l-.8.8M9.2 6.8a2.6 2.6 0 00-3.7 0L3.3 9a2.6 2.6 0 003.7 3.7l.8-.8" /></svg> },
   { command: "quote", title: "Quote", face: <svg viewBox="0 0 16 16" className="size-3.5 fill-none stroke-current stroke-[1.5]" strokeLinecap="round"><path d="M3 3.5v9M6.5 5.5H13M6.5 8H13M6.5 10.5h4.5" /></svg> },
   { command: "code", title: "Code", face: <svg viewBox="0 0 16 16" className="size-3.5 fill-none stroke-current stroke-[1.5]" strokeLinecap="round" strokeLinejoin="round"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" /></svg> },
 ];

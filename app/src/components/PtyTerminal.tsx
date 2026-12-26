@@ -90,6 +90,7 @@ import { startupStep } from "../api/startup";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { Crop, History, PtyViewOpener, PtyViewTarget } from "../api/ptyView";
 import { escapeOwned } from "../escape";
+import { onMac } from "../lib/platform";
 import { visualLink } from "../screens/Session/Visuals/client";
 import { VISUAL_LINK, VisualLinkContext } from "../screens/Session/Visuals/link";
 import { message } from "../screens/Session/Visuals/chrome";
@@ -268,9 +269,6 @@ const onScreen = (el: HTMLElement) => document.visibilityState !== "hidden" && e
 /* How long "Copied" shows over the view after a copy reaches the app's clipboard, in ms. */
 export const COPIED_SHOWN = 1500;
 
-/* Whether the keys are a Mac's: ⌘C, ⌘V through the webview's Edit menu (Tauri's default on macOS), Ctrl+C always ^C. */
-const onMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-
 /* A link in the pane, a URL it prints or a program's OSC 8 hyperlink (tmux passes them on): ⌘-clicked (Ctrl-clicked
    off a Mac), as iTerm2 and Ghostty open one, it opens in the system browser. A plain click is the pane's, so a drag
    over a URL copies it; only http(s) links open. A session's brindle://visual/<id> opens that visual in the chat's
@@ -340,6 +338,7 @@ export function PtyTerminal({ at, open, activityClient, copy, paste, attachments
     const el = host.current;
     const inner = box.current;
     if (!el || !inner) return;
+    // A Mac's keys: ⌘C, ⌘V through the webview's Edit menu (Tauri's default on macOS), Ctrl+C always ^C.
     const mac = onMac();
     const follow = linkOpener(() => browsed.current, mac, () => visuals.current);
     const term = new XTerm({

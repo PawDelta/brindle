@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_related, inbox_team, jobs, knowledge,
-                     paths, permission_routing, permissions, prompt_answer, provider_switch, session_sync, sessions, tmux,
+                     paths, permission_routing, permissions, pidctl, prompt_answer, provider_switch, session_sync, sessions, tmux,
                      signin_pause, status_cache, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
@@ -750,7 +750,7 @@ def _media_items(hidden: set[str]) -> list[InboxItemDTO]:
             if interest := missed.hosted_interest(store):
                 note = InboxItemDTO(kind="media_hosting_interest", product=batch.PRODUCT, request_id=interest,
                                     reason="Hosted drafting interest saved", inbox_group="from_team",
-                                    detail="Your interest is saved on this Mac. Hosted drafting is still in development.")
+                                    detail=f"Your interest is saved on {pidctl.THIS_MACHINE}. Hosted drafting is still in development.")
                 if _dismiss_key(note) not in hidden:
                     notes.append(note)
     except (Error, OSError, ValueError, KeyError):

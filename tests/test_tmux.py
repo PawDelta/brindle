@@ -300,6 +300,7 @@ def test_sidebar_stays_pinned_on_a_tmux_without_window_resized(monkeypatch):
         out = {"split-window": "%9\n", "display-message": window[0]}.get(args[0], "")
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     monkeypatch.setattr(tmux, "_tmux", tmux_3_2)
     assert tmux.split_left("@1", "/", ["cat"], {}) == "%9"
     [(pinned, command)] = hooks.items()

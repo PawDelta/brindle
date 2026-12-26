@@ -102,13 +102,17 @@ def defer_to_running(db: DB, root_id: str, pane: str | None, running: str) -> No
             db.set_sidebar_pane(root_id, running)
 
 
-def _agent_for_window(db: DB, ws: Workspace, window: str) -> Agent | None:
+def _agent_for_window(db: DB, ws: Workspace, window: str, windows: dict[str, str] | None = None) -> Agent | None:
+    """``windows``: each pane's window, when a listing already said."""
     # An old paused root can share the workspace (and a stale window id) with
     # the live one: while any agent here is live, only live ones count.
     agents_here = db.list_agents(ws.id)
     agents_here = [a for a in agents_here if a.status not in ("paused", "done")] or agents_here
     for agent in agents_here:
-        if agent.tmux_window and tmux.pane_window(agent.tmux_window) == window:
+        if not agent.tmux_window:
+            continue
+        at = tmux.pane_window(agent.tmux_window) if windows is None else windows.get(agent.tmux_window)
+        if at == window:
             return agent
     return agents_here[0] if agents_here else None
 
@@ -117,7 +121,8 @@ def _valid_sidebar(pane: str | None, root_id: str) -> bool:
     """``pane`` is ``root_id``'s sidebar. A dead one still is: tmux keeps a
     crashed sidebar's pane (see tmux.start_sidebar) while its respawn is on
     the way, or after too many crashes to show the error, and following or
-    replacing it then would start a second sidebar with a fresh restart count."""
+    replacing it then would start a second sidebar with a fresh restart count.
+    On psmux nothing respawns it, and its pane closes with it (Psmux.pane_main)."""
     return (bool(pane) and pane != SIDEBAR_DISMISSED
             and (tmux.window_alive(pane) or tmux.pane_window(pane) is not None)
             and tmux.get_pane_tag(pane, SIDEBAR_TAG) == root_id)
@@ -128,8 +133,10 @@ def _drop_dead_sidebar(pane: str) -> bool:
     sidebar pane left dead by too many crashes, so a fresh one replaces it.
     True if it was. Only once its hook has given up: a pane that is merely
     dead has its respawn on the way, and killing it would cancel that (or
-    the process it just started) and reset its restart count."""
-    if tmux.get_pane_tag(pane, tmux.SIDEBAR_GAVE_UP) != "1":
+    the process it just started) and reset its restart count. Without hooks
+    (psmux) nothing respawns a dead one."""
+    dead = not tmux.DIALECT.hooks and tmux.pane_window_tag(pane, "pane_dead")[1] == "1"
+    if not dead and tmux.get_pane_tag(pane, tmux.SIDEBAR_GAVE_UP) != "1":
         return False
     tmux.kill_pane(pane)
     return True
@@ -169,16 +176,33 @@ def _create_sidebar(db: DB, root_id: str, ws: Workspace, target_pane: str) -> st
     from brindle.providers import brindle_invocation
     from brindle.workspaces import workspace_env
 
+    command = [*brindle_invocation(), "watch", "--sidebar"]
+    # The root rides in the pane's environment (its restarts too): the sidebar
+    # takes its root's lock (running_sidebar) without asking tmux whose it is.
+    env = {**workspace_env(ws), SIDEBAR_ROOT_ENV: root_id}
+    if not tmux.DIALECT.hooks:
+        # Nothing could respawn it: the pane opens on the sidebar itself, held until it is
+        # placed and tagged.
+        command, gate = tmux.gated(command)
+        pane = tmux.split_left(target_pane, ws.path, command, env,
+                               columns=SIDEBAR_COLUMNS, position=_sidebar_position(ws))
+        try:
+            tmux.set_pane_tag(pane, SIDEBAR_TAG, root_id)
+            if tmux.pane_window_tag(pane, SIDEBAR_TAG)[1] != root_id:
+                raise tmux.TmuxError(f"the sidebar's pane {pane} couldn't be tagged")
+            db.set_sidebar_pane(root_id, pane)
+            tmux.open_gate(gate)
+        except BaseException:
+            tmux.kill_pane(pane)        # nothing would find it again
+            raise
+        return pane
     # The pane opens on a stand-in: the sidebar itself starts only once the
     # pane is set to respawn it, so even a crash on startup comes back.
     pane = tmux.split_left(target_pane, ws.path, tmux.SIDEBAR_STAND_IN, {},
                            columns=SIDEBAR_COLUMNS, position=_sidebar_position(ws))
     tmux.set_pane_tag(pane, SIDEBAR_TAG, root_id)
     db.set_sidebar_pane(root_id, pane)
-    # The root rides in the pane's environment (its restarts too): the sidebar
-    # takes its root's lock (running_sidebar) without asking tmux whose it is.
-    tmux.start_sidebar(pane, ws.path, [*brindle_invocation(), "watch", "--sidebar"],
-                       {**workspace_env(ws), SIDEBAR_ROOT_ENV: root_id}, brindle_home() / "sidebar.log")
+    tmux.start_sidebar(pane, ws.path, command, env, brindle_home() / "sidebar.log")
     return pane
 
 
@@ -314,7 +338,10 @@ def rescue_sidebar_from_window(db: DB, agent: Agent) -> None:
         pass
 
 
-def sidebar_follow(db: DB, session: str) -> None:
+def sidebar_follow(db: DB, session: str, pane: str | None = None) -> None:
+    """Bring the sidebar of the root whose window is ``session``'s active one there.
+    With ``pane`` (a sidebar's own SidebarKeeper), only that one is moved: another
+    root's is neither opened nor redrawn for it."""
     ws = db.workspace_by_tmux_session(session)
     if ws is None:
         return
@@ -330,6 +357,8 @@ def sidebar_follow(db: DB, session: str) -> None:
     # and window in one tmux display-message call and leave the pane alone.
     # Skipping a paused-root check here is harmless: no pane is moved.
     sidebar = db.get_sidebar_pane(root_id)
+    if pane is not None and sidebar != pane:
+        return
     if sidebar and sidebar != SIDEBAR_DISMISSED:
         pane_window, pane_tag = tmux.pane_window_tag(sidebar, SIDEBAR_TAG)
         if pane_window == window and pane_tag == root_id:
@@ -347,9 +376,11 @@ def sidebar_follow(db: DB, session: str) -> None:
         if root is None or root.status == "paused":
             return
         sidebar = db.get_sidebar_pane(root_id)
-        if sidebar is None or sidebar == SIDEBAR_DISMISSED:
+        if sidebar is None or sidebar == SIDEBAR_DISMISSED or (pane is not None and sidebar != pane):
             return
         if not _valid_sidebar(sidebar, root_id):
+            if pane is not None:
+                return
             target_pane = tmux.agent_pane_in_window(window, None)
             root_ws = db.get_workspace(root.workspace_id)
             if target_pane and root_ws:
@@ -373,3 +404,35 @@ def sidebar_follow(db: DB, session: str) -> None:
         tmux.move_pane(sidebar, target_pane, SIDEBAR_COLUMNS,
                        _sidebar_position(root_ws) if root_ws else "left")
         _repaint(sidebar)
+
+
+class SidebarKeeper:
+    """What the tmux hooks do for a sidebar, done by its own refresh loop where there are
+    none (Dialect.hooks): it follows the person to the window they went to, and has its
+    size again once its window's changed."""
+
+    def __init__(self, root_id: str, pane: str) -> None:
+        self.root_id, self.pane = root_id, pane
+        # The window it was last sized in, and that window's size: a width the person
+        # gave it since is theirs, as with the hook, which fires on a resize alone.
+        self._fitted: tuple[str, str] | None = None
+
+    def look(self, db: DB) -> None:
+        """One listing while nothing changed. A window gone to during a move is seen by the next look."""
+        place, mux = tmux.sidebar_place(self.pane), tmux.DIALECT
+        if place is None or not isinstance(mux, tmux.Psmux):    # tmux has hooks, and no keeper
+            return
+        if place.window != place.active:
+            ws = db.workspace_by_tmux_session(place.session)
+            agent = _agent_for_window(db, ws, place.active, place.windows) if ws else None
+            # In another root's window it stays where it is. Only the root's recorded sidebar
+            # moves: not one it quit, or another took over from.
+            if agent and root_of(db, agent.id) == self.root_id and db.get_sidebar_pane(self.root_id) == self.pane:
+                sidebar_follow(db, place.session, self.pane)
+            return
+        if place.zoomed or self._fitted == (place.window, place.size):
+            return
+        root = db.get_agent(self.root_id)
+        ws = db.get_workspace(root.workspace_id) if root else None
+        if mux.fit_sidebar(self.pane, SIDEBAR_COLUMNS, _sidebar_position(ws) if ws else "left"):
+            self._fitted = (place.window, place.size)

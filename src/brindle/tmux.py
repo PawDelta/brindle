@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import Callable, Iterable, Iterator, cast
+from typing import IO, Callable, Iterable, Iterator, cast
 
 from brindle import __version__, spawn, sweep_timing
 
@@ -823,6 +823,8 @@ def split_left(target: str, cwd: str, command: list[str], env: dict[str, str],
     """Open a narrow pane to the LEFT of ``target`` (or, for ``position``
     "bottom", a short one under it) running ``command``, keeping focus on
     ``target``. Returns the new pane's id."""
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.open_sidebar(target, cwd, command, env, columns, position)
     env_args = [a for k, v in env.items() for a in ("-e", f"{k}={v}")]
     geometry, axis = _sidebar_geometry(position, columns)
     proc = _tmux(
@@ -1302,6 +1304,8 @@ def move_pane(pane: str, target: str, columns: int = 30, position: str = "left")
     keeps running, and a window holding nothing but the sidebar is no use to
     anyone. Refusing instead would strand the sidebar there, out of sight."""
     spawn.begin_write()     # the move and its hooks run to their end, client or not
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.place_sidebar(pane, target, columns, position)
     old_window = pane_window(pane)
     geometry, axis = _sidebar_geometry(position, columns)
     _tmux("join-pane", "-d", *geometry, "-s", pane, "-t", target, check=False)
@@ -1309,6 +1313,32 @@ def move_pane(pane: str, target: str, columns: int = 30, position: str = "left")
         _unpin_sidebar(old_window)
     size = min(columns, SIDEBAR_BOTTOM_LINES) if position == "bottom" else columns
     _pin_sidebar(target, pane, axis, size)
+
+
+@dataclass(frozen=True)
+class SidebarPlace:
+    """Where a sidebar's pane is (its session, window and that window's size), whether that
+    window is zoomed, and which window of the session is the active one. ``windows``: the
+    window of each pane in the session."""
+    session: str
+    window: str
+    size: str
+    zoomed: bool
+    active: str
+    windows: dict[str, str]
+
+
+def sidebar_place(pane: str) -> SidebarPlace | None:
+    """``pane``'s place, from one listing of its session. None when it can't be told."""
+    fmt = "\t".join(f"#{{{f}}}" for f in ("pane_id", "window_id", "window_active", "window_zoomed_flag",
+                                         "window_width", "window_height", "session_name"))
+    proc = _tmux("list-panes", "-s", "-t", pane, "-F", fmt, check=False)
+    rows = [r for line in proc.stdout.splitlines() if len(r := line.split("\t", 6)) == 7] if proc.returncode == 0 else []
+    active = next((r[1] for r in rows if r[2] == "1"), None)
+    own = next((r for r in rows if r[0] == pane), None)
+    if active is None or own is None:
+        return None
+    return SidebarPlace(own[6], own[1], f"{own[4]}x{own[5]}", own[3] == "1", active, {r[0]: r[1] for r in rows})
 
 
 def window_zoomed(window: str) -> bool:
@@ -1330,7 +1360,12 @@ def toggle_sidebar(pane: str) -> None:
         return
     zoomed = _tmux("display-message", "-p", "-t", window, "#{window_zoomed_flag}", check=False)
     if zoomed.stdout.strip() != "1":
-        _tmux("select-pane", "-t", f"{window}.+", check=False)  # off the sidebar
+        beside = f"{window}.+"
+        if isinstance(DIALECT, Psmux):      # its ids are translated only as a whole target
+            if (chat := agent_pane_in_window(window, pane)) is None:
+                return
+            beside = chat
+        _tmux("select-pane", "-t", beside, check=False)  # off the sidebar
     _tmux("resize-pane", "-Z", "-t", window, check=False)
 
 
@@ -2009,7 +2044,10 @@ class Dialect:
     work on psmux asks ``isinstance(DIALECT, Psmux)`` and uses its method."""
 
     binary = "tmux"
-    sidebar = True                              # the in-terminal sidebar, its key tables, hooks and theme work
+    # Whether hooks fire and key tables work: they pin the sidebar's width, move it to the window
+    # the person goes to and start it again after a crash. Without them its own loop does the first
+    # two (sidebar_follow.SidebarKeeper), and a crashed one closes.
+    hooks = True
     # Whether killing a pane (or its window or session) ends every process started from it, one that
     # left its session and terminal too: tmux only hangs the pane up, psmux ends the process tree.
     kills_pane_tree = False
@@ -2054,7 +2092,7 @@ class Psmux(Dialect):
     tests/test_mux_windows.py has a test for each."""
 
     binary = "psmux"
-    sidebar = False
+    hooks = False
     kills_pane_tree = True
     shells = frozenset({"powershell", "pwsh", "cmd"})
     inherited_window_size = "latest"
@@ -2100,8 +2138,10 @@ class Psmux(Dialect):
              authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
         """One command, in psmux's terms:
 
-        - what is off (``sidebar``) isn't sent, and answers 0 with no output: OFF, and
+        - what is off (``hooks``) isn't sent, and answers 0 with no output: OFF, and
           the window and pane border STYLES;
+        - display-message of a pane or window that has gone fails, as tmux's does: psmux
+          answers for the active one instead (``_asked``);
         - ``native`` is put in for the value of ``-t``/``-s``, and for every id in
           if-shell's command string;
         - a format's ``#{pane_id}`` and ``#{window_id}`` fields come back as ``packed``
@@ -2129,7 +2169,8 @@ class Psmux(Dialect):
             if window is None:
                 return subprocess.CompletedProcess(cmd, 1, "", f"can't find pane: {args[at]}")
             args[at] = window
-        gone = args[args.index("-t") + 1] if name == "kill-window" and "-t" in args[:-1] else ""
+        asked = args[args.index("-t") + 1] if "-t" in args[:-1] else ""
+        gone = asked if name == "kill-window" else ""
         if name == "if-shell":
             args = [a if a.startswith("#{") else re.sub(r"(?<!\S)[%@]\d+(?!\S)", lambda m: self.native(m[0]), a)
                     for a in args]
@@ -2150,7 +2191,22 @@ class Psmux(Dialect):
             return self._sized(base, (name, *args), fmt + 1, input, authorize)
         if name == "list-panes" and "-a" in args:
             return self._all_panes(base, (name, *args), fmt + 1, input, authorize)
+        if name == "display-message" and re.fullmatch(r"[%@]\d+", asked):
+            return self._asked(base, (name, *args), fmt + 1, asked, input, authorize)
         return self.ask(base, (name, *args), fmt + 1, input, authorize)
+
+    def _asked(self, base: list[str], cmd: tuple[str, ...], at: int, target: str, input: str | None,
+               authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
+        """display-message of ``target`` (a packed id), its format argument ``at``: the id
+        of what answered is asked for too, and an answer from anything else is no answer."""
+        own = "#{pane_id}" if target.startswith("%") else "#{window_id}"
+        proc = self.ask(base, (*cmd[:at], f"{cmd[at]}\t{own}", *cmd[at + 1:]), at, input, authorize)
+        if proc.returncode != 0:
+            return proc
+        out, _, answered = proc.stdout.rstrip("\r\n").rpartition("\t")
+        if answered != target:
+            return subprocess.CompletedProcess(proc.args, 1, "", f"can't find {target}")
+        return subprocess.CompletedProcess(proc.args, 0, out + "\n", proc.stderr)
 
     def _all_panes(self, base: list[str], cmd: tuple[str, ...], at: int, input: str | None,
                    authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
@@ -2190,8 +2246,8 @@ class Psmux(Dialect):
                                                f"{', '.join(sorted(missing))}, whose server process runs: no answer in time")
         return subprocess.CompletedProcess(proc.args, 0, stdout, proc.stderr)
 
-    # Not sent: the sidebar's hooks and key tables, and the styles psmux would put on
-    # every window of a session.
+    # Not sent: hooks (those the sidebar needs don't fire) and key tables, and the styles
+    # psmux would put on every window of a session.
     OFF = frozenset({"set-hook", "bind-key", "unbind-key", "source-file"})
     STYLES = frozenset({"window-style", "window-active-style", "pane-border-style", "pane-active-border-style",
                         "pane-border-lines"})
@@ -2231,7 +2287,10 @@ class Psmux(Dialect):
         window behind, dead, and does nothing for it once dead; a pane that shares
         its window goes either way. So a window's only pane is closed with
         kill-window, as tmux closes the window with its last pane. The panes are
-        read right before, so a window with another pane in it is never killed."""
+        read right before, so a window with another pane in it is never killed. For a
+        pane that has gone, kill-pane answers "can't find pane" and closes nothing
+        (as set-option -p and resize-pane do), so one not listed is still sent: its
+        session may only have been too busy to answer."""
         window, count = self._window_of(base, target)
         if window is not None and count == "1":
             return self._send(base, ("kill-window", "-t", self.native(window)), None, authorize)
@@ -2326,7 +2385,7 @@ class Psmux(Dialect):
     START_COMMAND = rf'.*? -I -m brindle\.tmux {AGENT_TAG} "?(?!-["\s])([\w.-]+)"? "?([\w.-]+)'
 
     def pane_argv(self, command: list[str], cwd: str, env: dict[str, str], unset: Iterable[str],
-                  tag: tuple[str, str] | None, launch: str) -> list[str]:
+                  tag: tuple[str, str] | None, launch: str, closes: Path | None = None) -> list[str]:
         """The argv new-window is given instead of ``command``: psmux passes a
         pane's argv through a shell-like pass that drops empty arguments, expands
         ``$x`` and breaks on ``;``, ``&``, ``(x)`` and newlines, and /bin/sh and
@@ -2334,7 +2393,8 @@ class Psmux(Dialect):
         ``[sys.executable, "-I", "-m", "brindle.tmux", AGENT_TAG, agent, launch, <base64url path>]``
         (``-`` for the agent of an untagged pane), the path naming a private JSON
         file in brindle_home()/launch that pane_main reads and deletes: argv, cwd,
-        env, unset, gate, the mux command. ``-I``: the pane may start in a
+        env, unset, gate, the mux command, and ``closes``: the log of a pane that
+        closes once its program ends (a sidebar's). ``-I``: the pane may start in a
         worktree, whose files must not be imported. An interpreter path psmux
         would change (``$``, ``&``, a backtick) is a TmuxError."""
         import base64
@@ -2348,7 +2408,8 @@ class Psmux(Dialect):
         if command[:1] == [self.GATE]:
             gate, command = command[1], command[2:]
         spec = {"argv": command, "cwd": cwd, "env": env, "unset": sorted(unset), "gate": gate,
-                "bin": shutil.which(_bin()) or _bin(), "server": current_server()}
+                "bin": shutil.which(_bin()) or _bin(), "server": current_server(),
+                "closes": str(closes) if closes else None}
         fd, path = private_file.create_temp(self.launch_dir(), "launch-")     # its env may hold keys
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(spec, f)
@@ -2359,6 +2420,7 @@ class Psmux(Dialect):
     GATE = "brindle-gate"       # in front of a held command: this, then the gate's path (gated)
     GATE_POLL = 0.05            # between looks for a gate's file (pane_main), or a killed pane
     GONE_LOOKS = 40             # looks for a killed pane before it counts as still there
+    SIDEBAR_HELD = 60.0         # seconds a sidebar's pane is held at its gate before it closes
 
     @staticmethod
     def launch_dir() -> Path:
@@ -2416,7 +2478,9 @@ class Psmux(Dialect):
         pane (own_pane; nothing starts if the tag can't be set), wait for the
         gate's file, then run the program as its child (run_child) and set
         ``@brindle_exit`` to its status before exiting with it. A pane respawned
-        starts with ``@brindle_exit`` unset."""
+        starts with ``@brindle_exit`` unset. A pane that ``closes`` has its
+        program's stderr in that log, and is killed once the program ended: psmux
+        may keep it otherwise, and a dead sidebar would hold its columns."""
         import base64
         import json
         from contextlib import suppress
@@ -2453,7 +2517,9 @@ class Psmux(Dialect):
         except (OSError, TmuxError):
             pane = None
         target = ("-t", pane or "")
-        option(*target, "remain-on-exit", "on")
+        closes = spec.get("closes")
+        if not closes:
+            option(*target, "remain-on-exit", "on")
         option("-u", *target, "@brindle_exit")
         if agent != "-" and not option(*target, tag, agent):
             print("brindle: this pane could not say whose it is, so nothing was started", file=sys.stderr)
@@ -2461,13 +2527,103 @@ class Psmux(Dialect):
         else:
             if spec["gate"]:
                 gate = Path(spec["gate"])
+                held_since = time.monotonic()
                 while not gate.exists():
+                    if closes and pane is not None and time.monotonic() - held_since > self.SIDEBAR_HELD:
+                        kill_pane(pane)     # what opened it stopped before it was the sidebar
+                        return 1
                     Event().wait(self.GATE_POLL)
                 with suppress(OSError):     # a scanner may hold a new file: leaving it harms nothing
                     gate.unlink()
-            status = self.run_child(spec["argv"], spec["cwd"], env)
+            if not closes:
+                status = self.run_child(spec["argv"], spec["cwd"], env)
+            else:
+                try:
+                    with open(closes, "a", encoding="utf-8") as log_file:
+                        status = self.run_child(spec["argv"], spec["cwd"], env, stderr=log_file)
+                        if status:
+                            log_file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} sidebar exited with status {status}; "
+                                           "its pane closes, and `brindle sidebar` opens it again\n")
+                finally:
+                    if pane is not None:
+                        with suppress(OSError, TmuxError):
+                            kill_pane(pane)     # ends this process too
+                return status       # no pane is left to set an option on
         option(*target, "@brindle_exit", str(status))
         return status
+
+    # ---- the sidebar's pane ----
+
+    def open_sidebar(self, target: str, cwd: str, command: list[str], env: dict[str, str],
+                     columns: int, position: str) -> str:
+        """split-window's ``-b`` puts the new pane on the right, but join-pane's puts it on
+        the left: the sidebar opens in a window of its own and is joined to ``target``'s."""
+        from brindle.config import brindle_home
+
+        session = pane_session(target)
+        if session is None:
+            raise TmuxError(f"can't find pane: {target}")
+        argv = self.pane_argv(command, cwd, env, (), None, uuid.uuid4().hex[:12], brindle_home() / "sidebar.log")
+        pane = _tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={session}:", "-n", "sidebar",
+                     "-c", cwd, "--", *argv).stdout.strip()
+        try:
+            self.place_sidebar(pane, target, columns, position)
+        except BaseException:
+            kill_pane(pane)
+            raise
+        return pane
+
+    def place_sidebar(self, pane: str, target: str, columns: int, position: str) -> None:
+        """Join ``pane`` to ``target``'s window and size it. TmuxError when either isn't
+        there, or is in another session: each is a process of its own, and a pane can't
+        leave it."""
+        windows = dict(line.split("\t", 1) for line in _tmux(
+            "list-panes", "-a", "-F", "#{pane_id}\t#{window_id}", check=False).stdout.splitlines() if "\t" in line)
+        for found in (pane, target):
+            if found not in windows:
+                raise TmuxError(f"can't find pane: {found}")
+        if int(pane[1:]) // self.ID_SPAN != int(target[1:]) // self.ID_SPAN:
+            raise TmuxError("the sidebar can't move to another session on Windows: "
+                            "psmux runs each session as a process of its own")
+        if windows[pane] != windows[target]:
+            _tmux("join-pane", "-d", *(["-v"] if position == "bottom" else ["-h", "-b"]), "-s", pane, "-t", target)
+            if pane_window(pane) != windows[target]:
+                raise TmuxError(f"psmux didn't move the sidebar beside {target}")
+        self.fit_sidebar(pane, columns, position)
+
+    @staticmethod
+    def _percent(size: int, whole: int) -> int:
+        return max(1, round(size * 100 / whole))
+
+    def beside_sidebar(self, columns: int, sidebar: int) -> tuple[int, int]:
+        """How wide a window is for the pane beside its sidebar to have exactly ``columns``, and
+        the percent that gives the sidebar the rest: about ``sidebar``, near enough for
+        fit_sidebar. psmux takes a percent of the window's columns less the border's, rounded down."""
+        nearest = self._percent(sidebar, columns + 1 + sidebar)
+        side, percent = min(((columns * p // (100 - p), p) for p in (nearest, nearest + 1) if p < 100),
+                            key=lambda found: abs(found[0] - sidebar))
+        return columns + 1 + side, percent
+
+    def fit_sidebar(self, pane: str, columns: int, position: str) -> bool:
+        """Give ``pane`` its size: resize-pane reads -x and -y as a PERCENT of the window.
+        Its window is read right before. A zoomed one is left alone, as a resize would
+        unzoom it, and so is a sidebar with no pane beside it. False when it may still
+        need it: its window couldn't be read or is zoomed, or the resize failed."""
+        bottom = position == "bottom"
+        axis, side = ("-y", "height") if bottom else ("-x", "width")
+        proc = _tmux("display-message", "-p", "-t", pane,
+                     f"#{{window_zoomed_flag}}\t#{{window_panes}}\t#{{pane_{side}}}\t#{{window_{side}}}", check=False)
+        zoomed, *numbers = (proc.stdout.strip().split("\t") + [""] * 4)[:4]
+        if proc.returncode != 0 or zoomed == "1" or not all(n.isdigit() for n in numbers):
+            return False
+        panes, now, whole = map(int, numbers)
+        size = min(columns, SIDEBAR_BOTTOM_LINES) if bottom else columns
+        # A percent is whole/100 columns, so the nearest one can be half that off.
+        if panes < 2 or whole <= size or abs(now - size) <= 1 + whole // 200:
+            return True
+        return _tmux("resize-pane", "-t", pane, axis, str(self._percent(size, whole)), check=False).returncode == 0
+
+    # ---- running the program ----
 
     # What cmd.exe, which runs a .cmd or .bat, reads in an argument whatever Popen's quoting.
     CMD_READS = frozenset('\r\n"%&|<>^')
@@ -2494,10 +2650,11 @@ class Psmux(Dialect):
                         return path
         raise FileNotFoundError(f"{name} is not on PATH")
 
-    def run_child(self, argv: list[str], cwd: str, env: dict[str, str]) -> int:
-        """Run ``argv`` in this console to its end. psmux starts its server with
-        CREATE_NEW_PROCESS_GROUP, so every pane process starts out ignoring Ctrl-C
-        and a child would inherit that: on Windows it is turned back on first.
+    def run_child(self, argv: list[str], cwd: str, env: dict[str, str], stderr: IO[str] | None = None) -> int:
+        """Run ``argv`` in this console to its end, its stderr in the file ``stderr``
+        when given. psmux starts its server with CREATE_NEW_PROCESS_GROUP, so every
+        pane process starts out ignoring Ctrl-C and a child would inherit that: on
+        Windows it is turned back on first.
         Ctrl-C then reaches the child by itself; this process takes SIGINT with a
         handler that does nothing. Once the child ends Ctrl-C is turned off again:
         one that comes late must stop neither this process nor the psmux command
@@ -2517,7 +2674,7 @@ class Psmux(Dialect):
                 print(f"brindle: not starting {program}: cmd.exe runs it and would change its arguments, or run "
                       "part of them. Install the program's own .exe instead.", file=sys.stderr)
                 return 127
-            return subprocess.Popen([program, *argv[1:]], cwd=cwd, env=env).wait()
+            return subprocess.Popen([program, *argv[1:]], cwd=cwd, env=env, stderr=stderr).wait()
         except OSError as e:
             print(f"brindle: couldn't start {argv[0]}: {e}", file=sys.stderr)
             return 127

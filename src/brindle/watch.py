@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import textwrap
 import threading
 import time
@@ -24,8 +25,8 @@ from brindle.db import DB
 from brindle.service.inbox import awaiting_review, needs_you, summary  # noqa: F401 - moved; callers keep using watch.*
 
 try:
-    import curses
-except ImportError:     # Windows: run refuses; --once and the rendering work without it
+    import curses       # on Windows from the windows-curses package (PDCurses)
+except ImportError:     # run refuses; --once and the rendering work without it
     curses = None  # type: ignore[assignment]
 
 RESTART = "restart"      # what _loop returns when brindle was upgraded under it
@@ -486,8 +487,9 @@ KEYS = [
 # ends, and the person gets their prompt back.
 SIDEBAR_QUIT = ("q", "quit brindle (2×)")
 SIDEBAR_RENAME = ("r", "rename session")
-# h hides the sidebar (the chat zooms; prefix S or prefix z brings it back).
-SIDEBAR_HIDE = ("h", "hide (prefix S)")
+# h hides the sidebar (the chat zooms; prefix S or prefix z brings it back). psmux has no prefix S.
+SIDEBAR_SHOW_KEY = "prefix S" if tmux.DIALECT.hooks else "prefix z"
+SIDEBAR_HIDE = ("h", f"hide ({SIDEBAR_SHOW_KEY})")
 KEY_COLUMN = 9
 
 
@@ -505,7 +507,7 @@ def help_lines(width: int, in_tmux: bool = False, sidebar: bool = False) -> list
         lines += [Line(t, "dim") for t in _wrap("prefix L: back from an agent", width, "")]
         if sidebar:
             lines += [Line(t, "dim") for t in _wrap(
-                "prefix S: show the sidebar again. To copy chat text: drag in the chat, "
+                f"{SIDEBAR_SHOW_KEY}: show the sidebar again. To copy chat text: drag in the chat, "
                 "or prefix z zooms it", width, "")]
     lines += [Line(t, "dim") for t in _wrap("any key to go back", width, "")]
     return lines
@@ -558,6 +560,16 @@ def wheel_down_mask() -> int:
     when built with mouse version > 1; under version 1 (e.g. some macOS
     builds) wheel-down arrives as REPORT_MOUSE_POSITION instead."""
     return getattr(curses, "BUTTON5_PRESSED", curses.REPORT_MOUSE_POSITION)
+
+
+def mouse_mask() -> int:
+    """The mouse events the dashboard asks for: clicks and the wheel."""
+    mask = curses.BUTTON1_CLICKED | curses.BUTTON4_PRESSED | wheel_down_mask()
+    if sys.platform == "win32":
+        # PDCurses drops wheel events unless the mask also has its MOUSE_WHEEL_SCROLL
+        # bit, which Python doesn't name (and which ncurses gives another meaning).
+        mask |= 0x02000000
+    return mask
 
 
 def wheel_step(bstate: int) -> int:
@@ -616,8 +628,8 @@ def nearest_visible_row(rows: list[int], offset: int, visible: int) -> int:
 ESC = 27
 ENTER_KEYS = (curses.KEY_ENTER, 10, 13) if curses else (10, 13)
 BACKSPACE_KEYS = (curses.KEY_BACKSPACE, 127, 8) if curses else (127, 8)
-# ncurses' codes for the rest, so handle_key (the keyboard logic, which draws nothing) also runs where
-# there is no curses module (Windows).
+# curses' own codes for the rest (PDCurses' differ from ncurses'), with ncurses' where there is no
+# curses module, so handle_key (the keyboard logic, which draws nothing) also runs there.
 KEY_DOWN, KEY_UP, KEY_HOME, KEY_NPAGE, KEY_PPAGE, KEY_END, KEY_RESIZE = (
     getattr(curses, name, code) for name, code in (
         ("KEY_DOWN", 258), ("KEY_UP", 259), ("KEY_HOME", 262), ("KEY_NPAGE", 338),
@@ -844,11 +856,12 @@ def _styles(bg: tuple[int, int, int] | None = None) -> dict[str, int]:
     return attrs
 
 
-def _attach(agent: dict, ws: dict, db: DB) -> None:
-    """Leave curses, attach to the agent's tmux window, come back on detach."""
+def _attach(agent: dict, ws: dict, db: DB) -> str | None:
+    """Leave curses, attach to the agent's tmux window, come back on detach.
+    Returns why this terminal can't be moved there, on Windows."""
     record = db.get_workspace(ws["id"])
     if not record or not agent.get("window"):
-        return
+        return None
     tmux.select_window(agent["window"])
     curses.endwin()
     if tmux.inside_this_server():
@@ -856,10 +869,12 @@ def _attach(agent: dict, ws: dict, db: DB) -> None:
         # (see tmux.inside_this_server): switch the one we're in.
         try:
             tmux.switch_client(agent["window"])
-        except tmux.TmuxError:
-            pass
+        except tmux.TmuxError as e:
+            if sys.platform == "win32":     # psmux: switch_client is off, and says why
+                return str(e)
     else:
         subprocess.run(tmux.attach_command(record.tmux_session))
+    return None
 
 
 def _peek(stdscr, agent: dict, styles: dict[str, int]) -> None:
@@ -963,7 +978,13 @@ def _start_status():
 
 def _read_key(stdscr, state: NavState) -> int | str:
     if state.rename_id is None:
-        return stdscr.getch()
+        key = stdscr.getch()
+        # PDCurses (Windows) gives the keypad's Enter and slash codes of their own.
+        if key == getattr(curses, "PADENTER", None):
+            return 10
+        if key == getattr(curses, "PADSLASH", None):
+            return ord("/")
+        return key
     try:
         key = stdscr.get_wch()
     except curses.error:  # no key arrived before the next refresh
@@ -975,12 +996,17 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
           logo: sidebar_logo.Braid | None = None) -> str | None:
     install = upgrade.InstallWatch()
     # The session this sidebar belongs to: quitting the sidebar quits it.
-    own_root = agents.sidebar_root(tmux.DIALECT.own_pane()) if sidebar else None
+    home_pane = tmux.DIALECT.own_pane() if sidebar else None
+    own_root = agents.sidebar_root(home_pane) if sidebar else None
+    # Without hooks (psmux) this loop keeps the sidebar's place itself.
+    keeper = sidebar_follow.SidebarKeeper(own_root, home_pane) \
+        if own_root and home_pane and not tmux.DIALECT.hooks else None
+    kept_at = 0.0
     curses.curs_set(0)
     styles = _styles(logo.bg if logo is not None else None)
     stdscr.timeout(int(REFRESH_SECONDS * 1000))
     try:
-        curses.mousemask(curses.BUTTON1_CLICKED | curses.BUTTON4_PRESSED | wheel_down_mask())
+        curses.mousemask(mouse_mask())
     except curses.error:
         pass
     db = DB()
@@ -1039,9 +1065,13 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         if time.time() - culled_at >= CULL_SECONDS:
             culled_at = time.time()
             _cull_in_background()
+        if keeper is not None and time.time() - kept_at >= REFRESH_SECONDS:
+            kept_at = time.time()
+            _keep_place(keeper, db)
         # While quiet, the two tmux looks below go with a fresh TmuxLook (at most
-        # one each per look), not with every idle refresh.
-        if (own_root and time.time() - homed_at >= (IDLE_SECONDS if quiet else HOME_SECONDS)
+        # one each per look), not with every idle refresh. Neither is for psmux: no
+        # pane leaves its session there, and only iTerm2 needs the redraw.
+        if (own_root and keeper is None and time.time() - homed_at >= (IDLE_SECONDS if quiet else HOME_SECONDS)
                 and not (quiet and homed_look == look.taken)):
             homed_at, homed_look = time.time(), look.taken
             try:
@@ -1053,7 +1083,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         # Once per refresh, not per key: each look is a tmux call, and a mouse
         # wheel sends a burst of keys.
         viewed = False
-        if (time.time() - viewed_at >= (IDLE_SECONDS if quiet else REFRESH_SECONDS)
+        if (keeper is None and time.time() - viewed_at >= (IDLE_SECONDS if quiet else REFRESH_SECONDS)
                 and not (quiet and viewed_look == look.taken)):
             viewed_at, viewed_look, viewed = time.time(), look.taken, True
             if (viewer := sidebar_logo.viewer()) != seen_by:
@@ -1165,6 +1195,9 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                and time.time() - drawn_at < IDLE_SECONDS
                and time.strftime("%H:%M") == last_clock):
             quiet = True
+            if keeper is not None and time.time() - kept_at >= REFRESH_SECONDS:
+                kept_at = time.time()
+                _keep_place(keeper, db)
             key = _read_key(stdscr, state)
         if key == curses.KEY_RESIZE:
             shown = last_frame = None
@@ -1219,7 +1252,13 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 state.notice = str(e)
             stale = True
         elif action == "attach" and selected is not None:
-            _attach(lines[selected].agent, lines[selected].workspace, db)
+            if why := _attach(lines[selected].agent, lines[selected].workspace, db):
+                state.notice = why
+            if sys.platform == "win32":
+                # PDCurses comes back at the size it left with, and a resize made
+                # meanwhile was the attached program's to read: ask the console.
+                stdscr.refresh()
+                curses.resize_term(0, 0)
             stdscr.clear()
             stale, shown, last_frame = True, None, None
             look.invalidate()
@@ -1262,6 +1301,16 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
             if go:
                 agents.quit_later(own_root)
                 return
+
+
+def _keep_place(keeper: sidebar_follow.SidebarKeeper, db: DB) -> None:
+    """The sidebar where the person is, at its size. A failure waits for the next look."""
+    try:
+        keeper.look(db)
+    except Exception as e:  # noqa: BLE001 - never let a move take the sidebar down
+        import logging
+
+        logging.getLogger(__name__).warning("the sidebar couldn't keep its place: %s", e)
 
 
 class _Clipped:
@@ -1315,7 +1364,8 @@ def run(repo_root: str | None, sidebar: bool = False) -> bool:
     session root already has one running (sidebar_follow.running_sidebar):
     it didn't start, so it wasn't quit either."""
     if curses is None:
-        raise SystemExit("The live dashboard is not supported on Windows yet; `brindle watch --once` prints it once.")
+        raise SystemExit("The live dashboard needs Python's curses module, which this Python doesn't have; "
+                         "`brindle watch --once` prints it once.")
     pane = tmux.DIALECT.own_pane()
     own_root = None
     if sidebar:

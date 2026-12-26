@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from brindle import pidctl
 from brindle.pro import analysis_policy
 from brindle.pro.orgkey import OrgKeys, repo_identity
 from brindle.redact import mask_data
@@ -54,7 +55,7 @@ SWITCHES = ("standard", "store", "share", "assist", "prompt_analysis")
 PLAN_DEFAULT_ON = analysis_policy.PLAN_DEFAULT_ON
 NOTICE_MARK = "analysis-docs-notice"
 NOTICE = ("brindle stores your approved plans encrypted in your personal library on brindle's servers. "
-          "Keep them on this Mac instead any time with `brindle docs off`.")
+          f"Keep them on {pidctl.THIS_MACHINE} instead any time with `brindle docs off`.")
 
 
 # -- switches -----------------------------------------------------------------------------------

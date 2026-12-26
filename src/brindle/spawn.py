@@ -59,6 +59,7 @@ import ctypes.util
 import io
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -66,6 +67,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
 
 from brindle import pidctl
@@ -894,19 +896,45 @@ def command_line_units(argv: list[str]) -> int:
     return len(command_line(argv).encode("utf-16-le", "surrogatepass")) // 2
 
 
+# The last line of the batch file `npm install -g` puts on PATH: the package's own .exe, or its script run by node.
+_NPM_SHIM = re.compile(r'(?P<node>"%_prog%"\s+)?"%(?:~dp0|dp0%)\\(?P<path>[^"%]+)"\s+%\*\s*\Z')
+
+
+def _npm_program(shim: Path) -> list[str] | None:
+    """What npm's batch file ``shim`` runs, to start without cmd.exe; None if
+    it isn't npm's or what it names is missing."""
+    try:
+        found = _NPM_SHIM.search(shim.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    if found is None:
+        return None
+    target = shim.parent.joinpath(*found["path"].split("\\"))
+    if not target.is_file():
+        return None
+    if found["node"] is None:
+        return [str(target)] if target.suffix.lower() == ".exe" else None
+    beside = shim.parent / "node.exe"     # npm's own order: the node beside it, else the one on PATH
+    node = str(beside) if beside.is_file() else shutil.which("node")
+    return [node, str(target)] if node else None
+
+
 def in_console(argv: list[str]) -> int:
     """Run ``argv`` in this terminal to its end, for a process that has nothing
     else to do, and return its exit status (127: it didn't start). Ctrl-C
     reaches it by itself, and leaves this process waiting."""
     signal.signal(signal.SIGINT, lambda *_: None)
     program = shutil.which(argv[0]) or argv[0]
+    command = [program]
     if program.lower().endswith((".cmd", ".bat")):
         # cmd.exe would run it, and act on characters in a prompt or settings (&, |, %).
-        print(f"brindle: {program} is a batch file, which can't be handed a prompt safely: install the "
-              "program's own .exe", file=sys.stderr)
-        return 127
+        command = _npm_program(Path(program))
+        if command is None:
+            print(f"brindle: {program} is a batch file, which can't be handed a prompt safely: install the "
+                  "program's own .exe", file=sys.stderr)
+            return 127
     try:
-        return start([program, *argv[1:]]).wait()
+        return start([*command, *argv[1:]]).wait()
     except OSError as e:
         print(f"brindle: could not start {argv[0]}: {e.strerror}", file=sys.stderr)
         return 127

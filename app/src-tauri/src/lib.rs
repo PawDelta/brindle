@@ -9,7 +9,8 @@
 //! `notifications`) and a
 //! tray / menu-bar icon showing the "needs you" count, which the front end
 //! sets with `set_inbox_count`. Windows has no tray icon: the taskbar button
-//! is the app's one icon, its menu carrying Quit (see `taskbar`). The macOS app carries its own engine, brindle
+//! is the app's one icon, its menu carrying Quit (see `taskbar`) and the
+//! count drawn over it (see `inbox_badge`). The macOS app carries its own engine, brindle
 //! with its Python and tmux, and starts only that (see `engine`; its
 //! `install_cli` links that brindle onto PATH). App updates come from the
 //! updater plugin (see `updates`). When there is no daemon to find or start, the first run's
@@ -28,6 +29,8 @@ mod about;
 mod daemon;
 mod deep_links;
 mod engine;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod inbox_badge;
 mod instance;
 mod native_engine;
 /// Notifications a click on brings the app forward (Windows); public for
@@ -80,9 +83,22 @@ fn tray_action(id: &str) -> Option<TrayAction> {
 /// its tooltip, and the same count on the app's own icon (the macOS dock,
 /// a Linux launcher that shows one: Team chat card c2, UC-80). Windows has
 /// no tray icon, and its taskbar takes an overlay picture rather than a
-/// count, so it shows none.
+/// count, so the count is drawn over the taskbar button (see `inbox_badge`).
 #[tauri::command]
 fn set_inbox_count(app: AppHandle, count: u32) -> Result<(), String> {
+    // Not `get_webview_window`: it finds none while a visual's webview is open.
+    #[cfg(target_os = "windows")]
+    if let Some(window) = app.get_window("main") {
+        // The overlay is one picture: 16px at 100% scaling, 32px above it.
+        let size = if window.scale_factor().is_ok_and(|s| s > 1.0) {
+            32
+        } else {
+            16
+        };
+        let badge = inbox_badge::draw(count, size)
+            .map(|rgba| tauri::image::Image::new_owned(rgba, size, size));
+        let _ = window.set_overlay_icon(badge);
+    }
     #[cfg(not(target_os = "windows"))]
     if let Some(window) = app.get_webview_window("main") {
         // A launcher that keeps no badge refuses it; the tray's count still shows.

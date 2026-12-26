@@ -671,3 +671,46 @@ def _row(scenario, id, why=None, **params):
 ])
 def test_spawn_overload_and_request_deadline(request, scenario, params):
     run_scenario(request, scenario, params)
+
+
+NPM_SHIM = """@ECHO off\r
+GOTO start\r
+:find_dp0\r
+SET dp0=%~dp0\r
+EXIT /b\r
+:start\r
+SETLOCAL\r
+CALL :find_dp0\r
+"""
+
+
+@pytest.mark.parametrize("last, runs", [
+    pytest.param('"%dp0%\\node_modules\\pkg\\bin\\tool.exe"   %*\r\n', ["tool.exe"], id="exe",
+                 marks=pytest.mark.variant("a package with a program of its own, as Claude Code's")),
+    pytest.param('endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
+                 '"%dp0%\\node_modules\\pkg\\bin\\tool.js" %*\r\n', ["node.exe", "tool.js"], id="node",
+                 marks=pytest.mark.variant("a package's script, which node runs, as Codex's")),
+    pytest.param('"%dp0%\\node_modules\\pkg\\bin\\tool.exe" --flag %*\r\n', None, id="not-npm's",
+                 marks=pytest.mark.variant("a batch file that does more than npm's is still refused")),
+])
+def test_an_npm_batch_file_starts_the_program_it_names_not_cmd_exe(tmp_path, monkeypatch, last, runs):
+    """`npm install -g` puts a .cmd on PATH, which cmd.exe would run, acting on
+    the & and % of a prompt: brindle starts what it names, the prompt untouched."""
+    package = tmp_path / "node_modules" / "pkg" / "bin"
+    package.mkdir(parents=True)
+    for path in (package / "tool.exe", package / "tool.js", tmp_path / "node.exe"):
+        path.write_text("")
+    shim = tmp_path / "tool.cmd"
+    shim.write_text(NPM_SHIM + last, newline="")
+    started = []
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr(spawn, "start", lambda argv, **k: started.append(argv) or SimpleNamespace(wait=lambda: 0))
+
+    code = spawn.in_console([str(shim), "a & b %PATH%"])
+
+    if runs is None:
+        assert code == 127 and not started
+    else:
+        [argv] = started
+        assert code == 0 and [os.path.basename(a) for a in argv[:-1]] == runs and argv[-1] == "a & b %PATH%"
+        assert all(os.path.isfile(a) for a in argv[:-1])

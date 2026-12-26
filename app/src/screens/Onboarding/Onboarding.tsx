@@ -27,6 +27,7 @@ import { reportFunnelStep } from "../../api/activePing";
 import type { DaemonClient, KeyInfo, PermissionPreset, ProviderConnection, ProviderInstalled } from "../../api/client";
 import type { OpenUrl, PickFolder } from "../../api/open";
 import { plain } from "../../api/wording";
+import { machine, onMac } from "../../lib/platform";
 import { ProgressCard } from "../../components/ProgressCard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import { ApiKeyPaste, CLOUD_NAME, CloudSetup, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, type Lock, type Method } from "../../components/ProviderConnect";
@@ -127,7 +128,7 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
   return (
     <Frame step="signin" narrow kicker={kicker} title="Sign in to brindle">
       <p className="text-sm text-ink-2" data-testid="signin-free">
-        Free account, no payment details. Your code stays on this Mac.
+        Free account, no payment details. Your code stays on this {machine()}.
       </p>
       {problem}
       <div className="mt-s1 flex flex-wrap items-center gap-s2">
@@ -1103,11 +1104,11 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       return <Permissions client={client} onNext={() => setStep("project")} />;
     case "project":
       return (
-        <Frame step="project" kicker="Ready" title="Pick a project" lede="The folder brindle works in: one on this Mac, or a repository to clone. Your first session starts there.">
+        <Frame step="project" kicker="Ready" title="Pick a project" lede={`The folder brindle works in: one on this ${machine()}, or a repository to clone. Your first session starts there.`}>
           <ProjectPicker client={client} pickFolder={pickFolder} offerGithub openUrl={openUrl} onPicked={(repo) => void picked(repo.repo_root)} />
-          <p className={fine}>
+          {onMac() && <p className={fine}>
             macOS may ask for your permission when brindle opens a project: to let its engine, which can appear as python3, into a folder in Documents, Desktop or Downloads, or to install Apple's command line tools for git. brindle can't work in the project without them.
-          </p>
+          </p>}
         </Frame>
       );
   }

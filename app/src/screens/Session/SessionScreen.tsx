@@ -16,6 +16,7 @@ import { logDebug } from "../../api/debug";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, QueuedChatMessageDTO } from "../../api/schema";
 import { seenKey } from "../Inbox/items";
+import { machine } from "../../lib/platform";
 import { LoadingButton } from "../../components/LoadingButton";
 import { SessionUsage } from "../../components/SessionHeader/SessionUsage";
 import { TokenSavingSwitch } from "../../components/SessionHeader/TokenSavingSwitch";
@@ -108,7 +109,7 @@ function PrivateNote({ link }: { link: "linked" | "none" | null }) {
   return (
     <dl className="mx-auto grid w-full max-w-[736px] grid-cols-[auto_minmax(0,1fr)] gap-x-s2 gap-y-0.5 text-xs text-ink-3" data-testid="session-private">
       <dt className="font-semibold text-ink-2">Private</dt>
-      <dd>Only you see this conversation, on your Mac. Teammates never address it: they ask @brindle, which answers from the Library board and brings their questions and work requests to you.</dd>
+      <dd>Only you see this conversation, on your {machine()}. Teammates never address it: they ask @brindle, which answers from the Library board and brings their questions and work requests to you.</dd>
       <dt className="font-semibold text-ink-2">Direct</dt>
       <dd>Only you can give it instructions, change its goal or answer its permission requests.</dd>
     </dl>

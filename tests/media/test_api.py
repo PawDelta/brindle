@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
+from brindle import pidctl
 from brindle.daemon import routes_media_support
 from brindle.daemon.app import build_app
 from brindle.media import entry, onboarding, server_client, settings
@@ -240,7 +241,7 @@ def test_media_server_client_refuses_to_connect_with_scheduled_local_posts(api, 
             response = api("POST", "/v1/media/server/session", json={"code": "desktop-code", "code_verifier": "v" * 43})
     assert response.status_code == 409
     if work != "busy":
-        assert response.json()["error"]["message"] == "1 posts are still scheduled on this Mac. Send or cancel them first."
+        assert response.json()["error"]["message"] == f"1 posts are still scheduled on {pidctl.THIS_MACHINE}. Send or cancel them first."
     assert api("GET", "/v1/media/server/session").json()["connected"] is False
     assert MediaStore().switched_on()
 

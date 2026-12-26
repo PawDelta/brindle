@@ -2120,7 +2120,7 @@ def storage_report(db, here: str | None = None, now: float | None = None) -> dic
         {"name": "database backups", "size": sum(p.stat().st_size for p in backups),
          "detail": f"{len(backups)} {BACKUP_GLOB}"},
         {"name": "logs", "size": sum(p.stat().st_size for p in logs),
-         "detail": f"{config.brindle_home()}/*.log"},
+         "detail": str(config.brindle_home() / "*.log")},
         {"name": "past retention", "size": sum(i.size for i in past), "detail": f"{len(past)} item(s)"},
     ]
     branches = []

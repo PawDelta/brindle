@@ -935,13 +935,13 @@ def test_shell_provider_starts_powershell_on_windows(monkeypatch):
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
-def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws):
+def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws, monkeypatch):
+    monkeypatch.setattr(agents, "TERMINAL_LAUNCH", True)    # on psmux no other launch opens the sidebar
     a = agents.spawn(db, ws, "developer", provider_name="shell", watch_pane=True)
     try:
         assert a.tmux_window.startswith("%")  # a pane, not a window
         panes = tmux._tmux("list-panes", "-t", a.tmux_window, "-F", "#{pane_id}").stdout.split()
-        # psmux has no sidebar (tmux.Psmux.sidebar): the agent's pane is the window's only one.
-        assert len(panes) == (2 if tmux.DIALECT.sidebar else 1) and a.tmux_window in panes
+        assert len(panes) == 2 and a.tmux_window in panes
         # Even with the dashboard pane focused, messages go to the agent's pane.
         other = next((p for p in panes if p != a.tmux_window), None)
         if other:
