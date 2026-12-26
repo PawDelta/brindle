@@ -130,6 +130,19 @@ def test_temporary_checkout_that_leaves_during_read_is_not_saved(db, signed_in, 
     assert [i.repository for i in rows(db)] == ["Acme/App"]
 
 
+def test_a_folder_that_switches_origin_during_read_gets_neither_review(db, signed_in, tmp_path):
+    repo, _ = signed_in
+    other = open_repo(db, tmp_path, "tool")
+
+    def read(repos):
+        git.run(["remote", "set-url", "origin", "git@github.com:acme/tool.git"], repo)
+        return answer(request("E1"), request("E9", "acme/tool"))
+
+    refresh(db, reader=read)
+    assert rows(db, repo) == []
+    assert [i.repository for i in rows(db, other)] == ["acme/tool"]
+
+
 def test_an_answer_for_another_account_than_the_computers_is_not_kept(db, signed_in):
     _, sign_in = signed_in
     refresh(db, reader=lambda _: answer(request("E1"), login="someone-else"))

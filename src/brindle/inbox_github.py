@@ -194,10 +194,10 @@ def refresh(db: DB, *, listed_repos: Callable[[DB], dict[str, float]],
         reading = None      # not the account this computer says it is signed in as (or switched mid-read)
 
     if repos:
-        # The GitHub call can outlast a chat. Keep only roots that are still listed.
-        listed = listed_repos(db)
+        # A chat can close or a listed folder can change origin during the read.
+        current = open_repos(listed_repos(db))
         repos = {name: remaining for name, roots in repos.items()
-                 if (remaining := [root for root in roots if root in listed])}
+                 if (remaining := [root for root in roots if root in current.get(name, ())])}
 
     def still_open(rows: list[dict]) -> list[dict]:
         return [{**r, "roots": repos[r["repository"].lower()]} for r in rows if r["repository"].lower() in repos]
