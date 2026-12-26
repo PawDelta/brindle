@@ -3,7 +3,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
-import type { ChatHitDTO, ChatPageDTO, ChatPostDTO } from "../../store/chat";
+import type { ChatHitDTO, ChatPageDTO, ChatPostDTO, ChatSearchFilters } from "../../store/chat";
 import { ChannelView } from "./ChannelView";
 
 /* Search navigation (UC-15): a hit opens its message where it lives, however far back, and a reply opens in
@@ -88,11 +88,16 @@ const channelLog = () => screen.getByLabelText("Messages");
 const threadLog = () => within(screen.getByTestId("thread-panel")).getByLabelText("Replies");
 const rowIn = (log: HTMLElement, seq: number) => log.querySelector(`[data-seq="${seq}"]`);
 
-/** Open the search bar and search; the results list stays for picking again. */
+/** Open the search bar and search; the results list stays for picking again. `all` picks Everywhere in the Where menu. */
 async function search(all = false) {
   fireEvent.click(await screen.findByRole("button", { name: "Search" }));
   const bar = await screen.findByTestId("search-bar");
-  if (all) fireEvent.change(within(bar).getByLabelText("Where to search"), { target: { value: "all" } });
+  if (all) {
+    fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
+    fireEvent.click(await within(bar).findByRole("button", { name: /^Where:/ }));
+    fireEvent.click(await within(bar).findByRole("menuitemradio", { name: "Everywhere" }));
+    fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
+  }
   fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } });
   return within(await within(bar).findByRole("list", { name: "Results" }));
 }
@@ -127,6 +132,37 @@ describe("search_navigation", () => {
     expect(read).toBe(0);
     await act(async () => { fireEvent.scroll(log, { target: { scrollTop: 1000 } }); });
     expect(read).toBe(130);
+  });
+
+  it("filters open: the icon opens the four menus, a pick narrows the search request, and with the row closed the filter in use stays until removed", async () => {
+    const requests: ChatSearchFilters[] = [];
+    const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "message 1" }, { c_a: conversation("c_a", 2, 0) });
+    client.chatSearch = async (_q, filters = {}) => {
+      requests.push(filters);
+      return { hits: [{ conv: "c_a", seq: 1, snippet: "message 1" }], source: "device" };
+    };
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 2");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const bar = await screen.findByTestId("search-bar");
+    fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } });
+    await within(bar).findByRole("list", { name: "Results" });
+
+    fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
+    const row = within(bar).getByRole("group", { name: "Filters" });
+    for (const name of ["Where", "From", "When", "Threads"]) {
+      expect(within(row).getByRole("button", { name: new RegExp(`^${name}:`) })).toBeTruthy();
+    }
+    fireEvent.click(within(row).getByRole("button", { name: /^When:/ }));
+    fireEvent.click(await within(bar).findByRole("menuitemradio", { name: "Past week" }));
+    await waitFor(() => expect(requests.at(-1)?.after).toBeDefined());
+
+    fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
+    expect(within(bar).queryByRole("group", { name: "Filters" })).toBeNull();
+    expect(within(bar).getByTestId("search-filter-on")).toBeTruthy();
+    fireEvent.click(within(bar).getByRole("button", { name: /^Remove filter:/ }));
+    await waitFor(() => expect(requests.at(-1)?.after).toBeUndefined());
+    expect(within(bar).queryByTestId("search-filter-on")).toBeNull();
   });
 
   it("marks the searched words as text, whatever regex or HTML characters the query and the message hold", async () => {
