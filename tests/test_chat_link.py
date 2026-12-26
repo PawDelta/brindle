@@ -1326,6 +1326,76 @@ def test_c2_mention_event_reads_inbox_and_stale_mention_bootstrap_respects_reads
     assert polls == [True]
 
 
+def test_a_held_inbox_read_delays_no_later_event_and_queues_one_more_pass(monkeypatch):
+    from brindle import bus, inbox_team
+
+    polls: list[bool] = []
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def poll(db, **_):
+        polls.append(True)
+        if len(polls) == 1:
+            started.set()
+            released = release.wait(5)  # bounded: a link that waits on the read fails rather than hangs
+            finished.set()
+            if released:
+                raise OSError("a failed read loses neither the queued pass nor the link")
+        return True
+
+    monkeypatch.setattr(inbox_team, "poll", poll)
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "hi")], head=1)
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.on_person_event({"seq": 1, "t": "inbox", "conv": "c_general"})
+        await asyncio.to_thread(started.wait)
+        for seq in (2, 3):
+            await link.on_person_event({"seq": seq, "t": "inbox", "conv": "c_general"})
+        await link.on_person_event({"seq": 4, "t": "read", "conv": "c_general", "read_seq": 1, "mentions": 2})
+        assert not finished.is_set()
+        assert chat_cache.conv_row(db, ORG, "c_general")["mentions"] == 2
+        assert "read" in [e["payload"]["what"] for e in bus.tail(db, kinds=("chat.changed",))]
+        release.set()
+        await asyncio.wait(link._inbox_reads.values())
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert len(polls) == 2
+
+
+def test_an_account_change_during_a_held_inbox_read_publishes_nothing_for_the_old_account(monkeypatch):
+    from brindle import bus, inbox_team
+    from brindle.pro import review_queue
+
+    started, release = threading.Event(), threading.Event()
+
+    class Library:
+        def call(self, *_, **__):
+            started.set()
+            release.wait(5)
+            return 200, {"items": [{"kind": "mention", "id": "n1"}]}
+
+    monkeypatch.setattr(review_queue, "account", lambda *_: (Library(), "usr_old", "token"))
+    monkeypatch.setattr(inbox_team, "_rows", lambda body: body["items"])
+    monkeypatch.setattr(inbox_team, "_seen", {})
+    db = DB()
+    link = ChatLink(FakeApi(), FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.on_person_event({"seq": 1, "t": "inbox"})
+        await asyncio.to_thread(started.wait)
+        stop = asyncio.create_task(link.stop())     # what ``AccountLink`` does before it forgets the account
+        await asyncio.to_thread(lambda: None)
+        assert not stop.done()                      # the read is waited out, not left running unowned
+        release.set()
+        await stop
+
+    asyncio.run(scenario())
+    assert not bus.tail(db, kinds=("inbox.changed",))
+    assert "usr_old" not in inbox_team._seen
+
+
 class SettingsApi(FakeApi):
     """The organization's chat settings as an admin leaves them. With Team chat off the server's gate
     answers ``chat_off`` to the bootstrap and to the person log alike."""

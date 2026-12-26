@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections.abc import Callable
 from sqlite3 import Connection
 
 from brindle import bus
@@ -199,13 +200,14 @@ def _rows(raw: object) -> list[dict]:
     return out
 
 
-def poll(db: DB, *, client=None, store=None, signed=None) -> bool:
+def poll(db: DB, *, client=None, store=None, signed=None, stale: Callable[[], bool] | None = None) -> bool:
     """Read the signed-in account's feed (``review_queue.account``) and
     remember it under that account. True, with ``inbox.changed`` published,
     when it differs from the last read; a failed read keeps the last one. The
     chat link reads on the server's ``inbox`` event while the watch's own poll
     may be in flight: a read begun before one already kept is older than it,
-    and dropped."""
+    and dropped, as is one whose caller says it is ``stale`` by the time it
+    answers."""
     global _polls_begun
     from brindle import plan_outbox
     from brindle.pro import review_queue
@@ -231,7 +233,7 @@ def poll(db: DB, *, client=None, store=None, signed=None) -> bool:
     cleared = []
     with _lock:
         # A late feed must not undo a read acknowledgement or restore a removed conversation.
-        if version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
+        if (stale and stale()) or version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
             return False
         _polls_applied[sub] = ticket
         # Check at installation time, including for a feed already in flight when the sweep ran.
