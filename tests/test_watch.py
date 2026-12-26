@@ -336,7 +336,8 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     n, now, db, ticks, reads, shown_at = collections.Counter(), [start], DB(), [0], [], []
     viewing, back, stale_touches = [""], [], []
 
-    def panes():
+    def panes(server=None):
+        n["listed"] += 1
         found = tmux.PaneSnapshot(tmux.current_server())
         found.update({"%5": True} if ticks[0] < 32 else {})
         return found
@@ -345,6 +346,10 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     db.add_workspace(Workspace("w", "/repo", "w", "main", "main", None, "/repo", None, "", 0))
     db.add_agent(Agent("other", "w", "supervisor", "claude", None, "interactive", "processing", "%5", None, 0,
                        tmux_server=tmux.current_server()))
+    # An idle agent of another repo on another tmux server: not this sidebar's to ask about.
+    db.add_workspace(Workspace("x", "/else", "x", "main", "main", None, "/else", None, "", 0))
+    db.add_agent(Agent("far", "x", "supervisor", "claude", None, "interactive", "idle", "%7", None, 0,
+                       tmux_server="elsewhere"))
 
     class Scr:
         timeout = clear = lambda *a: None
@@ -361,18 +366,19 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
                 shown_at.append((now[0], len(reads), n.copy()))
             if ticks[0] == 32:   # and leaves; nothing is committed from here on
                 viewing[0] = ""
-            if ticks[0] in (65, 90):   # the other agent's pane is long gone, its row still "processing"
+            if ticks[0] in (65, 125):   # the other agent's pane is long gone, its row still "processing"
                 stale_touches.append(n["touch"])
-            if ticks[0] == 91:
+            if ticks[0] == 126:
                 viewing[0] = "tty"
                 back.append((now[0], len(reads)))
-            return ord("q") if ticks[0] > 93 else -1
+            return ord("q") if ticks[0] > 128 else -1
 
     for target, value in {
         "curses.curs_set": lambda *a: None, "curses.mousemask": lambda *a: None,
         "brindle.watch._styles": lambda bg=None: {},
         "brindle.watch._start_status": lambda: SimpleNamespace(saved=None),
         "brindle.pro.status.deliver_ended": lambda *a: None, "brindle.pro.status.touch": hit("touch"),
+        "brindle.tmux.window_alive": lambda *a, **k: n.update(["remote"]) or False,
         "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
         "brindle.watch_costs.local": lambda *a: watch_costs.Local(), "brindle.watch.render": lambda *a, **k: [],
         "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
@@ -389,7 +395,8 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     watch._loop(Scr(), "/repo", sidebar=True)
     appeared, unseen_reads, unseen = shown_at[0]
     assert unseen_reads == 0 and unseen["paint"] == 0
-    assert unseen["notice"] >= 2 and unseen["home"] >= 10 and unseen["touch"] >= 10
+    assert unseen["notice"] >= 2 and unseen["home"] >= 10 and unseen["touch"] >= 1
+    assert unseen["listed"] <= 2 and n["remote"] == 0
     assert reads[0] == appeared and n["paint"] >= 1
     returned, before = back[0]
     assert reads[before] == returned

@@ -944,6 +944,27 @@ def quit_keys(sidebar: bool) -> tuple[int, ...]:
     return (ord("q"),) if sidebar else (ord("q"), 27)
 
 
+def _agents_running(db: DB, repo_root: str | None) -> bool:
+    """Whether any agent of the view's workspaces is at work: marked busy and,
+    as a row may outlive its pane, running. Only the busy rows are checked,
+    with one pane listing for each tmux server they are on."""
+    listed: dict[str | None, tmux.PaneSnapshot] = {}
+    for ws in view.session_workspaces(db, repo_root):
+        for a in db.list_agents(ws.id):
+            if a.status not in ("processing", "starting") or view.past_worker(a):
+                continue
+            server = agents.server_of(a)
+            try:
+                if server not in listed:
+                    listed[server] = tmux.list_panes(server=server)
+            except tmux.TmuxError:
+                continue
+            panes = listed[server]
+            if agents.is_alive(a, panes) and agents.owns_pane(db, a, agents.pane_owners(db, panes)):
+                return True
+    return False
+
+
 def _start_status():
     """The org status poller for this sidebar, started; None when brindle isn't
     signed in (or in air-gap mode). It keeps the entitlement renewed and, for a
@@ -993,6 +1014,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
     seen_by: str | None = None  # who is showing this pane (sidebar_logo.viewer)
     held = -1                        # a key typed into an unseen pane, for the pass that reads the view
     unseen_version = None            # the database at the last unseen tick
+    active_at = 0.0                  # when an unseen sidebar last looked for running agents
     notice, notice_until = "", 0.0
     culled_at = homed_at = viewed_at = 0.0
     look = TmuxLook()
@@ -1074,17 +1096,10 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         if sidebar and seen_by == "":
             # Nobody is looking: no read and no drawing. What acts outside the
             # pane ran above; the org poll's pace still follows working agents.
-            busy = [a for ws in view.session_workspaces(db, repo_root) for a in db.list_agents(ws.id)
-                    if a.status in ("processing", "starting") and not view.past_worker(a)] \
-                if poller is not None else []
-            if busy:
-                # A row may outlive its pane: only a running agent counts, as in
-                # the view. The panes are the look's, listed once a minute.
-                try:
-                    alive = view.live_agents(db, look.take(time.time()))
-                except tmux.TmuxError:
-                    alive = set()
-                if any(a.id in alive for a in busy):
+            # Once a minute is plenty: the poll slows only after a quarter hour without activity.
+            if poller is not None and time.time() - active_at >= TMUX_LOOK_SECONDS:
+                active_at = time.time()
+                if _agents_running(db, repo_root):
                     from brindle.pro import status as org_status
 
                     org_status.touch()
