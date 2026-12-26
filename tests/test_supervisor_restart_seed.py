@@ -66,15 +66,13 @@ def test_seed_carries_the_supervisors_own_pushes_and_prs(db, session, tmp_path):
     assert "head fix/three" in seed and "opened PR #415" not in seed
 
 
-@pytest.mark.variant("catches messages clipped mid-sentence and the person's newest message dropped: text kept, not lines run")
-def test_seed_keeps_latest_messages_whole_and_the_persons_newest(db, session, tmp_path):
+def latest_seed(db, session, tmp_path, lead: str) -> tuple[str, str, str, str]:
     session(supervisor_state=True)
     request = "Please change the restart seed. " + "Here is the detail of it. " * 120 + "REQUEST-ENDS-HERE"
     answer = "Here is what I found. " + "One finding after another. " * 80 + "ANSWER-ENDS-HERE"
     path = chat(tmp_path, [
         *[said("message", f"older-{i} " + "filler " * 50) for i in range(20)],
-        # The app delivers the person's message under brindle's delivery line too.
-        said("message", "brindle delivered this message from the person running brindle:\n" + request),
+        said("message", lead + request),
         *[said("message", (f"brindle delivered this message from developer agent w{i}:\n" if i % 2 else
                            "brindle delivered this message:\n[brindle] ") + f"delivery-{i} " + "worker report " * 120)
           for i in range(10)],
@@ -82,10 +80,21 @@ def test_seed_keeps_latest_messages_whole_and_the_persons_newest(db, session, tm
     ])
     seed = supervisor_state.seed_prompt(db, "boss", path)
     assert len(seed.encode()) <= supervisor_state.SEED_BYTES
-    latest = seed.split("## Latest messages")[1]
+    return seed.split("## Latest messages")[1], request, answer
+
+
+@pytest.mark.variant("catches messages clipped mid-sentence and the person's newest message dropped: text kept, not lines run")
+def test_seed_keeps_latest_messages_whole_and_the_persons_newest(db, session, tmp_path):
+    latest, request, answer = latest_seed(db, session, tmp_path, "brindle delivered this message:\n")
     assert request in latest and answer in latest
     # Older messages give way first.
     assert "delivery-9" in latest and "delivery-0 " not in latest and "older-0 " not in latest
+
+
+def test_seed_keeps_the_persons_named_line_whole_and_pinned(db, session, tmp_path):
+    latest, request, answer = latest_seed(db, session, tmp_path,
+                                          "brindle delivered this message from the person running brindle:\n")
+    assert request in latest and answer in latest
 
 
 def test_seed_shows_an_open_branch_as_its_worker_row_stands(db, session, tmp_path):

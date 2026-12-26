@@ -365,11 +365,24 @@ def context_tokens(path: Path) -> int | None:
     return None
 
 
+_SYSTEM_ENVELOPES = ("[brindle", "<details><summary>Message from", "<task-notification>", "<system-reminder>",
+                     "<command-", "<local-command-")
+
+
 def _from_person(who: str, text: str) -> bool:
-    """Whether a message is the person's own: only the explicit delivery line
-    brindle writes for them (agents.message_lead) says so, never the body."""
+    """Whether a message may be the person's own. Direct input and the explicit
+    person line (agents.message_lead) are eligible alike. A legacy line with no
+    sender is eligible as a retention fallback, except known system envelopes.
+    A line naming another sender is not. Sender identity comes only from the
+    delivery line, never the body."""
+    if who != "message":
+        return False
     match = prompt_answer.DELIVERY_LEAD.match(text)
-    return who == "message" and match is not None and match.group(1) == "the person running brindle"
+    if match is None:
+        return True
+    if match.group(1) is None:
+        return not text[match.end():].startswith(_SYSTEM_ENVELOPES)
+    return match.group(1) == "the person running brindle"
 
 
 def _line(who: str, text: str) -> str:
