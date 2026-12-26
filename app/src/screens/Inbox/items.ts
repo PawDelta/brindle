@@ -62,6 +62,7 @@ export const KIND_LABEL: Record<string, string> = {
   pr_ready: "Pull request",
   pr_failed: "Pull request",
   pr_opened: "Pull request",
+  github_review: "Review requested",
   proposed_checks: "Proposed checks",
   credentials: "Credentials",
   login: "Cloud login",
@@ -131,6 +132,7 @@ export const KIND_SHORT: Record<string, string> = {
   pr_ready: "PR",
   pr_failed: "PR",
   pr_opened: "PR",
+  github_review: "PR",
   proposed_checks: "checks",
   credentials: "login",
   login: "login",
@@ -278,7 +280,7 @@ export const needsDecision = (item: InboxItemDTO): boolean => ["review", "merge_
 
 /* The id POST /inbox/{id}/{action} takes: an org notice's notice_id, else the agent's. */
 export const actionId = (item: InboxItemDTO) =>
-  (["doc", "provider_update", "media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"].includes(item.kind) ? item.request_id : REVIEW_KINDS.includes(item.kind) ? `${item.doc ?? ""}` : item.kind === "org_notice" ? item.notice_id : item.agent_id) ?? "";
+  (["doc", "provider_update", "media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked", "github_review"].includes(item.kind) ? item.request_id : REVIEW_KINDS.includes(item.kind) ? `${item.doc ?? ""}` : item.kind === "org_notice" ? item.notice_id : item.agent_id) ?? "";
 
 /* Stable across snapshots, so a new item can be told from one already seen.
    A setup item belongs to no agent: it is told by what it fixes; an org Block by what it says. */
@@ -319,7 +321,7 @@ export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", ...OWNERSHIP_KINDS] },
-  { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed"] },
+  { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed", "github_review"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },
   { key: "other", label: "Other", kinds: ["credentials", "login", "org_notice", "org_blocked", "setup", "idle_stopped", "provider_update"] },

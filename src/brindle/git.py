@@ -220,16 +220,26 @@ def gh_token_in_file() -> bool:
     the keychain out of it, whatever this file says by the time gh reads it. Only
     the file as gh writes it counts; so a parser's reading of it, and a parser's
     error quoting it, aren't needed. A token's text goes no further than these lines."""
+    return any(_GH_FILE_TOKEN.fullmatch(key) for key in _gh_host_keys())
+
+
+def gh_login() -> str | None:
+    """The github.com account gh's config file says is signed in. Starts nothing."""
+    return next((key.removeprefix("user: ").strip() or None for key in _gh_host_keys()
+                 if key.startswith("user: ")), None)
+
+
+def _gh_host_keys() -> list[str]:
+    """The lines directly under github.com in gh's hosts file."""
     try:
         block = _GH_HOST_BLOCK.search(_gh_hosts_file().read_text())
     except (OSError, ValueError):
-        return False
+        return []
     if block is None:
-        return False
+        return []
     lines = block[1].splitlines()
     indent = len(lines[0]) - len(lines[0].lstrip())
-    keys = [line[indent:] for line in lines if line.startswith(" " * indent) and line[indent] != " "]
-    return any(_GH_FILE_TOKEN.fullmatch(key) for key in keys)
+    return [line[indent:] for line in lines if line.startswith(" " * indent) and line[indent] != " "]
 
 
 def _github_helper_entries(helper: str) -> tuple[str, str]:

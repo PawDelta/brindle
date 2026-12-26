@@ -45,7 +45,7 @@ const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(i
 /* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
 const WAIT_ORDER = [
   "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
+  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "github_review", "doc",
 ];
 const rank = (item: InboxItemDTO) => {
   const at = WAIT_ORDER.indexOf(item.kind);
@@ -155,7 +155,7 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
-  { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened"] },
+  { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened", "github_review"] },
   { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
