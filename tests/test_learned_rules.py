@@ -833,7 +833,7 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
 
 def test_summary_keeps_the_rule_when_the_title_and_first_sentence_are_long():
     """A long title and a long first sentence leave the rule's guidance in the summary, cut at a word."""
-    rule = "Call the retry helper with a named exception. " + "Keep each handler narrow and log what it caught. " * 4
+    rule = "Catch a named exception around each network call. " + "Keep each handler narrow and log what it caught. " * 4
     summary = learned_rules._summary("handler errors " * 20, rule)
 
     assert len(summary) <= learned_rules.SUMMARY_CHARS
