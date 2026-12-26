@@ -1142,6 +1142,8 @@ class PlanDTO(_DTO):
     verdict: PlanVerdictDTO | None = None
     queued: int
     created_at: float
+    # When the plan's text, revision or state last changed: of two replies, the later is the one to show.
+    updated_at: float | None = None
     revisions: list[PlanRevisionDTO] = []
     threads: list[PlanThreadDTO] = []
     teammate_names: dict[str, str] = {}

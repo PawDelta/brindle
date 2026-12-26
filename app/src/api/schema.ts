@@ -2726,6 +2726,7 @@ export interface PlanDTO {
   };
   threads?: PlanThreadDTO[];
   title: string;
+  updated_at?: number | null;
   verdict?: PlanVerdictDTO | null;
   version?: PlanVersionSummaryDTO | null;
   versions?: PlanVersionSummaryDTO[];
@@ -3738,6 +3739,7 @@ export interface SharedDesignDTO {
   };
   threads?: PlanThreadDTO[];
   title: string;
+  updated_at?: number | null;
   verdict?: PlanVerdictDTO | null;
   version?: PlanVersionSummaryDTO | null;
   versions?: PlanVersionSummaryDTO[];
