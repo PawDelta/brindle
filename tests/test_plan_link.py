@@ -658,7 +658,8 @@ def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, se
 
 
 @pytest.mark.parametrize("target", [
-    "boss",
+    pytest.param("boss", marks=pytest.mark.variant(
+        "already in this session, so nothing moves: its supervisor must still be told the build began")),
     pytest.param("other", marks=pytest.mark.variant("the message that moves the plan carries them too")),
 ])
 def test_a_link_that_starts_the_build_sends_the_comments_a_build_would(db, session, target):
