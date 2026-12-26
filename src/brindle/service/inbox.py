@@ -13,14 +13,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
-from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, permission_routing,
-                     permissions, prompt_answer, provider_switch, session_sync, sessions, tmux, view, worker_prompts)
+from brindle import (agents, autopilot, bus, git, identity_lock, inbox_related, inbox_team, jobs, knowledge,
+                     paths, permission_routing, permissions, prompt_answer, provider_switch, session_sync, sessions, tmux,
+                     signin_pause, status_cache, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
@@ -30,6 +33,7 @@ from brindle.service.dto import (
     InboxActionDTO,
     InboxChoiceDTO,
     InboxItemDTO,
+    InboxRelatedDTO,
     MediaDraftDTO,
     MediaOfferDTO,
     MediaStoryDTO,
@@ -37,8 +41,11 @@ from brindle.service.dto import (
     PermissionDTO,
     PlanOfferDTO,
     PlanOfferMilestoneDTO,
+    WaitingApprovalDTO,
 )
 from brindle.service.errors import ServiceError
+
+log = logging.getLogger(__name__)
 
 WORKERS = ("assign", "handoff")
 CHOICES = ("allow_once", "allow_always", "deny")
@@ -388,9 +395,15 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "plan_approved":
         # One per plan, version and approver, whatever name the approver is shown under later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
+    if item.kind == inbox_team.WAITING_APPROVAL and (waiting := item.waiting_approval) is not None:
+        # A dismissal belongs to the version shown, even as approval progress changes.
+        if waiting.needs == "revision":
+            return json.dumps([item.kind, waiting.needs, item.item_key, waiting.version])
+        return json.dumps([item.kind, item.root_id, waiting.plan, waiting.version])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer"):
+              "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
+              "related", "waiting_approval", "created_at"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -532,25 +545,38 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
     from brindle import plans
+    from brindle.pro import auth
 
     # Bind every account-backed source to the same feed owner, even if sign-in
     # changes while assembling the local cards. Older clients send neither key.
     scoped = expected_org is not None or expected_sub is not None
-    me = _my_sub(expected_org, expected_sub) if scoped else _my_sub()
+    signin = auth.signin_generation_or_none()
+    me, org_id = _my_identity(expected_org, expected_sub)
     if scoped:
         notices = _org_notices(expected_org) if me is not None else []
     else:
         notices = _org_notices()
-    # Every repo's: the feed row for a plan the person was told about is hidden whichever repo is shown.
-    approvals = plans.approval_inbox_items(db, None, me)
-    team_items = _team_items(db, me, {i.doc for i in approvals if i.doc is not None}) + _unsent_items(db, me)
-    if scoped:
-        team_items = [i for i in team_items if i.chat is None or i.chat.org == expected_org]
-    team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
-    # Prefer the author's cross-device notice, which carries the reviewer and their note.
-    reviews = _review_items(db, repo_root, me) if me is not None else []
-    review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
-    visual_items, visual_questions = _visual_items(db, repo_root)
+    # A Library sync can settle a wait between reads. Use the same local state for both sides of the handoff.
+    with db.snapshot():
+        # Keep the approval notices for every repo when deciding which feed progress to omit.
+        approvals = plans.approval_inbox_items(db, None, me)
+        waiting = _waiting_approval_items(db, repo_root, me, org_id=org_id)
+        progress_docs = {i.doc for i in (*approvals, *waiting) if i.doc is not None
+                         and (i.waiting_approval is None or i.waiting_approval.needs == "approval")}
+        team_items = _team_items(db, me, progress_docs) + _unsent_items(db, me)
+        if scoped:
+            team_items = [i for i in team_items if i.chat is None or i.chat.org == expected_org]
+        team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
+        # Prefer the author's cross-device notice, which carries the reviewer and their note.
+        reviews = _review_items(db, repo_root, me) if me is not None else []
+        review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
+        requested_docs = {i.doc for i in reviews if i.kind == inbox_team.REVIEW}
+        # The in-memory review queue can advance while the Inbox DB snapshot is open.
+        waiting = [i for i in waiting if i.doc not in requested_docs
+                   or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
+        waiting_plans = {i.waiting_approval.plan for i in waiting if i.waiting_approval is not None
+                         and i.waiting_approval.needs == "approval"}
+        visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
@@ -560,7 +586,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items))
                  + _unlocked(plans.comparison_inbox_items(db, repo_root, me)) + _setup_items()
                  + _worker_consents(db, repo_root)
-                 + _org_blocks(db, repo_root) + notices + team_items)
+                 + _org_blocks(db, repo_root) + notices + team_items + waiting)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
@@ -570,8 +596,117 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Fold only the question occurrence that an open choice visual represents.
     choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
                 if i.kind == "visual" and i.visual_id in visual_questions}
-    return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
-            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing] + _media_items(hidden)
+    visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
+               for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
+    if (not scoped or me is not None) and (me is None or signin is not None):
+        visible = _related_items(db, visible, me, signin=signin, org=expected_org)
+    return visible + _media_items(hidden)
+
+
+def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
+                   signin: str | None, org: str | None) -> list[InboxItemDTO]:
+    """Enrich visible questions within the search engine's per-Inbox budget."""
+    from brindle.pro import auth, license
+
+    deadline = inbox_related.inbox_deadline()
+    repo_keys: dict[str, str | None] = {}
+    found: dict[int, list[inbox_related.RelatedResult]] = {}
+    shared: set[str] = set()
+    used_shared: set[str] = set()
+    used_claude = False
+    claude_identity = None
+    for index, item in enumerate(visible):
+        if time.monotonic() >= deadline:
+            break
+        try:
+            if item.kind == "question" and item.detail and item.workspace_id:
+                ws = db.get_workspace(item.workspace_id)
+                if ws is None:
+                    continue
+                repo, question = ws.repo_root, item.detail
+                source = ("session", item.root_id) if item.root_id else None
+            elif item.kind == inbox_team.COMMENT and me and item.doc and item.excerpt:
+                # Team comments carry a Library ID. Resolve its project from this account's local copy.
+                repos = db.conn.execute(
+                    "SELECT DISTINCT v.repo_root FROM plans p JOIN visuals v ON v.id=p.id"
+                    " LEFT JOIN plan_shares s ON s.plan_id=p.id"
+                    " WHERE COALESCE(NULLIF(p.owner,''), s.owner)=? AND NOT COALESCE(s.access_refused,0)"
+                    " AND (s.doc_id=? OR p.library_doc_id=?)", (me, item.doc, item.doc),
+                ).fetchall()
+                if len(repos) != 1:
+                    continue
+                repo, question = repos[0]["repo_root"], item.excerpt
+                source = ("plan", item.doc)
+            else:
+                continue
+            if not repo_keys:
+                claude_identity = signin_pause.verified_claude_identity()
+                if me and signin is not None:
+                    if org is None and (ent := license.cached_entitlement()) is not None and ent.sub == me:
+                        org = ent.org_id
+                    shared = _readable_shared_plans(db, me, signin, org)
+            if repo not in repo_keys:
+                root = Path(repo).resolve()
+                entries = status_cache.config_entries(root, read=False)
+                if entries is None:
+                    try:
+                        origin = status_cache.local_origin(root)
+                    except (OSError, ValueError):
+                        origin = None
+                    entries = None if origin is None else f"remote.origin.url\n{origin}"
+                repo_keys[repo] = None if entries is None else knowledge.repo_key_from_config(root, entries)
+            if repo_keys[repo] is None:
+                found[index] = []       # which project this is can't be told, so no earlier link stays
+                continue
+            results = inbox_related.related(db, question, repo_root=repo, repo_key=repo_keys[repo], person=me,
+                                            source=source, deadline=deadline, claude_identity=claude_identity,
+                                            readable_shared_plans=shared)
+            if results is not None:
+                used_shared.update(str(r.target.id) for r in results if r.target.kind == "shared_plan")
+                used_claude |= any(r.requires_claude_identity for r in results)
+                found[index] = results
+        except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
+            log.debug("Could not enrich an Inbox item with related results", exc_info=True)
+    if not found:
+        return visible
+    try:
+        claude_ok = not used_claude or claude_identity == signin_pause.verified_claude_identity()
+        still_shared = _readable_shared_plans(db, me, signin, org) if used_shared and me and signin is not None else set()
+        if signin != auth.signin_generation_or_none():
+            return visible
+    except Exception:  # noqa: BLE001 - an unavailable access check must not disclose results
+        return visible
+    enriched = visible.copy()
+    for index, results in found.items():
+        readable = [r for r in results if (claude_ok or not r.requires_claude_identity)
+                    and (r.target.kind != "shared_plan" or str(r.target.id) in still_shared)]
+        try:
+            related = [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in readable]
+            enriched[index] = visible[index].model_copy(update={"related": related})
+        except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
+            log.debug("Could not render an Inbox item's related results", exc_info=True)
+    return enriched
+
+
+def _readable_shared_plans(db: DB, me: str, signin: str, org: str | None) -> set[str]:
+    from brindle import airgap
+    from brindle.daemon import library_listings
+    from brindle.pro import review_queue
+
+    if airgap.enabled():
+        return set()
+    readable = library_listings.readable_design_ids(me, signin) | review_queue.readable_ids(me, signin)
+    refused = set()
+    for row in db.conn.execute(
+        "SELECT s.doc_id, s.remote_rev, s.access_refused, s.org_id,"
+        " EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=s.doc_id AND u.owner=s.owner) AS unsharing"
+        " FROM plan_shares s WHERE s.owner=? AND s.doc_id IS NOT NULL", (me,),
+    ):
+        if row["access_refused"] or row["unsharing"] or (row["org_id"] and row["org_id"] != org):
+            refused.add(row["doc_id"])
+        elif row["remote_rev"] > 0:
+            readable.add(row["doc_id"])
+    return readable - refused
 
 
 def _media_items(hidden: set[str]) -> list[InboxItemDTO]:
@@ -759,7 +894,38 @@ def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return out
 
 
-def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], dict[str, str]]:
+def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None, *,
+                            org_id: str | None = None) -> list[InboxItemDTO]:
+    """Project current waits into quiet Inbox rows."""
+    from brindle import inbox_waiting
+
+    workspace_by_root: dict[str, str] = {}
+
+    def can_open(root_id: str) -> bool:
+        root = db.get_agent(root_id)
+        ws = db.get_workspace(root.workspace_id) if root else None
+        if (ws is None or (repo_root is not None and not paths.same(ws.repo_root, repo_root))
+                or identity_lock.locked_by(root_id)):
+            return False
+        workspace_by_root[root_id] = ws.id
+        return True
+
+    out = []
+    for plan in inbox_waiting.items(db, owner, org_id=org_id, can_open_session=can_open):
+        out.append(InboxItemDTO(
+            kind=inbox_team.WAITING_APPROVAL, reason="Approval requested", detail=plan.title,
+            doc=plan.doc_id, workspace_id=workspace_by_root[plan.root_id], root_id=plan.root_id, read=True,
+            waiting_approval=WaitingApprovalDTO(plan=plan.plan, version=plan.version, waiting_on=plan.waiting_on,
+                                                approved_by=plan.approved_by, asked_at=plan.asked_at,
+                                                holding_up=plan.holding_up),
+        ))
+    if repo_root is None:
+        out.extend(inbox_waiting.revision_items(db, owner, org_id=org_id))
+    return out
+
+
+def _visual_items(db: DB, repo_root: str | None,
+                  waiting_plans: set[int | str]) -> tuple[list[InboxItemDTO], dict[str, str]]:
     """Unread visuals and the question occurrences they replace."""
     from brindle import plans, visuals
 
@@ -777,7 +943,7 @@ def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], di
                 if not repo_root or v["repo_root"] == repo_root]
     held = _held_plan_approvals(db) if any(v["kind"] == "plan" for v in pending) else set()
     for v in pending:
-        if v["id"] in held and v["id"] not in refused:
+        if (v["id"] in held or v["id"] in waiting_plans) and v["id"] not in refused:
             continue
         root = db.get_agent(v["root_id"])
         if root is None or identity_lock.locked_by(root.id):
@@ -877,17 +1043,22 @@ def _doc_items(db: DB, repo_root: str | None, shown: set[str]) -> list[InboxItem
 
 
 def _my_sub(expected_org: str | None = None, expected_sub: str | None = None) -> str | None:
-    """The signed-in account, or None offline, logged out or air-gapped: no review cards, never an error."""
+    return _my_identity(expected_org, expected_sub)[0]
+
+
+def _my_identity(expected_org: str | None, expected_sub: str | None) -> tuple[str | None, str | None]:
+    """The account and organization from one verified entitlement."""
     from brindle.pro import license
 
     try:
         ent = license.current(refresh=False)
         if expected_org is not None or expected_sub is not None:
             if not expected_org or not expected_sub or (ent.org_id, ent.sub) != (expected_org, expected_sub):
-                return None
-        return ent.sub
+                return None, None
+            return ent.sub, expected_org
+        return ent.sub, ent.org_id
     except Exception:  # noqa: BLE001 - the inbox must still load without Pro
-        return None
+        return None, None
 
 
 def _held_plan_approvals(db: DB) -> set[str]:
@@ -945,14 +1116,12 @@ def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
     return row["status"] != "open" or row["rev"] < (row["proposal_rev"] or 0)
 
 
-def _team_items(db: DB, owner: str | None, approved: set) -> list[InboxItemDTO]:
-    """The team feed's rows, but the feed's "1 of 2 signed off" for a document in ``approved``
-    (the docs of plans a notice says who approved which version of, plans.approval_inbox_items):
-    it would say it twice."""
+def _team_items(db: DB, owner: str | None, progress_docs: set) -> list[InboxItemDTO]:
+    """Omit aggregate sign-off progress already shown by the shelf or approval notices."""
     if owner is None:
         return []
     return [item for item in inbox_team.items(owner, db)
-            if not (item.kind == inbox_team.PROGRESS and item.doc in approved)
+            if not (item.kind == inbox_team.PROGRESS and item.doc in progress_docs)
             and (item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item))]
 
 
@@ -1031,7 +1200,7 @@ def _review_items(db: DB, repo_root: str | None, me: str | None = None) -> list[
         out.append(InboxItemDTO(kind="review_requested", reason="Review requested",
                                 decision_count=count,
                                 from_person=fed.get("sender") or inbox_team.person(q.get("author")),
-                                item_key=fed.get("key"), read=fed.get("read"),
+                                item_key=fed.get("key"), read=fed.get("read"), created_at=fed.get("created_at") or None,
                                 detail=link.get("title") or q["title"], **{k: v for k, v in link.items() if k != "title"}))
     return out
 

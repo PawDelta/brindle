@@ -522,7 +522,7 @@ def revision_guard(db: DB, plan_id: str, *, restoring: bool = False, deleting: b
                 raise ServiceError("plan_busy", "This plan is being updated. Try again in a moment.", 409) from e
             if not restoring:
                 raise ServiceError("restore_in_progress",
-                                   "A restore is in progress. Read the new revision before changing the plan.",
+                                   "This plan is being changed. Read it again before changing it.",
                                    409) from e
             # An exclusive holder is another restore; only shared holders left means a sync or edit has it.
             try:

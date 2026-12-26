@@ -266,8 +266,9 @@ def plan_write(db: DB, plan_id: str, work: Callable[[Call], dict | None], *, fir
     client, store = ad._session(client, store)
     doc_id = (sd.ensure_doc(db, p, None, None, client=client, store=store) if first
               else sd._shared(db, p["id"], store)["doc_id"])
-    design = work(_plan_call(db, p, doc_id, client, store))
-    changed = isinstance(design, dict) and sd._remember(db, p["id"], design)
+    with plan_docs.revision_guard(db, p["id"]):     # never during a guarded change of its reviewers
+        design = work(_plan_call(db, p, doc_id, client, store))
+        changed = isinstance(design, dict) and sd._remember(db, p["id"], design)
     if notify and (changed or first):
         plan_docs._changed(db, p, p["rev"])
     return sd.link(db, p["id"])

@@ -1204,7 +1204,7 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
 
     boss, _ = session
     monkeypatch.setattr(agents, "flush", lambda db, agent_id: None)
-    monkeypatch.setattr(inbox, "_my_sub", lambda: "me")
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: ("me", None))
     monkeypatch.setitem(review_queue._seen, "me", [{"doc_id": "other-plan", "title": "Another plan"}])
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     plan_id = plans.propose(db, boss, PLAN)["id"]
@@ -1215,8 +1215,9 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
                 if item.visual_id == plan_id or item.doc in ("doc", "other-plan")}
 
     reviewer_card = ("review_requested", "other-plan")
+    waiting_card = ("waiting_approval", "doc")
     plan_card = ("visual", plan_id)
-    assert cards() == {plan_card, reviewer_card}
+    assert cards() == {waiting_card, reviewer_card}
 
     sent_back = plans.decide(db, plan_id, 1, False, note="Explain the rollout.", approval=PERSON_IN_APP)
     assert sent_back["state"] == "redirected"

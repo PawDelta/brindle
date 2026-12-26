@@ -306,13 +306,14 @@ export const JOURNEYS: Journey[] = [
     transcript: "J8",
     async run(page) {
       const inbox = id("inbox-row");
+      const offer = `${inbox}[data-kind="provider_switch"]`;
       const notice = `${inbox}[data-kind="provider_switch_back"]`;
       await page.count(sessionRow("session"), 1);
       // 84% used and forecast to run out: nothing to ask yet.
       await page.count(inbox, 0);
       // At 97% it asks, once for that limit.
       await page.advance();
-      await page.press("Answer");
+      await page.click(`${offer} ${id("row-summary")}`);
       await page.attr(OFFER, "data-state", "ask");
       await page.press("Not now", OFFER);
       await page.count(inbox, 0);
