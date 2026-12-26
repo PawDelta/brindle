@@ -10,6 +10,7 @@ attached (the app says so): answered, window up, CLI up (its start hook ran),
 and what the launch behind the answer took, step by step."""
 
 import ast
+import asyncio
 import base64
 import threading
 import time
@@ -76,6 +77,41 @@ def test_a_new_session_starts_with_its_attached_files_in_its_checkout(db, repo, 
     assert launched["prompt"] == f'Build the spec\n@"{saved.resolve()}"'
 
 
+def test_a_refused_launch_leaves_no_files(db, repo, monkeypatch):
+    folder = Path(repo) / ".brindle" / "attachments"
+    folder.mkdir(parents=True)
+    existing = folder / "existing.txt"
+    existing.write_text("keep")
+    refusal = ServiceError("unavailable", "refused", 503)
+
+    def refuse(*args, **kwargs):
+        assert len(list(folder.iterdir())) == 2
+        raise refusal
+
+    monkeypatch.setattr(agents, "spawn", refuse)
+    with pytest.raises(ServiceError) as caught:
+        _start(db, repo, monkeypatch, attachments=[{"name": "a.txt", "data_base64": base64.b64encode(b"x").decode()}])
+    assert caught.value is refusal
+    assert list(folder.iterdir()) == [existing]
+    assert existing.read_text() == "keep"
+
+
+def test_files_remain_when_a_session_row_was_created(db, repo, monkeypatch):
+    from brindle.pro import session_log
+
+    def fail(*args):
+        raise RuntimeError("row setup failed")
+
+    monkeypatch.setattr(session_log, "set_private", fail)
+    with pytest.raises(RuntimeError):
+        _start(db, repo, monkeypatch, private_at_launch=[],
+               attachments=[{"name": "a.txt", "data_base64": base64.b64encode(b"x").decode()}])
+    [agent] = db.list_agents()
+    assert agent.status == "failed"
+    [saved] = (Path(repo) / ".brindle" / "attachments").iterdir()
+    assert saved.read_bytes() == b"x"
+
+
 def test_a_file_that_cannot_be_saved_leaves_the_session_started_and_says_so(db, repo, monkeypatch):
     exclude = git.exclude
     broken = [git.GitError("fatal: /private/place is not a repository")]
@@ -95,9 +131,19 @@ def test_a_file_that_cannot_be_saved_leaves_the_session_started_and_says_so(db, 
 
 
 def test_a_start_over_the_size_limit_is_refused_before_it_is_read_whole(db, monkeypatch):
-    monkeypatch.setattr(attachments, "MAX_START_BYTES", -2 * 1024 * 1024)
-    app = TestClient(build_app(TOKEN), headers={"Authorization": f"Bearer {TOKEN}"})
-    assert app.post("/v1/sessions", json={"repo": "x" * 1024 * 1024}).status_code == 413
+    monkeypatch.setattr(attachments, "MAX_START_BYTES", 1)
+    limit = attachments.start_limit()
+    requested = []
+
+    class Request:
+        async def stream(self):
+            for chunk in (b"x" * limit, b"x", b"must not be read"):
+                requested.append(chunk)
+                yield chunk
+
+    response = asyncio.run(routes_actions._endpoint(routes_actions.start_session, routes_actions._start_limit)(Request()))
+    assert response.status_code == 413
+    assert len(requested) == 2
 
 
 @pytest.mark.parametrize("data", ["not base64", pytest.param(
