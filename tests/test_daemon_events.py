@@ -459,7 +459,121 @@ def test_since_replays_then_tails(db, since, first):
             assert live["payload"] == {"n": 3}
 
 
+class _EventClient:
+    """Drive the real ASGI ``WS /v1/events`` route with bounded receives."""
+
+    def __init__(self, app, query: bytes = b"since=0") -> None:
+        import asyncio
+
+        self._in: asyncio.Queue[dict] = asyncio.Queue()
+        self._out: asyncio.Queue[dict] = asyncio.Queue()
+        self._closed = False
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "path": "/v1/events",
+            "query_string": query,
+            "headers": [],
+            "scheme": "ws",
+            "server": ("test", 80),
+            "root_path": "",
+            "subprotocols": [],
+        }
+        self.task = asyncio.create_task(app(scope, self._in.get, self._out.put))
+        self._in.put_nowait({"type": "websocket.connect"})
+        self._in.put_nowait({"type": "websocket.receive", "text": TOKEN})
+
+    async def recv(self, label: str, limit: float = 5.0) -> dict:
+        import asyncio
+        import json
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + limit
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise AssertionError(f"did not receive {label} within {limit}s")
+            getter = asyncio.create_task(self._out.get())
+            try:
+                done, _ = await asyncio.wait_for(
+                    asyncio.wait({getter, self.task}, return_when=asyncio.FIRST_COMPLETED),
+                    remaining,
+                )
+            except asyncio.TimeoutError:
+                getter.cancel()
+                await asyncio.gather(getter, return_exceptions=True)
+                raise AssertionError(f"did not receive {label} within {limit}s") from None
+            if getter in done:
+                frame = getter.result()
+                if frame["type"] == "websocket.accept":
+                    continue
+                if frame["type"] == "websocket.send":
+                    return json.loads(frame["text"])
+                raise AssertionError(f"socket closed ({frame}) while waiting for {label}")
+            getter.cancel()
+            await asyncio.gather(getter, return_exceptions=True)
+            if not self._out.empty():
+                frame = self._out.get_nowait()
+                if frame["type"] == "websocket.accept":
+                    continue
+                if frame["type"] == "websocket.send":
+                    return json.loads(frame["text"])
+            exc = self.task.exception() if not self.task.cancelled() else None
+            if exc is not None:
+                raise exc
+            raise AssertionError(f"event route exited while waiting for {label}")
+
+    async def next_matching(self, predicate, label: str, limit: float = 5.0) -> tuple[dict, list[dict]]:
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + limit
+        seen: list[dict] = []
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise AssertionError(f"did not receive {label} within {limit}s; seen={seen}")
+            try:
+                msg = await self.recv(label, remaining)
+            except AssertionError as err:
+                raise AssertionError(f"{err}; seen={seen}") from None
+            seen.append(msg)
+            if predicate(msg):
+                return msg, seen
+
+    async def close(self, limit: float = 5.0) -> None:
+        import asyncio
+
+        if self._closed:
+            return
+        self._closed = True
+        self._in.put_nowait({"type": "websocket.disconnect", "code": 1000})
+        try:
+            await asyncio.wait_for(self.task, limit)
+        except asyncio.TimeoutError:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            raise AssertionError(f"event route did not shut down within {limit}s") from None
+
+
+def _signal_async(loop, event) -> None:
+    try:
+        loop.call_soon_threadsafe(event.set)
+    except RuntimeError:
+        pass
+
+
+async def _wait_flag(event, label: str, limit: float = 5.0) -> None:
+    import asyncio
+
+    try:
+        await asyncio.wait_for(event.wait(), limit)
+    except asyncio.TimeoutError:
+        raise AssertionError(f"did not observe {label} within {limit}s") from None
+
+
 def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
+    import asyncio
     import sqlite3
     import threading
     from brindle import git, status_cache, tmux
@@ -471,7 +585,6 @@ def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
     (private / "HEAD").write_text("a" * 40)
     db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(tmp_path), None, "s", 0))
 
-    entered = threading.Event()
     release = threading.Event()
     in_sweep = False
     sweep_calls = 0
@@ -490,70 +603,74 @@ def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
         opened[conn] = threading.get_ident()
         return conn
 
-    def slow_git(path, base):
-        nonlocal in_sweep, sweep_calls
-        sweep_calls += 1
-        sweep_threads.append(threading.get_ident())
-        in_sweep = True
-        entered.set()
-        try:
-            release.wait(5)
-        finally:
-            in_sweep = False
-        return git.Status("s", "main", 1, 0, [], 0)
-
     monkeypatch.setattr(events_mod, "TAIL_SECONDS", 0.02)
     monkeypatch.setattr(tmux, "shared_panes", lambda *a, **kw: tmux.PaneSnapshot(tmux.current_server()))
-    monkeypatch.setattr(status_cache, "cached_any_status", slow_git)
     monkeypatch.setattr(sqlite3, "connect", tracked_connect)
 
-    def next_matching(ws, predicate):
-        seen = []
-        while True:
-            msg = ws.receive_json()
-            seen.append(msg)
-            if predicate(msg):
-                return msg, seen
+    async def main():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
 
-    with TestClient(build_app(TOKEN)) as client:
-        ws1_cm = client.websocket_connect("/v1/events?since=0")
-        ws1 = ws1_cm.__enter__()
-        ws1_open = True
+        def slow_git(path, base):
+            nonlocal in_sweep, sweep_calls
+            sweep_calls += 1
+            sweep_threads.append(threading.get_ident())
+            in_sweep = True
+            _signal_async(loop, entered)
+            try:
+                release.wait()
+            finally:
+                in_sweep = False
+            return git.Status("s", "main", 1, 0, [], 0)
+
+        monkeypatch.setattr(status_cache, "cached_any_status", slow_git)
+        app = build_app(TOKEN)
+        ws1 = _EventClient(app)
+        ws2 = None
         try:
-            ws1.send_text(TOKEN)
-            first1 = ws1.receive_json()
+            first1 = await ws1.recv("ws1 replay")
             assert first1["type"] == "event" and first1["kind"] == "workspace.created"
-            assert entered.wait(5)
+            await _wait_flag(entered, "git sweep start")
 
-            with client.websocket_connect("/v1/events?since=0") as ws2:
-                ws2.send_text(TOKEN)
-                first2 = ws2.receive_json()
-                assert first2["type"] == "event" and first2["kind"] == "workspace.created"
+            ws2 = _EventClient(app)
+            first2 = await ws2.recv("ws2 replay")
+            assert first2["type"] == "event" and first2["kind"] == "workspace.created"
 
-                bus.publish(db, "visual.read", visual_id="v1")
-                ev1, seen1 = next_matching(ws1, lambda m: m["type"] == "event" and m["kind"] == "visual.read")
-                assert ev1["payload"] == {"visual_id": "v1"}
-                assert in_sweep and not release.is_set()
-                assert not any(m["type"] == "git" for m in seen1)
+            bus.publish(db, "visual.read", visual_id="v1")
+            ev1, seen1 = await ws1.next_matching(
+                lambda m: m["type"] == "event" and m["kind"] == "visual.read",
+                "visual.read on ws1 while git sweep is held",
+            )
+            assert ev1["payload"] == {"visual_id": "v1"}
+            assert in_sweep and not release.is_set()
+            assert not any(m["type"] == "git" for m in seen1)
 
-                ev2, seen2 = next_matching(ws2, lambda m: m["type"] == "event" and m["kind"] == "visual.read")
-                assert ev2["payload"] == {"visual_id": "v1"}
-                assert in_sweep and not release.is_set()
-                assert sweep_calls == 1
-                assert not any(m["type"] == "git" for m in seen2)
+            ev2, seen2 = await ws2.next_matching(
+                lambda m: m["type"] == "event" and m["kind"] == "visual.read",
+                "visual.read on ws2 while git sweep is held",
+            )
+            assert ev2["payload"] == {"visual_id": "v1"}
+            assert in_sweep and not release.is_set()
+            assert sweep_calls == 1
+            assert not any(m["type"] == "git" for m in seen2)
 
-                # Disconnect the first client mid-sweep: shutdown must not hang.
-                ws1_cm.__exit__(None, None, None)
-                ws1_open = False
-                assert in_sweep and not release.is_set()
+            # Disconnect the first client mid-sweep: shutdown must not hang.
+            await ws1.close()
+            assert in_sweep and not release.is_set()
 
-                release.set()
-                git_msg, _ = next_matching(ws2, lambda m: m["type"] == "git" and m["workspace_id"] == "w")
-                assert git_msg["status"]["ahead"] == 1
+            release.set()
+            git_msg, _ = await ws2.next_matching(
+                lambda m: m["type"] == "git" and m["workspace_id"] == "w",
+                "git status on ws2 after sweep release",
+            )
+            assert git_msg["status"]["ahead"] == 1
+            await ws2.close()
         finally:
             release.set()
-            if ws1_open:
-                ws1_cm.__exit__(None, None, None)
+            clients = [c for c in (ws1, ws2) if c is not None]
+            await asyncio.gather(*(c.close() for c in clients), return_exceptions=True)
+
+    asyncio.run(main())
 
     assert sweep_calls == 1
     assert opened and set(opened) == set(closed)
@@ -563,6 +680,7 @@ def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
 
 
 def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, monkeypatch):
+    import asyncio
     import os
     import sqlite3
     import threading
@@ -578,65 +696,70 @@ def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, mo
     db.add_agent(Agent("s", "w", "supervisor", "claude", None, "interactive", "paused", "", None, 0))
 
     head_moved = threading.Event()
-    sweep_closed = threading.Event()
     last_sweep_tid = None
     calls = 0
     opened: dict[object, int] = {}
     closed: dict[object, int] = {}
     connect = sqlite3.connect
 
-    class TrackedConnection(sqlite3.Connection):
-        def close(self):
-            tid = threading.get_ident()
-            closed[self] = tid
-            super().close()
-            if tid == last_sweep_tid:
-                sweep_closed.set()
-
-    def tracked_connect(*args, **kwargs):
-        conn = connect(*args, **{**kwargs, "factory": TrackedConnection})
-        opened[conn] = threading.get_ident()
-        return conn
-
-    def upstream(path):
-        nonlocal calls, last_sweep_tid
-        calls += 1
-        if calls == 1:
-            raise ValueError("boom")
-        if calls == 4:
-            head_moved.wait(5)
-            last_sweep_tid = threading.get_ident()
-            events_mod.GIT_SECONDS = 60.0
-        return ()
-
     monkeypatch.setattr(events_mod, "TAIL_SECONDS", 0.02)
     monkeypatch.setattr(events_mod, "GIT_SECONDS", 0.0)
     monkeypatch.setattr(tmux, "shared_panes", lambda *a, **kw: tmux.PaneSnapshot(tmux.current_server()))
-    monkeypatch.setattr(status_cache, "upstream_ref_names", upstream)
     monkeypatch.setattr(status_cache, "cached_any_status", lambda *_: git.Status("s", "main", 1, 0, [], 0))
-    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
 
-    try:
-        with TestClient(build_app(TOKEN)) as client, \
-                client.websocket_connect("/v1/events?since=0") as ws:
-            ws.send_text(TOKEN)
-            while True:
-                msg = ws.receive_json()
-                if msg["type"] == "git" and msg["workspace_id"] == "w":
-                    break
+    async def main():
+        loop = asyncio.get_running_loop()
+        sweep_closed = asyncio.Event()
+
+        class TrackedConnection(sqlite3.Connection):
+            def close(self):
+                tid = threading.get_ident()
+                closed[self] = tid
+                super().close()
+                if tid == last_sweep_tid:
+                    _signal_async(loop, sweep_closed)
+
+        def tracked_connect(*args, **kwargs):
+            conn = connect(*args, **{**kwargs, "factory": TrackedConnection})
+            opened[conn] = threading.get_ident()
+            return conn
+
+        def upstream(path):
+            nonlocal calls, last_sweep_tid
+            calls += 1
+            if calls == 1:
+                raise ValueError("boom")
+            if calls == 4:
+                head_moved.wait()
+                last_sweep_tid = threading.get_ident()
+                events_mod.GIT_SECONDS = 60.0
+            return ()
+
+        monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+        monkeypatch.setattr(status_cache, "upstream_ref_names", upstream)
+        ws = _EventClient(build_app(TOKEN))
+        try:
+            await ws.next_matching(
+                lambda m: m["type"] == "git" and m["workspace_id"] == "w",
+                "git status after failed first sweep",
+            )
             stamp = head.stat()
             head.write_text("b" * 40)
             os.utime(head, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
             head_moved.set()
-            while True:
-                msg = ws.receive_json()
-                if msg["type"] == "event" and msg.get("kind") == "session.changed":
-                    assert msg["root_id"] == "s" and msg["workspace_id"] == "w"
-                    break
-    finally:
-        head_moved.set()
+            changed, _ = await ws.next_matching(
+                lambda m: m["type"] == "event" and m.get("kind") == "session.changed",
+                "session.changed after HEAD update",
+            )
+            assert changed["root_id"] == "s" and changed["workspace_id"] == "w"
+            await _wait_flag(sweep_closed, "recovered sweep db close")
+            await ws.close()
+        finally:
+            head_moved.set()
+            await asyncio.gather(ws.close(), return_exceptions=True)
 
-    assert sweep_closed.wait(5)
+    asyncio.run(main())
+
     assert calls >= 4
     assert opened and set(opened) == set(closed)
     assert all(opened[c] == closed[c] for c in opened)
