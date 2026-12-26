@@ -544,6 +544,9 @@ class InboxItemDTO(_DTO):
     related: list[InboxRelatedDTO] | None = Field(default=None, exclude_if=lambda value: value is None)
     signoff: SignoffDTO | None = None
     waiting_approval: WaitingApprovalDTO | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_until: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
     access_role: Literal["comment", "edit"] | None = None
     share_role: Literal["view", "comment", "edit", "reviewer"] | None = None
     decision_count: int | None = None  # the requested plan's decisions, when known

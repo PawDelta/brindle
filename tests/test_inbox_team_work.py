@@ -1,0 +1,189 @@
+"""The watch's existing Inbox poll reads the team's shared wait snapshots."""
+
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from test_inbox_waiting import add_plan  # noqa: F401 - shared plan fixture
+
+from brindle import inbox_team, inbox_team_work
+from brindle.daemon import lifecycle
+from brindle.pro import auth, review_queue
+from brindle.service import inbox
+
+
+def work(request, actor="person:ana", waiter="person:me", **fields):
+    return dict(kind="work_request", item_id=request, link_target=f"request:{request}", title=request,
+                need="work_request", actor_id=actor, waiting_id=waiter, since="2026-12-26T12:00:00Z",
+                request_state="submitted", **fields)
+
+
+class Library:
+    sub = "me"
+    org = "team"
+    generation = "first"
+
+    def __init__(self):
+        self.sent = []
+        self.received = []
+        self.feed = []
+        self.queue = []
+        self.page = {}
+        self.status = 200
+        self.during_read = None
+
+    def call(self, method, path, body, *, token, headers=None):
+        url = urlsplit(path)
+        if url.path == review_queue.PATH:
+            return 200, {"requests": self.queue}
+        if url.path == inbox_team.FEED:
+            return 200, {"items": self.feed}
+        if not headers or not headers.get("X-Brindle-Device-Id"):
+            return 400, {"error": "device_required"}
+        if url.path.endswith("/people"):
+            return 200, {"people": [{"sub": "ana", "name": "Ana"}]}
+        if url.path.endswith("/requests/export"):
+            return 200, {"request": {"created_at": 1798282800}}
+        if url.path.endswith("/waits"):
+            if self.status != 200:
+                return self.status, {}
+            query = parse_qs(url.query)
+            if query["direction"] == ["waiting_on_me"]:
+                return 200, {"complete": True, "items": self.received}
+            page = self.page.get(query.get("cursor", [None])[0], {"complete": True, "items": self.sent})
+            if self.during_read:
+                action, self.during_read = self.during_read, None
+                action()
+            return 200, page
+        return 404, {}
+
+
+@pytest.fixture
+def server(db, monkeypatch):
+    lib = Library()
+    for source in (inbox_team, inbox_team_work, review_queue):
+        source.clear()
+    monkeypatch.setattr(review_queue, "account", lambda *, include_org: (lib, lib.sub, "tok", lib.org))
+    monkeypatch.setattr(auth, "signin_generation_or_none", lambda: lib.generation)
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (lib.sub, lib.org))
+    monkeypatch.setattr(inbox, "_setup_items", lambda: [])
+    monkeypatch.setattr(inbox, "_org_notices", lambda *args: [])
+    yield lib
+    for source in (inbox_team, inbox_team_work, review_queue):
+        source.clear()
+
+
+def sent(db):
+    return [item for item in inbox.items(db, None) if item.kind == inbox_team.SENT_WORK]
+
+
+def test_shared_work_waits_enter_and_leave_the_inbox(db, server):
+    server.sent = [work("export", set_aside=True, set_aside_until="2026-12-30", set_aside_note="After close")]
+    server.received = [work("audit", actor="person:me", waiter="org:team")]
+    lifecycle._poll_review_queue()
+
+    outgoing, = sent(db)
+    assert (outgoing.request_id, outgoing.to_person.name, outgoing.created_at) == ("export", "Ana", 1798282800)
+    assert (outgoing.set_aside, outgoing.set_aside_until, outgoing.set_aside_note) == (True, "2026-12-30", "After close")
+    incoming, = [i for i in inbox.items(db, None) if i.chat and i.chat.request == "audit"]
+    assert incoming.inbox_group == "needs_you"
+    assert incoming.from_person is None
+
+    server.sent = []
+    lifecycle._poll_review_queue()
+    assert sent(db) == []
+
+
+def test_failed_and_incomplete_reads_keep_the_last_complete_rows(db, server):
+    server.status = 503
+    lifecycle._poll_review_queue()
+    assert any(i.kind == inbox_team.WAITS_UNAVAILABLE for i in inbox.items(db, None))
+
+    server.status = 200
+    server.sent = [work("export")]
+    lifecycle._poll_review_queue()
+    kept = sent(db)
+    assert kept
+
+    server.page = {
+        None: {"complete": False, "cursor": "next", "items": [work("partial")]},
+        "next": {"complete": False, "cursor": "next", "items": []},
+    }
+    lifecycle._poll_review_queue()
+    assert sent(db) == kept
+    assert any(i.kind == inbox_team.WAITS_UNAVAILABLE for i in inbox.items(db, None))
+
+    server.status = 503
+    lifecycle._poll_review_queue()
+    assert sent(db) == kept
+
+
+def test_waits_are_private_to_the_captured_account_and_org(db, server):
+    server.sent = [work("export")]
+    lifecycle._poll_review_queue()
+    assert sent(db)
+
+    def switch_org():
+        server.org, server.generation = "other", "second"
+
+    server.sent = [work("late")]
+    server.during_read = switch_org
+    lifecycle._poll_review_queue()
+    assert sent(db) == []
+
+    server.org, server.sub = "team", "other"
+    assert sent(db) == []
+    server.sub = "me"
+    assert [i.request_id for i in sent(db)] == ["export"]
+
+
+def test_late_poll_does_not_restore_a_settled_request(db, server):
+    server.sent = [work("export")]
+
+    def settle_and_refresh():
+        server.sent = []
+        lifecycle._poll_review_queue()
+
+    server.during_read = settle_and_refresh
+    lifecycle._poll_review_queue()
+    assert sent(db) == []
+
+
+def test_server_without_wait_route_keeps_the_legacy_review_queue(db, server):
+    server.status = 404
+    server.queue = [{"doc_id": "ad_old", "title": "Old plan", "author": "ana"}]
+    lifecycle._poll_review_queue()
+
+    items = inbox.items(db, None)
+    assert [i.doc for i in items if i.kind == "review_requested"] == ["ad_old"]
+    assert not any(i.kind in (inbox_team.SENT_WORK, inbox_team.WAITS_UNAVAILABLE) for i in items)
+
+
+def test_repeated_waits_and_feed_copies_share_one_row(db, server, add_plan):
+    ask = work("export")
+    review_plan, _ = add_plan(1)
+    owned, _ = add_plan(2)
+    server.page = {
+        None: {"complete": False, "cursor": "next", "items": [ask]},
+        "next": {"complete": True, "items": [ask]},
+    }
+    server.received = [
+        dict(kind="plan", item_id="doc1", title="Review", need=need, actor_id="person:me",
+             waiting_id="person:ana", since=ask["since"], link_target="library:doc1")
+        for need in ("required_review", "review_rule")
+    ]
+    server.queue = [{"doc_id": "doc1", "title": "Previous title", "author": "ana"}]
+    server.feed = [{"item_key": "chat-req:export", "kind": "work_request", "conv": "channel", "org": "team",
+                    "request": "export", "request_role": "sender", "created_at": 1798282800}]
+    lifecycle._poll_review_queue()
+
+    items = inbox.items(db, None)
+    assert [item.kind for item in items if item.item_key == "chat-req:export"] == [inbox_team.SENT_WORK]
+    review, = [item for item in items if item.doc == "doc1" or item.visual_id == review_plan]
+    assert (review.inbox_group, review.detail) == ("needs_you", "Review")
+    assert [item.waiting_approval.plan for item in items if item.waiting_approval] == [owned]
+
+    server.feed[0]["waiting"] = True
+    lifecycle._poll_review_queue()
+    assert [item.inbox_group for item in inbox.items(db, None) if item.item_key == "chat-req:export"] == [
+        "needs_you",
+    ]

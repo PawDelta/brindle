@@ -30,21 +30,34 @@ it("opens a revision request with the plan and note, without author actions", as
     waiting_approval: { plan: "ad_audit", version: 2, needs: "revision", requested: "Cover rollback.",
       waiting_on: [{ sub: "ana", name: "Ana" }], approved_by: [] },
   };
-  const daemon = new FakeDaemon({ inbox: [item] });
+  const work: InboxItemDTO = {
+    kind: "sent_work_request", reason: "Work requested", detail: "Check the export",
+    request_id: "wr_export", to_person: { sub: "ana", name: "Ana" },
+    created_at: Math.floor(Date.now() / 1000) - 300, set_aside: true, set_aside_note: "After close",
+  };
+  const navigate = vi.fn();
+  const daemon = new FakeDaemon({ inbox: [item, work] });
   const client = daemon.client();
   const { store, sync } = connectDaemon(daemon, client);
   onTestFinished(() => sync.stop());
-  render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={() => {}} />,
+  render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onNavigate={navigate} />,
     { store, client }, { daemon: true, sessions: true }));
   const shelf = within(await screen.findByRole("region", { name: "Sent to teammates" }));
   fireEvent.click(shelf.getByRole("button", { name: /Audit log export/ }));
   expect(shelf.queryByRole("button", { name: /Change approver|Withdraw/ })).toBeNull();
   expect(shelf.getByText("Cover rollback.")).toBeTruthy();
   expect(shelf.getByTestId("row-go")).toBeTruthy();
+  const workRow = shelf.getByRole("button", { name: /Check the export.*Ana/ });
+  expect(waitingCount(store.getState())).toBe(0);
+  expect(workRow.closest("[data-remind-state]")).toBeNull();
+  expect(shelf.queryByText("After close")).toBeNull();
+  fireEvent.click(workRow);
+  expect(navigate).toHaveBeenCalledWith({ screen: "chat-request", request: "wr_export" });
 
-  daemon.data.inbox = [];
+  daemon.data.inbox = [{ kind: "team_waits_unavailable", reason: "Team waits unavailable", read: true }];
   await act(() => sync.refresh());
   expect(screen.queryByRole("region", { name: "Sent to teammates" })).toBeNull();
+  expect(screen.getAllByRole("status").some((status) => status.dataset.state === "team-waits-unavailable")).toBe(true);
 });
 
 it("shows three previews and restores the expanded shelf's scroll position", () => {

@@ -43,7 +43,7 @@ import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
-import { askKey, forgetGone, isSetAside, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys } from "./items";
+import { askKey, forgetGone, isSentWork, isSetAside, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
 import { isChatOnly } from "./queue";
 import { useInboxActions } from "./useInboxActions";
 
@@ -138,7 +138,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   // answered where the hold is, not a local permission card.
   const availablePermissions = eligible.filter((i) => i.kind === "permission" && !i.chat);
   const permissions = availablePermissions.filter((i) => inSession(i) || seenKey(i) === permissionVisit?.key);
-  const queued = here.filter((i) => !isWaitingApproval(i) && (i.kind !== "permission" || !!i.chat));
+  const queued = here.filter((i) => !isShelfOnly(i) && (i.kind !== "permission" || !!i.chat));
   // A feed update can remove the editor before its send confirms. Keep it beside its surviving neighbors.
   for (const { item, before, after } of actions.sending) {
     if (!inSession(item) || inbox.some((i) => itemKey(i) === itemKey(item))) continue;
@@ -148,7 +148,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     const at = following !== undefined ? positions.get(following)! : previous !== undefined ? positions.get(previous)! + 1 : 0;
     queued.splice(at, 0, item);
   }
-  const shelf = useMemo(() => here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval), [here]);
+  const shelf = useMemo(() => here.filter((i): i is ShelfItem | SentWorkItem =>
+    isSentWork(i) || (isWaitingApproval(i) && !!i.waiting_approval)), [here]);
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
      and what leaves the inbox meanwhile is forgotten, so it is new again if it returns. Only what this
@@ -344,8 +345,10 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         )}
       </div>
       <p aria-live="polite" data-testid="remind-status" className={remind.notice.stopped ? "text-xs text-sap" : "sr-only"}>{remind.notice.text}</p>
-      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue} renderDetail={(item) =>
-        <ShelfDetail item={item} ctx={ctx} />} remind={remind.shelf} />}
+      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue}
+        unavailable={here.some((item) => item.kind === "team_waits_unavailable")}
+        openWork={onNavigate && ((request) => onNavigate({ screen: "chat-request", request }))}
+        renderDetail={(item) => <ShelfDetail item={item} ctx={ctx} />} remind={remind.shelf} />}
     </section>
   );
   return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1 gap-s2" data-testid="inbox-layout">

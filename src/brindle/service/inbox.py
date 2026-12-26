@@ -546,7 +546,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         request_id=str(occurrences.get(f"login:{a['id']}", 0)),
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
-    from brindle import plans
+    from brindle import inbox_team_work, plans
     from brindle.pro import auth
 
     # Bind every account-backed source to the same feed owner, even if sign-in
@@ -571,13 +571,26 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
         # Prefer the author's cross-device notice, which carries the reviewer and their note.
         reviews = _review_items(db, repo_root, me) if me is not None else []
+        shared = inbox_team_work.current(me, org_id)
+        if me and org_id and shared is not None:
+            reviews, team_items, sent = _merge_team_waits(db, me, org_id, shared, reviews, team_items)
+            if repo_root is None:
+                waiting.extend(sent)
+                if shared.unavailable:
+                    waiting.append(InboxItemDTO(kind=inbox_team.WAITS_UNAVAILABLE, reason="Team waits unavailable",
+                                                read=True))
         review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
         requested_docs = {i.doc for i in reviews if i.kind == inbox_team.REVIEW}
-        # The in-memory review queue can advance while the Inbox DB snapshot is open.
-        waiting = [i for i in waiting if i.doc not in requested_docs
-                   or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
         waiting_plans = {i.waiting_approval.plan for i in waiting if i.waiting_approval is not None
                          and i.waiting_approval.needs == "approval"}
+        # The in-memory review queue can advance while the Inbox DB snapshot is open.
+        if shared is not None and shared.incoming is not None:
+            owned_docs = {i.doc for i in waiting if i.waiting_approval and i.waiting_approval.needs == "approval"}
+            waiting = [i for i in waiting if i.waiting_approval is None or (
+                i.doc not in requested_docs and (i.waiting_approval.needs != "revision" or i.doc not in owned_docs))]
+        else:
+            waiting = [i for i in waiting if i.doc not in requested_docs
+                       or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
         visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
@@ -604,6 +617,63 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
     return visible + _media_items(hidden)
+
+
+def _merge_team_waits(db, me, org, shared, reviews, team_items):
+    from brindle import inbox_team_work
+
+    if shared.incoming is not None:
+        plans = {}
+        received = {}
+        for wait in shared.incoming:
+            (plans if wait.kind == "plan" else received).setdefault(wait.id, wait)
+        # Optional reviews and Library-only plans still use the review queue.
+        for index, item in enumerate(reviews):
+            if item.kind != inbox_team.REVIEW or (wait := plans.pop(item.doc, None)) is None:
+                continue
+            who = inbox_team_work.person(wait.waiter, {})
+            if who and item.from_person and who.sub == item.from_person.sub:
+                who = item.from_person
+            reviews[index] = item.model_copy(update={"from_person": who, "created_at": wait.since,
+                                                      "detail": wait.title})
+        for doc, wait in plans.items():
+            reviews.append(InboxItemDTO(kind=inbox_team.REVIEW, reason="Review requested",
+                                        doc=doc, detail=wait.title, created_at=wait.since,
+                                        from_person=inbox_team_work.person(wait.waiter, {})))
+        known_requests = {item.chat.request for item in team_items if item.chat and item.chat.org == org}
+        reconciled = []
+        for item in team_items:
+            chat = item.chat
+            if chat and chat.org == org and chat.request_role != "sender" and chat.request:
+                wait = received.get(chat.request)
+                if wait is None and chat.request_role == "assignee" and chat.waiting and not chat.offer:
+                    continue
+                if wait is not None:
+                    if wait.state == "working" and chat.waiting:
+                        chat = chat.model_copy(update={"waiting": False})
+                    item = item.model_copy(update={"chat": chat, "set_aside": wait.set_aside,
+                                                   "set_aside_until": wait.until, "set_aside_note": wait.note})
+            reconciled.append(item)
+        team_items = reconciled
+        for request, wait in received.items():
+            if request in known_requests or wait.state != "submitted":
+                continue
+            # The feed can already have hidden this ask after a local act. A
+            # wait snapshot taken before that act must not put the card back.
+            if db.conn.execute(
+                "SELECT 1 FROM plan_outbox WHERE owner=? AND kind='request' AND state='sent'"
+                " AND doc LIKE ? ESCAPE '!' AND tail=? AND client_id IN (?, ?, ?) LIMIT 1",
+                (me, org.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "/%",
+                 f"/requests/{request}/act", f"act-accept-{request}", f"act-reject-{request}", f"act-delete-{request}"),
+            ).fetchone() is None:
+                team_items.append(inbox_team_work.incoming_request(wait, org))
+    # A clarification needs an answer here. Otherwise the shelf owns the
+    # open sent request, even when the feed has news about that same request.
+    needs_answer = {item.chat.request for item in team_items if item.chat and item.chat.org == org and item.chat.waiting}
+    sent = [item for item in shared.sent if item.request_id not in needs_answer]
+    sent_ids = {item.request_id for item in sent}
+    return reviews, [item for item in team_items
+                     if item.chat is None or item.chat.org != org or item.chat.request not in sent_ids], sent
 
 
 def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
