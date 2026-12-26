@@ -401,10 +401,7 @@ BUSY_WAIT = 1.0     # seconds a chat_busy waits: the server names it only in a h
 
 
 def _named_refusal(exc):
-    """The code a refusal of the row itself is kept refused with, else None: send it again later. A
-    4xx is about the row and would be refused again: the server's code, or ``http_<status>`` when it
-    named none. A 401 (the sign-in), a 408 or a 429 (the server's load) says nothing about the row,
-    except ``chat_busy``, which the pass waits out."""
+    """The server's named refusal code, or None when the answer doesn't identify the row's error."""
     status, code = getattr(exc, "status", None), getattr(exc, "code", None)
     if not isinstance(status, int) or not 400 <= status < 500 or status in (401, 408):
         return None
@@ -413,7 +410,7 @@ def _named_refusal(exc):
         return named
     if status == 429:
         return None
-    return "forbidden" if status == 404 else named or f"http_{status}"
+    return named
 
 
 PLAN_OFFER_STOP_CODES = frozenset({"taken", "not_approved", "claimed", "shipped", "not_found"})
@@ -431,8 +428,17 @@ def chat_rows(db, owner, doc):
     """The doc's chat rows still to show the person (waiting or refused), in order."""
     rows = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind!='plan' "
                            f"AND {_PENDING} AND state IN ('waiting','refused') ORDER BY seq", (owner, doc)).fetchall()
-    return [{"kind": r["kind"], "client_id": r["client_id"], "tail": r["tail"], "state": r["state"],
+    return [{"seq": r["seq"], "kind": r["kind"], "client_id": r["client_id"], "tail": r["tail"], "state": r["state"],
              "code": r["code"], "body": json.loads(r["payload"])} for r in rows]
+
+
+def recent_sent_messages(db, owner, doc, since):
+    """Recently accepted messages still waiting for their server event to enter the local cache."""
+    rows = db.conn.execute(
+        "SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind='chat' AND tail='/messages' "
+        "AND state='sent' AND sent_at>=? ORDER BY seq", (owner, doc, since)).fetchall()
+    return [{"seq": r["seq"], "kind": r["kind"], "client_id": r["client_id"], "tail": r["tail"], "state": "waiting",
+             "code": None, "body": json.loads(r["payload"])} for r in rows]
 
 
 def queue_chat(db, owner, doc, item, *, kind="chat", launch=None):
@@ -707,8 +713,9 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
     click is one row). ``send(tail, body)`` makes the server call; each body carries its row's
     client_id as ``idempotency_key``, so a row whose first send was cut off is simply sent again and
     the server answers with the first result. A network error, a server error or a 429 stops the
-    pass and leaves the rows waiting; any other 4xx marks its row refused with the server's code (or
-    ``http_<status>``) and the pass goes on, except ``chat_busy``, which stops the pass. Returns
+    pass and leaves the rows waiting; a named 4xx marks its row refused and the pass goes on, except
+    ``chat_busy``, which stops the pass. An unnamed 4xx leaves its row waiting and the pass goes on.
+    Returns
     ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``.
     ``ChatDeliveryDeferred`` keeps just that row waiting and the pass goes on.
     With ``only`` (an observed outbox row), send just that row if it is at the head and the lock is free;
@@ -780,10 +787,15 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
             except Exception as exc:
                 code = _named_refusal(exc)
                 plan_accept = _plan_offer_accept(body)
-                if plan_accept and getattr(exc, "status", None) == 404:
-                    code = "not_found"
                 if code is None:
-                    if network_error(exc) or isinstance(getattr(exc, "status", None), int):
+                    status = getattr(exc, "status", None)
+                    if network_error(exc):
+                        break
+                    if isinstance(status, int):
+                        if status in (401, 408, 429):
+                            break
+                        if 400 <= status < 500:
+                            continue
                         break
                     # This row stays at the head of its conversation's queue. The type alone: an
                     # exception's text can quote the message or a token.

@@ -495,12 +495,14 @@ def test_withdrawn_batch_skips_refused_rows_but_still_deletes_the_log(db):
     assert [(r["client_id"], r["state"]) for r in rows] == [("status", "refused"), ("log", "refused")]
 
 
-def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(db):
+def test_chat_reliability_unnamed_gateway_refusals_wait_without_blocking_later_rows(db):
     doc = "org_a/c_general"
-    for key in ("k1", "k2", "k3"):
+    for key in ("k1", "k2", "k4"):
         plan_outbox.queue_chat(db, "usr_me", doc, (key, "/messages", {"text": key}))
-    refusals = {"k1": analysis_docs.Refused("unprocessable", 422),
-                "k2": analysis_docs.Refused("slow down", 429, "rate_limited")}
+    plan_outbox.queue_chat(db, "usr_me", doc, ("k3", "/status", {"text": "status"}), kind="session")
+    refusals = {"k1": analysis_docs.Refused("gateway", 403),
+                "k2": analysis_docs.Refused("gateway", 404),
+                "k3": analysis_docs.Refused("not a member", 403, "not_a_member")}
     sent = []
 
     def send(tail, body):
@@ -509,14 +511,15 @@ def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(d
         sent.append(body["idempotency_key"])
         return {}
 
-    # A 4xx the server named no code for is refused for good; a 429 stops the pass and leaves it waiting.
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
     assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
-        ("k1", "refused", "http_422"), ("k2", "waiting", None), ("k3", "waiting", None)]
+        ("k1", "waiting", None), ("k2", "waiting", None), ("k3", "refused", "not_a_member")]
+    assert sent == ["k4"]
 
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
-    assert sent == ["k2", "k3"]
-    assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "refused")]
+    assert sent == ["k4", "k1", "k2"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [
+        ("k1", "waiting"), ("k2", "waiting"), ("k3", "refused")]
 
 
 @pytest.mark.parametrize("bytes_kept", [

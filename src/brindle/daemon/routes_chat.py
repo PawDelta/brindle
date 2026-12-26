@@ -272,9 +272,12 @@ def _post(row: dict, sub: str) -> dict:
 
 def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[dict]:
     """Pending posts and teammate requests, plus the edits and deletes on this page still waiting or refused."""
-    rows = [r for r in plan_outbox.chat_rows(db, sub, f"{org}/{conv}")
+    doc = f"{org}/{conv}"
+    rows = [r for r in (plan_outbox.chat_rows(db, sub, doc)
+                        + plan_outbox.recent_sent_messages(db, sub, doc, plan_outbox.time.time() - 120))
             if (r["kind"] == "chat" and (r["body"].get("root") or None) == root)
             or (root is None and r["kind"] == "request" and r["tail"] == "/requests")]
+    rows.sort(key=lambda row: row["seq"])
     arrived = chat_cache.mine(db, org, conv, sub, [r["client_id"] for r in rows if r["tail"] == "/messages"])
     pending = []
     for row in rows:

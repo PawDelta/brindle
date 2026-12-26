@@ -705,7 +705,7 @@ def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatc
     assert len(api.log["c_general"]) == len(api.log["c_general2"]) == 1
 
 
-def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
+def test_chat_reliability_sent_message_stays_pending_until_cached(monkeypatch):
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
              "client_id": K1}      # the server echoes the key to the message's sender
     api = ThreadApi(convs={"c_general": [first]})
@@ -718,6 +718,10 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     sent = client.post("/v1/chat/conversations/c_general/messages", json={"text": "the cache is warm", "client_id": K1})
     assert sent.status_code == 202
     assert sent.json()["state"] == "waiting"
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert [p["client_id"] for p in page["pending"]] == [K1] and page["messages"] == []
+
+    asyncio.run(chat_link.active().drain_outbox())
     page = client.get("/v1/chat/conversations/c_general/messages").json()
     assert [p["client_id"] for p in page["pending"]] == [K1] and page["messages"] == []
 
