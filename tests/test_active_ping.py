@@ -634,7 +634,7 @@ def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_superviso
             _set_state(rolling_counted={BASE: (ping.clock.day - timedelta(days=1)).isoformat()})
             assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT) == []
     finally:
-        submitter.join(WAIT)
+        submitter.join(ANSWER_WAIT)     # the whole hook, slow on a busy Windows machine
     assert not submitter.is_alive()
     assert db.mark("agent", active_ping._SUPERVISOR_PROMPT) == ping.clock.day.isoformat()
     active_ping.sweep_supervisor_prompts(db)
