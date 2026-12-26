@@ -362,8 +362,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   // Chips keep their natural height up to half the composer limit, with the rest available to the draft.
   const compactChipsHeight = "20vh";
   const compactDraftHeight = hasChips ? `calc(40vh - 12px - ${compactChipsHeight})` : "calc(40vh - 12px)";
-  // Said while files are over the session, for the placeholder and for a screen reader (the name the box is read by).
+  // Said while files are over the session: the placeholder of an empty draft, and the status line once there is text (a placeholder hides then).
   const dropWord = "Drop to attach…";
+  const dropStatus = dropping && text !== "" ? <span className="block truncate text-ink">{dropWord}</span> : null;
   const draft = (
     <textarea
       ref={editor}
@@ -372,7 +373,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       rows={1}
       value={text}
       placeholder={dropping ? dropWord : placeholder}
-      aria-label={dropping ? dropWord : (label ?? placeholder)}
+      aria-label={label ?? placeholder}
       spellCheck
       onChange={(e) => {
         onText(e.target.value);
@@ -452,6 +453,8 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       }}
     >
       {opened && <PastePreview paste={opened} onClose={closePreview} />}
+      {/* Mounted before any drag, so the drop word is announced as it starts; the box's own name stays put. */}
+      <span role="status" className="sr-only" data-testid="chat-drop-live">{dropping ? dropWord : ""}</span>
       {mentions.list}
       <div
         data-testid="chat-composer"
@@ -549,7 +552,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             <div className="flex shrink-0 items-center gap-2 px-3 pb-2.5 pt-1.5">
               {attachButton}
               {fileInput}
-              <div className="min-w-0 flex-1 text-[13px]">{status}</div>
+              <div className="min-w-0 flex-1 text-[13px]" data-testid="chat-drop-prompt" data-dropping={dropStatus ? "" : undefined}>{dropStatus ?? status}</div>
               {actions}
               {send}
             </div>

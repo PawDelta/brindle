@@ -691,6 +691,8 @@ describe("SessionScreen", () => {
     const lit = () => within(box).getByTestId("chat-composer").hasAttribute("data-dropping");
     fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
     expect(lit()).toBe(true);
+    // The draft has text, so the placeholder is hidden: the prompt shows in the box's status line instead.
+    expect(within(box).getByTestId("chat-drop-prompt").hasAttribute("data-dropping")).toBe(true);
     fireEvent.dragLeave(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
     expect(lit()).toBe(false);
     fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
