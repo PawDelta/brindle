@@ -58,6 +58,7 @@ import { readWalkthroughDone, Walkthrough, type WalkthroughStep } from "./compon
 import { TerminalPanel, TerminalProvider, shellPlace } from "./components/TerminalPanel";
 import { alert, button } from "./components/ui";
 import { escapeOwned } from "./escape";
+import { StayContext } from "./stay";
 import { HOME, inLibrary, inProfileRail, inRail, libraryView, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
 import { ChannelView } from "./screens/Chat/ChannelView";
 import { ChannelsPage } from "./screens/Chat/ChannelsPage";
@@ -391,10 +392,17 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       setSettingsFrom(null);
     }
     if (inLibrary(to) && (!from || !inLibrary(from))) libraryFrom.current = from && inProfileRail(from) ? from : null;
+    moves.current += 1;
     setVisit((n) => n + 1);
     setRoute(to.screen === "shared-design" && to.workRequest && !to.from && from
       ? { ...to, from: from.screen === "inbox" ? { ...from, workRequest: to.workRequest } : from }
       : to);
+  }, []);
+  // Counted as each move is made, not as it is drawn: one just made is already a move.
+  const moves = useRef(0);
+  const stay = useCallback(() => {
+    const at = moves.current;
+    return () => moves.current === at;
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
   const dropWaitingLink = useRef(() => {});
@@ -496,6 +504,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
   return (
+    <StayContext.Provider value={stay}>
     <TerminalProvider client={client} here={here}>
       <AppUpdateProvider updates={appUpdates}>
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
@@ -577,6 +586,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       </AppCovered.Provider>
       </AppUpdateProvider>
     </TerminalProvider>
+    </StayContext.Provider>
   );
 }
 

@@ -40,6 +40,7 @@ import { isPaused, providerName } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
 import { chatServed } from "../../store/chatAccount";
 import { useAppState } from "../../store/useStore";
+import { useStay } from "../../stay";
 import { PracticeRow } from "../Onboarding/Demo";
 import { ChatDrop } from "../Session/Chat/ChatDrop";
 import { FileChip, pastedFiles, readAttached, type Attached } from "../Session/Chat/Composer";
@@ -222,6 +223,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   // another CLI, say) began is that older start's, and is dropped.
   const [preflight, setPreflight] = useState<{ fields: StartFields; how: SendHow; items: PreflightDTO; attempt: number } | null>(null);
   const attempts = useRef(0);
+  const stay = useStay();
   const currentRepo = useRef(repo);
   currentRepo.current = repo;
   const [identity, setIdentity] = useState<{ repo: string; fields: StartFields; how: SendHow } | null>(null);
@@ -300,6 +302,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
 
   const start = async (fields: StartFields, how: SendHow = "n"): Promise<boolean> => {
     const attempt = ++attempts.current;
+    const here = stay();
     setBusy(true);
     setStarting(true);
     setError(null);
@@ -333,8 +336,8 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       // Only this start's own end: a newer one still under way keeps its line.
       if (attempt === attempts.current) setStarting(false);
     }
-    // Opened as soon as the engine returns the id; the session view shows its own starting state.
-    if (opened) (created ? onStarted : onOpen)(opened, repo);
+    // Opened as soon as the engine returns the id, for someone still here; the session view shows its own starting state.
+    if (opened && here()) (created ? onStarted : onOpen)(opened, repo);
     // Read the list and snapshot behind the navigation. The pane may still be launching.
     void Promise.all([reload().catch((e: unknown) => attempt === attempts.current && setError(message(e))), opened ? refresh?.() : undefined]);
     return opened !== null;
@@ -394,6 +397,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   const resume = async (session: SessionDTO) => {
     if (busy) return;
     const attempt = ++attempts.current;
+    const here = stay();
     // Still this resume's project and the latest action: another project picked meanwhile keeps the screen.
     const current = () => currentRepo.current === repo && attempt === attempts.current;
     setBusy(true);
@@ -408,7 +412,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       setBusy(false);
       await Promise.all([reload().catch((e: unknown) => current() && setError(message(e))), resumed ? refresh?.() : undefined]);
     }
-    if (resumed && current()) onOpen(session.id, repo);
+    if (resumed && current() && here()) onOpen(session.id, repo);
   };
 
   // The sessions running or paused in the project: Send's chevron and the hint beside the chips.

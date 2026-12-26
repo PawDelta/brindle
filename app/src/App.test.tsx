@@ -1337,6 +1337,39 @@ describe("App", () => {
     expect(screen.getByTestId("channel-header")).toBeTruthy();
   });
 
+  it.each(["a new session", "a resumed session"])("%s that finishes starting while the person is in the Inbox leaves them there", async (which) => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: which === "a new session" ? [] : [paused], workspaces: [root], inbox: [] });
+    const fetch = daemon.fetch;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    let answered = false;
+    daemon.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (init?.method !== "POST" || !/\/(sessions|continue)$/.test(path)) return fetch(input, init);
+      await held;
+      const got = await fetch(input, init);
+      answered = true;
+      return got;
+    };
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
+    if (which === "a new session") {
+      fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Fix login" } });
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    } else {
+      fireEvent.click(await screen.findByRole("button", { name: /^Paused/ }));
+      fireEvent.click(await screen.findByTestId(`session-resume-${paused.id}`));
+    }
+    fireEvent.click(link(/^Inbox/));
+    const inbox = await screen.findByRole("region", { name: "Inbox" });
+    await act(async () => { answer(); await held; });
+    await waitFor(() => expect(answered).toBe(true));
+    await act(async () => { await sync.refresh(); });
+    expect(screen.getByRole("region", { name: "Inbox" })).toBe(inbox);
+    expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
+  });
+
   it("restores page and terminal scroll after Settings, navigates with shortcuts and scopes a paused session's goal", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, paused], workspaces: [root, worker], goal });
     const { client, store, sync } = connectDaemon(daemon);
