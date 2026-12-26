@@ -127,12 +127,12 @@
 :root[data-theme="light"] ::selection { background: #dcebe5; color: #0e1716; }
 
 /* The session's message box (screens/Session/Chat): its field, a step under the canvas in dark and
-   white in light. And the sidebar's frame: a rail count that isn't the Inbox's, and the page card's lift. */
-:root { --field: #090e0c; --place-count: #3b4a44; --page-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 20px 48px -24px rgba(0, 0, 0, 0.75); }
+   white in light. */
+:root { --field: #090e0c; }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) { --field: #ffffff; --place-count: #c6d1cd; --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
+  :root:not([data-theme="dark"]) { --field: #ffffff; }
 }
-:root[data-theme="light"] { --field: #ffffff; --place-count: #c6d1cd; --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
+:root[data-theme="light"] { --field: #ffffff; }
 
 @theme inline {
   /* Ground, lines, text */
@@ -384,40 +384,44 @@ body {
    with StateMark for session and milestone status: a rail of places, the
    panel of the one picked, and the foot under both. The page beside it is a
    raised card. */
+:root { --place-count: #3b4a44; --page-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 20px 48px -24px rgba(0, 0, 0, 0.75); }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) { --place-count: #c6d1cd; --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
+}
+:root[data-theme="light"] { --place-count: #c6d1cd; --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
 .side { position: relative; z-index: 10; }
-.side-panel { width: 308px; }
+.side-panel { width: 348px; }
 .page-card { margin: 8px 8px 8px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--canvas); box-shadow: var(--page-shadow); }
 /* A place in the rail, its icon's box carrying the count or the dot at its top right. */
-.place { --seat: var(--canvas-2); position: relative; flex: none; display: flex; flex-direction: column; align-items: center; width: 64px; height: 62px; margin-top: 4px; border-radius: var(--r); color: var(--ink-2); font-size: 13px; line-height: 16px; font-weight: 500; }
+.place { --seat: var(--canvas-2); position: relative; flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin-top: 6px; border-radius: var(--r); color: var(--ink-2); }
 .place:hover { --seat: var(--surface-2); background: var(--surface-2); }
 .place:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
-.place[data-unread] { color: var(--ink); font-weight: 650; }
-.place[data-on] { --seat: var(--here); background: var(--here); color: var(--ink); font-weight: 600; }
-.place[data-on][data-unread] { font-weight: 650; }
-.place-icon { position: relative; width: 28px; height: 28px; margin: 8px 0 3px; }
-.place:not([data-on]) .place-icon { color: var(--ink-2); }
+.place[data-unread] { color: var(--ink); }
+.place[data-on] { --seat: var(--here); background: var(--here); color: var(--ink); }
+.place-icon { position: relative; width: 24px; height: 24px; }
 .place-nb, .place-dot { position: absolute; box-shadow: 0 0 0 2px var(--seat); }
-.place-nb { left: 19px; top: -5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--place-count); color: var(--ink); font-size: 11px; line-height: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
+.place-nb { right: -8px; top: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--place-count); color: var(--ink); font-size: 11px; line-height: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
 .place-nb[data-inbox] { background: var(--sap); color: var(--on-sap); }
-.place-dot { left: 22px; top: -1px; width: 8px; height: 8px; border-radius: 50%; }
+.place-dot { right: -4px; top: -2px; width: 8px; height: 8px; border-radius: 50%; }
 /* Under 1100px the panel narrows; under 860px the lists go too, and a place opens its list over the page.
    Settings' and the Library's own navigation stays beside their pages. */
-@media (max-width: 1099px) { .side-panel { width: 276px; } }
+@media (max-width: 1099px) { .side-panel { width: 300px; } }
 @media (max-width: 859px) {
   .side-panel[data-peek] { display: none; }
-  .side-panel[data-peek="open"] { display: flex; position: absolute; top: 0; bottom: 0; left: 76px; border-right: 1px solid var(--line-strong); background: var(--canvas-2); box-shadow: 24px 0 48px -24px rgba(0, 0, 0, 0.6); }
+  .side-panel[data-peek="open"] { display: flex; position: absolute; top: 0; bottom: 0; left: 52px; border-right: 1px solid var(--line-strong); background: var(--canvas-2); box-shadow: 24px 0 48px -24px rgba(0, 0, 0, 0.6); }
 }
+/* A session row's model and state, short of room: whole words or none, the rest wrapping out of the one line. */
+.whole-words { height: 1lh; overflow: hidden; }
+.whole-words::before { content: "\200b"; }
 /* The handle resizes the split between the context and the tree. */
 .side-handle { cursor: row-resize; }
-.side-context { flex-shrink: 4; min-height: 100px; max-height: 55%; }
-/* The context gives way when the window is short, however tall the split was dragged,
-   so the sessions keep a few rows. */
+/* The context is as tall as what it shows, up to the split, and scrolls past it. It gives way when the
+   window is short, however tall the split was dragged, so the sessions keep a few rows. */
+.side-context { max-height: min(var(--split), 55%); }
+.side-context > section { flex: 0 1 auto; }
 .side-sessions { flex-basis: 148px; flex-shrink: 0; }
 @media (max-height: 640px) { .side-sessions { flex-basis: 80px; } }
-@media (max-height: 500px) {
-  .side-panel { gap: 4px; }
-  .side-context { min-height: 88px; }
-}
+@media (max-height: 500px) { .side-panel { gap: 4px; } }
 .side-handle i { display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line-strong); }
 .side-handle:hover i, .side-handle[data-dragging="true"] i, .side-handle:focus-visible i { background: var(--ink); }
 .side-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink-3); }

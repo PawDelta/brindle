@@ -32,7 +32,7 @@ import { button, chip, danger, field, main, panel, quiet } from "../../component
 import { SessionsContext } from "../../store/sessions";
 import { useJob } from "../Branch/useJob";
 import { failure, type Notice } from "./notice";
-import { PrivateItem, useSessionPrivacy } from "./privacy";
+import { PrivateItem, useMenuPrivacy } from "./privacy";
 import { repoOfWorkspace } from "./tree";
 
 type Action = "close" | "kill" | "rewind" | "handover" | "transfer";
@@ -112,7 +112,7 @@ function useNarrowMenuStyle(host: RefObject<HTMLDivElement | null>, visible: boo
    one click. */
 export function SessionMenu({ client, root, inChannel = false, closeSession }: { client: DaemonClient; root: string; inChannel?: boolean; closeSession: CloseSessionItem }) {
   const [menu, setMenu] = useState(false);
-  const privacy = useSessionPrivacy(client, inChannel ? root : null);
+  const privacy = useMenuPrivacy(client, root, inChannel);
   const host = useRef<HTMLDivElement>(null);
   const menuStyle = useNarrowMenuStyle(host, menu);
   useEffect(() => {
@@ -181,7 +181,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   const follow = useRef<string | null>(null);
   const supervisor = agent.id === root;
   const pending = busy || job.busy;
-  const privacy = useSessionPrivacy(client, supervisor && inChannel ? root : null);
+  const privacy = useMenuPrivacy(client, supervisor ? root : null, inChannel);
   const switching = supervisor && switchRoot === root;
   const popupStyle = useNarrowMenuStyle(host, Boolean((menu && !gone) || open || note));
   const closeMenu = () => (setMenu(false), setSwitchRoot(null));

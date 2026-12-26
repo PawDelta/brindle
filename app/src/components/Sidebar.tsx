@@ -1,12 +1,14 @@
-/* The merged sidebar (design/options-v2/M3b-multi's layout, with
-   design/options-v3/C2b-inbox-only's one entry for what needs a person):
-   brindle's whole layer in one column beside the provider's session. From
-   the top: the logo (and New session); "Inbox · N", the one place anything
-   about attention shows in the sidebar (the Inbox page, in the main area,
-   is where it is read and answered); the selected session's context
-   (SessionContext: its goal with milestones, progress and checks, and the
-   one lifecycle that carries its PR step); a handle that drags the split between them (kept in
-   localStorage); then "Sessions": every open session grouped by repo, each
+/* The sidebar: brindle's whole layer beside the provider's session, as a
+   rail of places, the panel of the one picked, and a foot under both.
+   In the rail, the logo; Inbox, the one place anything about attention
+   shows in the sidebar (the Inbox page, in the main area, is where it is
+   read and answered); Chat and Sessions, which show their list in the
+   panel and leave the page as it is; and the Library. In Chat's panel, its
+   channels and direct messages. In Sessions', New session; the selected
+   session's context (SessionContext: its goal with milestones, progress
+   and checks, and the one lifecycle that carries its PR step); a handle
+   that drags the split between them (kept in localStorage); then every
+   open session grouped by repo, each
    row its short goal, model and status word, a root dot that folds its
    workers, and a close ("✕", on hover or focus; "Done · Close", always
    there, once its goal is Done or, with no goal, all in it is at rest)
@@ -21,9 +23,10 @@
    provider session on the supervisor; clicking an agent opens the session
    on that agent. Keys, as in the CLI: ↑ ↓ (or j k) move, Enter opens, ⌘1-9
    jump to a session, ⌘N starts one, ⌘L opens the Library. At the foot, the profile pill combines
-   initials and usage and opens Account › Usage; the Library button and the terminal switch sit
-   beside it. Open, the Library takes this column for its own navigation (LibraryRail), as
-   Settings does (SettingsRail), each with "← Sessions". Updates live in the Inbox and Settings › About. There is no right-hand panel: this is
+   initials and usage and opens Account › Usage; the terminal switch and Settings sit
+   beside it. Open, the Library takes the panel for its own navigation (LibraryRail), as
+   Settings does (SettingsRail), each with "← Sessions". A narrow window has no panel: a place opens
+   its list over the page. Updates live in the Inbox and Settings › About. There is no right-hand panel: this is
    where brindle's layer lives. The sidebar uses the app's selected-row tint
    and ink focus ring (styles.css .side-*). */
 
@@ -68,11 +71,9 @@ import { BrindleAvatar } from "./BrindleAvatar";
 import { PersonAvatar } from "./PersonAvatar";
 import { ProductSwitch } from "./ProductSwitch";
 import { Preflight } from "./Preflight";
-import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
+import { NewMessage } from "../screens/Chat/NewMessage";
 import { convTitle, useDirectPeople } from "../screens/Chat/sidebarPeople";
-import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
 import { OutsideRow, OutsideSessions } from "../screens/Chat/OutsideSessions";
-import { NoChannelTag, useRepoChannels } from "../screens/Chat/useRepoChannels";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
@@ -188,11 +189,14 @@ function UsageReading({ shown, warning, failed, checking }: { shown: ShownProvid
   );
 }
 
+/* The sidebar's tooltip, shown while the button it is in (a `group`) is hovered or has keyboard focus. */
+const TIP = "absolute z-20 hidden w-max max-w-[260px] whitespace-normal rounded-md border border-line-strong bg-surface px-2.5 font-sans text-[12px] leading-[1.6] text-ink shadow-lg group-hover:block group-focus-visible:block";
+
 /* On hover or focus: each provider's full name, status, % used, projected run-out and reset. */
 function UsageTip({ id, shown }: { id: string; shown: ShownProvider[] }) {
   const now = nowSeconds();
   return (
-    <span role="tooltip" id={id} className="absolute bottom-full left-0 z-20 mb-2 hidden w-max max-w-[260px] whitespace-normal rounded-md border border-line-strong bg-surface px-2.5 py-2 font-sans text-[12px] leading-[1.6] text-ink shadow-lg group-hover:block group-focus-visible:block" data-testid="usage-tip">
+    <span role="tooltip" id={id} className={`${TIP} bottom-full left-0 mb-2 py-2`} data-testid="usage-tip">
       {shown.map((s) => (
         <span key={s.provider} className="block" data-provider={s.provider}>
           <b className="font-semibold">{providerName(s.provider)}</b> · {STATUS_LABEL[s.status]}{s.used != null && <> · {Math.round(s.used)}% used</>}
@@ -296,12 +300,13 @@ function placeOf(route: Route): Place | null | undefined {
 /* A count at a place's top right; the exact one is in the place's name. */
 const capped = (n: number) => (n > 99 ? "99+" : String(n));
 
-/* One place in the rail. */
-function PlaceButton({ place, label, icon, on, unread = false, says, mark, ...rest }: { place: Place; label: string; icon: ReactNode; on: boolean; unread?: boolean; says?: string; mark?: ReactNode } & Omit<ComponentProps<"button">, "type">) {
+/* One place in the rail: its icon, and its name in a tooltip beside it. */
+function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark, ...rest }: { place: Place; label: string; icon: ReactNode; on: boolean; unread?: boolean; says?: string; keys?: string; mark?: ReactNode } & Omit<ComponentProps<"button">, "type">) {
   return (
-    <button type="button" className="place" data-place={place} data-on={on || undefined} data-unread={unread || undefined} aria-label={says ? `${label}, ${says}` : label} {...rest}>
+    <button type="button" className="place group" data-place={place} data-on={on || undefined} data-unread={unread || undefined} aria-label={says ? `${label}, ${says}` : label} {...rest}>
       <span className="place-icon">{icon}{mark}</span>
-      {label}
+      {/* The button's name already says it to a screen reader. */}
+      <span className={`${TIP} left-full top-1/2 ml-2 -translate-y-1/2 py-1`} data-testid="place-tip" aria-hidden>{label}{says && ` · ${says}`}{keys && ` (${keys})`}</span>
     </button>
   );
 }
@@ -322,7 +327,7 @@ function LibraryPlace({ open, on, waiting, onToggle }: { open: boolean; on: bool
   const needs = waiting > 0 ? `${waiting} need${waiting === 1 ? "s" : ""} you` : undefined;
   return (
     <PlaceButton place="library" label="Library" icon={<LibraryPlaceIcon />} on={on} says={needs} aria-pressed={open}
-      title={`Library${needs ? ` · ${needs}` : ""} (⌘L)`} data-testid="library-button" onClick={onToggle}
+      keys="⌘L" data-testid="library-button" onClick={onToggle}
       mark={needs && <span className="place-dot bg-sap" data-testid="library-dot" aria-hidden />} />
   );
 }
@@ -385,7 +390,7 @@ const onMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(n
 const CURSOR = "in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-ink";
 const REPO_HEADING = "px-s1 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3";
 
-/* The split: how tall the session's context is, kept for next time. */
+/* The split: how tall the session's context may get (with less to show it is shorter), kept for next time. */
 export const SPLIT_KEY = "brindle.sidebar.split";
 const SPLIT_DEFAULT = 330;
 const SPLIT_MIN = 120;
@@ -630,7 +635,7 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
 
 function SessionStatus({ word }: { word: string }) {
   return (
-    <span className={`max-w-[50%] shrink truncate text-[11px] ${stateAppearance(word.toLowerCase()).wordClass}`} data-testid="session-status" data-state={word.toLowerCase()}>
+    <span className={`whole-words max-w-[50%] shrink text-[11px] ${stateAppearance(word.toLowerCase()).wordClass}`} data-testid="session-status" data-state={word.toLowerCase()}>
       {word}
     </span>
   );
@@ -678,16 +683,15 @@ function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | nu
   );
 }
 
-/* The lock after the title of a session kept private from the team. A repository no channel links has no one
-   to keep it from. */
-function PrivateLock({ root, noChannel }: { root: string; noChannel: boolean }) {
-  const privacy = useSessionPrivacy(useContext(DaemonContext), noChannel ? null : root);
+/* The lock after the title of a session kept private from the team. */
+function PrivateLock({ root }: { root: string }) {
+  const privacy = useSessionPrivacy(useContext(DaemonContext), root);
   if (!privacy?.private) return null;
   return <span className="flex shrink-0 text-ink-3" title="Private: teammates can't see this session's status or log" data-testid="session-private"><PrivateLockIcon label="Private" /></span>;
 }
 
 /* The session row is its supervisor; workers branch directly from it. */
-function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, folded, toggle, onClose, list, openUrl, noChannel }: { noChannel: boolean; session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; folded: boolean; toggle(): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
+function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, folded, toggle, onClose, list, openUrl }: { session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; folded: boolean; toggle(): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
@@ -732,12 +736,12 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
           title={`${root} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
           onOpen={openSession}
         >
-          {noChannel && <NoChannelTag />}
-          <span className="flex min-w-0 flex-1 items-center gap-1">
+          {/* Short of room, the title keeps 80px: the model gives way first, then the state's word. */}
+          <span className="flex min-w-20 flex-1 items-center gap-1">
             <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
-            <PrivateLock root={root} noChannel={noChannel} />
+            <PrivateLock root={root} />
           </span>
-          <span className="shrink-0 text-[11px] text-ink-2" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
+          <span className="whole-words shrink-[9999] text-[11px] text-ink-2" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
           <SessionStatus word={word} />
         </SessionGoal>
         {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
@@ -797,7 +801,7 @@ function ResumeButton({ client, root, repo, navigate, refresh }: { client: Daemo
 }
 
 /* A paused or failed session, dimmed at the foot of its repo's group: its goal, and how long ago it stopped; Resume; a close on hover or focus, "Done · Close" once its goal is Done. */
-function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor, onClose, list, openUrl, noChannel }: { noChannel: boolean; session: SessionDTO; repo: string; refresh: () => Promise<void>; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
+function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor, onClose, list, openUrl }: { session: SessionDTO; repo: string; refresh: () => Promise<void>; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
@@ -833,10 +837,10 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1">
             <span title={session.name || session.goal || undefined} className="min-w-0 truncate text-[13px] leading-[1.35] text-ink-2">{session.name || session.goal || <span className="italic">No goal set</span>}</span>
-            <PrivateLock root={root} noChannel={noChannel} />
+            <PrivateLock root={root} />
           </span>
           <span className="block truncate text-[11.5px] text-ink-2">
-            {noChannel && <><NoChannelTag />{" "}</>}<span className="font-mono text-[11px]">{root}</span> · {session.status}
+            <span className="font-mono text-[11px]">{root}</span> · {session.status}
             {age !== "just now" && ` ${age}`}
           </span>
         </span>
@@ -882,22 +886,10 @@ function InboxPlace({ route, on, onOpen }: Pick<SidebarProps, "route"> & { on: b
   );
 }
 
-/* Addresses whose suggested channel the person turned down ("Not now"): not suggested again on this machine. */
-const DISMISSED_KEY = "brindle.chat.suggestionsDismissed";
-function readDismissed(): string[] {
-  try {
-    const raw = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? "[]") as unknown;
-    return Array.isArray(raw) ? raw.filter((r): r is string => typeof r === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-/* Team chat's groups (card c1; spec.md UC-10, UC-11, UC-35, UC-70): Channels and Direct messages, each
-   opening its conversation, with a create control, and a card suggesting a channel for a project of this
-   machine's that no channel links yet. Nothing shows while chat is off. Each row carries its unread mark
-   (c2, store/chat.ts convMark). */
-function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "route" | "navigate"> & { repos: { name: string; repo_root: string; demo?: boolean }[] | null; addresses: Record<string, string> }) {
+/* Team chat's groups (card c1; spec.md UC-10, UC-11, UC-35): Channels and Direct messages, each opening
+   its conversation, with a create control. Nothing shows while chat is off. Each row carries its unread
+   mark (c2, store/chat.ts convMark). */
+function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const peopleFor = useDirectPeople();
   const client = useContext(DaemonContext);
   const store = useStore();
@@ -913,14 +905,13 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
   }, [store, gen, org, sub]);
   const order = useAppState((s) => s.chat.order);
   const convs = useAppState((s) => s.chat.convs);
-  const settings = useAppState((s) => s.chat.settings);
-  const [creating, setCreating] = useState<null | { direct: boolean; suggested?: { name: string; repo: string; address: string } }>(null);
+  // The open New message sheet: an object of its own each time, so one dismissed knows another by it.
+  const [creating, setCreating] = useState<object | null>(null);
   const activeSheet = useRef(creating);
   useLayoutEffect(() => {
     activeSheet.current = creating;
     return () => { activeSheet.current = null; };
   }, [creating]);
-  const [dismissed, setDismissed] = useState(readDismissed);
   const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
   // Turned off for the organization: said where the channels would be.
   if (offForOrg) return (
@@ -933,18 +924,7 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
   if (!on || (unavailable && rows.length === 0)) return null;
   const channels = rows.filter((r) => r.type === "channel");
   const direct = rows.filter((r) => r.type !== "channel" && r.type !== "session");
-  // A channel links addresses: any checkout of a linked address is linked, and an address is suggested once.
-  const linked = new Set(rows.flatMap((r) => (r.links ?? []).map((l) => l.address)));
-  const unlinked = (repos ?? []).filter((r) => !r.demo)
-    .map((r) => ({ ...r, address: addresses[r.repo_root] }))
-    .find((r) => r.address && !linked.has(r.address) && !dismissed.includes(r.address));
-  const canPrivate = settings?.private_channels !== false;
   const open = (conv: string) => navigate({ screen: "chat", conv });
-  const dismiss = (repo: string) => {
-    const next = [...dismissed, repo];
-    setDismissed(next);
-    try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* kept for this launch only */ }
-  };
   const row = (r: (typeof rows)[number]) => {
     const current = route.screen === "chat" && route.conv === r.conv;
     // c2's marks (UC-60, UC-61): a bold name for unread messages, direct ones included, and a number only
@@ -982,23 +962,17 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
         {heading("Channels", "Find or create a channel", () => { setCreating(null); navigate({ screen: "channels" }); }, route.screen === "channels")}
         <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
       </>}
-      {unlinked?.address && client && !unavailable && (
-        <SuggestedChannel address={unlinked.address} name={channelName(unlinked.name)}
-          onCreate={() => setCreating({ direct: false, suggested: { name: channelName(unlinked.name), repo: unlinked.repo_root, address: unlinked.address! } })}
-          onDismiss={() => dismiss(unlinked.address!)} />
-      )}
       {(!unavailable || direct.length > 0) && <>
         {channels.length > 0 && <div className="h-3.5 shrink-0" aria-hidden="true" />}
-        {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
+        {heading("Direct messages", "New message", () => setCreating({}))}
         <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
       </>}
       {creating && client && org && sub && (
-        <CreateChannel client={client} account={{ org, sub }} currentAccount={currentAccount}
-          canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
+        <NewMessage client={client} account={{ org, sub }} currentAccount={currentAccount}
           onClose={() => setCreating(null)}
           onCreated={(conv) => {
             // Starting a DM can return an existing pair whose unread state has since changed.
-            const row = creating.direct ? { ...conv, ...store.getState().chat.convs[conv.conv] } : conv;
+            const row = { ...conv, ...store.getState().chat.convs[conv.conv] };
             store.dispatch({ type: "chat_conv", conv: conv.conv, row });
             // A dismissed sheet still created the conversation, but no longer owns navigation.
             if (activeSheet.current !== creating || !currentAccount()) return;
@@ -1014,16 +988,21 @@ function ChatGroups({ route, navigate, repos, addresses }: Pick<SidebarProps, "r
    moves with ↑ ↓ for the keyboard. */
 function Handle({ height, onChange }: { height: number; onChange(next: number): void }) {
   const [dragging, setDragging] = useState(false);
-  const start = useRef<{ y: number; h: number } | null>(null);
+  const start = useRef<{ y: number; h: number; split: number } | null>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  // Where the context ends now, short of the split while it has less to show. The handle moves from there:
+  // up it takes hold at once, and down it never lowers the split.
+  const drawn = () => Math.min(height, bar.current?.previousElementSibling?.getBoundingClientRect().height || height);
+  const moved = (from: number, by: number, was: number) => clampSplit(by < 0 ? from + by : Math.max(was, from + by));
   const down = (e: ReactMouseEvent) => {
-    start.current = { y: e.clientY, h: height };
+    start.current = { y: e.clientY, h: drawn(), split: height };
     setDragging(true);
     e.preventDefault();
   };
   useEffect(() => {
     if (!dragging) return;
     const move = (e: MouseEvent) => {
-      if (start.current) onChange(clampSplit(start.current.h + e.clientY - start.current.y));
+      if (start.current) onChange(moved(start.current.h, e.clientY - start.current.y, start.current.split));
     };
     const up = () => {
       start.current = null;
@@ -1037,13 +1016,14 @@ function Handle({ height, onChange }: { height: number; onChange(next: number): 
     };
   }, [dragging, onChange]);
   const keys = (e: KeyboardEvent) => {
-    if (e.key === "ArrowUp") onChange(clampSplit(height - 24));
-    else if (e.key === "ArrowDown") onChange(clampSplit(height + 24));
+    if (e.key === "ArrowUp") onChange(moved(drawn(), -24, height));
+    else if (e.key === "ArrowDown") onChange(moved(drawn(), 24, height));
     else return;
     e.preventDefault();
   };
   return (
     <div
+      ref={bar}
       role="separator"
       aria-orientation="horizontal"
       aria-label="Resize the session's context"
@@ -1079,7 +1059,7 @@ export const firstRunRail = (repos: readonly unknown[] | null, route: Route) => 
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
   const chat = useAppState((s) => chatServed(s.chat));
-  // Drop open creation forms and project suggestions together on an account change.
+  // Drops an open New message on an account change.
   const chatAccount = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const railOpen = inProfileRail(route);
   const libraryOpen = inLibrary(route);
@@ -1101,7 +1081,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const inbox = useAppState((s) => s.inbox);
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
   const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
-  const repoChannels = useRepoChannels(folderClient, (repos ?? []).map((r) => r.repo_root));
   const [cursor, setCursor] = useState<string | null>(null);
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [split, setSplit] = useState(readSplit);
@@ -1157,12 +1136,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const runningAgents = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).filter((a) =>
     !isPastWorker(a) && !["paused", "done", "failed"].includes(a.status) && alive[a.id] !== false,
   ).length, [workspaces, alive]);
-  // The listed sessions with something stopped in them: one that failed, or an agent the tree marks so.
-  const { hidden } = useSessions();
-  const stopped = useMemo(() => {
-    const failed = new Set(workspaces.flatMap((ws) => (ws.agents ?? []).filter((a) => dotTone(cliStatus(a, ws, alive[a.id]), a.status) === "fail").map((a) => a.id)));
-    return all.filter(({ session }) => session.status === "failed" || (failed.size > 0 && [...agentIds(sessionTree(workspaces, session.id, hidden))].some((id) => failed.has(id)))).length;
-  }, [workspaces, alive, all, hidden]);
   const agent = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === selected?.root), [workspaces, selected]);
   // The footer's providers, two at most: an open session's supervisor first, then the fullest plan reading.
   // A session follows its own provider only, so without its reading the footer shows none. Live readings win over saved ones.
@@ -1323,7 +1296,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   return (
     <aside ref={frame} className="side flex min-h-0 max-w-full shrink-0 flex-col bg-canvas-2 text-[13px] text-ink" aria-label="Sidebar" data-testid="sidebar">
       <div className="flex min-h-0 flex-1">
-      <div role="group" aria-label="Places" className="flex w-[76px] shrink-0 flex-col items-center border-r border-line pl-px" data-testid="place-rail">
+      <div role="group" aria-label="Places" className="flex w-[52px] shrink-0 flex-col items-center border-r border-line pl-px" data-testid="place-rail">
         <div className="flex h-[60px] shrink-0 items-center pt-2">
           {media ? <ProductSwitch compact current="dev" onSwitch={() => navigate({ screen: "media" })} />
             : <Logo mark className="text-[15px]" onHome={() => navigate({ screen: "new" })} />}
@@ -1334,9 +1307,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
             says={chatPlace.mentions > 0 ? `${chatPlace.mentions} ${chatPlace.mentions === 1 ? "mention" : "mentions"}` : chatPlace.unread ? "unread" : undefined}
             mark={chatPlace.mentions > 0 && <span className="place-nb" data-testid="chat-badge" aria-hidden>{capped(chatPlace.mentions)}</span>} />
         )}
-        <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={place === "sessions"} onClick={() => showPanel("sessions")}
-          says={stopped > 0 ? `${stopped} stopped` : undefined} title={stopped > 0 ? `${stopped} stopped` : undefined}
-          mark={stopped > 0 && <span className="place-dot bg-fail" data-testid="sessions-dot" aria-hidden />} />
+        <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={place === "sessions"} onClick={() => showPanel("sessions")} />
         <LibraryPlace open={libraryOpen} on={place === "library"} waiting={plansWaiting} onToggle={toggleLibrary} />
       </div>
       <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"}>
@@ -1369,10 +1340,10 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </div>
       {/* Both lists stay mounted, so each keeps its folds, its scroll and what it has open. */}
       <div hidden={panel !== "chat"} className={panel === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-        {chatPlace.shown && <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} addresses={repoChannels.addresses} />}
+        {chatPlace.shown && <ChatGroups key={chatAccount} route={route} navigate={navigate} />}
       </div>
       <div hidden={panel !== "sessions"} className={panel === "sessions" ? "contents" : "hidden"}>
-      <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
+      <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} split={split} />
       <Handle height={split} onChange={resize} />
       <OutsideSessions client={folderClient}>
       <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-ink" tabIndex={0} onKeyDown={keys}>
@@ -1411,7 +1382,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                 <ul className="flex flex-col gap-px">
                   {here.map(({ session }) => (
                     <SessionRows
-                      noChannel={!repo.demo && repoChannels.linkOf(repo.repo_root) === "none"}
                       key={session.id}
                       session={session}
                       repo={repo.repo_root}
@@ -1447,7 +1417,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                   {rested
                     .filter(({ session }) => pausedOpen.has(repo.repo_root) || session.id === selected?.root)
                     .map(({ session }) => (
-                      <PausedRow noChannel={!repo.demo && repoChannels.linkOf(repo.repo_root) === "none"} key={session.id} session={session} repo={repo.repo_root} route={route} navigate={navigate} refresh={refresh ?? noRefresh} cursor={cursor} setCursor={setCursor} onClose={closeRow} list={list} openUrl={openUrl ?? openExternal} />
+                      <PausedRow key={session.id} session={session} repo={repo.repo_root} route={route} navigate={navigate} refresh={refresh ?? noRefresh} cursor={cursor} setCursor={setCursor} onClose={closeRow} list={list} openUrl={openUrl ?? openExternal} />
                     ))}
                 </ul>
               </div>
@@ -1462,7 +1432,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </div>
       </div>
       <div className="@container/foot shrink-0 border-t border-line" data-testid="sidebar-foot">
-        <div className="flex min-w-0 flex-col items-center gap-1 whitespace-nowrap py-2 @[200px]/foot:h-[52px] @[200px]/foot:flex-row @[200px]/foot:py-0 @[200px]/foot:pl-5 @[200px]/foot:pr-2.5" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+        <div className="flex min-w-0 flex-col items-center gap-1 whitespace-nowrap py-2 @[200px]/foot:h-[52px] @[200px]/foot:flex-row @[200px]/foot:py-0 @[200px]/foot:pl-2 @[200px]/foot:pr-2.5" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
           <AccountButton route={route} navigate={navigate} shown={shown} warning={warning} failed={usageError != null} checking={checkingUsage} />
           <PauseMarker />
           <span className="flex-1" />

@@ -31,15 +31,17 @@ export interface SessionContextProps {
   refresh: () => Promise<void>;
   /* Opens the session's PR page in the system browser. */
   openUrl?: OpenUrl;
-  style?: CSSProperties;
+  /* The tallest it may get, in pixels (styles.css .side-context); with less to show it is shorter. */
+  split: number;
 }
 
-export function SessionContext({ session, route, navigate, openUrl, style }: SessionContextProps) {
+export function SessionContext({ session, route, navigate, openUrl, split }: SessionContextProps) {
+  const style = { "--split": `${split}px` } as CSSProperties;
   // No engine (a plain browser tab), or nothing selected: a quiet pane, and nothing asked for.
   const client = useContext(DaemonContext);
   if (!session || !client) {
     return (
-      <section className="flex min-h-0 flex-col overflow-auto px-s1 text-xs text-ink-3" aria-label="Session context" data-testid="session-context" style={style}>
+      <section className="flex min-h-0 flex-col overflow-auto px-s1 text-xs text-ink-3" aria-label="Session context" data-testid="session-context">
         <p className="py-1">{client ? "Pick a session below to see its goal and where it stands." : "No engine to show a session from."}</p>
       </section>
     );
@@ -47,7 +49,7 @@ export function SessionContext({ session, route, navigate, openUrl, style }: Ses
   return <Context key={session.root} client={client} session={session} route={route} navigate={navigate} openUrl={openUrl} style={style} />;
 }
 
-function Context({ client, session, route, navigate, openUrl, style }: Pick<SessionContextProps, "route" | "navigate" | "openUrl" | "style"> & { client: DaemonClient; session: SessionRef }) {
+function Context({ client, session, route, navigate, openUrl, style }: Pick<SessionContextProps, "route" | "navigate" | "openUrl"> & { client: DaemonClient; session: SessionRef; style: CSSProperties }) {
   const store = useStore();
   const feed = useSessions();
   const { root, repo } = session;

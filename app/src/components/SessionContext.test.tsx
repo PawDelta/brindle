@@ -33,7 +33,7 @@ describe("SessionContext owner_privacy", () => {
       client.chatSession = (id) => store.getState().chat.me ? read(id) : Promise.reject(new Error("chat_connecting"));
     } else store.dispatch({ type: "chat_state", state: chat.state });
     render(inTestContext(
-      <SessionContext session={{ root: "sup1", repo: REPO }} route={{ screen: "session", root: "sup1", repo: REPO }} navigate={() => {}} refresh={async () => {}} />,
+      <SessionContext session={{ root: "sup1", repo: REPO }} route={{ screen: "session", root: "sup1", repo: REPO }} navigate={() => {}} refresh={async () => {}} split={330} />,
       { client, store }, { daemon: true, sessions: true }));
     return { chat, daemon, store };
   }

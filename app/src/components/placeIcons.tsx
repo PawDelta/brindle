@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 
 interface Props { size?: number; className?: string; label?: string }
 
-function Glyph({ size = 28, line = 2, className = "", label, children }: Props & { line?: number; children: ReactNode }) {
+function Glyph({ size = 24, line = 2, className = "", label, children }: Props & { line?: number; children: ReactNode }) {
   return (
     <svg {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })} width={size} height={size} viewBox="0 0 24 24" fill="none"
       stroke="currentColor" strokeWidth={line} strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 *:[vector-effect:non-scaling-stroke] ${className}`}>

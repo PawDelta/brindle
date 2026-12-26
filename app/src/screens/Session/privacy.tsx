@@ -99,6 +99,13 @@ export function useSessionPrivacy(client: DaemonClient | null, root: string | nu
   return { ...mine, busy, error: (turn?.key === key && turn.error) || null, set };
 }
 
+/* What the session's ⋯ menu shows of it. A repository no channel links has no one to keep a session from, so
+   there it shows only for one that is private already or still owes its log's delete. */
+export function useMenuPrivacy(client: DaemonClient, root: string | null, inChannel: boolean): SessionPrivacy | null {
+  const privacy = useSessionPrivacy(client, root);
+  return privacy && (inChannel || privacy.private || privacy.logDelete) ? privacy : null;
+}
+
 /* The switch in the session's ⋯ menu: the name, on or off, what it does, and a log delete still owed. */
 export function PrivateItem({ privacy }: { privacy: SessionPrivacy }) {
   const { logDelete, busy, error } = privacy;

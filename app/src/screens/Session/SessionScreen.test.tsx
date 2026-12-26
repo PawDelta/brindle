@@ -219,7 +219,7 @@ function Harness({ client, root, repo, refresh, store, agents, onOpen }: {
   const [picked, setPicked] = useState<{ agent: string; sheet: SheetRef | null }>({ agent: root, sheet: null });
   return (
     <>
-      {sidebarChanges.shown && <SessionContext session={{ root, repo }} route={{ screen: "session", root, repo }} navigate={() => {}} refresh={refresh} />}
+      {sidebarChanges.shown && <SessionContext session={{ root, repo }} route={{ screen: "session", root, repo }} navigate={() => {}} refresh={refresh} split={330} />}
       <div data-testid="tree">
         {agents.map((id) => (
           <button key={id} type="button" data-agent={id} onClick={() => setPicked({ agent: id, sheet: null })}>

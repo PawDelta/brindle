@@ -5,7 +5,9 @@ import type { Route } from "../../routes";
 import type { ChatConvDTO } from "../../store/chat";
 import { chatAccountFresh, chatCreationFresh, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
-import { channelName } from "./CreateChannel";
+
+/* A channel name as the server keeps it: lower case, words joined by dashes. */
+const channelName = (text: string) => text.trim().toLowerCase().replace(/^#/, "").replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
 
 interface ChannelsPageProps {
   client: DaemonClient;
