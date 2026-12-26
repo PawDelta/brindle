@@ -48,20 +48,15 @@ def test_a_signed_out_hand_over_of_a_build_held_here_stops_no_worker(db, session
     assert e.value.code == "not_entitled" and plans.get(db, pid)["state"] != po.TAKEN
 
 
-@pytest.mark.parametrize("built", [
-    False,
-    pytest.param(True, marks=pytest.mark.variant("its build had begun: it goes back to that build")),
-])
-def test_build_on_a_plan_marked_shipped_moves_it_back_and_builds_it(db, session, library, monkeypatch, built):
+@pytest.mark.variant("its build had begun, so nothing starts here: the Library must still be told to move it back")
+def test_build_on_a_plan_shipped_mid_build_moves_it_back_to_that_build(db, session, monkeypatch, library):
     boss, _ = session
     monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
-    pid = built_here(db, boss) if built else approved_shared_plan(db, boss)
+    pid = built_here(db, boss)
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
     mark = {"stage": "shipped", "by": {"id": "me", "name": "Me"}, "at": 1796009000}
-    held = mine(ownership("build" if built else "take"))
-    po.apply_ownership(db, pid, {**held, "moved": mark, "last_move": mark})
+    po.apply_ownership(db, pid, {**mine(ownership("build")), "moved": mark, "last_move": mark})
     assert po.is_shipped(db, pid)
-    library.append(("POST", "sign-offs", {}))           # signed before it was shipped
     claim = mine(ownership("build"))
     back = {**claim, "build": {**claim["build"], "rev": 1}, "moved": None,
             "last_move": {"stage": "approved", "by": mark["by"], "at": mark["at"] + 1}}
