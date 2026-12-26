@@ -500,7 +500,10 @@ export function convMark(row: ChatConvDTO): ConvMark {
 }
 
 /* Whether a chat-only Inbox row (a mention or direct message) has been read in chat,
-   according to the conversation's read position (or the thread's, for a mention in a thread). */
+   according to the conversation's read position (or the thread's, for a mention in a thread).
+   A row without its own sequence (a sequence-less DM or a legacy thread mention missing thread_seq)
+   is never marked read from an already-existing read position here, so a newly arriving row cannot
+   be swallowed before the conversation cache catches up. */
 export function chatMessageRead(
   item: { kind: string; chat?: { org?: string; conv: string; seq?: number | null; root?: number | null; thread_seq?: number | null; waiting?: boolean | null } | null },
   chat: Pick<ChatState, "org" | "convs" | "threadReads">,
@@ -512,13 +515,8 @@ export function chatMessageRead(
     if (!c.thread_seq) return false;
     return (chat.threadReads[threadKey(c.conv, c.root)] ?? 0) >= c.thread_seq;
   }
-  const conv = chat.convs[c.conv];
-  if (!conv) return false;
-  if (c.seq) return (conv.read_seq ?? 0) >= c.seq;
-  // A direct-message row with no seq clears only once the conversation is verified fully read.
-  return item.kind === "chat_direct"
-    && (conv.head ?? 0) > 0 && (conv.read_seq ?? 0) >= (conv.head ?? 0)
-    && !(conv.mentions) && conv.unread !== true;
+  const read = chat.convs[c.conv]?.read_seq ?? 0;
+  return !!c.seq && read >= c.seq;
 }
 
 /* The company channel, then channels by name, then the rest (direct messages) in the daemon's order,

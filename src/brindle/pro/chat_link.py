@@ -2141,21 +2141,27 @@ class ChatLink:
             read_seq = int(event.get("read_seq") or 0)
             thread = event.get("thread")
             if type(thread) is int and thread > 0:
-                def thread_read(db: DB) -> None:
+                def thread_read(db: DB) -> str | None:
                     owner = (chat_cache.person(db, self.org, "me") or {}).get("sub")
                     if owner:
                         inbox_team.note_thread_read(db, owner, self.org, conv, thread, read_seq)
+                    return owner
 
-                await self._db(thread_read)
+                owner = await self._db(thread_read)
+                if inbox_team.has_unresolved_chat_read(owner, self.org, conv, thread):
+                    await asyncio.to_thread(self._read_inbox)
             elif not thread:
-                def read(db: DB) -> None:
+                def read(db: DB) -> str | None:
+                    owner = (chat_cache.person(db, self.org, "me") or {}).get("sub")
                     if chat_cache.set_read(db, self.org, conv, read_seq, int(event.get("mentions") or 0)):
                         self._publish(db, "read", conv=conv)
-                        owner = (chat_cache.person(db, self.org, "me") or {}).get("sub")
                         if owner:
                             inbox_team.note_conv_read(db, owner, self.org, conv, read_seq)
+                    return owner
 
-                await self._db(read)
+                owner = await self._db(read)
+                if inbox_team.has_unresolved_chat_read(owner, self.org, conv, None):
+                    await asyncio.to_thread(self._read_inbox)
         elif kind == "inbox":
             # A chat Inbox row (c2, spec.md 5.9): the feed is read now, not at the next poll, on a
             # thread of its own so the cache's thread never waits on the server.
@@ -2312,8 +2318,16 @@ class ChatLink:
 
         def send() -> dict:
             db = self._db_factory()
+            read_roots: list[int | None] = []
             try:
-                result = plan_outbox.deliver_chat(db, owner, doc, lambda tail, body: self.api.outbox_send(conv, tail, body))
+                def dispatch(tail: str, body: dict) -> dict:
+                    reply = self.api.outbox_send(conv, tail, body)
+                    if tail == "/read":
+                        root = body.get("root")
+                        read_roots.append(root if type(root) is int and root > 0 else None)
+                    return reply
+
+                result = plan_outbox.deliver_chat(db, owner, doc, dispatch)
                 # Take request locks only after releasing the conversation's delivery lock.
                 for request in plan_outbox.confirmed_launches(db, owner, doc):
                     from brindle.daemon.routes_chat import resume_accept
@@ -2322,7 +2336,7 @@ class ChatLink:
                         resume_accept(db, self, owner, doc, request)
                     except Exception:
                         log.warning("brindle: could not resume accepted work request %s", request)
-                return result
+                return {**result, "read_roots": read_roots}
             finally:
                 db.conn.close()
 
@@ -2330,6 +2344,12 @@ class ChatLink:
             self._outbound_again.discard(conv)
             result = await self._server(send)
             await self._db(self._publish, "pending", conv=conv)
+            if not self._stopping and result.get("read_roots"):
+                from brindle import inbox_team
+
+                if any(inbox_team.has_unresolved_chat_read(owner, self.org, conv, root)
+                       for root in result["read_roots"]):
+                    await asyncio.to_thread(self._read_inbox)
             if self._stopping:
                 return
             if result["busy"] is None:

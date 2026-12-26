@@ -202,8 +202,25 @@ it("a thread mention's notification opens the reply itself, and reading in chat 
   // Reading the DM through its head clears both the sequenced and sequence-less DM rows.
   store.dispatch({ type: "chat_read", conv: "c_dm", read_seq: 4, mentions: 0 });
   expect(count).toHaveBeenLastCalledWith(1);
+  // A stale snapshot repeating that same sequence-less DM keeps it cleared.
+  snapshot(threadMention, threadMentionNoSeq, channelMention, dm, dmNoSeq);
+  expect(count).toHaveBeenLastCalledWith(1);
+  // A NEW unread sequence-less DM arriving while the cached DM head is still fully read MUST notify and count.
+  const newerDmNoSeq: InboxItemDTO = {
+    kind: "chat_direct", reason: "Sent you a message", inbox_group: "from_team", read: false,
+    item_key: "chat-dm:c_dm:newer", excerpt: "are you free?",
+    chat: { key: "chat-dm:c_dm:newer", org: "o_acme", conv: "c_dm", count: 2 },
+  };
+  const beforeNotify = notify.mock.calls.length;
+  snapshot(threadMention, threadMentionNoSeq, channelMention, dm, dmNoSeq, newerDmNoSeq);
+  expect(notify).toHaveBeenCalledTimes(beforeNotify + 1);
+  expect(count).toHaveBeenLastCalledWith(2);
+  // Once the conversation catches up to head 5 and is read there, the new sequence-less DM clears too.
+  store.dispatch({ type: "chat_conv", conv: "c_dm", row: { conv: "c_dm", type: "dm", head: 5, read_seq: 4, unread: true } });
+  store.dispatch({ type: "chat_read", conv: "c_dm", read_seq: 5, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(1);
   // Authoritative server read state clears the legacy thread mention without thread_seq.
-  snapshot(threadMention, { ...threadMentionNoSeq, read: true }, channelMention, dm, dmNoSeq);
+  snapshot(threadMention, { ...threadMentionNoSeq, read: true }, channelMention, dm, dmNoSeq, newerDmNoSeq);
   expect(count).toHaveBeenLastCalledWith(0);
   stop();
 });
