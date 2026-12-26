@@ -929,6 +929,7 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     # has said what is ignored now, that is left out of the fingerprint too,
     # so it is what a safety look leaving out the same will find.
     entries = _deep_entries(path, wt_gitdir, common, hit.ignored if hit is not None else None)
+    _record(path, (key, fp, refs), now)     # what a failing git was asked about, for cached_status
     if hit is not None and refs[0] and refs[1] and hit.refs[:2] == refs[:2]:
         # HEAD and the base are the very commits counted before: no rev-list.
         st = _compute_status(path, base, ref, ahead_behind=(hit.status.behind, hit.status.ahead))
@@ -993,7 +994,9 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
         if after is not None and after[2][0] and not after[2][1]:
             # HEAD reads from the files and the base names nothing there.
             _failed[after[0]] = (after[1], after[2], str(e))
-        _record(path, after, now)
+        # Refs that moved while git was failing are a change this read didn't show.
+        before = _seen.get(str(path))
+        _record(path, after if after is None or (before and before[0][2] == after[2]) else _PENDING, now)
         raise
     _failed.pop(str(path), None)
     return st

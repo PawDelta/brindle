@@ -107,6 +107,9 @@ def _checkout_marker(path: str, base: str | None,
         # A detached worktree's HEAD is entirely private.
         common = status_cache._common_gitdir(private) if target is not None or upstream is not None else private
         head_refs = _ref_stamps(private, common, (target,)) if target is not None else ()
+        if any(stamp is None for _, stamp in head_refs):
+            # A packed branch has no file of its own to stamp: keep the commit it names.
+            head_refs += (status_cache._resolve(private, common, f"ref: {target}"),)
         local = (private, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"), head_refs)
         shared = None
         if upstream is not None:

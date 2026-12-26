@@ -77,7 +77,7 @@ def test_an_unchanged_sidebar_refresh_starts_no_process(db, tmp_path, monkeypatc
     monkeypatch.setattr(watch, "time", SimpleNamespace(time=lambda: clock[0], strftime=lambda f: "12:00"))
     monkeypatch.setattr(sidebar_logo, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
-    refreshes, started = [], []
+    refreshes, started, third = [], [], []
     snapshot = view.snapshot
     monkeypatch.setattr(view, "snapshot", lambda *a, **k: refreshes.append(1) or snapshot(*a, **k))
     pilots, entry = [], view.autopilot_entry
@@ -91,11 +91,13 @@ def test_an_unchanged_sidebar_refresh_starts_no_process(db, tmp_path, monkeypatc
     monkeypatch.setattr(watch, "_log_error", failed)
 
     def no_key():
-        if len(refreshes) == 3:
-            started.clear()           # counted from just after the third refresh ...
-        if len(refreshes) == 5:
-            raise _Done               # ... across the next two
+        if len(refreshes) == 3 and not third:
+            third.append(clock[0])
         clock[0] += watch.REFRESH_SECONDS
+        if third and clock[0] - third[0] == 2 * watch.IDLE_SECONDS:
+            started.clear()           # counted once the look's own follow-ups (home, viewer) are done ...
+        if third and clock[0] - third[0] >= watch.TMUX_LOOK_SECONDS:
+            raise _Done               # ... until the next look is due, several git checks later
         return -1
 
     class Screen:
@@ -111,6 +113,6 @@ def test_an_unchanged_sidebar_refresh_starts_no_process(db, tmp_path, monkeypatc
         watch._loop(Screen(), str(main), sidebar=True, logo=sidebar_logo.Braid((0, 0, 0), (8, 16)))
     except _Done:
         pass
-    assert len(refreshes) == 5
+    assert len(refreshes) == 3
     assert pilots[-1]["milestones"][0]["status"] == "waiting"   # the worker is in flight
     assert started == []

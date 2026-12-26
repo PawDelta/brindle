@@ -504,9 +504,24 @@ def _repo_on_main(tmp_path, monkeypatch):
 def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_path, monkeypatch):
     """A worktree whose base names no commit fails without git: the baseline its
     read showed is the live stamp, so the next idle check (same stamp) stays quiet
-    and a ref move (a new stamp) reads again."""
+    and a ref move (a new stamp) reads again. A base restored while git was failing
+    on it is not what the read showed: that baseline differs from the live stamp."""
     from brindle import git, status_cache
     repo = _repo_on_main(tmp_path, monkeypatch)
+    real_compute = status_cache._compute_status
+
+    def restored_while_failing(*a, **k):
+        try:
+            return real_compute(*a, **k)
+        finally:
+            git.run(["branch", "back", "main"], repo)
+
+    monkeypatch.setattr(status_cache, "_compute_status", restored_while_failing)
+    with pytest.raises(git.GitError):
+        status_cache.cached_status(repo, "back", now=1_700_000_000.0)
+    assert status_cache.observed(repo) != status_cache.stamp(repo, "back", now=1_700_000_000.0)
+
+    monkeypatch.setattr(status_cache, "_compute_status", real_compute)
     try:
         status_cache.cached_status(repo, "gone", now=1_700_000_000.0)
     except git.GitError:
@@ -525,4 +540,3 @@ def test_a_safety_look_due_after_the_view_read_is_a_change(brindle_home, tmp_pat
     status_cache.cached_status(repo, "main", now=t0 + 1)     # a fresh entry, read by the view
     assert status_cache.observed(repo) == status_cache.stamp(repo, "main", now=t0 + 1)
     assert status_cache.stamp(repo, "main", now=t0 + status_cache.TTL + 1) != status_cache.observed(repo)
-

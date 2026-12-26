@@ -1096,6 +1096,9 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 # The baseline is what this read counted (only a read that ran sets it):
                 # a git change since that count, even mid-read, stays pending.
                 git_seen = _git_observed(snap)
+                # Local figures come from the read they were summed over, also while help hides
+                # them (a held key re-reads, so it re-totals too).
+                spend = watch_costs.local(db, repo_root, snap)
             stale = False
             seen_version, refreshed_at = db.data_version(), time.time()
         # Re-rendered every pass: folding, filtering and `?` change it between refreshes.
@@ -1104,10 +1107,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
             lines = help_lines(width, bool(os.environ.get("TMUX")), sidebar)
             selected = None
         else:
-            # Local figures come from the read they were summed over (a held key
-            # re-reads, so it re-totals too); the network ones come from the feed's thread.
-            if snap_changed:
-                spend = watch_costs.local(db, repo_root, snap)
+            # The network figures come from the feed's thread.
             lines = render(snap, time.time(), width, pilot, state, costs=(spend, feed.get()),
                            messages=poller.saved if poller is not None else None)
             selected = selection(state, lines)
