@@ -981,6 +981,7 @@ class ChatLink:
         self._retention: asyncio.Task | None = None
         self._disk_monitor: asyncio.Task | None = None
         self._disk_changed = asyncio.Event()
+        self._recheck_kicked = asyncio.Event()
         self.disk_epoch = object()  # a refusal invalidates concurrent reads, never remember an allow
         self._person_again = False
         self._tasks: set[asyncio.Task] = set()
@@ -1218,6 +1219,8 @@ class ChatLink:
         self._retention = self._loop.create_task(self._retain_daily())
         failures = 0
         while not self._stopping:
+            # Keep a wake received during this bootstrap until we know whether it was refused.
+            self._recheck_kicked.clear()
             refused = False
             try:
                 refused = await self.resume() in REFUSED_CLOSE
@@ -1240,7 +1243,7 @@ class ChatLink:
                 return
             if refused or self.off is not None:     # switched off while it was live: as off at connect
                 failures = 0
-                await self._wait(RECHECK)
+                await self._wait_refused()
                 continue
             if self._connected:     # it was live: the backoff starts again, unless the link closed it
                 if not self._dropped:
@@ -1249,6 +1252,19 @@ class ChatLink:
             self._dropped = False
             await self._wait(live_docs.BACKOFF[min(failures, len(live_docs.BACKOFF) - 1)])
             failures += 1
+
+    async def _wait_refused(self) -> None:
+        timer = asyncio.ensure_future(self._wait(RECHECK))
+        woken = asyncio.create_task(self._recheck_kicked.wait())
+        waiting = {timer, woken}
+        try:
+            done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+            if timer in done:
+                timer.result()
+        finally:
+            for task in waiting:
+                task.cancel()
+            await asyncio.gather(*waiting, return_exceptions=True)
 
     async def resume(self) -> int | None:
         """One connection's life: the bootstrap (removals first), the socket and its subscriptions, a
@@ -2550,6 +2566,20 @@ def recheck_account() -> None:
     monitor = _monitor
     if monitor is not None:
         monitor.recheck()
+
+
+def recheck_chat(org: str, sub: str) -> None:
+    """From any thread, wake the matching link's refused wait after Team chat is enabled."""
+    link = _active
+    if link is None or link._stopping or not sub or (link.org, link.expected_sub) != (org, sub):
+        return
+    loop = link._loop
+    if loop is None or loop.is_closed():
+        return
+    try:
+        loop.call_soon_threadsafe(link._recheck_kicked.set)
+    except RuntimeError:      # the loop closed meanwhile
+        pass
 
 
 def signed_in_account() -> tuple[str, str] | None:
