@@ -824,7 +824,7 @@ def test_search_finds_unopened_thread(monkeypatch):
 
 
 @pytest.mark.variant("Root dates, handle ownership, paging bounds and incomplete loads independently hide replies")
-@pytest.mark.parametrize("case", ["older-root", "renamed-sender", "all-channels-sender", "unverified-sender",
+@pytest.mark.parametrize("case", ["older-root", "renamed-sender", "all-channels-sender", "uncached-sender", "unverified-sender",
                                   "next-page", "thread-cap", "capped-next-page", "before-thread-cap", "after-thread-cap",
                                   "page-cap", "refused-cursor", "partial-thread"])
 def test_search_discovery_covers_unopened_replies(monkeypatch, case):
@@ -852,7 +852,17 @@ def test_search_discovery_covers_unopened_replies(monkeypatch, case):
             api.roster += ({"sub": BEA["sub"], "handle": "beatrice"},)
         params["sender"] = BEA["sub"]
         params["before"] = str(reply_at + 2)
-    if case == "all-channels-sender":
+    if case == "unverified-sender":     # the old handle's new owner wrote nothing that matches
+        api.threads[conv, 1][1]["text"] = "other"
+    if case == "uncached-sender":       # nothing of Bea's is here yet, and newer threads would fill the budget
+        api.roster = ({"sub": BEA["sub"], "handle": "beatrice"},)
+        params.update(sender=BEA["sub"], before=str(reply_at + 2))
+        api.log[conv] = [{"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at, "by": ME, "text": "root"}
+                         for seq in range(1, 8)]
+        for root in range(2, 8):
+            api.threads[conv, root] = [{"t": "message", "seq": 1, "id": f"{conv}:{root}:1", "at": reply_at, "by": ME,
+                                        "text": "warm"}]
+    if case in ("all-channels-sender", "uncached-sender"):
         del params["conv"]
     if case in ("next-page", "page-cap", "refused-cursor", "renamed-sender", "all-channels-sender"):
         count = 21 if case in ("next-page", "refused-cursor") else 100
@@ -890,6 +900,7 @@ def test_search_discovery_covers_unopened_replies(monkeypatch, case):
 
     signed_in(monkeypatch, api)
     monkeypatch.setattr(api, "members", api.member_roster)
+    monkeypatch.setattr(api, "people", lambda q: {"people": list(api.roster)}, raising=False)
     db = DB()
     synced(db, conv, api.log[conv])
     got = chat_search(db, params, {})
@@ -912,16 +923,22 @@ def test_search_does_not_bring_back_a_reply_swept_while_its_thread_was_read(monk
     signed_in(monkeypatch, api)
     db = DB()
     synced(db, conv, api.log[conv])
-    fetch = api.thread
+    fetch, begin, due = api.thread, DB.tx, []
 
-    def swept_meanwhile(ident, root, after, limit):
-        page = fetch(ident, root, after, limit)
-        if not after:       # the daily sweep, once, during the first page
+    def read_first(ident, root, after, limit):
+        if not after:
+            due.append(True)
+        return fetch(ident, root, after, limit)
+
+    def swept_before(self):     # the daily sweep and its new policy, once, just before the first page is written
+        if due:
+            due.clear()
             chat_cache.set_person(db, ORG, "retention_days", 30)
             chat_cache.apply_retention(db, ORG, 30, now)
-        return page
+        return begin(self)
 
-    monkeypatch.setattr(api, "thread", swept_meanwhile)
+    monkeypatch.setattr(DB, "tx", swept_before)
+    monkeypatch.setattr(api, "thread", read_first)
     got = TestClient(Starlette(routes=CHAT_ROUTES)).get("/v1/chat/search", params={"q": "warm", "server": "1"}).json()
     assert [(h["root"], h["seq"]) for h in got["hits"]] == [(1, 121)]      # a first page all expired is read past
 

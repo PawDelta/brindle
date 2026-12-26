@@ -855,7 +855,8 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
             ask["channel"] = conv
         if sender:
             # A cached message can point to a roster. Only a live roster can verify the handle
-            # and membership in one of the channels the server will search.
+            # and membership in one of the channels the server will search. Everywhere, someone with
+            # no message here yet is looked up in the live people list the filter offered them from.
             roster_conv = conv
             if roster_conv is None:
                 row = db.conn.execute(
@@ -863,12 +864,11 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
                     "ORDER BY at DESC LIMIT 1", (org, sender)).fetchone()
                 if row is not None:
                     roster_conv = row[0]
-            roster = []
-            if roster_conv:
-                try:
-                    roster = link.api.members(roster_conv).get("members") or []
-                except Exception:  # noqa: BLE001 - without a verified handle, filter by subject in the cache
-                    pass
+            try:
+                roster = (link.api.members(roster_conv).get("members") if roster_conv
+                          else link.api.people("").get("people")) or []
+            except Exception:  # noqa: BLE001 - without a verified handle, filter by subject in the cache
+                roster = []
             for person in roster:
                 if (isinstance(person, dict) and person.get("sub") == sender and not person.get("former")
                         and not person.get("ai") and isinstance(person.get("handle"), str) and person["handle"]):

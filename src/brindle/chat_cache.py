@@ -536,9 +536,7 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
     log's ``have`` when the page was asked for: a reply whose ``edit`` event was applied above it may
     carry the text from before that edit (its read was settled while the reply was not cached yet), so
     the read is owed again (``pending_rereads``). Returns how many replies were new to the cache."""
-    before = retention_cutoff(person(db, org, "retention_days"), time.time()) or 0
-    replies = [m for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int)
-               and not 0 < (m.get("at") or 0) < before]
+    replies = [m for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int)]
     new = 0
     paths = []
     deleted = []
@@ -548,7 +546,11 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
             return 0        # the conversation was removed while the thread was being read
         if int(root) < int(have[0]):
             return 0        # the log was cut above this root while the thread was being read
+        # Read inside the write: a sweep on another connection, or its new policy, is wholly before or after it.
+        before = retention_cutoff(person(db, org, "retention_days"), time.time()) or 0
         for reply in replies:
+            if 0 < (reply.get("at") or 0) < before:
+                continue
             if _tombstoned(c, org, conv, root, reply["seq"]):
                 reply = {**reply, "deleted": True}
             if reply.get("deleted"):
