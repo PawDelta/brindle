@@ -43,6 +43,7 @@ import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./Permiss
 import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
 import { askKey, forgetGone, isSetAside, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys } from "./items";
+import { isChatOnly } from "./queue";
 import { useInboxActions } from "./useInboxActions";
 
 export interface InboxScreenProps {
@@ -152,7 +153,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
      view drew is marked shown on leaving (not other sessions' items a filter hid). */
   const before = useRef(shownKeys());
   const drawn = useRef<string[]>([]);
-  drawn.current = [...here.map(seenKey), ...askGroups.flatMap((g) => g.items.map(askKey))];
+  drawn.current = [...here.filter((i) => !isChatOnly(i)).map(seenKey), ...askGroups.flatMap((g) => g.items.map(askKey))];
   useEffect(() => () => markShown(drawn.current), []);
   const fresh = useMemo(() => {
     // Before the first snapshot nothing is known to be gone.
@@ -292,7 +293,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             </span>
             {onShowAll && (
               <button type="button" className={quiet} onClick={onShowAll}>
-                Show every session{inbox.length > here.length ? ` (${inbox.length})` : ""}
+                Show every session{inbox.filter((i) => !isChatOnly(i)).length > here.filter((i) => !isChatOnly(i)).length ? ` (${inbox.filter((i) => !isChatOnly(i)).length})` : ""}
               </button>
             )}
           </p>
