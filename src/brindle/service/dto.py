@@ -1083,6 +1083,59 @@ class PlanOwnershipDTO(_DTO):
     parts: PlanPartsDTO | None = None
 
 
+class PlanTaskChannelDTO(_DTO):
+    name: str
+    private: bool = False
+
+
+class PlanTaskDTO(_DTO):
+    """A Library task as a plan's question or link shows it. ``channel``, ``given_by`` and ``given_at``:
+    where it came from, None when that isn't known."""
+    doc: str
+    title: str
+    version: int | None = None
+    channel: PlanTaskChannelDTO | None = None
+    given_by: PersonDTO | None = None
+    given_at: float | None = None
+
+
+class PlanTaskLinkDTO(_DTO):
+    """The task a plan is linked to. ``can_unlink``: until the plan's first share."""
+    task: PlanTaskDTO
+    state: Literal["paired", "published", "folded"]
+    because: Literal["started_from_task", "suggested", "asked", "by_hand"]
+    can_unlink: bool
+
+
+class PlanTaskAskedPlanDTO(_DTO):
+    id: str
+    title: str
+    rev: int
+    phase: Literal["draft"]
+    shared: bool
+
+
+class PlanTaskQuestionDTO(_DTO):
+    """Which of these one to three tasks, best first, the plan is, if any. ``effect``: what a pick asks
+    for: ``pair`` a plan that isn't shared, ``fold`` one that is (refused for now)."""
+    plan: PlanTaskAskedPlanDTO
+    tasks: list[PlanTaskDTO]
+    effect: Literal["pair", "fold"]
+
+
+class PlanTaskStateDTO(_DTO):
+    """A plan and its task: linked, a question to ask, or neither."""
+    linked: PlanTaskLinkDTO | None = None
+    suggestion: PlanTaskQuestionDTO | None = None
+
+
+class PlanTaskLinkedDTO(_DTO):
+    """The daemon's answer to linking a plan to a task."""
+    plan_id: str
+    task: PlanTaskDTO
+    state: Literal["paired", "published", "folded"]
+
+
 class PlanOwnershipReplyDTO(_DTO):
     """The daemon's answer to a board action (take, assign, build, release, admin release):
     the plan's ownership block as the Library left it. A Build also names the local plan it
