@@ -79,6 +79,7 @@ CREDENTIAL_PATH = "/v1/github/credential"     # git's helper asking the daemon: 
 HELPER_APP = "Library/LoginItems/brindle.app"   # in the app's Contents, beside the engine
 MAX_TOKEN = 255
 HTTP_SECONDS = 15.0
+GRAPHQL_BYTES = 4 * 1024 * 1024
 GH_COPY_SECONDS = 60.0       # the keychain may ask the person to unlock it: they clicked, so it may wait for them
 ASK_DAEMON_SECONDS = 10.0
 CONNECT_SECONDS = 90.0       # a connect sent on to the daemon, which may be waiting at that dialog
@@ -445,20 +446,38 @@ def _through_daemon(file: bool) -> bool:
 # -- connecting ---------------------------------------------------------------------------------
 
 
-def _http(url: str, token: str) -> tuple[int, dict[str, str], dict]:
-    """GET ``url`` as ``token``: (status, headers, JSON body). ConnectError when GitHub
-    can't be reached, or air-gap mode forbids asking."""
+def login() -> str | None:
+    """The connected account's login. Reads nothing secret."""
+    record = _load()
+    return record.get("login") if record else None
+
+
+def graphql(query: str) -> dict | None:
+    """GitHub's GraphQL answer to ``query`` as the connected person, in the process that
+    holds the token; None without a usable credential or an answer."""
+    got = credential()
+    if got is None:
+        return None
+    status_code, _headers, body = _http(f"{API}/graphql", got[1], json.dumps({"query": query}).encode(),
+                                        limit=GRAPHQL_BYTES)
+    return body if status_code == 200 else None
+
+
+def _http(url: str, token: str, data: bytes | None = None, *,
+          limit: int = keystore.MAX_BLOB) -> tuple[int, dict[str, str], dict]:
+    """GET ``url`` as ``token`` (POST with ``data``): (status, headers, JSON body).
+    ConnectError when GitHub can't be reached, or air-gap mode forbids asking."""
     from brindle import airgap
 
     try:
         airgap.guard(url, "GitHub sign-in check")
     except airgap.AirGapError as e:
         raise ConnectError("github_unreachable", str(e)) from None
-    request = urllib.request.Request(url, headers={
+    request = urllib.request.Request(url, data=data, headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "brindle"})
     try:
         with urllib.request.urlopen(request, timeout=HTTP_SECONDS, context=ssl.create_default_context()) as resp:
-            status_code, headers, raw = resp.status, resp.headers, resp.read(keystore.MAX_BLOB)
+            status_code, headers, raw = resp.status, resp.headers, resp.read(limit)
     except urllib.error.HTTPError as e:
         status_code, headers, raw = e.code, e.headers, b""
     except (urllib.error.URLError, OSError, ValueError):

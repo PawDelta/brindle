@@ -28,6 +28,7 @@ import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
 import { teamBrindleScene } from "./teamBrindle";
+import { installPlanParts, planPartsRoutes, planPartsScene, planPartsSteps, preparePlanParts } from "./planParts";
 import { teamChatScene } from "./teamChat";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
@@ -78,6 +79,7 @@ if (params.get("renderer") === "dom") {
 }
 
 const SCENES: Record<string, Route> = {
+  ...planPartsRoutes,
   "journey-agents": { screen: "agents" },
   "journey-inbox": { screen: "inbox" },
   "journey-session": JOURNEY_SESSION,
@@ -165,6 +167,10 @@ const SCENES: Record<string, Route> = {
   terminal: { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "sidebar-foot-calm": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "sidebar-foot-busy": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
+  "sidebar-foot-limit": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
+  "sidebar-foot-two": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
+  "sidebar-foot-unavailable": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
+  "sidebar-foot-paused": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "sidebar-resize": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "session-review": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "review" } },
   "session-review-diff": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "review" } },
@@ -294,12 +300,25 @@ if (scene === "session" || scene === "new") {
 }
 if (scene === "new-conflict") daemon.data.sessions[0].name = "Desktop polish";
 if (scene === "session-failed") failSession(daemon.data.sessions);
+/* The foot and the session header's usage reading: calm (Claude's week at 41%), busy (its 5-hour window at
+   98%), limit (Claude refusing work until that window resets), two (Antigravity at its limit beside it),
+   unavailable (the usage read fails) and paused (calm, notifications paused). */
 if (scene.startsWith("sidebar-foot-")) {
-  const busy = scene === "sidebar-foot-busy";
-  daemon.data.usage = usageScenario(busy ? "several" : "normal");
+  const state = scene.slice("sidebar-foot-".length);
+  const calm = state === "calm" || state === "paused";
+  daemon.data.usage = usageScenario(calm ? "normal" : "several");
   const claude = daemon.data.usage.providers.find((p) => p.provider === "claude")!;
-  claude.windows.find((w) => w.minutes === 10080)!.used = busy ? 88 : 41;
-  daemon.data.providers = freshProviders({ claude: { path: "/bin/claude", version: "2" } });
+  claude.windows.find((w) => w.minutes === 10080)!.used = calm ? 41 : 88;
+  if (state === "limit") Object.assign(claude, { limited: true, limited_until: claude.windows.find((w) => w.minutes === 300)!.resets_at });
+  daemon.data.providers = freshProviders({ claude: { path: "/bin/claude", version: "2" }, ...(state === "two" && { antigravity: { path: "/bin/agy", version: "1" } }) });
+  if (state === "unavailable") {
+    const served = daemon.fetch;
+    daemon.fetch = (input, init) => (new URL(String(input)).pathname.endsWith("/usage") ? Promise.resolve(new Response("{}", { status: 500 })) : served(input, init));
+  }
+  if (state === "paused") {
+    Object.assign(daemon.data, teamChatScene());
+    daemon.data.chat.state.me = { ...daemon.data.chat.state.me, pause_until: Date.now() / 1000 + 3600 };
+  }
 }
 if (scene === "plan-versions") {
   // Others must approve it, so each step is its own press (a draft has no gate): asked for
@@ -584,6 +603,8 @@ if (inboxScene) {
 }
 // Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
 if (scene === "chat") Object.assign(daemon.data, teamChatScene());
+// A plan's parts shared out between people (shots/planParts.ts), on the Board and in a channel's Plans panel.
+if (planPartsScene(scene)) preparePlanParts(daemon.data);
 // UC-92: the same organization with Team chat switched off; the daemon's cache was deleted with it.
 if (scene === "chat-off") daemon.data.chat = { ...teamChatScene().chat, state: { on: false, why_off: "chat_off", link: "offline", org: "o_acme" } };
 // Settings › Library (shots/libraryUx.ts): the person's Library switches, which the fake daemon doesn't serve.
@@ -593,6 +614,7 @@ const client = daemon.client();
 if (scene === "team-brindle" || scene === "team-brindle-sam") teamBrindleScene(daemon, client, scene === "team-brindle" ? "david" : "sam");
 if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
+if (planPartsScene(scene)) installPlanParts(client, scene);
 if (inboxScene) installThreads(client);
 if (inboxDesignSteps[scene] && scene !== "inbox-empty") installInboxThreads(client);
 // Loading: the first inbox never arrives.
@@ -751,7 +773,7 @@ const THEN: Record<string, () => void> = {
 // sceneSteps.ts (the page-only scenes) or in OPENS and THEN above; sceneReady.ts runs it and marks the page ready
 // only once the scene's screen shows what it is named after.
 void sync.idle().then(() => {
-  const step = inboxDesignSteps[scene] ?? STEPS[scene] ?? {};
+  const step = inboxDesignSteps[scene] ?? planPartsSteps[scene] ?? STEPS[scene] ?? {};
   runScene(
     scene,
     {

@@ -1076,6 +1076,11 @@ CREATE TABLE IF NOT EXISTS inbox_occurrences (
     source TEXT PRIMARY KEY,
     generation INTEGER NOT NULL
 );
+-- The pull requests waiting on the person's review on GitHub, as last read (brindle.inbox_github).
+CREATE TABLE IF NOT EXISTS inbox_github_reviews (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state TEXT NOT NULL
+);
 -- The last conclusive PR check result, even if its Inbox card is dismissed.
 CREATE TABLE IF NOT EXISTS inbox_pr_states (
     source TEXT PRIMARY KEY,
@@ -2215,12 +2220,15 @@ CREATE TABLE IF NOT EXISTS retained_plan_refs (
 -- it): its branch, once its worker launched, and the commit its merge landed on the session branch
 -- at (a squash merge's own commit), so a worker cleaned up after merging still counts done; and
 -- handed_on, the id of its task a release stopped to hand the build on (unfinished, not cancelled).
+-- pushed: the commit this machine put on the part's shared branch (plan_parts) and the Library took,
+-- until that branch is deleted: only a branch still at it is ever deleted.
 CREATE TABLE IF NOT EXISTS plan_task_work (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     worker_id TEXT NOT NULL,
     branch TEXT,
     landed TEXT,
     handed_on TEXT,
+    pushed TEXT,
     PRIMARY KEY (plan_id, worker_id)
 );
 -- team chat: f3
@@ -3632,8 +3640,10 @@ class DB:
                 self.conn.execute(f"ALTER TABLE plans ADD COLUMN {col} TEXT")
         if "title" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_revisions)")}:
             self.conn.execute("ALTER TABLE plan_revisions ADD COLUMN title TEXT")
-        if "handed_on" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_task_work)")}:
-            self.conn.execute("ALTER TABLE plan_task_work ADD COLUMN handed_on TEXT")
+        work_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_task_work)")}
+        for col in ("handed_on", "pushed"):
+            if col not in work_cols:
+                self.conn.execute(f"ALTER TABLE plan_task_work ADD COLUMN {col} TEXT")
         if "landed" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_card_completions)")}:
             self.conn.execute("ALTER TABLE plan_card_completions ADD COLUMN landed TEXT")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}

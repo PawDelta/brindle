@@ -127,7 +127,9 @@ const people = (row: Row) => senders(row).map(personName);
 const joined = (parts: ReactNode[]) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== "").map((p, i) => <span key={i}>{i > 0 && <span className="iq-sep" />}{p}</span>);
 const names = (list: string[]) => list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 
+/* A plan opens in its reader; one part of it (part_ready, part_moved) in its Board card, at that part. */
 function sharedDesignRoute(item: InboxItemDTO, ctx: QueueContext): Route {
+  if (item.part) return { screen: "knowledge", view: "docs", card: String(item.doc ?? ""), part: item.part };
   return { screen: "shared-design", doc: String(item.doc ?? ""), title: item.detail ?? undefined, sessionRoot: ctx.sessionRoot(item) ?? undefined };
 }
 
@@ -159,11 +161,15 @@ function titleOf(row: Row): string {
     case "plan_moved":
     case "plan_admin_released":
     case "plan_as_built":
+    case "part_ready":
+    case "part_moved":
       return item.detail || "Plan";
     case "pr_ready":
       return item.detail?.trim() ? `Open the PR for ${item.detail.trim()}` : describeItem(item);
     case "pr_opened":
     case "pr_failed":
+      return item.detail?.trim() || item.reason;
+    case "github_review":
       return item.detail?.trim() || item.reason;
     default:
       return opensVisual(item) && item.detail ? item.detail.split("\n")[0] : describeItem(item);
@@ -185,7 +191,7 @@ function Avatar({ row, isRoot }: { row: Row; isRoot: boolean }) {
   const who = senders(row);
   if (isRoot && AGENT_KINDS.includes(row.kind)) return <span className="iq-av bg-transparent! shadow-none!" data-av="agent"><BrindleAvatar /></span>;
   if (AGENT_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="agent"><Braid /></span>;
-  if (PR_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
+  if (PR_KINDS.includes(row.kind) || row.kind === "github_review") return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
   if (row.kind === "org_notice" || row.kind === "org_blocked") return <span className="iq-av sq" data-av="org"><Shield /></span>;
   if (row.kind === "credentials" || row.kind === "login") return <span className="iq-av sq"><LockIcon /></span>;
   if (row.kind === "setup") return <span className="iq-av sq"><GearIcon /></span>;
@@ -216,6 +222,8 @@ const OWNERSHIP_DID: Record<string, string> = {
   plan_moved: "moved it to",
   plan_admin_released: "released it as an admin",
   plan_as_built: "updated it to match the code",
+  part_ready: "finished what a part was waiting on, so it can start",
+  part_moved: "moved your part",
 };
 
 function ownershipMeta(item: InboxItemDTO): ReactNode[] {
@@ -276,6 +284,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "pr_opened":
     case "pr_failed":
       return [<b>{item.reason}</b>, ctx.repoName(item), ...prFacts(item)];
+    case "github_review":
+      return [item.from_name ? <><b>{item.from_name}</b> asked for your review</> : <b>{item.reason}</b>, item.repository];
     case "changes_requested":
     case "signed_off":
       return [item.from_person ? <><b>{personName(item.from_person)}</b> · {kindLabel(item).toLowerCase()}</> : kindLabel(item),
@@ -1060,6 +1070,11 @@ function goOf({ row, ctx, actions, settle, markRead, refresh, client }: RowProps
     case "provider_update":
       return item.action ? btn("Update", () => actions.run(item, "provider-update", {},
         (ok) => ok && settle({ what: "Update queued", text: titleOf(row), where: "", back: false }))) : null;
+    case "github_review": {
+      // Looking at it answers nothing: the row stays until GitHub says so, or Done.
+      const url = item.url;
+      return url && ctx.openUrl ? btn("Open on GitHub", () => { void ctx.openUrl!(url); }) : null;
+    }
     case "pr_opened":
     case "pr_failed": {
       const url = item.url;

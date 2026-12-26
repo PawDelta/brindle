@@ -1384,6 +1384,8 @@ def _room_duplicate(db: DB, caller: Agent, ws: Workspace, task: str, branch: str
     worker yet (``tasks.room_duplicate``): never a second worker for it. If
     it waits only for room and there's room now, it starts (detached)
     instead of waiting for its helper's next look."""
+    from brindle import plan_parts
+
     t = tasks.room_duplicate(db, caller.id, ws.repo_root, task, branch)
     if t is None:
         return None
@@ -1404,6 +1406,8 @@ def _room_duplicate(db: DB, caller: Agent, ws: Workspace, task: str, branch: str
         state = "being started right now"
     elif db.cancelled_hold(t.id) is not None:
         state = "held behind a cancelled plan: start_now starts it, cancel_task gives it up"
+    elif why := plan_parts.waits(db, t):
+        state = f"waiting: {why}"
     elif tasks.plan_holds(db, t):
         state = "waiting on the session's plan, or on brindle's offer to plan first"
     elif deps:

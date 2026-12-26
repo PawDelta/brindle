@@ -240,6 +240,23 @@ def test_a_journey_checkouts_github_origin_is_fetched_from_a_local_bare_reposito
         proxy.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in's git remote helper is a shell script")
+def test_plan_parts_push_reaches_the_other_builders_checkout(tmp_path, monkeypatch):
+    import team_chat_scripted_owner as scripted
+    from brindle import git, plan_parts
+
+    owner = scripted.ScriptedOwner("owner", None, tmp_path, "plan-parts")
+    for name, value in owner.env().items():
+        monkeypatch.setenv(name, value)
+    builder = journey.checkout(tmp_path, "builder", "github.com/acme/plan-parts")
+    peer = journey.checkout(tmp_path, "peer", "github.com/acme/plan-parts")
+    branch = plan_parts.branch_of("doc", "schema")
+    commit = git.head(builder)
+    assert git.remote_tip(peer, branch) is None
+    git.push(builder, branch, commit, track=False, lease="")
+    assert git.remote_tip(peer, branch) == commit
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the journeys don't run on Windows")
 def test_a_stand_in_origin_whose_build_failed_is_built_again(tmp_path, monkeypatch):
     import team_chat_scripted_owner as scripted

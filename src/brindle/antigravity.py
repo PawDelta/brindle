@@ -348,30 +348,31 @@ def handle_hook(db, agent_id: str, event: str, payload: dict) -> dict | None:
 
 
 def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity", *,
-             aborted: bool = False) -> None:
+             aborted: bool = False, limited_until: float | None = None) -> None:
     """A turn ended (agy's Stop; OpenCode's session.idle, see brindle.opencode),
     on ``error`` if it isn't empty. Neither can continue a turn the way
     Claude Code's Stop hook does, so whatever brindle has to say next is typed
     in as a new turn. ``aborted``: the person cancelled it, which says nothing
-    of the provider, so it isn't taken as a success (``turn_succeeded``)."""
-    from brindle import agents
+    of the provider, so it isn't taken as a success (``turn_succeeded``).
+    ``limited_until``: when the usage limit in ``error`` lifts, if the provider said."""
+    from brindle import agents, quota
 
     agent_id = agent.id
     if error:
-        limited = bool(LIMIT_ERROR.search(error))
+        limited = bool(LIMIT_ERROR.search(error)) or quota.is_limit_error(error)
         autherr = bool(AUTH_ERROR.search(error))
         if limited:
-            from brindle import limit_report, provider_switch, quota
+            from brindle import limit_report, provider_switch
             from brindle.config import RepoConfig, load_repo_config
 
             ws = db.get_workspace(agent.workspace_id)
             # With its model: a success on another model then holds this one only.
-            quota.record_limit(provider, load_repo_config(ws.repo_root) if ws else RepoConfig(),
+            quota.record_limit(provider, load_repo_config(ws.repo_root) if ws else RepoConfig(), until=limited_until,
                                model=limit_report.model_of(agent, ws) or None)
             provider_switch.sweep(db, time.time())
         error_type = "rate_limit" if limited else ("auth" if autherr else "error")
         agents.handle_hook(db, agent_id, "stop-failure",
-                           {**base, "error_type": error_type, "error": error})
+                           {**base, "error_type": error_type, "error": error, "limited_until": limited_until})
         failed = db.get_agent(agent_id)
         if failed is not None and failed.status != "failed":   # not a sign-in problem
             from brindle import limit_report

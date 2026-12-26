@@ -101,6 +101,25 @@ describe("the Inbox queue", () => {
     expect(itemKey(first)).toBe(itemKey(revised));
   });
 
+  it("opens a GitHub review request on GitHub, and Done dismisses that one only", async () => {
+    const request = (id: string, url: string): InboxItemDTO => ({
+      kind: "github_review", reason: "Review requested", inbox_group: "needs_you", request_id: id, url,
+      detail: "Cache the index", repository: "acme/app", from_name: "ana", created_at: 1,
+    });
+    const url = "https://github.com/acme/app/pull/7";
+    const { daemon, openUrl } = mount([request("E1", url), request("E2", "https://github.com/acme/app/pull/8")]);
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[data-kind="github_review"][data-testid="inbox-row"]')];
+
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    const first = within(await opened("github_review"));
+    fireEvent.click(first.getByTestId("row-go"));
+    expect(openUrl).toHaveBeenCalledWith(url);
+    fireEvent.click(first.getByTestId("row-done"));
+
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(posts(daemon, "/inbox/E1/dismiss")).toHaveLength(1);
+  });
+
   it("opens the weekly digest under Media", async () => {
     const digest: InboxItemDTO = {
       kind: "media_digest", product: "media", inbox_group: "from_team", request_id: "2026-12-07",
@@ -485,6 +504,15 @@ describe("the Inbox queue", () => {
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ screen: "shared-design", doc: "ad_9" }));
     await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toEqual([{ item_keys: ["ownership:ad_9"] }]));
     await waitFor(() => expect(row("plan_moved").dataset.read).toBe("true"));
+  });
+
+  it.each([["part_ready", "inbox-waiting"], ["part_moved", "inbox-team"]])("opens the plan's card at the part a %s notice is about", async (kind, group) => {
+    const { onNavigate } = mount([{ kind, reason: "Part", doc: "ad_9", part: "index", detail: "Rate limits",
+      from_person: { sub: "u_ana", name: "Ana Ruiz" }, item_key: "part:ad_9:index", read: false }]);
+    await waitFor(() => expect(within(screen.getByTestId(group)).getByTestId("inbox-row").dataset.kind).toBe(kind));
+    await opened(kind);
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onNavigate).toHaveBeenCalledWith({ screen: "knowledge", view: "docs", card: "ad_9", part: "index" });
   });
 
   it.each(["click", "J"])("Enter runs the notice action after opening the row with %s", async (openWith) => {

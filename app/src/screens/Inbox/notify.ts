@@ -104,7 +104,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     const body = describe(item);
     const title = item.kind === "pr_ready" ? READY_TITLE : kindLabel(item);
     if (!item.chat) {
-      sink.notify(title, body, item.kind === "pr_opened" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
+      sink.notify(title, body, item.kind === "pr_opened" || item.kind === "github_review" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
       return;
     }
     // Permission and a failed native toast can each outlive this account or membership.

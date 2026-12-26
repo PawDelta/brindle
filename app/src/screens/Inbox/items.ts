@@ -26,8 +26,8 @@ export function loginProvider(item: InboxItemDTO, provider?: string | null): Log
 export const REVIEW_KINDS = ["review_requested", "changes_requested", "signed_off", "shared_with_you", "access_requested"];
 
 /* A plan changed hands, or its owner updated it to match the code (inbox_team.OWNERSHIP): who did it (from_person),
-   the owner now (to_person), the plan. */
-export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built"];
+   the owner now (to_person), the plan. Of one part of a plan (`part`): it can start, or it changed hands. */
+export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built", "part_ready", "part_moved"];
 
 /* Team rows told apart by their Library key, not an agent's id. */
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
@@ -52,6 +52,8 @@ export const KIND_LABEL: Record<string, string> = {
   plan_moved: "Plan moved",
   plan_as_built: "Plan updated",
   plan_admin_released: "Released by an admin",
+  part_ready: "Ready to start",
+  part_moved: "Part moved",
   waiting: "Waiting for you",
   permission: "Permission",
   question: "Question",
@@ -60,6 +62,7 @@ export const KIND_LABEL: Record<string, string> = {
   pr_ready: "Pull request",
   pr_failed: "Pull request",
   pr_opened: "Pull request",
+  github_review: "Review requested",
   proposed_checks: "Proposed checks",
   credentials: "Credentials",
   login: "Cloud login",
@@ -119,6 +122,8 @@ export const KIND_SHORT: Record<string, string> = {
   plan_moved: "plan moved",
   plan_as_built: "plan updated",
   plan_admin_released: "plan released",
+  part_ready: "ready to start",
+  part_moved: "part moved",
   waiting: "waiting",
   permission: "permission",
   question: "question",
@@ -127,6 +132,7 @@ export const KIND_SHORT: Record<string, string> = {
   pr_ready: "PR",
   pr_failed: "PR",
   pr_opened: "PR",
+  github_review: "PR",
   proposed_checks: "checks",
   credentials: "login",
   login: "login",
@@ -274,7 +280,7 @@ export const needsDecision = (item: InboxItemDTO): boolean => ["review", "merge_
 
 /* The id POST /inbox/{id}/{action} takes: an org notice's notice_id, else the agent's. */
 export const actionId = (item: InboxItemDTO) =>
-  (["doc", "provider_update", "media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"].includes(item.kind) ? item.request_id : REVIEW_KINDS.includes(item.kind) ? `${item.doc ?? ""}` : item.kind === "org_notice" ? item.notice_id : item.agent_id) ?? "";
+  (["doc", "provider_update", "media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked", "github_review"].includes(item.kind) ? item.request_id : REVIEW_KINDS.includes(item.kind) ? `${item.doc ?? ""}` : item.kind === "org_notice" ? item.notice_id : item.agent_id) ?? "";
 
 /* Stable across snapshots, so a new item can be told from one already seen.
    A setup item belongs to no agent: it is told by what it fixes; an org Block by what it says. */
@@ -315,7 +321,7 @@ export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", ...OWNERSHIP_KINDS] },
-  { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed"] },
+  { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed", "github_review"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },
   { key: "other", label: "Other", kinds: ["credentials", "login", "org_notice", "org_blocked", "setup", "idle_stopped", "provider_update"] },
