@@ -29,6 +29,9 @@ export interface AskTeammateProps {
   conversation?: string;
   panel?: boolean;
   onShare?(): void;
+  /* One part of the plan, held by this person, in place of the whole plan: `offer` sends the request, and
+     says itself (in the part's row) why one was refused. `running`: its worker stops for it. */
+  part?: { id: string; running?: boolean; offer(conv: string, to: string): Promise<void> };
 }
 
 const none = () => () => undefined;
@@ -47,14 +50,20 @@ export function useAskTeammate(client: Partial<AskClient>): Omit<AskTeammateProp
   }, [chat, client]);
 }
 
+/* An action in a part's row (PlanParts): quiet, as the row is one of many. */
+export const partLink = "text-xs text-ink underline underline-offset-2 disabled:text-ink-3";
+
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 export function AskTeammate(props: AskTeammateProps): ReactElement {
-  return <AskForm key={JSON.stringify([props.account, props.docId, props.conversation])} {...props} />;
+  return <AskForm key={JSON.stringify([props.account, props.docId, props.conversation, props.part?.id])} {...props} />;
 }
 
-function AskForm({ client, docId, title, convs, account, conversation, panel, onShare }: AskTeammateProps): ReactElement | null {
+function AskForm({ client, docId, title, convs, account, conversation, panel, onShare, part }: AskTeammateProps): ReactElement | null {
   const store = useStore();
+  const partId = part?.id;
+  const offerKind = part ? "part" : "plan";
+  const takeFlag = part ? "can_take_part" : "can_take_plan";
   // Membership changes arrive as chat.changed messages, even outside the open channel.
   const reread = useAppState((s) => s.chat.reread);
   const { org, sub: me, gen } = account;
@@ -94,7 +103,9 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
         if (!fresh()) return;
         for (const request of page.requests) {
           const to = request.to;
-          if (request.offer === "plan" && !request.via && request.state === "submitted" && request.about?.plan === docId && to?.sub) {
+          const asks = partId === undefined ? request.offer === "plan"
+            : request.offer === "part" && !!request.about?.parts?.includes(partId);
+          if (asks && !request.via && request.state === "submitted" && request.about?.plan === docId && to?.sub) {
             offers.set(to.sub, personName({ name: to.name ?? undefined, handle: to.handle ?? undefined }));
           }
         }
@@ -124,7 +135,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
     });
     refresh();
     return () => { turn++; refreshOffers.current = null; unsubscribe?.(); };
-  }, [client, docId, gen, me, org, panel, store]);
+  }, [client, docId, gen, me, org, panel, partId, store]);
   useEffect(() => { if (drained) refreshOffers.current?.(); }, [drained]);
   useEffect(() => {
     if (!open || !active) { setMembers(null); setTo(""); return; }
@@ -141,7 +152,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       const people = got.members.filter((m) =>
         m.member !== false && (m.kind ?? "person") === "person" && !!m.sub && m.sub !== me);
       setMembers(people);
-      const eligible = people.filter((m) => m.can_take_plan === true);
+      const eligible = people.filter((m) => m[takeFlag] === true);
       setTo((selected) => eligible.some((m) => m.sub === selected) ? selected : "");
       return eligible;
     };
@@ -151,10 +162,10 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       if (current()) { setMembers([]); setTo(""); setError(e instanceof Error ? e.message : String(e)); }
     });
     return () => { live = false; refresh.current = null; };
-  }, [client, conv, docId, org, me, gen, store, open, active, reread]);
+  }, [client, conv, docId, org, me, gen, store, open, active, reread, takeFlag]);
   if (!convs.length) return null;
   if (state === "queued") return <span className="text-xs text-ink-2" role="status" data-state="queued">Request queued. Check the conversation for updates.</span>;
-  if (state === "sent") return <span className="text-xs text-ink-2" role="status" data-state="sent">Plan offered.</span>;
+  if (state === "sent") return <span className="text-xs text-ink-2" role="status" data-state="sent">{part ? "Part offered." : "Plan offered."}</span>;
   const asked = new Set([...openOffers.keys(), ...recent.keys()]);
   if (!open) {
     const names = [...asked].map((sub) => {
@@ -162,14 +173,14 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       return name.trim().split(/\s+/)[0] || "a teammate";
     });
     return <>
-      <button type="button" data-action="ask-teammate" className={panel ? button : `${button} px-2 py-0.5 text-xs`}
+      <button type="button" data-action="ask-teammate" className={part ? partLink : panel ? button : `${button} px-2 py-0.5 text-xs`}
         onClick={() => setOpen(true)}>{panel ? "Ask a teammate" : "Ask a teammate…"}</button>
       {names.length > 0 && <span className="order-last mt-0.5 basis-full text-xs text-ink-3" role="status">Asked {new Intl.ListFormat("en").format(names)}</span>}
     </>;
   }
-  const eligible = Array.isArray(members) ? members.filter((m) => m.can_take_plan === true) : [];
+  const eligible = Array.isArray(members) ? members.filter((m) => m[takeFlag] === true) : [];
   const cannotTake = Array.isArray(members) ? members.length - eligible.length : 0;
-  const unknown = Array.isArray(members) && members.some((m) => typeof m.can_take_plan !== "boolean");
+  const unknown = Array.isArray(members) && members.some((m) => typeof m[takeFlag] !== "boolean");
   const canSend = active && !asked.has(to) && eligible.some((m) => m.sub === to)
     && state !== "sending";
   const send = async () => {
@@ -189,6 +200,20 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
         return;
       }
       const recipient = people.find((m) => m.sub === to);
+      const offered = (clientId: string, sent: boolean) => {
+        const name = personName(recipient);
+        if (name) knownNames.current.set(to, name);
+        setRecent((before) => new Map(before).set(to, { conv, clientId, sent }));
+        setState("idle");
+        refreshOffers.current?.();
+      };
+      if (part) {
+        const refused = await part.offer(conv, to).then(() => false, () => true);
+        if (!fresh()) return;
+        if (refused) return setState("idle");
+        setOpen(false);
+        return offered(newKey(), true);
+      }
       const subject = title.slice(0, 200);
       const text = note;
       // This form is scoped to one account and plan. A different recipient can also lose a reply.
@@ -206,13 +231,9 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       if (!fresh()) return;
       setOpen(false);
       if (panel) {
-        const name = personName(recipient);
-        if (name) knownNames.current.set(to, name);
-        setRecent((before) => new Map(before).set(to, { conv, clientId: client_id, sent }));
         attempts.current.delete(key);
         setNote("");
-        setState("idle");
-        refreshOffers.current?.();
+        offered(client_id, sent);
       } else {
         setState(sent ? "sent" : "queued");
       }
@@ -251,13 +272,14 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
         {eligible.map((m) => <option key={m.sub} value={m.sub!}>{m.name || (m.handle ? `@${m.handle}` : "A teammate")}</option>)}
       </select>}
       {Array.isArray(members) && !error && (!eligible.length || cannotTake > 0) && <span className="text-ink-3" role="status">
-        {unknown && !eligible.length ? "This server doesn't say who can take the plan."
-          : !eligible.length ? "Nobody else here can take this plan." : cannotTake > 0 && `${cannotTake} other ${cannotTake === 1 ? "person" : "people"} here can't take this plan.`}
+        {unknown && !eligible.length ? `This server doesn't say who can take the ${offerKind}.`
+          : !eligible.length ? `Nobody else here can take this ${offerKind}.` : cannotTake > 0 && `${cannotTake} other ${cannotTake === 1 ? "person" : "people"} here can't take this ${offerKind}.`}
         {!eligible.length && onShare && <> <button type="button" className="underline" onClick={onShare}>Open the plan to share it</button></>}
       </span>}
-      <textarea aria-label="Add a note" placeholder="Add a note"
-        className={panel ? "min-h-16 w-full rounded border border-line bg-canvas px-2 py-1.5 text-sm text-ink" : field}
-        value={note} maxLength={16384} disabled={state === "sending"} onChange={(e) => setNote(e.target.value)} />
+      {part ? part.running && <span className="text-ink-3">Its worker stops, and its work so far goes with it.</span>
+        : <textarea aria-label="Add a note" placeholder="Add a note"
+          className={panel ? "min-h-16 w-full rounded border border-line bg-canvas px-2 py-1.5 text-sm text-ink" : field}
+          value={note} maxLength={16384} disabled={state === "sending"} onChange={(e) => setNote(e.target.value)} />}
       <span className="flex gap-1.5">
         <button type="button" data-action="ask-teammate-send" className={main} disabled={!canSend} onClick={send}>Ask</button>
         <button type="button" className={quiet} disabled={state === "sending"} onClick={() => { setOpen(false); setError(null); }}>Cancel</button>

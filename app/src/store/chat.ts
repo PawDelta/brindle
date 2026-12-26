@@ -232,6 +232,7 @@ export interface ChatMemberDTO extends ChatPrincipalDTO {
   added_by?: string | null;                 // the sub of whoever added them, or "brindle"
   can_open_plan?: boolean;
   can_take_plan?: boolean;
+  can_take_part?: boolean;
 }
 
 /* A checkout on this machine and its chat address (host/owner/name; null: it has none), from GET
@@ -301,7 +302,7 @@ export interface ChatRequestDTO {
   seq?: number;
   title?: string;
   text?: string;
-  about?: { plan?: string; branch?: string; session?: string; repo?: string };
+  about?: { plan?: string; parts?: string[]; branch?: string; session?: string; repo?: string };
   allow?: { write_files?: boolean };
   preset?: string | null;
   created_at?: number;
@@ -317,7 +318,7 @@ export interface ChatRequestDTO {
   actions?: string[];
   session?: string | null;
   via?: string | null;                       // "brindle": it passed the request on
-  offer?: "plan" | null;
+  offer?: "plan" | "part" | null;            // a plan, or parts of one (about.parts), to take over
 }
 
 export type ChatGrantLevel = "none" | "read" | "propose";

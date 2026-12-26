@@ -390,7 +390,7 @@ _LIVE_AUTHORED = (
 
 def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
     """The board's Build of the live plan written here that links ``doc_id``: its own Build
-    (``plans.build``, whose ``claim_at_build`` claims it on the Library) of its version frozen at
+    (``plans.build``, which claims it on the Library) of its version frozen at
     Library revision ``rev``, in its own session; refused 409 ``conflict``, nothing claimed, when
     none of its versions is at ``rev``, and as ``plans.build`` refuses otherwise. Answered with the
     block as stored here once it is built, its author the share's account; the board reads the
@@ -407,28 +407,38 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
 def _take_written_here(db, doc_id: str, rev: int, parts: list[str] | None, *, reply=None, client=None,
                        store=None) -> dict:
     """``take_parts`` of the live plan written here that links ``doc_id``: the parts taken on the Library
-    in place of a Build's claim (``claim_at_build``), then its own Build; of a version already building,
-    the parts taken and added to it."""
+    in place of the whole-plan claim. Taking a part also approves this account's local version
+    when it is the Library's ready revision."""
     from brindle import approval_sources, plan_parts, plans
+    from brindle.pro import shared_docs
 
-    row = _version_written_here(db, doc_id, rev)
-    if row["state"] == plans.V_APPROVED:
-        claim_at_build(db, row["id"], row["version"], take=(parts,), client=client, store=store)
-    else:
-        apply_ownership(db, row["id"], _server(PARTS_TAKE, doc_id, {"rev": rev, "parts": parts}, client=client,
-                                               store=store))
-    if row["state"] != plans.V_BUILDING:
-        plans.build(db, row["id"], row["version"], approval=approval_sources.PERSON_IN_APP, reply=reply)
+    row = _version_written_here(db, doc_id, rev, allow_draft=True)
+    if row["version"] is None or row["state"] == plans.V_ASKING:
+        p = plans._row(db, row["id"])
+        if row["version"] is not None:
+            v = plans._latest_of(db.conn, p, row["version"])
+            if plans._draft_open(p, v):
+                raise ServiceError("draft_open", "A new draft is open. Read the current version first.", 409)
+        view = _read_design(doc_id, client=client, store=store)
+        if view.get("rev") != rev or view.get("ready") is not True:
+            raise ServiceError(NOT_APPROVED, "The current Library revision isn't ready to build.", 409)
+        shared_docs._remember(db, p["id"], view)
+        plans.decide(db, p["id"], p["rev"], True, approval=approval_sources.PERSON_IN_APP,
+                     confirmed=True, library_ready_rev=rev,
+                     on_screen_version=row["version"] if row["version"] is not None else plans.NOT_SAID)
+        row = _version_written_here(db, doc_id, rev)
+    plans.build(db, row["id"], row["version"], approval=approval_sources.PERSON_IN_APP, reply=reply,
+                take=(parts,), client=client, store=store)
     plan_parts.settle_now(db, row["id"], client=client, store=store)
     return _reply_written_here(db, row)
 
 
-def _version_written_here(db, doc_id: str, rev: int):
+def _version_written_here(db, doc_id: str, rev: int, *, allow_draft: bool = False):
     row = db.conn.execute(
         "SELECT p.id, p.root_id, v.version, v.state FROM plans p"
         " LEFT JOIN plan_versions v ON v.plan_id=p.id AND v.library_rev=?"
         + _LIVE_AUTHORED + " ORDER BY p.created_at DESC, p.rowid DESC, v.version DESC LIMIT 1", (rev, doc_id)).fetchone()
-    if row is None or row["version"] is None:
+    if row is None or (row["version"] is None and not allow_draft):
         raise ServiceError(CONFLICT, "This plan was written on this machine and the Library's revision isn't one "
                            "of its versions: build it from its own page.", 409)
     return row
@@ -2306,66 +2316,60 @@ def _owed(db, plan_id: str) -> bool:
     return _building_unclaimed(db, plans._row(db, plan_id), v, review) or _sign_off_owed(db, plan_id, review, row["owner"], rev)
 
 
-def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None = None,
-                   take: tuple[list[str] | None] | None = None, client=None, store=None) -> None:
-    """The person's Build of Version ``version`` of a shared plan written here (use case 19),
-    before ``plans.build`` claims it locally: the Library's claim at the version's revision
-    (POST build ``{rev}``), its block applied. A refusal from the Library (claimed by someone
-    else, not the owner, a stale revision) refuses the Build with its reason. A Library that
-    can't be reached (offline, a server error, signed out) leaves the Build to go ahead: the
-    next sync claims it (``_owed``). Nothing is asked for a plan not shared, a version not
-    approved or already building, or a claim already stored for that revision, nor for a Build
-    ``plans.build`` would refuse here (a newer version, a shut gate, a held approval that
-    changed: ``expected_hold``). An approval (gated or not) this account hasn't signed on the Library
-    is signed first, its votes before it (``_sign_approval``): the Library counts such a plan
-    approved only then. Only a refusal of the build route itself refuses the Build; any other
-    (an org's switch, a rate limit) leaves it to the next sync too, and so does the route's
-    ``not_approved`` when that sign-off couldn't be sent. ``take``: the parts the person took (``(None,)``:
-    every free one), taken on the Library in place of that claim, and any failure refuses. Nothing is
-    asked for a build split between people that this account has parts of."""
+def prepare_build_claim(db, p: dict, v: dict, *, take: tuple[list[str] | None] | None = None,
+                        client=None, store=None):
+    """Send any owed sign-off, then return the Library claim to run after the caller rechecks the build.
+
+    The claim rechecks the share and returns the ownership block for the caller to apply after the local write.
+    A named parts take, or a take of all free parts, requires a Library answer. A whole-plan build can
+    still start offline and send its claim during sync."""
     from brindle import plan_parts, plan_progress, plans
 
-    row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
-    if row is None or not row["doc_id"]:
-        return
-    p = plans._row(db, plan_id)
-    try:
-        v = plans._latest_of(db.conn, p, version)
-    except ServiceError:
-        return          # plans.build refuses it
-    if (v["state"] != plans.V_APPROVED or p["state"] != "open" or type(v["library_rev"]) is not int
-            or plans._draft_open(p, v)):
-        return          # plans.build refuses it, or repeats a Build already started
-    shut = plans._gate(db.conn, p, v)
-    if (shut is not None and shut["state"] in plans.GATE_SHUT) or (expected_hold is not None and not db.conn.execute(
-            "SELECT 1 FROM plan_shares WHERE plan_id=? AND approve_wanted=?", (plan_id, expected_hold)).fetchone()):
-        return
-    review, rev = _loads(row["review"]), v["library_rev"]
-    build = review.get("build") if isinstance(review.get("build"), dict) else {}
-    if take is None and (plan_parts.held(review, row["owner"]) or (
-            plan_progress.builder_of(review) == row["owner"] and build.get("rev") == rev)):
-        return
+    if take is None and v["state"] == plans.V_BUILDING:
+        return None
+    plan_id, rev = p["id"], v["library_rev"]
+    read_share = "SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?"
+    row = db.conn.execute(read_share, (plan_id,)).fetchone()
+    if row is None or not row["doc_id"] or type(rev) is not int:
+        if take is not None:
+            raise ServiceError(CONFLICT, "This version isn't linked to the Library.", 409)
+        return None
+    def already_claimed(share):
+        review = _loads(share["review"])
+        build = review.get("build") or {}
+        return plan_parts.held(review, share["owner"]) or (
+            plan_progress.builder_of(review) == share["owner"] and isinstance(build, dict) and build.get("rev") == rev)
+
+    if take is None and already_claimed(row):
+        return None
+    review = _loads(row["review"])
     unsigned = False
-    if _sign_off_owed(db, plan_id, review, row["owner"], rev):
+    if v["state"] != plans.V_BUILDING and _sign_off_owed(db, plan_id, review, row["owner"], rev):
         try:
             _sign_approval(db, p, row["doc_id"], rev, client=client, store=store)
         except Exception:  # noqa: BLE001 - the build route answers for itself; the next sync signs it
             unsigned = True
             log.info("brindle: couldn't sign plan %s's approval before its Build", plan_id, exc_info=True)
-    if take is not None:
-        apply_ownership(db, plan_id, _server(PARTS_TAKE, row["doc_id"], {"rev": rev, "parts": take[0]}, client=client,
-                                             store=store))
-        return
-    passes = (AWAITING_OWNER_SYNC, *((NOT_APPROVED,) if unsigned else ()))  # unsigned: what the route can't know
-    try:
-        block = _server(BUILD, row["doc_id"], {"rev": rev}, client=client, store=store)
-    except Exception as e:
-        if isinstance(e, ServiceError) and e.code in REFUSALS[BUILD] and e.code not in passes:
-            raise           # the build route's own refusal
-        log.info("brindle: plan %s builds without the Library's claim for now (%s); the next sync claims it",
-                 plan_id, getattr(e, "code", type(e).__name__))
-        return
-    apply_ownership(db, plan_id, block)
+    def claim(current):
+        share = db.conn.execute(read_share, (plan_id,)).fetchone()
+        if (share is None or (share["doc_id"], share["owner"]) != (row["doc_id"], row["owner"])
+                or current["library_rev"] != rev):
+            raise ServiceError(CONFLICT, "This version's Library link changed. Read the plan again.", 409)
+        if take is not None:
+            return _server(PARTS_TAKE, share["doc_id"], {"rev": rev, "parts": take[0]}, client=client, store=store)
+        if current["state"] == plans.V_BUILDING or already_claimed(share):
+            return None
+        passes = (AWAITING_OWNER_SYNC, *((NOT_APPROVED,) if unsigned else ()))
+        try:
+            return _server(BUILD, share["doc_id"], {"rev": rev}, client=client, store=store)
+        except Exception as e:
+            if isinstance(e, ServiceError) and e.code in REFUSALS[BUILD] and e.code not in passes:
+                raise
+            log.info("brindle: plan %s builds without the Library's claim for now (%s); the next sync claims it",
+                     plan_id, getattr(e, "code", type(e).__name__))
+            return None
+
+    return claim
 
 
 def _sign_approval(db, p: dict, doc_id: str, rev: int, *, client=None, store=None) -> None:

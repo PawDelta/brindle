@@ -12,7 +12,8 @@ import { QuestionMenu } from "../Inbox/QuestionMenu";
 import type { InboxActions } from "../Inbox/useInboxActions";
 import { asksTeammate, changedAgo, signOffRows, signOffs, stageOf, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
 import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
-import { OwnershipActions, type Ownership } from "../Library/PlanOwnership";
+import { OwnershipActions, partsOf, type Ownership } from "../Library/PlanOwnership";
+import { PlanParts } from "../Library/PlanParts";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { useAppState } from "../../store/useStore";
 import { planTitle, type StuckPlan } from "./channelPlans";
@@ -78,6 +79,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
   }, [client, design, peerIds]);
 
   const ownership = record.design?.ownership;
+  const parts = partsOf(record.design);
   const ask = useAskTeammate(client);
   const owner = ownership?.owner;
   const canOffer = ask && approved && !building && (!owner || owner.id === ask.account.sub)
@@ -136,7 +138,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       <h2 className="text-base font-semibold text-ink">{planTitle(plan)}</h2>
       {statusLine && <p className="text-xs text-ink-3">{statusLine}</p>}
       {approved && !held && (canOffer || (means && ownership)) && <div className="mt-3 flex flex-wrap items-start gap-1.5">
-        {means && ownership ? <OwnershipActions docId={id} ownership={ownership} means={means}
+        {means && ownership ? <OwnershipActions docId={id} ownership={ownership} parts={parts} means={means}
           rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved panelAsk={askAction} /> : askAction}
       </div>}
       {held && !question && <div className={`-mx-2 mt-4 space-y-2 rounded-md p-2 ${planTint}`}>
@@ -148,7 +150,7 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
         <div className="flex flex-wrap items-start gap-1.5 [&_.text-sap]:text-ink-2">
           {held.who && held.who !== me && <MessagePerson key={held.who} client={client} sub={held.who}
             label={`Message ${named(held.who, held.name).split(/\s+/)[0]}`} onOpen={onMessage} />}
-          {means && ownership && <OwnershipActions docId={id} ownership={ownership} means={means}
+          {means && ownership && <OwnershipActions docId={id} ownership={ownership} parts={parts} means={means}
             rev={record.design?.rev} tasks={mine ? record.tasks : undefined} approved={false} />}
         </div>
       </div>}
@@ -159,7 +161,10 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       </div>}
       {(design?.lede || plan.summary) && <p className="mt-4 whitespace-pre-wrap">{design?.lede || plan.summary}</p>}
       {design === null && <p role="status" className="mt-4 text-xs text-ink-3">Couldn't read the full plan.</p>}
-      {(steps.length > 0 || progress) && <section className="mt-6" aria-label="Steps">
+      {parts ? <PlanParts className="mt-6" docId={id} title={planTitle(plan)} parts={parts} means={means} ask={ask} conversation={conversation}
+        asking={question?.agent_id ? design?.split.find((step) => step.agent_id === question.agent_id)?.id : undefined}
+        build={!approved && !held} onOpen={onOpen} />
+        : (steps.length > 0 || progress) && <section className="mt-6" aria-label="Steps">
         <h3 className={`flex items-center justify-between gap-2 ${heading}`}>
           <span className="flex items-center gap-2">{!mine && building && <PlanMark record={record} building />}Steps</span>
           {progress && <span className="font-normal">{progress.merged} of {progress.total} merged</span>}

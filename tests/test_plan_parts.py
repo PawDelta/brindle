@@ -2,12 +2,14 @@
 starts, reports, gives back and cleans up, against a Library faked at ``analysis_docs._call``."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, git, mcp_server, plan_parts, plan_progress, plans, tasks, workspaces
+from brindle import agents, git, mcp_server, plan_parts, plan_progress, plans, tasks, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.daemon.app import build_app
 from brindle.db import Task
@@ -18,7 +20,7 @@ from conftest import sh
 from test_chat_link import FakeApi
 from test_plan_take import DOC, KEY, VIEW
 from test_plan_taken import GIT, approved_shared_plan, checkout, launch  # noqa: F401 - checkout is a fixture
-from test_plans import AUTH, TOKEN, messages, session  # noqa: F401 - session is a fixture
+from test_plans import AUTH, TOKEN, _shared, messages, session  # noqa: F401 - session is a fixture
 from test_routes_chat import signed_in
 
 SPLIT = [{"id": "schema", "title": "Schema"}, {"id": "api", "title": "API", "after": ["schema"]},
@@ -41,6 +43,7 @@ class Library:
         self.reported, self.code, self.shipped = {}, {}, False
         self.offers = []        # the parts of each request a teammate can accept
         self.calls, self.refuse, self.before_put_back = [], {}, lambda: None
+        self.review = {}
 
     def held_by(self, sub, *ids):
         self.by = self.by or sub
@@ -86,7 +89,7 @@ class Library:
         if path == f"/analysis-docs/{self.doc}":
             return 200, {"id": self.doc, "title": "Org presets", "repo_key": KEY}
         if method == "GET":
-            return 200, {**VIEW, "rev": self.rev, "split": SPLIT, "ownership": self.block()}
+            return 200, {**VIEW, "rev": self.rev, "split": SPLIT, "ownership": self.block(), **self.review}
         if tail in ("/votes", "/sign-offs"):
             return 200, {**VIEW, "rev": self.rev, "reviewers": [], "policy_reviewers": [],
                          "sign_offs": [{"sub": self.me, "rev": self.rev, "at": 5.0}]}
@@ -372,6 +375,50 @@ def test_a_put_back_or_offer_whose_answer_is_lost_starts_nothing(db, session, li
         library.claims = dict.fromkeys(library.offers.pop(), "u_jon")                  # as Jon now does
         sync(db, pid, library)
         assert resumed == [] and "Not started" in assign(pid, "docs")
+
+
+def externally_approved_plan(db, boss, library):
+    library.owner, library.doc, library.rev = "me", "doc", 1
+    library.review = {"ready": True, "reviewers": [{"sub": "u_jon", "required": True}], "policy_reviewers": [],
+                      "sign_offs": [{"sub": "u_jon", "rev": 1, "at": 5.0}]}
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "# Search plan", split=SPLIT)["id"]
+    _shared(db, pid, {"rev": 1, **library.review})
+    db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
+    return pid
+
+
+@pytest.mark.parametrize("has_version", [True, pytest.param(False, marks=pytest.mark.variant(
+    "a Library sign-off can approve the current text before a local version exists"))])
+def test_author_takes_part_of_a_plan_approved_in_the_library(db, session, library, has_version, monkeypatch):
+    boss, _ = session
+    pid = externally_approved_plan(db, boss, library)
+    if not has_version:
+        db.conn.execute("DELETE FROM plan_versions WHERE plan_id=?", (pid,))
+
+    def call(method, path, body=None, **kwargs):
+        if path.endswith("/parts/take"):
+            with closing(sqlite3.connect(db.path)) as other:
+                other.execute("PRAGMA busy_timeout(0)")
+                other.execute("BEGIN IMMEDIATE")
+                other.rollback()
+        return library.call(method, path, body, **kwargs)
+
+    monkeypatch.setattr(ad, "_call", call)
+    assert po.take_parts(db, library.doc, library.rev, ["schema"])["plan_id"] == pid
+    assert db.latest_plan_version(pid)["state"] == plans.V_BUILDING
+    assert library.claims == {"schema": "me"}
+
+
+def test_author_cannot_claim_an_older_version_over_a_local_draft(db, session, library):
+    boss, _ = session
+    pid = externally_approved_plan(db, boss, library)
+    db.conn.execute("UPDATE plans SET rev=2 WHERE id=?", (pid,))
+
+    with pytest.raises(ServiceError) as refused:
+        po.take_parts(db, library.doc, library.rev, ["schema"])
+    assert refused.value.code == "draft_open"
+    assert library.sent("parts/take") == [] and library.claims == {}
 
 
 @pytest.mark.parametrize("took", [["schema"], pytest.param(["schema", "api", "docs"], marks=pytest.mark.variant(

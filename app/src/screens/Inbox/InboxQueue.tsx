@@ -127,7 +127,9 @@ const people = (row: Row) => senders(row).map(personName);
 const joined = (parts: ReactNode[]) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== "").map((p, i) => <span key={i}>{i > 0 && <span className="iq-sep" />}{p}</span>);
 const names = (list: string[]) => list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 
+/* A plan opens in its reader; one part of it (part_ready, part_moved) in its Board card, at that part. */
 function sharedDesignRoute(item: InboxItemDTO, ctx: QueueContext): Route {
+  if (item.part) return { screen: "knowledge", view: "docs", card: String(item.doc ?? ""), part: item.part };
   return { screen: "shared-design", doc: String(item.doc ?? ""), title: item.detail ?? undefined, sessionRoot: ctx.sessionRoot(item) ?? undefined };
 }
 
@@ -159,6 +161,8 @@ function titleOf(row: Row): string {
     case "plan_moved":
     case "plan_admin_released":
     case "plan_as_built":
+    case "part_ready":
+    case "part_moved":
       return item.detail || "Plan";
     case "pr_ready":
       return item.detail?.trim() ? `Open the PR for ${item.detail.trim()}` : describeItem(item);
@@ -216,6 +220,8 @@ const OWNERSHIP_DID: Record<string, string> = {
   plan_moved: "moved it to",
   plan_admin_released: "released it as an admin",
   plan_as_built: "updated it to match the code",
+  part_ready: "finished what a part was waiting on, so it can start",
+  part_moved: "moved your part",
 };
 
 function ownershipMeta(item: InboxItemDTO): ReactNode[] {
