@@ -2,7 +2,7 @@ import { connectDaemon, inTestContext } from "../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../api/client";
-import type { Forecast, GoalDTO, InboxItemDTO, SessionDTO } from "../api/schema";
+import type { Forecast, GoalDTO, InboxItemDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import type { AppUpdates } from "../api/tauri";
 import { settingsTab, type Route } from "../routes";
 import { SessionsProvider } from "../store/sessions";
@@ -325,38 +325,71 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("profile-usage").textContent).toContain("Claude");
   });
   it.each([
-    ["processing", null, undefined, "Working", true],
-    ["idle", "working", undefined, "Working", true],
-    ["idle", "checks", undefined, "Checking", true],
-    ["idle", "review", undefined, "Reviewing", true],
-    ["idle", "merging", undefined, "Merging", true],
-    ["idle", null, undefined, "Idle", false],
-    ["paused", "review", undefined, "Paused", false],
-    ["failed", "review", undefined, "Failed", true],
-    ["paused", "review", "done", "Done", true],
-    ["idle", "merging", "done", "Done", true],
-  ])("session status word: %s / %s / %s reads as %s", async (status, stage, goal_phase, word, marked) => {
+    ["processing", null, undefined, "Working"],
+    ["idle", "working", undefined, "Working"],
+    ["idle", "checks", undefined, "Checking"],
+    ["idle", "review", undefined, "Reviewing"],
+    ["idle", "merging", undefined, "Merging"],
+    ["idle", null, undefined, undefined],
+    ["paused", "review", undefined, "Paused"],
+    ["failed", "review", undefined, "Failed"],
+    ["paused", "review", "done", "Done"],
+    ["idle", "merging", "done", "Done"],
+  ])("session status word: %s / %s / %s reads as %s", async (status, stage, goal_phase, word) => {
     mount({ workspaces: [{ ...root, agents: [{ ...root.agents![0], model: "claude-sonnet-4", model_display: "Claude Sonnet", status: status === "processing" ? "processing" : root.agents![0].status }] }, worker], sessions: [{ ...live, status }], goal: { ...goal, stage, goal_phase } }, { screen: "session", root: "sup1", repo: REPO });
-    await waitFor(() => expect(within(sessionRow("sup1")!).getByTestId("session-status").textContent).toBe(word));
+    const label = () => within(sessionRow("sup1")!).queryByTestId("session-status");
+    await waitFor(() => expect(label()?.textContent).toBe(word));
     const row = sessionRow("sup1")!;
-    const label = within(row).getByTestId("session-status");
-    expect(label.dataset.state).toBe(word.toLowerCase());
+    expect(label()?.dataset.state).toBe(word?.toLowerCase());
     const rested = status === "paused" || status === "failed";
-    const markScope = rested ? row : screen.getByRole("button", { name: "Hide sup1's agents" });
-    expect(within(markScope).queryByRole("img", { name: word }) !== null).toBe(marked);
     expect(row.querySelector(".supervisor-tag")).toBeNull();
     if (!rested) {
       expect(within(row).getByTestId("session-model").textContent).toBe("Claude Sonnet");
       fireEvent.click(screen.getByRole("button", { name: "Hide sup1's agents" }));
       expect(agentRow("w1")).toBeNull();
-      expect(within(row).getByTestId("session-status").textContent).toBe(word);
+      expect(label()?.textContent).toBe(word);
     }
+  });
+
+  // A session's mark: a person's turn, then what stopped, then what works, from any agent in it.
+  const dead = { status: "idle", alive: false };
+  const waits = { status: "waiting" };
+  const works = { status: "processing" };
+  const reported = { status: "idle", reported: true };
+  it.each<[string, { status: string; asking?: boolean }, { status: string; reported?: boolean; alive?: boolean; ws?: Partial<WorkspaceDTO> }[], string]>([
+    ["a prompt outranks a stopped and a working worker", works, [works, dead, waits], "needs"],
+    ["the supervisor's own question counts", { status: "idle", asking: true }, [works], "needs"],
+    ["a report nobody else reviews is the person's", works, [reported], "needs"],
+    ["so is a review the engine hands over", works, [{ ...reported, ws: { autopilot: true, review_state: "needs you: no reviewer could start" } }], "needs"],
+    ["a stopped worker outranks a working one", works, [works, dead], "stopped"],
+    ["a prompt whose process is gone is stopped", works, [{ ...waits, alive: false }], "stopped"],
+    ["checks move on by themselves", { status: "idle" }, [{ ...reported, ws: { review_state: "checks running" } }], "working"],
+    ["a finished worker is ignored once its process ends", { status: "idle" }, [{ ...reported, alive: false, ws: { review: "approved" } }], "none"],
+    ["paused, its agents are stopped with it", { status: "paused" }, [dead], "none"],
+    ["nothing to say", { status: "idle" }, [{ status: "idle" }], "none"],
+  ])("one mark for a session, open or folded: %s", async (_, supervisor, workers, mark) => {
+    const { store } = mount({ workspaces: [root], sessions: [live] });
+    await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
+    act(() => {
+      store.dispatch({ type: "snapshot", workspaces: [
+        { ...root, asking: supervisor.asking ? "sup1" : null, agents: [{ ...root.agents![0], status: supervisor.status }] },
+        ...workers.map(({ alive: _alive, ws, ...agent }, i) => ({ ...worker, id: `proj/w${i}`, review_state: null, ...ws, agents: [{ ...worker.agents![0], id: `w${i}`, ...agent }] })),
+      ] });
+      store.dispatch({ type: "stream", message: { type: "liveness", agents: Object.fromEntries(workers.map((w, i) => [`w${i}`, w.alive ?? true])) } });
+    });
+    const toggle = screen.getByRole("button", { name: "Hide sup1's agents" });
+    const shown = () => toggle.querySelector<HTMLElement>("[data-mark]")!.dataset.mark;
+    expect(shown()).toBe(mark);
+    fireEvent.click(toggle);
+    expect(shown()).toBe(mark);
+    // Never by its look alone: the button, still named for what it does, says it too.
+    expect(screen.getByRole("button", { name: "Show sup1's agents" }).title !== "").toBe(mark !== "none");
   });
 
   it("no drift mark: a drifting session has none with or without a PR", async () => {
     const { sync } = mount({ workspaces: [root, worker], sessions: [live], goal: { ...goal, drifting: true } as typeof goal });
     const row = await screen.findByTestId("tree-session-sup1");
-    await waitFor(() => expect(row.querySelector("[data-testid='session-status']")).toBeTruthy());
+    await waitFor(() => expect(row.querySelector("[data-testid='session-title']")).toBeTruthy());
     expect(row.querySelector('[data-state="drifting"]')).toBeNull();
     expect(screen.queryByTestId("session-pr")).toBeNull();
 
@@ -378,7 +411,7 @@ describe("Sidebar", () => {
     const openUrl = vi.fn(async () => undefined);
     const url = "https://github.com/o/r/pull/391";
     const { navigate } = mount({ workspaces: [root, { ...worker, agents: [{ ...worker.agents![0], status: "done" }] }], sessions: [live], goal: { ...goal, goal_phase: "pr_open", pr_url: url, pr_state } }, undefined, undefined, openUrl);
-    await waitFor(() => expect(within(sessionRow("sup1")!).getByTestId("session-status").textContent).toBe("Idle"));
+    await waitFor(() => expect(within(sessionRow("sup1")!).queryByTestId("session-status")).toBeNull());
     if (text === null) {
       await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
       expect(screen.queryByTestId("session-pr")).toBeNull();

@@ -36,11 +36,11 @@ import { connected } from "../api/providers";
 import { useProviders } from "../store/providers";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
-import type { AgentDTO, Forecast, GoalDTO, SessionDTO } from "../api/schema";
+import type { AgentDTO, Forecast, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
-import { StateMark, stateAppearance, type DotTone } from "./StateMark";
+import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
 import { FOOT_LABEL, FOOT_TOOL } from "./ui";
 import { useMediaEnabled } from "../media/enabled";
 import { useDismiss } from "../media/useDismiss";
@@ -58,7 +58,7 @@ import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
-import { cliStatus, formatAge, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
+import { cliStatus, formatAge, isFinished, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
 import { nowSeconds, planWindows, providerName, when, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
@@ -504,6 +504,38 @@ function stageOf(tone: DotTone, a: { mode: string }, reviewState?: string | null
   return tone === "work" ? "code" : null;
 }
 
+/* How an agent's row reads: its stage or state, the word for it, and its mark. */
+function agentLook(a: AgentDTO, workspace: WorkspaceDTO, alive: boolean | undefined) {
+  const status = cliStatus(a, workspace, alive);
+  const tone = dotTone(status, a.status);
+  const stage = stageOf(tone, a, workspace.review_state);
+  const word = stage ?? (tone === "paused" ? "paused" : plainLabel(status, a.status));
+  const state = stage ?? (a.status === "pending" && tone === "idle" ? "pending" : STATE_BY_TONE[tone]);
+  return { status, word, state, appearance: stateAppearance(state) };
+}
+
+/* A session's one mark: the most pressing thing anywhere in it, whether its agents are folded away or not.
+   What is done says nothing here, and a finished worker is no longer part of it. `says` is that in words. */
+const PRESSING: Mark[] = ["needs", "stopped", "working"];
+
+function sessionLook(word: string, tree: AgentNode | null, alive: Record<string, boolean>): { appearance: StateAppearance; says?: string } {
+  const all = [{ worker: false, appearance: stateAppearance(word.toLowerCase()) }];
+  const walk = ({ agent, workspace, children }: AgentNode) => {
+    const worker = agent !== tree?.agent;
+    if (!worker || !isFinished(agent, workspace)) all.push({ worker, appearance: agentLook(agent, workspace, alive[agent.id]).appearance });
+    children.forEach(walk);
+  };
+  // Paused, or on its way back, its agents are stopped with it: that is no news.
+  if (tree && word !== "Paused" && word !== "Resuming") walk(tree);
+  for (const mark of PRESSING) {
+    const found = all.find((one) => one.appearance.mark === mark);
+    if (!found) continue;
+    const who = found.worker ? "A worker" : "The supervisor";
+    return { appearance: found.appearance, says: mark === "needs" ? `${who} needs you` : mark === "stopped" ? `${who} stopped` : found.worker ? "A worker is working" : word === "Idle" ? "Working" : word };
+  }
+  return { appearance: stateAppearance("idle") };
+}
+
 /* One agent in a session's tree, and its children under it: a dot, its role
    in words, its stage at the right. The tooltip carries id, role, profile,
    model, branch and milestone. Double-clicked, it copies its info. */
@@ -511,7 +543,7 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
   const a = node.agent;
   const alive = useAppState((s) => s.alive[a.id]);
   const active = route.screen === "session" && route.root === root && (route.agent ?? root) === a.id;
-  const status = cliStatus(a, node.workspace, alive);
+  const { status, word, state, appearance } = agentLook(a, node.workspace, alive);
   const key = `agent:${a.id}`;
   const role = roleOf(a, root);
   const isBrindle = role === "supervisor";
@@ -519,11 +551,6 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
   // Every row leads with its role; a worker's job size lives in the title and on data-size, not the label.
   const size = a.id === root ? null : sizeOf(a.weight);
   const model = modelOf(a);
-  const tone = dotTone(status, a.status);
-  const stage = stageOf(tone, a, node.workspace.review_state);
-  const word = stage ?? (tone === "paused" ? "paused" : plainLabel(status, a.status));
-  const state = stage ?? (a.status === "pending" && tone === "idle" ? "pending" : STATE_BY_TONE[tone]);
-  const appearance = stateAppearance(state);
   const info = [`id: ${a.id}`, `role: ${role}`, `profile: ${a.profile}`, `branch: ${node.workspace.branch}`, `milestone: ${a.milestone ?? ""}`].join("\n");
   return (
     <li className="session-tree-node">
@@ -634,7 +661,9 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
   return busy(live ?? session.status) ? "Working" : "Idle";
 }
 
+/* The word beside a session's title; at rest there is none, and the title has the room. */
 function SessionStatus({ word }: { word: string }) {
+  if (word === "Idle") return null;
   return (
     <span className={`whole-words max-w-[50%] shrink text-[11px] ${stateAppearance(word.toLowerCase()).wordClass}`} data-testid="session-status" data-state={word.toLowerCase()}>
       {word}
@@ -701,7 +730,7 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
   const resuming = session.status === "resuming";
   const tree = useMemo(() => sessionTree(workspaces, root, hidden), [workspaces, root, hidden]);
   const word = sessionStatusWord(session, goal, tree?.agent, alive[root]);
-  const appearance = stateAppearance(word.toLowerCase());
+  const { appearance, says } = sessionLook(word, tree, alive);
   const members = useMemo(() => agentIds(tree), [tree]);
   const open = route.screen === "session" && route.root === root;
   const key = `session:${root}`;
@@ -723,9 +752,10 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
           data-state={word.toLowerCase()}
           aria-label={folded ? `Show ${root}'s agents` : `Hide ${root}'s agents`}
           aria-expanded={!folded}
+          title={says}   // the mark in words: the button's tooltip, and its description beside that name
           onClick={toggle}
         >
-          <StateMark {...appearance} label={appearance.mark === "none" ? undefined : word} />
+          <StateMark {...appearance} label={says} />
         </button>
         <SessionGoal
           text={goal?.goal || session.goal}
@@ -821,7 +851,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
   const goal = useRowGoal(repo, root);
   const done = goalDone(goal);
   const word = sessionStatusWord(session, goal);
-  const appearance = stateAppearance(word.toLowerCase());
+  const { appearance, says } = sessionLook(word, null, alive);
   return (
     <li className="group flex flex-wrap items-start gap-0.5 pr-[18px]">
       <button
@@ -834,7 +864,7 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
         onClick={openSession}
       >
         <span className="mt-[3px] grid w-3 shrink-0 place-items-center">
-          <StateMark {...appearance} label={appearance.mark === "none" ? undefined : word} />
+          <StateMark {...appearance} label={says} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1">

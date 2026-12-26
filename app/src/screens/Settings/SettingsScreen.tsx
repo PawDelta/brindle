@@ -792,7 +792,7 @@ const stoppedOn = (agents: { name: string }[]) => (agents.length ? ` Stopped ${a
 function Health({ connection, keyInfo, keyLine = false }: { connection: ProviderConnection; keyInfo: KeyInfo | undefined; keyLine?: boolean }) {
   const stopped = connection.stopped_agents ?? [];
   const line = (state: "done" | "waiting" | "failed" | "idle", text: string) => {
-    const { mark, wordClass } = stateAppearance(state);
+    const { mark, wordClass } = stateAppearance(state === "waiting" ? "attention" : state);
     return <span className={`flex items-center gap-1 ${wordClass}`} data-testid="provider-health" data-state={state} data-stopped={stopped.length}>
       <StateMark mark={mark} />
       {text}
@@ -942,7 +942,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
 }) {
   const f = factsOf(row);
   const state = rowState(row);
-  const signIn = stateAppearance(state === "signed_in" ? "done" : state === "signed_out" ? "waiting" : "idle");
+  const signIn = stateAppearance(state === "signed_in" ? "done" : state === "signed_out" ? "attention" : "idle");
   const on = connected(row);
   const [signing, setSigning] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -1193,7 +1193,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
 function HealthRow({ c, busy, onFix }: { c: DoctorCheck; busy: boolean; onFix(fix: Fix): void }) {
   // The doctor marks a pending update ok (nothing is broken); here it is something to do.
   const level = c.name === "brindle update" ? "warn" : c.level;
-  const { mark } = stateAppearance(level === "ok" ? "done" : level === "warn" ? "waiting" : level === "fail" ? "failed" : "idle");
+  const { mark } = stateAppearance(level === "ok" ? "done" : level === "warn" ? "attention" : level === "fail" ? "failed" : "idle");
   const fix = fixFor(c);
   return (
     <li className="flex items-start gap-s1 px-s2 py-1 text-sm" data-check={c.name} data-level={level}>

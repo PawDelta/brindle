@@ -236,7 +236,9 @@ describe("App", () => {
     daemon.data.sessions = [session];
     daemon.data.workspaces = [root];
     daemon.publish("agent.status", { repo_root: REPO, agent_id: "sup1", payload: { status: "idle" } });
-    await waitFor(() => expect(states()).toEqual(["idle", "idle"]));
+    // At rest the row has no word: only the header says it.
+    await waitFor(() => expect(states()).toEqual(["idle"]));
+    expect(screen.getByTestId("tree-session-sup1").querySelector('button[aria-expanded][data-state="idle"]')).toBeTruthy();
   });
   it("startup steps are timed", async () => {
     const native = vi.spyOn(shell, "isTauri").mockReturnValue(true);

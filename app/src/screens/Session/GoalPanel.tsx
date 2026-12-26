@@ -859,7 +859,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
     <section className={`${frame}${folds ? " min-h-0 flex-1 overflow-hidden [&>*]:shrink-0" : ""}`} aria-label="Goal" data-phase={phase}>
       <div className="flex items-center gap-s1">
         <span className="text-xs font-medium uppercase tracking-wider text-ink-3">Goal</span>
-        <span className={`text-xs font-medium ${stateAppearance(phase === "ready_for_pr" || phase === "pr_open" ? "pending" : phase).wordClass}`} data-testid="goal-phase">
+        <span className={`text-xs font-medium ${stateAppearance(phase === "ready_for_pr" || phase === "pr_open" ? "attention" : phase).wordClass}`} data-testid="goal-phase">
           {phaseLabel}
         </span>
         {closeSession}
