@@ -117,8 +117,16 @@ it.each(["pushed off the last page by newer ones", "deleted"] as const)("counts 
   await shelf.findByRole("button", { name: /Audit log export.*reminded just now/ });
 });
 
-it("gives the day back when the refused message is discarded in Team chat before the Inbox saw it", async () => {
+it.each(["answers", "is cut off by the app quitting"] as const)("gives the day back when a discard of the refused message %s", async (how) => {
   const { daemon, client, store, open } = setup();
+  if (how !== "answers") {
+    const discard = client.chatDiscard.bind(client);
+    // The engine removes the row; nothing after the call ever runs.
+    vi.spyOn(client, "chatDiscard").mockImplementation(async (...args) => {
+      await discard(...args);
+      return new Promise<never>(() => {});
+    });
+  }
   const first = open();
   await press((await write("Ping")).box);
   first.unmount();

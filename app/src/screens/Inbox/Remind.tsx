@@ -44,6 +44,7 @@ async function outcome(client: DaemonClient, account: ChatAccount, record: Sent)
   const page = await client.chatMessages(record.conv, {}, account);
   const queued = page.pending?.find((p) => p.client_id === record.client_id);
   if (queued) return { ...record, state: queued.state === "refused" ? "refused" : "sending" };
+  // Accepted limit (supervisor): delivered a day after posting and gone from this page, it is dated by the post.
   const at = page.messages?.find((m) => m.client_id === record.client_id)?.at;
   return { ...record, state: "sent", at: at ? at * 1000 : record.at, text: undefined };
 }

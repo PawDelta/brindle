@@ -188,8 +188,9 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
               if (!conv) throw new Error("Missing conversation.");
               // Gone, or chat off: no account to hold it to. The daemon discards only its own account's rows.
-              await client.chatDiscard(conv, pending.client_id, removed ? undefined : requireAccount());
+              // Before the call: the app may quit once the row is gone, and that would read as delivered.
               discardReminder(pending.client_id);
+              await client.chatDiscard(conv, pending.client_id, removed ? undefined : requireAccount());
               if (!fresh()) return;
               store.dispatch({ type: "chat_pending", mode: "discard", pending });
             })}>Discard</button>
