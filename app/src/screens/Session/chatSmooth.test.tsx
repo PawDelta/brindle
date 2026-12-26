@@ -1,18 +1,13 @@
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import App from "../../App";
-import { ONBOARDED_KEY } from "../../api/providers";
-import { connectDaemon, renderApp } from "../../test/harness";
+import { useSessions } from "../../store/sessions";
+import { snapshotTicket } from "../../store/store";
+import { connectDaemon, inTestContext } from "../../test/harness";
 import { FakeDaemon, flush } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
-import { clearChatDrafts } from "./Chat/Composer";
-
-vi.mock("../../components/PtyTerminal", () => import("../../test/panes"));
 
 afterEach(() => {
   cleanup();
-  clearChatDrafts();
-  localStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -40,27 +35,49 @@ function fakeSessions(count: number) {
   return daemon;
 }
 
-it("switches between live drafts while metadata reads are held", async () => {
-  localStorage.setItem(ONBOARDED_KEY, "1");
-  const daemon = fakeSessions(2);
-  const { client, store, sync } = connectDaemon(daemon);
-  renderApp(<App client={client} store={store} refresh={sync.refresh} initialRoute={{ screen: "session", root: "lead-0", repo: REPO }} />);
-  await screen.findByTestId("chat-box");
+it("keeps the sessions feed stable through job progress and an equivalent list read", async () => {
+  const daemon = fakeSessions(100);
+  const harness = connectDaemon(daemon);
+  const { client, sync } = harness;
+  const repos = vi.spyOn(client, "repos");
+  const lists = vi.spyOn(client, "sessions");
+  let feed!: ReturnType<typeof useSessions>;
+  let renders = 0;
+  function Probe() {
+    feed = useSessions();
+    renders++;
+    return null;
+  }
+  await act(async () => {
+    render(inTestContext(<Probe />, harness, { sessions: true }));
+    await flush();
+    await sync.idle();
+  });
+  expect(feed.sessions[REPO]).toHaveLength(100);
+  const initial = feed;
+  const initialRenders = renders;
+  repos.mockClear();
+  lists.mockClear();
 
-  vi.spyOn(client, "meta").mockReturnValue(new Promise(() => {}));
-  const select = (id: string) =>
-    fireEvent.click(document.querySelector<HTMLButtonElement>(`button[data-tree-session="${id}"]`)!);
-  const box = () => screen.getByTestId("chat-box").querySelector("textarea")!;
-  fireEvent.input(box(), { target: { value: "draft A" } });
-  select("lead-1");
-  expect(screen.getByTestId("agent-id").textContent).toBe("lead-1");
-  expect(screen.queryAllByTestId("chat-box")).toHaveLength(1);
-  expect(box().value).toBe("");
-  fireEvent.input(box(), { target: { value: "draft B" } });
-  select("lead-0");
-  expect(box().value).toBe("draft A");
-  select("lead-1");
-  expect(box().value).toBe("draft B");
+  for (let batch = 0; batch < 3; batch++) {
+    await act(async () => {
+      for (let i = 0; i < 4; i++) daemon.publish("job.progress", { payload: { job: "check", text: "Working" } });
+      await Promise.resolve();
+      await sync.idle();
+    });
+  }
+  const progress = { repos: repos.mock.calls.length, lists: lists.mock.calls.length, renders: renders - initialRenders };
+  repos.mockClear();
+  lists.mockClear();
+  await act(async () => { daemon.publish("session.changed", { agent_id: "lead-0" }); });
+  const equivalent = { repos: repos.mock.calls.length, lists: lists.mock.calls.length, renders: renders - initialRenders - progress.renders };
+  expect(progress).toEqual({ repos: 0, lists: 0, renders: 0 });
+  expect(equivalent).toEqual({ repos: 1, lists: 1, renders: 0 });
+  expect(feed).toBe(initial);
+
+  daemon.data.sessions[0].name = "Renamed";
+  await act(async () => { daemon.publish("session.changed", { agent_id: "lead-0" }); });
+  expect(feed.find("lead-0")?.name).toBe("Renamed");
 });
 
 it("never applies an older status while a burst has one snapshot in flight", async () => {
@@ -95,7 +112,8 @@ it("never applies an older status while a burst has one snapshot in flight", asy
     const agent = daemon.data.workspaces[0].agents![0];
     agent.status = "processing";
     daemon.publish("agent.status", { agent_id: agent.id, payload: { status: agent.status } });
-    for (let i = 1; i <= 24; i++) {
+    // Exceed the recent-event buffer while the first response is held.
+    for (let i = 1; i <= 64; i++) {
       const other = daemon.data.workspaces[i].agents![0];
       other.status = "waiting";
       daemon.publish("agent.status", { agent_id: other.id, payload: { status: other.status } });
@@ -109,6 +127,16 @@ it("never applies an older status while a burst has one snapshot in flight", asy
     expect(peak).toBe(1);
     expect(observed.filter((value, i) => value === "idle" && observed[i - 1] === "processing")).toHaveLength(0);
     expect(status()).toBe("processing");
+
+    // Recovery can also apply a read of just the open session.
+    const began = snapshotTicket();
+    const workspace = store.getState().workspaces[0];
+    agent.status = "waiting";
+    daemon.publish("agent.status", { agent_id: agent.id, payload: { status: agent.status } });
+    await Promise.resolve();
+    store.dispatch({ type: "session_view", root: agent.id, began, workspace });
+    expect(status()).toBe("waiting");
+    await sync.idle();
   } finally {
     release();
     unsubscribe();

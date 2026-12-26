@@ -18,6 +18,8 @@ import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
+type AgentStatusPatch = { began: number; status: string; status_since: number };
+
 type InboxActionState =
   | { decision: string; phase: "pending"; hide: boolean }
   | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed" | "read" };
@@ -75,6 +77,8 @@ export interface AppState {
   /* When the read whose rows are applied began (snapshotTicket): a read begun before it,
      ending later (the panes gate's, overtaken by sync's), never puts older rows over them. */
   snapshotBegan: number;
+  /* Status events newer than the last snapshot began, by agent. */
+  agentStatuses: ReadonlyMap<string, AgentStatusPatch>;
   /* Session root → its chat's own row (GET /sessions/{root}/view), read once it was back after a restart, and
      the ticket of that moment: a whole snapshot begun before it (seconds each while sessions come back) can
      still land with the chat as the last daemon left it, so the row is kept over such a snapshot's rows
@@ -144,6 +148,7 @@ export const initialState: AppState = {
   chatInboxSynced: false,
   snapshotVersion: 0,
   snapshotBegan: 0,
+  agentStatuses: new Map(),
   sessionViews: {},
   panes: {},
   settledVisuals: {},
@@ -302,19 +307,24 @@ function reduceApp(state: AppState, action: Action): AppState {
       const panes = Object.fromEntries(Object.entries(state.panes).filter(([, p]) => p.event > announcedSince));
       const workspaces = withPanes(
         Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces), panes);
-      const live = liveSnapshot(workspaces, inbox, state.pastWorkers);
+      const began = action.began;
+      const agentStatuses = new Map([...state.agentStatuses].filter(([, status]) => began !== undefined && status.began > began));
+      const patches = new Map([...agentStatuses].filter(([id, status]) => status.began > (sessionViews[id]?.began ?? 0)));
+      const live = liveSnapshot(withAgentStatuses(workspaces, patches), inbox, state.pastWorkers);
       return { ...state, ...live, stale: false,
         synced: state.synced || action.inbox !== undefined, chatInboxSynced, error: null,
         snapshotVersion: state.snapshotVersion + 1, snapshotBegan: Math.max(state.snapshotBegan, action.began ?? 0),
         inboxActions: action.inbox === undefined ? state.inboxActions : reconcileInboxActions(state.inboxActions, live.inbox, action.began),
-        settledVisuals, sessionViews, panes };
+        settledVisuals, sessionViews, panes, agentStatuses };
     }
     case "visual_read":
       return { ...state, inbox: state.inbox.filter((i) => !clears(i, action.id, action.rev)) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
       if (state.snapshotBegan > action.began) return state;
-      return { ...state, workspaces: withChat(state.workspaces, action.workspace),
+      const statuses = new Map([...state.agentStatuses].filter(([, status]) => status.began > action.began));
+      const [workspace] = withAgentStatuses([action.workspace], statuses);
+      return { ...state, workspaces: withChat(state.workspaces, workspace),
         sessionViews: { ...state.sessionViews, [action.root]: { began: action.began, workspace: action.workspace } } };
     }
     case "error":
@@ -393,6 +403,16 @@ function paneRow(row: unknown): WorkspaceDTO | null {
   if (typeof row !== "object" || row === null) return null;
   const ws = row as Partial<WorkspaceDTO>;
   return typeof ws.id === "string" && Array.isArray(ws.agents) ? (ws as WorkspaceDTO) : null;
+}
+
+function withAgentStatuses(rows: WorkspaceDTO[], patches: AppState["agentStatuses"]): WorkspaceDTO[] {
+  if (!patches.size) return rows;
+  return rows.map((ws) => (ws.agents?.some((a) => patches.has(a.id))
+    ? { ...ws, agents: ws.agents.map((a) => {
+        const patch = patches.get(a.id);
+        return patch ? { ...a, status: patch.status, status_since: patch.status_since } : a;
+      }) }
+    : ws));
 }
 
 /* One boundary for every live surface, including Inbox badges. Do not drop
@@ -484,6 +504,7 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       return {
         ...state,
         stale: true,
+        agentStatuses: new Map([...state.agentStatuses].filter(([id]) => id !== e.agent_id)),
         pastWorkers: e.agent_id ? [...new Set([...state.pastWorkers, e.agent_id])] : state.pastWorkers,
         workspaces: state.workspaces.map((ws) => ({ ...ws, agents: ws.agents?.filter((a) => a.id !== e.agent_id) })),
         inbox: state.inbox.filter((i) => i.agent_id !== e.agent_id),
@@ -491,18 +512,18 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
     case "agent.status": {
       const status = e.payload.status;
       if (typeof status !== "string" || !e.agent_id) return { ...state, stale: true };
+      const patch = { began: snapshotTicket(), status, status_since: e.ts };
+      const agentStatuses = new Map(state.agentStatuses).set(e.agent_id, patch);
       // An agent the snapshot doesn't have yet: a session just started says so only with its status (the
       // engine has no event of its own for a new agent). Patching nothing would leave it out for good.
-      if (!state.workspaces.some((ws) => ws.agents?.some((a) => a.id === e.agent_id))) return { ...state, stale: true };
+      if (!state.workspaces.some((ws) => ws.agents?.some((a) => a.id === e.agent_id))) return { ...state, stale: true, agentStatuses };
       return {
         ...state,
         // Status determines waiting/failed cards as well as the agent row.
         // Keep the row responsive while fetching the authoritative inbox.
         stale: true,
-        ...liveSnapshot(state.workspaces.map((ws) => ({
-          ...ws,
-          agents: ws.agents?.map((a) => (a.id === e.agent_id ? { ...a, status, status_since: e.ts } : a)),
-        })), state.inbox, state.pastWorkers),
+        agentStatuses,
+        ...liveSnapshot(withAgentStatuses(state.workspaces, new Map([[e.agent_id, patch]])), state.inbox, state.pastWorkers),
       };
     }
     case "agent.pane_registered": {
