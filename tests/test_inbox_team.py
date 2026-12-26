@@ -143,11 +143,14 @@ def _kept(kind, owner, group):
     _kept("plan_moved", CHEN, "from_team"),
     _kept("plan_as_built", None, "from_team"),
     ("plan_admin_released", None, "from_team"),
+    _kept("part_ready", None, "needs_you"),
+    _kept("part_moved", CHEN, "from_team"),
 ])
 def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daemon, kind, owner, group):
     # As the Library's analysis_inbox._shown returns an ownership row: who did it, the owner now (None: unassigned).
     library.items = [{"item_key": "ownership:ad_9", "kind": kind, "created_at": 40, "doc_id": "ad_9",
-                      "title": "Rate limits", "sender" if kind == "plan_as_built" else "by": ANA, "owner": owner}]
+                      "title": "Rate limits", "sender" if kind == "plan_as_built" else "by": ANA, "owner": owner,
+                      **({"part": "schema"} if kind.startswith("part_") else {})}]
     # The plan's ownership block as synced to copies here: an admin release's reason lives in it, not in the
     # feed. Only this account's copy holding this release counts, not an older copy's earlier release or
     # another account's copy.
@@ -164,6 +167,7 @@ def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daem
     assert (notice["doc"], notice["detail"], notice["item_key"], notice["inbox_group"], notice["read"]) == (
         "ad_9", "Rate limits", "ownership:ad_9", group, False)
     assert notice["from_person"] == ANA and notice["to_person"] == owner
+    assert notice.get("part") == ("schema" if kind.startswith("part_") else None)
     assert notice["excerpt"] == ("Left the team" if kind == "plan_admin_released" else None)
     if kind == "plan_admin_released":
         # A second release by the same admin reaches the feed before the plan copy catches up.

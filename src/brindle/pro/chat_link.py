@@ -146,7 +146,7 @@ def _settled_here(view: dict, request: str, action: str, sub: str | None, device
     if view.get("request") != request or (view.get("to") or {}).get("sub") != sub:
         return False
     if action == "accept":
-        if view.get("state") != "completed" or view.get("offer") != "plan":
+        if view.get("state") != "completed" or view.get("offer") not in ("plan", "part"):
             return False
         event_type = "accepted"
     else:

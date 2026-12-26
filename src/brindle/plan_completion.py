@@ -2,7 +2,7 @@
 
 import time
 
-from brindle import git, plan_docs, plan_ownership, plans, redact
+from brindle import git, plan_docs, plan_ownership, plan_parts, plans, redact
 from brindle.db import DB, Agent, Workspace
 from brindle.service.errors import ServiceError
 
@@ -47,6 +47,8 @@ def complete_plan_card(db: DB, caller: Agent, plan_id: str, worker_id: str, vers
             raise ServiceError("not_found", "no such card on this plan", 404)
         if plans.assigned_task_id(db, plan_id, worker_id):
             raise ServiceError("linked", "This card is already linked to a task.", 409)
+        if why := plan_parts.refusal(db, plan_id, worker_id):
+            raise ServiceError("not_yours", why, 409)
         if worker_id in plan_ownership.inherited_done(db, plan_id, p["split"]):
             raise ServiceError("inherited", "A previous builder already completed this card.", 409)
 
