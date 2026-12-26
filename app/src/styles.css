@@ -402,8 +402,8 @@ body {
 .place-nb, .place-dot { position: absolute; box-shadow: 0 0 0 2px var(--seat); }
 .place-nb { right: 0; top: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--place-count); color: var(--ink); font-size: 11px; line-height: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
 .place-nb[data-inbox] { background: var(--sap); color: var(--on-sap); }
-/* Two digits move out toward the rail's edge, to leave more of the icon in view. */
-.place-nb[data-wide] { right: -3px; top: 0; }
+/* Two digits move out to leave more of the icon in view, their ring still clear of the rail's edge. */
+.place-nb[data-wide] { right: -1px; top: 0; padding: 0 3px; }
 .place-dot { right: 4px; top: 6px; width: 8px; height: 8px; border-radius: 50%; }
 /* Under 1100px the panel narrows; under 860px the lists go too, and a place opens its list over the page.
    Settings' and the Library's own navigation stays beside their pages. */
