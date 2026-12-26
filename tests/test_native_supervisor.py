@@ -236,6 +236,14 @@ def test_native_lead_claims_a_generated_follow_up_without_folding_visuals(db, ro
     assert supervisor.take_turn_input(db, "boss").person
     assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is False
 
+    # A plan decision carries the person's identity, but its generated text
+    # is not a chat reply to an unrelated visual.
+    with db.tx() as c:
+        mid = db.enqueue("boss", "Tag first", supervisor.PERSON_SENDER)
+        c.execute("INSERT INTO plan_messages (message_id) VALUES (?)", (mid,))
+    assert supervisor.take_turn_input(db, "boss").person
+    assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is False
+
     agents.send_message(db, "boss", "Tag first", person=True)
     assert supervisor.take_turn_input(db, "boss").person
     assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is True
