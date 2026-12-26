@@ -1798,6 +1798,8 @@ class ProposalsApi(FakeApi):
 
     def decide(self, suggestion: str, body: dict) -> dict:
         """A pooled finding's suggestion added with scope ``repo``: the text, for the person's checkout."""
+        if "conv" in body:
+            raise chat_link.ChatError(409, "conv_not_allowed")          # a team suggestion names no conversation
         return {"decided": "added", "apply_in_repo": {"kind": "rule", "repo": "github.com/acme/search", "text": body["text"]}}
 
 
@@ -1920,6 +1922,8 @@ def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monk
             card = {"suggestion": "sg_1", "text": "Pin the parser.", "repo": "github.com/acme/search",
                     "branches": 1, "people": [], "at": 1}
             return {"suggestions": [] if server["decided"] else [card]}
+        if "conv" in body:
+            raise chat_link.ChatError(409, "conv_not_allowed")          # a team suggestion names no conversation
         if body["action"] == "undo":
             if server["decided"] not in (None, body["expect"]):
                 raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
@@ -1948,7 +1952,7 @@ def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monk
         return any(s["suggestion"] == "sg_1" for s in got.json()["suggestions"])
 
     def press(**body):
-        return client.post("/v1/chat/suggestions/sg_1/decide", json={"conv": CONV, **body})
+        return client.post("/v1/chat/suggestions/sg_1/decide", json=body)     # as the Library sends it: no conv
 
     add = {"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True}
     learned_rules.write_team_rule(db, str(checkout), "sg_0", "Keep this one.")

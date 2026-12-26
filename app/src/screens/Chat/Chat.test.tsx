@@ -437,6 +437,18 @@ describe("Chat draft_isolation", () => {
   // By placeholder: cheap on a big page, where a role-and-name query is slow when runs share a CPU.
   const box = async (placeholder: string) => (await screen.findByPlaceholderText(placeholder)) as HTMLTextAreaElement;
 
+  it("draft_isolation a saved thread whose root is brindle's suggestion card shows the replies, not the card", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const card = message(1, "Set a timeout on every HTTP call.", { replies: 1, kind: "suggestion", by: { kind: "brindle" }, rule: { suggestion: "sg_1" } });
+    const { client } = fakeChat([card, message(2, "the answer", { root: 1 })]);
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>);
+    const panel = await screen.findByTestId("thread-panel");
+    await within(panel).findByText("the answer");
+    expect(within(panel).queryByTestId("rule-suggestion")).toBeNull();
+    expect(within(panel).queryByText("Set a timeout on every HTTP call.")).toBeNull();
+  });
+
   it("draft_isolation a second person on the same channel and thread sees none of the first person's unsent text", async () => {
     const store = open(as("usr_a"));
     fireEvent.change(await box("Message #general"), { target: { value: "for a only" } });
