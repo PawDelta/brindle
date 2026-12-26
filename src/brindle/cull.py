@@ -50,6 +50,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Set
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -133,6 +134,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     panes = tmux.list_panes()
     table = procs.table()
+    process_ids = procs.all_agent_ids(table)
     owners = agents.pane_owners(db, panes)
     done: list[str] = []
 
@@ -182,7 +184,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
             done.append(f"paused session {a.id} ({len(paused)} agent(s)): its chat is gone")
 
     # 0c. Workers whose CLI ended, often with nothing left for step 1 to find.
-    done.extend(note_dead_panes(db, now, panes))
+    done.extend(note_dead_panes(db, now, panes, process_ids=process_ids))
 
     # 1. Processes of agents that shouldn't be running.
     def leftover(a: Agent | None, alive, here) -> bool:
@@ -190,11 +192,11 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
                 or (a.status == "failed" and here(a) and not alive(a)))
 
     planned: dict[str, tuple | None] = {}    # agent id -> its row as judged (_judged)
-    for aid in procs.all_agent_ids(table):
+    for aid in process_ids:
         a = db.get_agent(aid)
         if leftover(a, alive, here):
             planned[aid] = _judged(a)
-        # A reported PR reviewer with a remaining process is still live;
+        # A PR reviewer with a remaining process is still live;
         # note_dead_panes settles its row once both signs of life are gone.
         elif (not _unsettled_pr_reviewer(a) and agents.runs_process(a) and here(a) and not alive(a)
               and now - max(a.created_at, a.status_since or 0) > LAUNCH_GRACE):
@@ -455,7 +457,7 @@ RUNNING_STATUSES = ("processing", "idle", "waiting", "unknown")
 
 
 def _unsettled_pr_reviewer(a: Agent) -> bool:
-    return (a.mode == "review" and a.result is not None and a.status in (*RUNNING_STATUSES, "starting")
+    return (a.mode == "review" and a.status in agents.ACTIVE_PROCESS_STATUSES
             and pr_review.owns_teardown(a.workspace_id))
 
 
@@ -480,25 +482,27 @@ def exit_cause(status: int | None, signum: int | str | None) -> str:
     return f"status {status} ({sig})" if sig else f"status {status}"
 
 
-def note_dead_panes(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
+def note_dead_panes(db: DB, now: float, panes: dict[str, bool], *,
+                    process_ids: Set[str] = frozenset()) -> list[str]:
     """A worker or reviewer still marked running whose pane is dead (its CLI
     was killed outside brindle, or exited on its own) is marked stopped: done
     if it had already reported, else 'failed' with failed_why naming the exit,
     and its supervisor is told once (the status change is what keeps it to
-    once). Also settle reported PR reviewers whose teardown removed the pane
-    but retained the workspace and agent rows."""
+    once). Also settle retained PR reviewers and dismissed agents whose pane
+    may already have gone, once both process and pane checks confirm exit."""
     exits = getattr(panes, "exits", None) or {}
     done = []
-    owners = agents.pane_owners(db, panes) if exits else {}
+    owners = agents.pane_owners(db, panes)
     for a in db.list_agents():
-        if (a.mode not in agents.REPORTING_MODES or not agents.runs_process(a) or not agents.same_server(a, panes)
+        if (a.status not in agents.ACTIVE_PROCESS_STATUSES
+                or not agents.runs_process(a) or not agents.same_server(a, panes)
                 or now - max(a.created_at, a.status_since or 0) <= LAUNCH_GRACE):
             continue
-        reported_pr = _unsettled_pr_reviewer(a)
-        if reported_pr:
-            if not a.tmux_window or agents.is_alive(a, panes):
+        verify_exit = a.dismissed_at is not None or _unsettled_pr_reviewer(a)
+        if verify_exit:
+            if a.id in process_ids or (agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)):
                 continue
-        elif (a.status not in RUNNING_STATUSES or a.dismissed_at is not None or a.tmux_window not in exits
+        elif (a.mode not in agents.REPORTING_MODES or a.status not in RUNNING_STATUSES or a.tmux_window not in exits
                 or not agents.owns_pane(db, a, owners)):
             continue
         cause = exit_cause(*exits.get(a.tmux_window, (None, None)))
@@ -507,32 +511,32 @@ def note_dead_panes(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
         with ExitStack() as hold:
             if a.mode == "review":
                 hold.enter_context(agents.review_dispatch_lock(a.workspace_id))
+            if verify_exit:
+                if db.get_agent(a.id) != a:
+                    continue
+                try:
+                    if not agents.process_has_exited(db, a):
+                        continue
+                except (OSError, spawn.Busy, subprocess.SubprocessError, tmux.TmuxError):
+                    continue
+            elif a.mode == "review":
                 current = db.get_agent(a.id)
                 if (current is None or current.tmux_window != a.tmux_window
-                        or current.tmux_server != a.tmux_server):
+                        or current.tmux_server != a.tmux_server or agents.alive_or_starting(current)):
                     continue
-                if reported_pr:
-                    if current != a:
-                        continue
-                    try:
-                        if a.id in procs.all_agent_ids() or agents.is_alive(a, agents.own_panes(a)):
-                            continue
-                    except (OSError, spawn.Busy, subprocess.SubprocessError, tmux.TmuxError):
-                        continue
-                elif agents.alive_or_starting(current):
-                    continue
-            status = db.claim_exited(a.id, a.status, f"exited: {cause}", observed=a if reported_pr else None)
+            status = db.claim_exited(a.id, a.status, f"exited: {cause}", observed=a if verify_exit else None)
         if status is None:
             continue
         db.end_native_subagents(a.id)
-        if status == "done":
-            if a.tmux_window in exits:
-                done.append(f"marked {a.id} done: its pane died ({cause}) after it reported")
-            else:
-                done.append(f"marked {a.id} done: its process exited after it reported")
+        if a.tmux_window not in exits:
+            done.append(f"marked {a.id} {status}: its process exited")
+        elif status == "done":
+            done.append(f"marked {a.id} done: its pane died ({cause}) after it reported")
+        else:
+            done.append(f"marked {a.id} failed: its pane died ({cause})")
+        if status == "done" or a.dismissed_at is not None:
             continue
         agents._note_reviewer_end(db, db.get_agent(a.id) or a)
-        done.append(f"marked {a.id} failed: its pane died ({cause})")
         if not a.parent_id:
             continue
         ws = db.get_workspace(a.workspace_id)

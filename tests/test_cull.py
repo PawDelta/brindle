@@ -399,9 +399,17 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
         add(db, ws, aid, mode="review", status="processing", tmux_window=pane,
             result="APPROVED", status_since=now - 7200)
     db.update_agent("97c214ac", dismissed_at=now - 3600)
+    add(db, ws, "97c214ad", mode="review", status="processing", tmux_window="%5",
+        status_since=now - 7200)
+    add(db, ws, "97c214ae", mode="assign", status="processing", tmux_window="%6",
+        status_since=now - 7200)
+    db.update_agent("97c214ae", dismissed_at=now - 3600)
     live = [db.get_agent(aid) for aid in ("c324d784", "d0f3a031")]
     initial = tmux.PaneSnapshot(tmux.current_server())
     panes = tmux.PaneSnapshot(tmux.current_server())
+    for snapshot in (initial, panes):
+        snapshot["%4"] = True
+        snapshot.tags["%4"] = {tmux.AGENT_TAG: "another-agent"}
     panes["%2"] = True
     snapshots = iter([initial, panes])
     monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: next(snapshots, panes))
@@ -411,6 +419,15 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
     monkeypatch.setattr(procs, "table", lambda: {proc.pid: proc})
     stopped = []
     stand_in_for_stopping(monkeypatch, stopped)
+
+    if unavailable is None:
+        add(db, ws, "97c214af", mode="assign", status="processing", tmux_window="%7")
+        agents.close(db, "97c214af", initial)
+        closed = db.get_agent("97c214af")
+        assert closed.dismissed_at is not None
+        assert closed.status in ("failed", "paused")
+        assert not agents.counts_as_load(db, closed)
+        snapshots = iter([initial, panes])
 
     if unavailable:
         with monkeypatch.context() as probe:
@@ -443,6 +460,10 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
     assert not agents.counts_as_load(db, finished, active_only=False)
     dismissed = db.get_agent("97c214ac")
     assert dismissed.status == "done" and dismissed.dismissed_at == now - 3600
+    assert db.get_agent("97c214ad").status == "failed"
+    dismissed_worker = db.get_agent("97c214ae")
+    assert dismissed_worker.status == "failed" and dismissed_worker.dismissed_at == now - 3600
+    assert not agents.counts_as_load(db, dismissed_worker)
     assert [db.get_agent(a.id) for a in live] == live
     assert stopped == [], notes
 

@@ -5045,6 +5045,7 @@ def is_alive(agent: Agent, panes: dict[str, bool] | None = None) -> bool:
 
 
 LAUNCH_GRACE = 60.0   # seconds a just-spawned agent may go without a window before it counts as dead
+ACTIVE_PROCESS_STATUSES = ("starting", "processing", "idle", "waiting", "unknown")
 
 
 def alive_or_starting(agent: Agent) -> bool:
@@ -5075,6 +5076,19 @@ def own_panes(agent: Agent) -> tmux.PaneSnapshot:
     if same_server(agent):
         return tmux.list_panes()
     return tmux.list_panes(server=server_of(agent))
+
+
+def process_has_exited(db: DB, agent: Agent) -> bool:
+    """Check both the process table and the agent's tmux server; failed reads raise."""
+    from brindle import procs
+
+    if agent.id in procs.all_agent_ids():
+        return False
+    panes = own_panes(agent)
+    if any(tags.get(AGENT_TAG) == agent.id and panes.get(pane)
+           for pane, tags in getattr(panes, "tags", {}).items()):
+        return False
+    return not (is_alive(agent, panes) and owns_pane(db, agent, pane_owners(db, panes, only={agent.tmux_window})))
 
 
 def pane_owners(db: DB, panes: dict[str, bool] | None = None, *, only: set[str] | None = None) -> dict[str, str]:
@@ -7186,8 +7200,8 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
     lists it, and a paused session can still be continued (which shows it
     again). Returns the agent as it was before closing."""
     agent = get(db, agent_id)
-    _note_reviewer_end(db, agent)
-    db.clear_agent_wait(agent.id)
+    if runs_process(agent) and (panes is None or not same_server(agent, panes)):
+        panes = own_panes(agent)
     if is_alive(agent, panes) and owns_pane(db, agent):
         _stop(db, agent)
         db.set_status(agent.id, "done" if agent.result is not None else "paused")
@@ -7195,6 +7209,13 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
         from brindle import procs
 
         procs.stop([agent.id])  # anything left running after its window went
+        if agent.status in ACTIVE_PROCESS_STATUSES and runs_process(agent):
+            if not process_has_exited(db, agent):
+                raise AgentError(f"Agent {agent.id} still has a running process or pane")
+            if db.claim_exited(agent.id, agent.status, "process exited before close", observed=agent) is None:
+                raise AgentError(f"Agent {agent.id} changed while closing")
+    _note_reviewer_end(db, agent)
+    db.clear_agent_wait(agent.id)
     if agent.parent_id is None:
         from brindle import plans
 
