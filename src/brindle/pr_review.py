@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import uuid
 from dataclasses import dataclass
 from importlib import resources
@@ -186,9 +187,12 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
             try:
                 _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded,
                          ignored_after_review if verdict is not None else set())
-            except Exception:
+            except Exception as exc:
                 if verdict is None:
                     raise
+                if (scratch / "tree").exists():
+                    print(f"PR review verdict recorded; checkout retained at {scratch / 'tree'}: "
+                          f"{mask(str(exc))[:240]}", file=sys.stderr)
 
 
 def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
@@ -230,15 +234,15 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
         if dirty:
             raise RuntimeError(f"Review checkout changed at {tree}")
         ignored = _ignored_files(tree)
-        if any(not _review_ignored(path, ignored_review) for path in ignored):
+        if ignored - ignored_review:
             raise RuntimeError(f"Review checkout changed at {tree}")
 
     def clean_review_ignored() -> None:
         ignored = _ignored_files(tree)
-        if any(not _review_ignored(path, ignored_review) for path in ignored):
+        if ignored - ignored_review:
             raise RuntimeError(f"Review checkout changed at {tree}")
         if ignored:
-            git.run(["clean", "-f", "-d", "-X", "--", *sorted(ignored)], tree)
+            git.run(["clean", "-f", "-d", "-X"], tree)
 
     if ws is not None:
         def owned() -> None:
@@ -299,13 +303,6 @@ def _ignored_files(tree: Path) -> set[str]:
     """Return ignored, untracked paths so cleanup can remove only review additions."""
     output = git.out(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], str(tree))
     return {path for path in output.split("\0") if path}
-
-
-def _review_ignored(path: str, review_paths: set[str]) -> bool:
-    """Match Git's ignored directory entries with the files seen at review end."""
-    current = path.rstrip("/")
-    return any(current == saved.rstrip("/") or current.startswith(saved.rstrip("/") + "/")
-               or saved.rstrip("/").startswith(current + "/") for saved in review_paths)
 
 
 def _left_out(tree: Path) -> tuple[str, ...]:
