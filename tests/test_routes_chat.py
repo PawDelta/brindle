@@ -748,6 +748,10 @@ def test_chat_reliability_sent_message_stays_pending_until_cached(monkeypatch):
     assert hits["source"] == "device"
     assert [h["seq"] for h in hits["hits"]] == [1]                              # the unsent message is not found
 
+    db.conn.execute("DELETE FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=1", (ORG, "c_general"))
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert page["messages"] == [] and [row["client_id"] for row in page["pending"]] == [K2]
+
 
 def test_chat_reliability_cache_handoff_uses_one_page_snapshot(monkeypatch):
     class SendingThreadApi(ThreadApi):

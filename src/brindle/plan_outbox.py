@@ -436,7 +436,8 @@ def recent_sent_messages(db, owner, doc, since):
     """Recently accepted messages still waiting for their server event to enter the local cache."""
     rows = db.conn.execute(
         "SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind='chat' AND tail='/messages' "
-        "AND state='sent' AND sent_at>=? ORDER BY seq", (owner, doc, since)).fetchall()
+        "AND state='sent' AND sent_at>=? AND json_extract(payload,'$.text') IS NOT NULL ORDER BY seq",
+        (owner, doc, since)).fetchall()
     return [{"seq": r["seq"], "kind": r["kind"], "client_id": r["client_id"], "tail": r["tail"], "state": "waiting",
              "code": None, "body": json.loads(r["payload"])} for r in rows]
 
@@ -726,7 +727,7 @@ def chat_delivery_lock(db, owner, doc):
     return _locks[hash((db.path, owner, doc)) % len(_locks)]
 
 
-def _clear_unconfirmed_since(conn, row):
+def _reset_unnamed_4xx_count(conn, row):
     if row["kind"] == "chat" and row["tail"] == "/messages" and row["attempted"]:
         conn.execute("UPDATE plan_outbox SET attempted=0 WHERE seq=? AND state='waiting'", (row["seq"],))
 
@@ -740,8 +741,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
     the server answers with the first result. A network error, a server error or a 429 stops the
     pass and leaves the rows waiting; a named 4xx marks its row refused and the pass goes on, except
     ``chat_busy``, which stops the pass. An unnamed 4xx keeps that message stream waiting and lets
-    other streams continue; after ten minutes of those answers, the message is refused and its stream
-    continues in order.
+    other streams continue; after sixty consecutive such answers, the message is refused and its
+    stream continues in order.
     Returns
     ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``.
     ``ChatDeliveryDeferred`` keeps just that row waiting and the pass goes on.
@@ -815,7 +816,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
             try:
                 reply = send(row["tail"], body) or {}
             except ChatDeliveryDeferred:
-                _clear_unconfirmed_since(conn, row)
+                _reset_unnamed_4xx_count(conn, row)
                 continue
             except Exception as exc:
                 code = _named_refusal(exc)
@@ -823,35 +824,36 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
                 if code is None:
                     status = getattr(exc, "status", None)
                     if network_error(exc):
-                        _clear_unconfirmed_since(conn, row)
+                        _reset_unnamed_4xx_count(conn, row)
                         break
                     if isinstance(status, int):
                         if status in (401, 408, 429):
-                            _clear_unconfirmed_since(conn, row)
+                            _reset_unnamed_4xx_count(conn, row)
                             break
                         if 400 <= status < 500:
                             if row["kind"] == "chat" and row["tail"] == "/messages":
-                                now = time.time()
-                                since = row["attempted"] or 0
-                                if since and now - since >= 600:
-                                    conn.execute(f"{_REFUSE}, code='unconfirmed' WHERE seq=? "
+                                count = int(row["attempted"] or 0)
+                                if not 0 <= count < 60:
+                                    count = 0
+                                if count + 1 >= 60:
+                                    conn.execute(f"{_REFUSE}, code='unconfirmed', attempted=60 WHERE seq=? "
                                                  "AND client_id=? AND state='waiting'",
                                                  (row["seq"], row["client_id"]))
                                     continue
-                                if not since:
-                                    conn.execute("UPDATE plan_outbox SET attempted=? WHERE seq=? AND state='waiting'",
-                                                 (now, row["seq"]))
+                                conn.execute("UPDATE plan_outbox SET attempted=? WHERE seq=? AND state='waiting'",
+                                             (count + 1, row["seq"]))
                                 blocked_streams.add(stream)
                             continue
-                        _clear_unconfirmed_since(conn, row)
+                        _reset_unnamed_4xx_count(conn, row)
                         break
                     # This row stays at the head of its conversation's queue. The type alone: an
                     # exception's text can quote the message or a token.
-                    _clear_unconfirmed_since(conn, row)
+                    _reset_unnamed_4xx_count(conn, row)
                     log.warning("brindle: a Team chat %s row couldn't be sent (%s); the rows after it wait",
                                 row["kind"], type(exc).__name__)
                     raise
                 if code == "chat_busy":
+                    _reset_unnamed_4xx_count(conn, row)
                     busy = BUSY_WAIT
                     break
                 conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "

@@ -524,12 +524,28 @@ def test_chat_reliability_unnamed_gateway_errors_preserve_stream_order_with_a_li
     assert plan_outbox.deliver_chat(db, "usr_me", other, send)["rows"] == []
     assert sent == ["thread", "other"]
 
-    now[0] += 599
-    plan_outbox.deliver_chat(db, "usr_me", doc, send)
+    count, = db.conn.execute("SELECT attempted FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert count == 1
+    now[0] += 86400
+    restarted = type(db)(db.path)
+    plan_outbox.deliver_chat(restarted, "usr_me", doc, send)
+    count, = restarted.conn.execute("SELECT attempted FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert count == 2
+    errors["k1"] = (429, "chat_busy")
+    plan_outbox.deliver_chat(restarted, "usr_me", doc, send)
+    count, = restarted.conn.execute("SELECT attempted FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert count == 0
     assert sent == ["thread", "other"]
 
-    now[0] += 2
-    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    errors["k1"] = (403, None)
+    plan_outbox.deliver_chat(restarted, "usr_me", doc, send)
+    for _ in range(58):
+        plan_outbox.deliver_chat(restarted, "usr_me", doc, send)
+    count, = restarted.conn.execute("SELECT attempted FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert count == 59
+    assert sent == ["thread", "other"]
+
+    rows = plan_outbox.deliver_chat(restarted, "usr_me", doc, send)["rows"]
     assert sent == ["thread", "other", "k2"]
     assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
         ("k1", "refused", "unconfirmed"), ("s1", "waiting", None),
