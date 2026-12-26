@@ -193,11 +193,12 @@ step(1, "UC-20, UC-28 [picker, sidebar] the owner @mentions the member from the 
 
   // The mention has no Inbox row; the member reaches it through the channel in Chat.
   const member = page("member");
-  await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
-  await expect(member.locator('[data-testid="chat-row"][data-kind="chat_mention"]').filter({ hasText: words })).toHaveCount(0);
   await sidebarRow("member", made.conv!).click();
   await expect(member.locator(`[data-testid="chat-groups"] button[data-conv="${made.conv}"]`)).toHaveAttribute("aria-current", "page");
   await expect(messageRow(member, words)).toBeInViewport();
+  await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
+  await expect(member.locator('[data-testid="chat-row"][data-kind="chat_mention"]').filter({ hasText: words })).toHaveCount(0);
+  await expect(member.getByTestId("inbox-queue")).not.toContainText(words);
 });
 
 step(1, "UC-60 [sidebar] the owner's new message marks the channel bold on the member's sidebar; opening it clears the mark", async () => {

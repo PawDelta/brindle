@@ -122,9 +122,9 @@ async function room(opts: { members?: string[]; visibility?: string } = {}): Pro
 const sectionRows = (p: Page, section: "inbox-waiting" | "inbox-team") =>
   p.getByTestId(section).locator('[data-testid="chat-row"], [data-testid="inbox-row"]');
 
-/* A mix for the member's Inbox (UC-26, UC-29, UC-83): two mentions by the owner, the
-   owner's waiting plan offer and planner-bot's waiting work request. */
-async function seedInbox(): Promise<{ conv: string; words: Record<string, string> }> {
+/* Two mentions by the owner live in Chat; the owner's plan offer and planner-bot's work request
+   remain in Needs you (UC-26, UC-29, UC-83). */
+async function seedInbox(): Promise<{ conv: string; other: string; words: Record<string, string> }> {
   const conv = await room();
   const other = await room();
   const words = { mention: `is the tokenizer landing ${tag()}`, take: `Take the billing plan ${tag()}`,
@@ -134,8 +134,14 @@ async function seedInbox(): Promise<{ conv: string; words: Record<string, string
   await drive("post", { who: "owner", conv: other, text: `@member ${words.also}`, to: ["member"] });
   await drive("agent", { conv, title: words.agent });
   const p = await toInbox("member");
-  for (const w of Object.values(words)) await expect(p.getByTestId("inbox-queue")).toContainText(w);
-  return { conv, words };
+  await expect(p.getByTestId("inbox-queue")).toContainText(words.take);
+  await expect(p.getByTestId("inbox-queue")).toContainText(words.agent);
+  await sidebarRow("member", conv).click();
+  await expect(messageRow(p, words.mention)).toHaveCount(1);
+  await sidebarRow("member", other).click();
+  await expect(messageRow(p, words.also)).toHaveCount(1);
+  await toInbox("member");
+  return { conv, other, words };
 }
 
 test.describe.configure({ mode: "default" });
@@ -194,26 +200,32 @@ const directRow = (p: Page, dm: string) => p.locator(`[data-testid="chat-row"][d
 step(1, "UC-28 [inbox, sidebar] the owner's direct message stays out of the member's Inbox and opens from Direct messages", async () => {
   const words = `the index is rebuilt ${tag()}`;
   const dm = await directMessage(words);
-  const member = await toInbox("member");
-  await expect(directRow(member, dm)).toHaveCount(0);
-  await expect(member.getByTestId("inbox-queue")).not.toContainText(words);
+  const member = page("member");
   await member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`).click();
   await expect(messageRow(member, words)).toHaveCount(1);
+  await toInbox("member");
+  await expect(directRow(member, dm)).toHaveCount(0);
+  await expect(member.getByTestId("inbox-queue")).not.toContainText(words);
 });
 
 step(1, "UC-27 [sidebar] the owner's direct conversation stays out of the Inbox and shows both messages in Chat", async () => {
   const first = `the index is rebuilt ${tag()}`;
   const dm = await directMessage(first);
-  const member = await toInbox("member");
+  const member = page("member");
+  const conversation = member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`);
+  await conversation.click();
+  await expect(messageRow(member, first)).toHaveCount(1);
+  await toInbox("member");
   await expect(directRow(member, dm)).toHaveCount(0);
   await expect(member.getByTestId("inbox-queue")).not.toContainText(first);
   const second = `about the version byte ${tag()}`;
   await type(page("owner").getByTestId("composer"), second);
   await expect(messageRow(page("owner"), second)).toHaveCount(1);
-  const conversation = member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`);
   await conversation.click();
   await expect(messageRow(member, first)).toHaveCount(1);
   await expect(messageRow(member, second)).toHaveCount(1);
+  await toInbox("member");
+  await expect(member.getByTestId("inbox-queue")).not.toContainText(second);
 });
 
 step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number, a person's work request precedes an outside agent's, and the first-use hint stays dismissed", async () => {
@@ -257,7 +269,9 @@ step(1, "UC-83 [inbox, sidebar] an old sender filter leaves requests available a
   const { conv } = await drive<{ conv: string }>("room", { name: `is-${tag()}` });
   const said = `a note for the owner ${tag()}`;
   await drive("post", { who: "member", conv, text: `@owner ${said}`, to: ["owner"] });
-  const owner = await toInbox("owner");
+  const owner = await toConv("owner", conv);
+  await expect(messageRow(owner, said)).toHaveCount(1);
+  await toInbox("owner");
   await expect(chatRow(owner, "chat_mention", said)).toHaveCount(0);
   await expect(owner.getByTestId("inbox-queue")).not.toContainText(said);
   await sidebarRow("owner", conv).click();
@@ -331,6 +345,9 @@ step(2, "UC-22 [channel, sidebar] mentioning a non-member stays out of Inbox; ad
   await expect(chatRow(member, "chat_mention", words)).toHaveCount(0);
   await sidebarRow("member", conv).click();
   await expect(messageRow(member, words)).toHaveCount(1);
+  await toInbox("member");
+  await expect(chatRow(member, "chat_mention", words)).toHaveCount(0);
+  await expect(member.getByTestId("inbox-queue")).not.toContainText(words);
 });
 
 step(2, "UC-23 [inbox, channel] a mention stays out of the owner's Inbox; no session is offered to pass it on to, and the channel says nothing was passed", async () => {
@@ -340,7 +357,9 @@ step(2, "UC-23 [inbox, channel] a mention stays out of the owner's Inbox; no ses
   await mentionAndSend(member, "own", handles.owner, words);
   await expect(messageRow(member, words)).toHaveCount(1);
 
-  const owner = await toInbox("owner");
+  const owner = await toConv("owner", conv);
+  await expect(messageRow(owner, words)).toHaveCount(1);
+  await toInbox("owner");
   await expect(chatRow(owner, "chat_mention", words)).toHaveCount(0);
   await expect(owner.getByTestId("inbox-queue")).not.toContainText(words);
   await sidebarRow("owner", conv).click();
@@ -376,13 +395,16 @@ step(3, "UC-40 [thread, inbox] a threaded mention stays out of Inbox and opens f
   const question = `does the reader drop older generations ${tag()}`;
   await drive("post", { who: "owner", conv, root: seq, text: `@${handles.member} ${question}?`, to: ["member"] });
   await expect(row.getByTestId("reply-box")).toHaveAttribute("data-count", "1");
+  await row.getByTestId("reply-box").click();
+  const thread = member.getByTestId("thread-panel");
+  await expect(thread.getByRole("log", { name: "Replies" })).toContainText(question);
+  await member.getByRole("button", { name: "Close thread" }).click();
 
   await toInbox("member");
   await expect(chatRow(member, "chat_mention", question)).toHaveCount(0);
   await expect(member.getByTestId("inbox-queue")).not.toContainText(question);
   await sidebarRow("member", conv).click();
   await row.getByTestId("reply-box").click();
-  const thread = member.getByTestId("thread-panel");
   await expect(thread.getByRole("log", { name: "Replies" })).toContainText(question);
   const answer = `yes, on each lookup ${tag()}`;
   await type(thread.getByTestId("thread-composer"), answer);
@@ -452,7 +474,7 @@ step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has De
   await expect.poll(() => paneText(agent)).toContain("Pushed the migration to main.");
 });
 
-step(5, "UC-65, UC-66 [session, inbox] a teammate's message naming the owner waits in their Inbox and never reaches their Claude Code session's terminal", async () => {
+step(5, "UC-65, UC-66 [session, inbox, channel] a teammate's mention stays out of the owner's Inbox, opens in Chat and never reaches their Claude Code session's terminal", async () => {
   const { conv, agent } = await migration();
   // Past its held command (the step before answers it on screen; here only if that did not).
   await drive("allow", { agent });
@@ -461,8 +483,11 @@ step(5, "UC-65, UC-66 [session, inbox] a teammate's message naming the owner wai
   const note = `leave production alone ${tag()}`;
   await mentionAndSend(member, "own", handles.owner, note);
   await expect(messageRow(member, note)).toHaveCount(1);
+  await sidebarRow("owner", conv).click();
+  await expect(messageRow(page("owner"), note)).toHaveCount(1);
   const owner = await toInbox("owner");
-  await expect(chatRow(owner, "chat_mention", note)).toHaveCount(1);
+  await expect(chatRow(owner, "chat_mention", note)).toHaveCount(0);
+  await expect(owner.getByTestId("inbox-queue")).not.toContainText(note);
   expect(await paneText(agent)).not.toContain(note);
   await absent(member, "work-tell");
 });
