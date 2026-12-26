@@ -129,6 +129,7 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
 
 @pytest.mark.variant("install, sign-in and repository policy changes must refresh offers without a quota change")
 def test_sweep_refreshes_targets_after_install_signin_and_policy_changes(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: {})    # _install's tmux can't run
     now = 1_800_000_000.0
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -192,6 +193,7 @@ def test_sweep_offers_to_return_after_replacement_sets_a_goal(db, repo, monkeypa
 
 @pytest.mark.variant("adding and removing a Gemini key in another process must invalidate cached target eligibility")
 def test_sweep_refreshes_gemini_target_after_stored_key_changes(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: {})    # _install's tmux can't run
     now = 1_800_000_000.0
     _workspace(db, tmp_path, now)
     _root(db, "root", now)

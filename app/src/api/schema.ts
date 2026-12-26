@@ -165,9 +165,11 @@ export interface ApiSchema {
   PlanAssignedDTO: PlanAssignedDTO;
   PlanBuildDTO: PlanBuildDTO;
   PlanCommentDTO: PlanCommentDTO;
+  PlanComparisonDTO: PlanComparisonDTO;
   PlanDTO: PlanDTO;
   PlanDecisionDTO: PlanDecisionDTO;
   PlanDeliveryItemDTO: PlanDeliveryItemDTO;
+  PlanDifferenceDTO: PlanDifferenceDTO;
   PlanDraftReviewerDTO: PlanDraftReviewerDTO;
   PlanGateDTO: PlanGateDTO;
   PlanGatePolicyDTO: PlanGatePolicyDTO;
@@ -2634,6 +2636,52 @@ export interface PlanCommentDTO {
   text: string;
 }
 /**
+ * The latest version compared with the code (brindle.plan_as_built), and whose turn it is.
+ * ``state``: comparing (the session compares or re-checks), review (the person chooses),
+ * updating (the session writes the as-built text), proposed (that text, ``as_built_rev``,
+ * changes more than the person accepted, so it waits for them) or closed (a new draft ended it;
+ * Compare opens it again). ``turn`` names this screen: every action sends it back, and an older
+ * one is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the
+ * session that wrote the text. ``session_stopped``: the turn is the session's (comparing,
+ * updating) and the plan's session isn't running.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanComparisonDTO".
+ */
+export interface PlanComparisonDTO {
+  as_built_by?: string | null;
+  as_built_rev?: number | null;
+  asked_at: number;
+  commit_sha?: string | null;
+  differences?: PlanDifferenceDTO[];
+  reported_at?: number | null;
+  session_stopped?: boolean;
+  state: "comparing" | "review" | "updating" | "proposed" | "closed";
+  turn: number;
+  version: number;
+}
+/**
+ * One difference between a plan version and the code (brindle.plan_as_built). The plan's
+ * session writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the
+ * person writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan
+ * has nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.
+ * ``choice`` on an open one: what they chose before a fix came back unfixed.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanDifferenceDTO".
+ */
+export interface PlanDifferenceDTO {
+  choice?: ("fix" | "accept") | null;
+  code_does: string;
+  id: string;
+  kind: "missing" | "different" | "extra";
+  note?: string | null;
+  plan_says: string;
+  refs?: string[];
+  section?: string | null;
+  state: "open" | "to_fix" | "accepted" | "fixed";
+}
+/**
  * A planning doc (brindle.plans): markdown brindle renders itself, split
  * into its ``##`` sections. ``state``: open (the person hasn't decided),
  * redirected (their comments went back; a new revision is coming) or
@@ -2648,6 +2696,7 @@ export interface PlanDTO {
   alongside?: PlanAlongsideDTO[];
   ask?: string | null;
   can_edit?: boolean;
+  comparison?: PlanComparisonDTO | null;
   created_at: number;
   decisions: PlanDecisionDTO[];
   draft_reviewers?: PlanDraftReviewerDTO[];
@@ -2887,8 +2936,9 @@ export interface PlanPausedDTO {
  * One revision of a plan: the supervisor's proposal, the person's edit
  * or accepted suggestion, a teammate's text from the Library (``author``
  * is teammate:<sub>), a new draft opened from a version (``draft``, the
- * version's text unchanged), or a teammate's approved plan this machine built
- * from the Library board (``import``); ``changed``, the sections it changed.
+ * version's text unchanged), a teammate's approved plan this machine built
+ * from the Library board (``import``), or the plan updated to what the code
+ * does (``as_built``); ``changed``, the sections it changed.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanRevisionDTO".
@@ -2898,7 +2948,7 @@ export interface PlanRevisionDTO {
   author: string;
   changed?: string[];
   rev: number;
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   title?: string | null;
 }
 /**
@@ -3000,6 +3050,10 @@ export interface PlanVerdictDTO {
  * open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
  * ``state``: every version but the latest reads ``archived``. ``latest``: the version that
  * approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.
+ * ``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),
+ * which is never built again; ``as_built_commit``, the commit it was checked against, and
+ * ``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who
+ * approved it as built, and when.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanVersionSummaryDTO".
@@ -3007,6 +3061,9 @@ export interface PlanVerdictDTO {
 export interface PlanVersionSummaryDTO {
   approved_at?: number | null;
   approved_by?: string | null;
+  as_built?: boolean;
+  as_built_by?: string | null;
+  as_built_commit?: string | null;
   asked_at?: number | null;
   asked_by?: string | null;
   built_at?: number | null;
@@ -3127,7 +3184,7 @@ export interface PlanRevisionDetailDTO {
   markdown: string;
   rev: number;
   sections: PlanSectionDTO[];
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   split: PlanWorkerDTO[];
   title?: string | null;
 }
@@ -3166,6 +3223,9 @@ export interface PlanVersionActionDTO {
 export interface PlanVersionDTO {
   approved_at?: number | null;
   approved_by?: string | null;
+  as_built?: boolean;
+  as_built_by?: string | null;
+  as_built_commit?: string | null;
   ask?: string | null;
   asked_at?: number | null;
   asked_by?: string | null;
@@ -3644,6 +3704,7 @@ export interface SharedDesignDTO {
   can_edit?: boolean;
   can_sign_off?: boolean;
   can_suggest?: boolean;
+  comparison?: PlanComparisonDTO | null;
   created_at: number;
   decisions: PlanDecisionDTO[];
   draft_reviewers?: PlanDraftReviewerDTO[];

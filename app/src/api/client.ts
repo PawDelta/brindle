@@ -100,6 +100,8 @@ import type {
   PermissionPolicyDTO,
   PermissionRuleDTO,
   PlanCommentDTO,
+  PlanComparisonDTO,
+  PlanDifferenceDTO,
   PlanDTO,
   PlanOwnershipDTO,
   PlanOwnershipReplyDTO,
@@ -644,6 +646,15 @@ export type SharedDesign = Omit<SharedDesignDTO, "outbox"> & { outbox?: PlanDeli
 export type PlanVersionSummary = PlanVersionSummaryDTO;
 export type PlanVersion = PlanVersionDTO;
 export type PlanVersionAction = Omit<PlanVersionActionDTO, "plan"> & { plan: Plan };
+/* The latest version compared with the code (brindle/plan_as_built.py): whose turn it is, the
+   differences, and the person's choice on each as it is sent. */
+export type PlanComparison = PlanComparisonDTO;
+export type PlanDifference = PlanDifferenceDTO;
+export interface PlanDifferenceChoice {
+  id: string;
+  choice: "fix" | "accept";
+  note?: string;
+}
 
 /* The person's verdict on the plan revision on screen: approve, or redirect with what to change. */
 export interface PlanVerdict {
@@ -943,6 +954,7 @@ interface WireListedDoc {
   draft?: LocalPlanDraft;
   local_plan_id?: string;
   archived?: boolean;
+  archived_at?: number | null;
   kept_plan_id?: string;
   plan_repo?: string;
   local_only?: boolean;
@@ -989,6 +1001,9 @@ export interface AnalysisDoc {
   /* The plan this device can archive or restore from the Library. */
   local_plan_id?: string;
   archived?: boolean;
+  /* When the person archived it on the server (null: they haven't). Absent for a local draft, a doc
+     kept on this device, and from a server that keeps no archive. */
+  archived_at?: number | null;
   /* The retained local plan this row can delete, including any approval record. */
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
@@ -1158,6 +1173,8 @@ export interface DesignVersion {
 /* GET /analysis-docs/{id}: the files as written and what the server read from them. */
 export interface AnalysisDocDetail extends AnalysisDoc {
   plan_phase?: Plan["phase"];
+  /* This machine's plan is as the code has it and was never built. */
+  as_built?: boolean;
   files: { name: string; md: string }[];
   /* The files, symbols and services it names, in that order. */
   mentions: string[];
@@ -1165,7 +1182,7 @@ export interface AnalysisDocDetail extends AnalysisDoc {
   shared_with: DocScope[];
   /* Optional plan record fields, using the plan engine's DTO names. */
   revisions?: { rev: number; author: string; source: string; title?: string | null; changed: string[]; at: number }[];
-  threads?: { id: number; author: string; text: string; replies: { text: string }[]; status?: string }[];
+  threads?: { id: number; author: string; author_name?: string | null; text: string; replies: { text: string }[]; status?: string }[];
   decisions?: { id: string; title: string; mine?: string | null; confirmed?: string | null; options: { id: string; label: string }[] }[];
   verdict?: { approved: boolean; picks?: Record<string, string> } | null;
   /* A shared design's review state (shared-designs-api.md: GET /analysis-docs/{id} `design`):
@@ -3116,6 +3133,33 @@ export class DaemonClient {
     return this.delete<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/draft`, {});
   }
 
+  /* Compare the latest version with the code, review the differences, update the plan to as-built
+     (brindle/plan_as_built.py). `turn` is the comparison's on screen (0 before the first Compare):
+     another is a 409 (stale). Each answers with the plan as it is now, its `comparison` with it. */
+  comparePlan(id: string, version: number, turn: number) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/compare`, { turn });
+  }
+
+  /* The person's choices, one for every open difference. */
+  choosePlanDifferences(id: string, version: number, turn: number, choices: PlanDifferenceChoice[]) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/compare/choices`, { turn, choices });
+  }
+
+  /* Ask for the as-built text; `note` says what to write differently in the one on screen. */
+  updatePlanAsBuilt(id: string, version: number, turn: number, note?: string) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/as-built`, { turn, note });
+  }
+
+  /* The as-built text waiting for the person, against the version. */
+  planAsBuiltChanges(id: string, version: number) {
+    return this.get<DocRevisionComparison>(`/plans/${encodeURIComponent(id)}/versions/${version}/as-built`);
+  }
+
+  /* The as-built text becomes the next version; the build goes on as it is. */
+  approvePlanAsBuilt(id: string, version: number, turn: number) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/as-built/approve`, { turn });
+  }
+
   /* The design doc's writes (brindle/plan_docs.py). Each names the revision on screen where the
      engine checks it (a newer one is a 409) and answers with the plan as it is now. */
   commentPlan(id: string, rev: number, anchor: PlanAnchor, text: string, question = false, submissionId?: string) {
@@ -3565,6 +3609,14 @@ export class DaemonClient {
 
   deleteKeptPlan(id: string) {
     return this.delete<{ deleted: string }>(`/plans/${encodeURIComponent(id)}`, {});
+  }
+
+  archiveDoc(id: string) {
+    return this.post(`/analysis-docs/${encodeURIComponent(id)}/archive`, {});
+  }
+
+  unarchiveDoc(id: string) {
+    return this.post(`/analysis-docs/${encodeURIComponent(id)}/unarchive`, {});
   }
 
   archivePlan(id: string) {

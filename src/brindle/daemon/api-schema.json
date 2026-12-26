@@ -17001,6 +17001,198 @@
       "title": "PlanCommentDTO",
       "type": "object"
     },
+    "PlanComparisonDTO": {
+      "$defs": {
+        "PlanDifferenceDTO": {
+          "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+          "properties": {
+            "choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fix",
+                    "accept"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Choice"
+            },
+            "code_does": {
+              "title": "Code Does",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "missing",
+                "different",
+                "extra"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "plan_says": {
+              "title": "Plan Says",
+              "type": "string"
+            },
+            "refs": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Refs",
+              "type": "array"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "to_fix",
+                "accepted",
+                "fixed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "plan_says",
+            "code_does",
+            "state"
+          ],
+          "title": "PlanDifferenceDTO",
+          "type": "object"
+        }
+      },
+      "description": "The latest version compared with the code (brindle.plan_as_built), and whose turn it is.\n``state``: comparing (the session compares or re-checks), review (the person chooses),\nupdating (the session writes the as-built text), proposed (that text, ``as_built_rev``,\nchanges more than the person accepted, so it waits for them) or closed (a new draft ended it;\nCompare opens it again). ``turn`` names this screen: every action sends it back, and an older\none is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the\nsession that wrote the text. ``session_stopped``: the turn is the session's (comparing,\nupdating) and the plan's session isn't running.",
+      "properties": {
+        "as_built_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built By"
+        },
+        "as_built_rev": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built Rev"
+        },
+        "asked_at": {
+          "title": "Asked At",
+          "type": "number"
+        },
+        "commit_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit Sha"
+        },
+        "differences": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanDifferenceDTO"
+          },
+          "title": "Differences",
+          "type": "array"
+        },
+        "reported_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported At"
+        },
+        "session_stopped": {
+          "default": false,
+          "title": "Session Stopped",
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "comparing",
+            "review",
+            "updating",
+            "proposed",
+            "closed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "turn": {
+          "title": "Turn",
+          "type": "integer"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "state",
+        "turn",
+        "asked_at"
+      ],
+      "title": "PlanComparisonDTO",
+      "type": "object"
+    },
     "PlanDTO": {
       "$defs": {
         "HeldApprovalDTO": {
@@ -17252,6 +17444,103 @@
           "title": "PlanCommentDTO",
           "type": "object"
         },
+        "PlanComparisonDTO": {
+          "description": "The latest version compared with the code (brindle.plan_as_built), and whose turn it is.\n``state``: comparing (the session compares or re-checks), review (the person chooses),\nupdating (the session writes the as-built text), proposed (that text, ``as_built_rev``,\nchanges more than the person accepted, so it waits for them) or closed (a new draft ended it;\nCompare opens it again). ``turn`` names this screen: every action sends it back, and an older\none is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the\nsession that wrote the text. ``session_stopped``: the turn is the session's (comparing,\nupdating) and the plan's session isn't running.",
+          "properties": {
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Rev"
+            },
+            "asked_at": {
+              "title": "Asked At",
+              "type": "number"
+            },
+            "commit_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Commit Sha"
+            },
+            "differences": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanDifferenceDTO"
+              },
+              "title": "Differences",
+              "type": "array"
+            },
+            "reported_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reported At"
+            },
+            "session_stopped": {
+              "default": false,
+              "title": "Session Stopped",
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "comparing",
+                "review",
+                "updating",
+                "proposed",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "turn": {
+              "title": "Turn",
+              "type": "integer"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "state",
+            "turn",
+            "asked_at"
+          ],
+          "title": "PlanComparisonDTO",
+          "type": "object"
+        },
         "PlanDecisionDTO": {
           "description": "A decision that shapes the plan: its alternatives and the supervisor's pick.",
           "properties": {
@@ -17392,6 +17681,99 @@
             "body"
           ],
           "title": "PlanDeliveryItemDTO",
+          "type": "object"
+        },
+        "PlanDifferenceDTO": {
+          "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+          "properties": {
+            "choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fix",
+                    "accept"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Choice"
+            },
+            "code_does": {
+              "title": "Code Does",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "missing",
+                "different",
+                "extra"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "plan_says": {
+              "title": "Plan Says",
+              "type": "string"
+            },
+            "refs": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Refs",
+              "type": "array"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "to_fix",
+                "accepted",
+                "fixed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "plan_says",
+            "code_does",
+            "state"
+          ],
+          "title": "PlanDifferenceDTO",
           "type": "object"
         },
         "PlanDraftReviewerDTO": {
@@ -18123,7 +18505,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), a teammate's approved plan this machine built\nfrom the Library board (``import``), or the plan updated to what the code\ndoes (``as_built``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -18152,7 +18534,8 @@
                 "suggestion",
                 "restore",
                 "draft",
-                "import"
+                "import",
+                "as_built"
               ],
               "title": "Source",
               "type": "string"
@@ -18493,7 +18876,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.\n``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),\nwhich is never built again; ``as_built_commit``, the commit it was checked against, and\n``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who\napproved it as built, and when.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -18518,6 +18901,35 @@
               ],
               "default": null,
               "title": "Approved By"
+            },
+            "as_built": {
+              "default": false,
+              "title": "As Built",
+              "type": "boolean"
+            },
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Commit"
             },
             "asked_at": {
               "anyOf": [
@@ -18722,6 +19134,17 @@
           "default": false,
           "title": "Can Edit",
           "type": "boolean"
+        },
+        "comparison": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanComparisonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "created_at": {
           "title": "Created At",
@@ -19181,6 +19604,99 @@
         "body"
       ],
       "title": "PlanDeliveryItemDTO",
+      "type": "object"
+    },
+    "PlanDifferenceDTO": {
+      "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+      "properties": {
+        "choice": {
+          "anyOf": [
+            {
+              "enum": [
+                "fix",
+                "accept"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choice"
+        },
+        "code_does": {
+          "title": "Code Does",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "missing",
+            "different",
+            "extra"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "plan_says": {
+          "title": "Plan Says",
+          "type": "string"
+        },
+        "refs": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "to_fix",
+            "accepted",
+            "fixed"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "plan_says",
+        "code_does",
+        "state"
+      ],
+      "title": "PlanDifferenceDTO",
       "type": "object"
     },
     "PlanDraftReviewerDTO": {
@@ -21548,7 +22064,7 @@
       "type": "object"
     },
     "PlanRevisionDTO": {
-      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
+      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), a teammate's approved plan this machine built\nfrom the Library board (``import``), or the plan updated to what the code\ndoes (``as_built``); ``changed``, the sections it changed.",
       "properties": {
         "at": {
           "title": "At",
@@ -21577,7 +22093,8 @@
             "suggestion",
             "restore",
             "draft",
-            "import"
+            "import",
+            "as_built"
           ],
           "title": "Source",
           "type": "string"
@@ -21985,7 +22502,8 @@
             "suggestion",
             "restore",
             "draft",
-            "import"
+            "import",
+            "as_built"
           ],
           "title": "Source",
           "type": "string"
@@ -22839,6 +23357,103 @@
           "title": "PlanCommentDTO",
           "type": "object"
         },
+        "PlanComparisonDTO": {
+          "description": "The latest version compared with the code (brindle.plan_as_built), and whose turn it is.\n``state``: comparing (the session compares or re-checks), review (the person chooses),\nupdating (the session writes the as-built text), proposed (that text, ``as_built_rev``,\nchanges more than the person accepted, so it waits for them) or closed (a new draft ended it;\nCompare opens it again). ``turn`` names this screen: every action sends it back, and an older\none is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the\nsession that wrote the text. ``session_stopped``: the turn is the session's (comparing,\nupdating) and the plan's session isn't running.",
+          "properties": {
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Rev"
+            },
+            "asked_at": {
+              "title": "Asked At",
+              "type": "number"
+            },
+            "commit_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Commit Sha"
+            },
+            "differences": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanDifferenceDTO"
+              },
+              "title": "Differences",
+              "type": "array"
+            },
+            "reported_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reported At"
+            },
+            "session_stopped": {
+              "default": false,
+              "title": "Session Stopped",
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "comparing",
+                "review",
+                "updating",
+                "proposed",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "turn": {
+              "title": "Turn",
+              "type": "integer"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "state",
+            "turn",
+            "asked_at"
+          ],
+          "title": "PlanComparisonDTO",
+          "type": "object"
+        },
         "PlanDTO": {
           "description": "A planning doc (brindle.plans): markdown brindle renders itself, split\ninto its ``##`` sections. ``state``: open (the person hasn't decided),\nredirected (their comments went back; a new revision is coming) or\napproved. While open or redirected, the plan's own work queues (assigns\nlinked to its split or to a goal milestone); ``alongside`` is the work\nthe supervisor declared outside it, which runs at once.",
           "properties": {
@@ -22866,6 +23481,17 @@
               "default": false,
               "title": "Can Edit",
               "type": "boolean"
+            },
+            "comparison": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanComparisonDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "created_at": {
               "title": "Created At",
@@ -23234,6 +23860,99 @@
             "body"
           ],
           "title": "PlanDeliveryItemDTO",
+          "type": "object"
+        },
+        "PlanDifferenceDTO": {
+          "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+          "properties": {
+            "choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fix",
+                    "accept"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Choice"
+            },
+            "code_does": {
+              "title": "Code Does",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "missing",
+                "different",
+                "extra"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "plan_says": {
+              "title": "Plan Says",
+              "type": "string"
+            },
+            "refs": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Refs",
+              "type": "array"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "to_fix",
+                "accepted",
+                "fixed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "plan_says",
+            "code_does",
+            "state"
+          ],
+          "title": "PlanDifferenceDTO",
           "type": "object"
         },
         "PlanDraftReviewerDTO": {
@@ -23965,7 +24684,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), a teammate's approved plan this machine built\nfrom the Library board (``import``), or the plan updated to what the code\ndoes (``as_built``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -23994,7 +24713,8 @@
                 "suggestion",
                 "restore",
                 "draft",
-                "import"
+                "import",
+                "as_built"
               ],
               "title": "Source",
               "type": "string"
@@ -24335,7 +25055,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.\n``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),\nwhich is never built again; ``as_built_commit``, the commit it was checked against, and\n``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who\napproved it as built, and when.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -24360,6 +25080,35 @@
               ],
               "default": null,
               "title": "Approved By"
+            },
+            "as_built": {
+              "default": false,
+              "title": "As Built",
+              "type": "boolean"
+            },
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Commit"
             },
             "asked_at": {
               "anyOf": [
@@ -24977,6 +25726,35 @@
           "default": null,
           "title": "Approved By"
         },
+        "as_built": {
+          "default": false,
+          "title": "As Built",
+          "type": "boolean"
+        },
+        "as_built_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built By"
+        },
+        "as_built_commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built Commit"
+        },
         "ask": {
           "anyOf": [
             {
@@ -25124,7 +25902,7 @@
       "type": "object"
     },
     "PlanVersionSummaryDTO": {
-      "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+      "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.\n``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),\nwhich is never built again; ``as_built_commit``, the commit it was checked against, and\n``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who\napproved it as built, and when.",
       "properties": {
         "approved_at": {
           "anyOf": [
@@ -25149,6 +25927,35 @@
           ],
           "default": null,
           "title": "Approved By"
+        },
+        "as_built": {
+          "default": false,
+          "title": "As Built",
+          "type": "boolean"
+        },
+        "as_built_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built By"
+        },
+        "as_built_commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Built Commit"
         },
         "asked_at": {
           "anyOf": [
@@ -29178,6 +29985,103 @@
           "title": "PlanCommentDTO",
           "type": "object"
         },
+        "PlanComparisonDTO": {
+          "description": "The latest version compared with the code (brindle.plan_as_built), and whose turn it is.\n``state``: comparing (the session compares or re-checks), review (the person chooses),\nupdating (the session writes the as-built text), proposed (that text, ``as_built_rev``,\nchanges more than the person accepted, so it waits for them) or closed (a new draft ended it;\nCompare opens it again). ``turn`` names this screen: every action sends it back, and an older\none is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the\nsession that wrote the text. ``session_stopped``: the turn is the session's (comparing,\nupdating) and the plan's session isn't running.",
+          "properties": {
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Rev"
+            },
+            "asked_at": {
+              "title": "Asked At",
+              "type": "number"
+            },
+            "commit_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Commit Sha"
+            },
+            "differences": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanDifferenceDTO"
+              },
+              "title": "Differences",
+              "type": "array"
+            },
+            "reported_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reported At"
+            },
+            "session_stopped": {
+              "default": false,
+              "title": "Session Stopped",
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "comparing",
+                "review",
+                "updating",
+                "proposed",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "turn": {
+              "title": "Turn",
+              "type": "integer"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "state",
+            "turn",
+            "asked_at"
+          ],
+          "title": "PlanComparisonDTO",
+          "type": "object"
+        },
         "PlanDecisionDTO": {
           "description": "A decision that shapes the plan: its alternatives and the supervisor's pick.",
           "properties": {
@@ -29318,6 +30222,99 @@
             "body"
           ],
           "title": "PlanDeliveryItemDTO",
+          "type": "object"
+        },
+        "PlanDifferenceDTO": {
+          "description": "One difference between a plan version and the code (brindle.plan_as_built). The plan's\nsession writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the\nperson writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan\nhas nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.\n``choice`` on an open one: what they chose before a fix came back unfixed.",
+          "properties": {
+            "choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fix",
+                    "accept"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Choice"
+            },
+            "code_does": {
+              "title": "Code Does",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "missing",
+                "different",
+                "extra"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "plan_says": {
+              "title": "Plan Says",
+              "type": "string"
+            },
+            "refs": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Refs",
+              "type": "array"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "to_fix",
+                "accepted",
+                "fixed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "plan_says",
+            "code_does",
+            "state"
+          ],
+          "title": "PlanDifferenceDTO",
           "type": "object"
         },
         "PlanDraftReviewerDTO": {
@@ -30049,7 +31046,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), a teammate's approved plan this machine built\nfrom the Library board (``import``), or the plan updated to what the code\ndoes (``as_built``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -30078,7 +31075,8 @@
                 "suggestion",
                 "restore",
                 "draft",
-                "import"
+                "import",
+                "as_built"
               ],
               "title": "Source",
               "type": "string"
@@ -30419,7 +31417,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.\n``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),\nwhich is never built again; ``as_built_commit``, the commit it was checked against, and\n``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who\napproved it as built, and when.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -30444,6 +31442,35 @@
               ],
               "default": null,
               "title": "Approved By"
+            },
+            "as_built": {
+              "default": false,
+              "title": "As Built",
+              "type": "boolean"
+            },
+            "as_built_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built By"
+            },
+            "as_built_commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "As Built Commit"
             },
             "asked_at": {
               "anyOf": [
@@ -30686,6 +31713,17 @@
           "default": false,
           "title": "Can Suggest",
           "type": "boolean"
+        },
+        "comparison": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanComparisonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "created_at": {
           "title": "Created At",
@@ -32159,6 +33197,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/analysis-docs/{id}/archive"
+    },
+    {
+      "method": "POST",
       "path": "/v1/analysis-docs/{id}/export"
     },
     {
@@ -32172,6 +33214,10 @@
     {
       "method": "POST",
       "path": "/v1/analysis-docs/{id}/share"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/analysis-docs/{id}/unarchive"
     },
     {
       "method": "PUT",
@@ -33446,8 +34492,28 @@
       "path": "/v1/plans/{id}/versions/{n:int}/approve"
     },
     {
+      "method": "GET",
+      "path": "/v1/plans/{id}/versions/{n:int}/as-built"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/as-built"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/as-built/approve"
+    },
+    {
       "method": "POST",
       "path": "/v1/plans/{id}/versions/{n:int}/build"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/compare"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/compare/choices"
     },
     {
       "method": "POST",

@@ -1579,7 +1579,7 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     rev INTEGER NOT NULL,
     author TEXT NOT NULL,          -- supervisor | person | teammate:<sub> (from the Library)
-    source TEXT NOT NULL,          -- proposal | edit | suggestion | restore
+    source TEXT NOT NULL,          -- proposal | edit | suggestion | restore | as_built
     title TEXT,
     lede TEXT NOT NULL,
     sections TEXT NOT NULL,        -- JSON [{id, title, kind, markdown, caption}]
@@ -1606,7 +1606,42 @@ CREATE TABLE IF NOT EXISTS plan_versions (
     paused_at REAL,                -- set while a draft pauses it; NULL once it resumes
     archived_at REAL,
     library_rev INTEGER,           -- the Library's frozen revision (POST /design/freeze); NULL unshared
+    as_built_commit TEXT,          -- set: the plan as built (brindle.plan_as_built), checked against this commit
+    as_built_by TEXT,              -- the session (root agent id) that wrote its text
     PRIMARY KEY (plan_id, version)
+);
+-- "Compare with the code" (brindle.plan_as_built): one version's comparison, and whose turn it is.
+CREATE TABLE IF NOT EXISTS plan_comparisons (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,      -- the plan_versions row compared
+    state TEXT NOT NULL,           -- comparing | review | updating | proposed | done | closed
+    turn INTEGER NOT NULL,         -- +1 on every move, so a press from an older screen is refused
+    asked_at REAL NOT NULL,        -- the person's last Compare
+    reported_at REAL,              -- the session's last report; NULL: none yet
+    commit_sha TEXT,               -- the commit the last report checked the version against
+    as_built_rev INTEGER,          -- the held as-built text (plan_revisions, source as_built)
+    as_built_by TEXT,              -- the session (root agent id) that wrote it
+    library_rev INTEGER,           -- the live draft's revision when a freeze of that text was asked
+    note TEXT,                     -- what the person asked to have written differently in that text
+    PRIMARY KEY (plan_id, version)
+);
+-- One difference: the session writes what it found, only the person writes choice and note.
+CREATE TABLE IF NOT EXISTS plan_differences (
+    plan_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    id TEXT NOT NULL,              -- the session's stable id: reporting it again updates this row
+    section TEXT,                  -- the plan section's id; NULL: the plan has nothing about it
+    kind TEXT NOT NULL,            -- missing | different | extra
+    plan_says TEXT NOT NULL,
+    code_does TEXT NOT NULL,
+    refs TEXT NOT NULL,            -- JSON: ["src/a.py:12", ...]
+    state TEXT NOT NULL,           -- open | to_fix | accepted | fixed
+    choice TEXT,                   -- fix | accept: the person's last choice
+    note TEXT,
+    reported_at REAL NOT NULL,
+    chosen_at REAL,
+    PRIMARY KEY (plan_id, version, id),
+    FOREIGN KEY (plan_id, version) REFERENCES plan_comparisons(plan_id, version) ON DELETE CASCADE
 );
 -- Keep deleted request numbers reserved so an old reader cannot act on a replacement request.
 CREATE TABLE IF NOT EXISTS plan_version_watermarks (
@@ -2152,11 +2187,13 @@ CREATE TABLE IF NOT EXISTS background_command_runs (
     max_progress_gap_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
--- The refs a retained build used before its supervisor was removed.
+-- Where a plan's code was when its supervisor was removed. tip: the commit its branch was at, as
+-- the branch may be deleted and its name taken by another session.
 CREATE TABLE IF NOT EXISTS retained_plan_refs (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     branch TEXT NOT NULL,
-    base_branch TEXT
+    base_branch TEXT,
+    tip TEXT
 );
 -- What a plan worker left that outlives its workspace (plan_ownership: a build given up records
 -- it): its branch, once its worker launched, and the commit its merge landed on the session branch
@@ -3597,7 +3634,14 @@ class DB:
             self.conn.execute("UPDATE plan_shares SET review_asked=1")
         self.migrate_plan_versions()        # after the plans, plan_revisions and plan_shares columns above
         self.migrate_automatic_shipped()
-        self.migrate_reviewed_drafts()      # after the versions it gives frozen plans
+        for name in {"as_built_commit", "as_built_by"} - {
+                r["name"] for r in self.conn.execute("PRAGMA table_info(plan_versions)")}:
+            self.conn.execute(f"ALTER TABLE plan_versions ADD COLUMN {name} TEXT")
+        if "note" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_comparisons)")}:
+            self.conn.execute("ALTER TABLE plan_comparisons ADD COLUMN note TEXT")
+        if "tip" not in {r[1] for r in self.conn.execute("PRAGMA table_info(retained_plan_refs)")}:
+            self.conn.execute("ALTER TABLE retained_plan_refs ADD COLUMN tip TEXT")
+        self.migrate_reviewed_drafts()     # after the versions it gives frozen plans
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
@@ -4081,17 +4125,31 @@ class DB:
         return _load(Workspace, row) if row else None
 
     @staticmethod
-    def _close_root_plans(c: sqlite3.Connection, root_id: str) -> None:
+    def _close_root_plans(c: sqlite3.Connection, root_id: str, tip: str | None) -> None:
         """Close locally before removing the root so sync never sees an orphaned open plan."""
-        c.execute("INSERT OR REPLACE INTO retained_plan_refs (plan_id, branch, base_branch) "
-                  "SELECT p.id, w.branch, w.base_branch FROM plans p JOIN agents a ON a.id=p.root_id "
-                  "JOIN workspaces w ON w.id=a.workspace_id JOIN plan_shares s ON s.plan_id=p.id "
-                  "WHERE p.root_id=?", (root_id,))
+        c.execute("INSERT OR REPLACE INTO retained_plan_refs (plan_id, branch, base_branch, tip) "
+                  "SELECT p.id, w.branch, w.base_branch, ? FROM plans p JOIN agents a ON a.id=p.root_id "
+                  "JOIN workspaces w ON w.id=a.workspace_id WHERE p.root_id=?", (tip, root_id))
         c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
                   " AND state IN ('open','redirected','writing')", (time.time(), root_id))
 
+    def _plan_tip(self, column: str, value: str) -> str | None:
+        """The commit the branch of a workspace whose session has plans is at, asked before the
+        transaction that removes the session: ``column`` names the agent or its workspace."""
+        row = self.conn.execute("SELECT w.repo_root, w.branch FROM plans p JOIN agents a ON a.id=p.root_id"
+                                f" JOIN workspaces w ON w.id=a.workspace_id WHERE a.{column}=? LIMIT 1", (value,)).fetchone()
+        if row is None:
+            return None
+        from brindle import disk, git
+
+        try:
+            return disk.kept_tip(row["repo_root"], row["branch"])
+        except (git.GitError, OSError):     # the repository is gone
+            return None
+
     def delete_workspace(self, ws_id: str, *, expected_agents: set[str] | None = None) -> bool:
         """Delete a workspace unless an agent joined after the caller chose it."""
+        tip = self._plan_tip("workspace_id", ws_id)
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
         with self._goal_archive_tx(kept) as c:
             ws = self.get_workspace(ws_id)
@@ -4102,7 +4160,7 @@ class DB:
             # written plans survive, but no longer have a session to act on them.
             roots = [a["id"] for a in members if a["parent_id"] is None]
             for root_id in roots:
-                self._close_root_plans(c, root_id)
+                self._close_root_plans(c, root_id, tip)
             for a in members:
                 self.cancel_unstarted_tasks(a["id"])
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
@@ -5100,6 +5158,7 @@ class DB:
     def delete_agent(self, agent_id: str, *, opened: bool = True) -> None:
         """``opened`` False: its launch never opened a pane, so the task it was
         registered for has no worker and may start again."""
+        tip = self._plan_tip("id", agent_id)
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
         with self._goal_archive_tx(kept) as c:
             if not opened:
@@ -5108,7 +5167,7 @@ class DB:
                           (agent_id,))
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
-            self._close_root_plans(c, agent_id)
+            self._close_root_plans(c, agent_id, tip)
             parent = c.execute("SELECT parent_id FROM agents WHERE id=?", (agent_id,)).fetchone()
             if parent and parent[0] and self.task_owner_open(parent[0]):
                 # A nested supervisor's session goes on, and so does the work queued for it.
@@ -8495,10 +8554,10 @@ class DB:
 
     def plan_versions(self, plan_id: str) -> list[dict]:
         """The plan's versions, oldest first: ``{version, rev, state, asked_at, asked_by,
-        approved_at, built_at, paused_at, archived_at, library_rev}``."""
+        approved_at, built_at, paused_at, archived_at, library_rev, as_built_commit, as_built_by}``."""
         return [dict(r) for r in self.conn.execute(
             "SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
-            " library_rev FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
+            " library_rev, as_built_commit, as_built_by FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
 
     def latest_plan_version(self, plan_id: str) -> dict | None:
         """The plan's newest version (a plan_versions row as plan_versions gives it), or

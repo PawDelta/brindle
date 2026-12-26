@@ -13,6 +13,7 @@ from brindle.web import server as web
 @pytest.fixture
 def served(db, repo, monkeypatch):
     monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(tmux, "window_alive", lambda *a, **kw: False)   # a real one may take longer than call() waits
     ws = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "processing",
                        "@0", None, time.time()))
