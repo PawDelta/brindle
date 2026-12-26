@@ -111,8 +111,8 @@ export type Action =
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
-  /* The engine confirmed a visual read, and it asks nothing more: its card goes now, ahead of the bus. */
-  | { type: "visual_read"; id: string }
+  /* The engine confirmed a visual read up to `rev`, and it asks nothing more: its card goes now, ahead of the bus. */
+  | { type: "visual_read"; id: string; rev: number }
   | { type: "error"; message: string }
   | ChatAction;
 
@@ -306,6 +306,9 @@ function reduceApp(state: AppState, action: Action): AppState {
         settledVisuals, sessionViews, panes };
     }
     case "visual_read":
+      // Published again while the reply was on its way: the card is the newer revision's.
+      if (state.recent.some((e) => e.kind === "visual.published" && e.payload.visual === action.id
+        && typeof e.payload.rev === "number" && e.payload.rev > action.rev)) return state;
       return { ...state, inbox: withoutVisual(state.inbox, action.id) };
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.

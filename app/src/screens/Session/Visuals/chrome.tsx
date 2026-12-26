@@ -36,7 +36,7 @@ export function useMarkVisualRead(client: Pick<VisualsClient, "markVisualRead">,
       // Its Inbox card goes now: the read event can come much later on a busy machine. A question
       // waits for its answer, and a revision published since is still unread.
       const now = reply as VisualDTO | undefined;
-      if (now && !now.unread && !now.options?.length && !now.choices?.length) store?.dispatch({ type: "visual_read", id });
+      if (now && !now.unread && !now.options?.length && !now.choices?.length) store?.dispatch({ type: "visual_read", id, rev: now.rev });
       readRef.current?.(id, rev);
     }, () => undefined);
   }, [client, store, id, rev, unread]);

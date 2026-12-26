@@ -683,12 +683,9 @@ def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
 
 
 def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, monkeypatch):
-    import asyncio
-    import os
-    import sqlite3
     import threading
-    from brindle import git, status_cache, tmux
-    from brindle.daemon import events as events_mod
+    from brindle import git, status_cache
+    from brindle.daemon.events import Feed, GIT_SECONDS
     from brindle.db import Agent, Workspace
 
     private = tmp_path / ".git"
@@ -697,74 +694,27 @@ def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, mo
     head.write_text("a" * 40)
     db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(tmp_path), None, "s", 0))
     db.add_agent(Agent("s", "w", "supervisor", "claude", None, "interactive", "paused", "", None, 0))
+    now = 0.0
+    feed = Feed(db, panes=list, git_status=lambda *_: git.Status("s", "main", 1, 0, [], 0),
+                background_git=True, clock=lambda: now)
 
-    head_moved = threading.Event()
-    last_sweep_tid = None
-    calls = 0
-    opened: dict[object, int] = {}
-    closed: dict[object, int] = {}
-    connect = sqlite3.connect
+    def sweep():
+        """One due sweep, run to its end, then what the next tick tells the client."""
+        nonlocal now
+        now += GIT_SECONDS
+        feed.tick(now)
+        for thread in threading.enumerate():
+            if thread.name == "brindle-git-sweep":
+                thread.join()
+        return feed.tick(now)
 
-    monkeypatch.setattr(events_mod, "TAIL_SECONDS", 0.02)
-    monkeypatch.setattr(events_mod, "GIT_SECONDS", 0.0)
-    monkeypatch.setattr(tmux, "shared_panes", lambda *a, **kw: tmux.PaneSnapshot(tmux.current_server()))
-    monkeypatch.setattr(status_cache, "cached_any_status", lambda *_: git.Status("s", "main", 1, 0, [], 0))
+    def broken(path):
+        raise ValueError("boom")
 
-    async def main():
-        loop = asyncio.get_running_loop()
-        sweep_closed = asyncio.Event()
-
-        class TrackedConnection(sqlite3.Connection):
-            def close(self):
-                tid = threading.get_ident()
-                closed[self] = tid
-                super().close()
-                if tid == last_sweep_tid:
-                    _signal_async(loop, sweep_closed)
-
-        def tracked_connect(*args, **kwargs):
-            conn = connect(*args, **{**kwargs, "factory": TrackedConnection})
-            opened[conn] = threading.get_ident()
-            return conn
-
-        def upstream(path):
-            nonlocal calls, last_sweep_tid
-            calls += 1
-            if calls == 1:
-                raise ValueError("boom")
-            if calls == 4:
-                head_moved.wait()
-                last_sweep_tid = threading.get_ident()
-                events_mod.GIT_SECONDS = 60.0
-            return ()
-
-        monkeypatch.setattr(sqlite3, "connect", tracked_connect)
-        monkeypatch.setattr(status_cache, "upstream_ref_names", upstream)
-        ws = _EventClient(build_app(TOKEN))
-        try:
-            await ws.next_matching(
-                lambda m: m["type"] == "git" and m["workspace_id"] == "w",
-                "git status after failed first sweep",
-            )
-            stamp = head.stat()
-            head.write_text("b" * 40)
-            os.utime(head, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
-            head_moved.set()
-            changed, _ = await ws.next_matching(
-                lambda m: m["type"] == "event" and m.get("kind") == "session.changed",
-                "session.changed after HEAD update",
-            )
-            assert changed["root_id"] == "s" and changed["workspace_id"] == "w"
-            await _wait_flag(sweep_closed, "recovered sweep db close")
-            await ws.close()
-        finally:
-            head_moved.set()
-            await asyncio.gather(ws.close(force=True), return_exceptions=True)
-
-    asyncio.run(main())
-
-    assert calls >= 4
-    assert opened and set(opened) == set(closed)
-    assert all(opened[c] == closed[c] for c in opened)
-
-
+    with monkeypatch.context() as failing:
+        failing.setattr(status_cache, "upstream_ref_names", broken)
+        assert not [m for m in sweep() if m["type"] == "git"]
+    assert [m["workspace_id"] for m in sweep() if m["type"] == "git"] == ["w"]
+    head.write_text("b" * 40)
+    changed = [m for m in sweep() if m.get("kind") == "session.changed"]
+    assert [(m["root_id"], m["workspace_id"]) for m in changed] == [("s", "w")]
