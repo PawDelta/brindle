@@ -687,19 +687,42 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     library.items = [
         _chat_item("chat:c_general:8", "mention", seq=8),
         _chat_item("chat-dm:c_dm", "direct", conv="c_dm", conv_name=None, seq=3),
+        _chat_item("chat-dm:c_dm_noseq", "direct", conv="c_dm_noseq", conv_name=None, seq=None),
         _chat_item("chat:c_general:9", "mention", seq=9, root=2, thread_seq=3),
+        # Older-server thread mentions with no thread_seq: seq 10 resolves from cache, seq 11 does not.
+        _chat_item("chat:c_general:10", "mention", seq=10, root=2, thread_seq=None),
+        _chat_item("chat:c_general:11", "mention", seq=11, root=2, thread_seq=None),
     ]
     inbox_team.poll(db)
     chat_cache.set_person(db, "o_acme", "me", {"sub": "u_other"})
     with db.tx() as c:
-        c.execute("INSERT INTO chat_convs (org, conv, head, read_seq) VALUES ('o_acme', 'c_general', 9, 9), ('o_acme', 'c_dm', 3, 3)")
+        c.execute("INSERT INTO chat_convs (org, conv, head, read_seq) VALUES "
+                  "('o_acme', 'c_general', 11, 11), ('o_acme', 'c_dm', 3, 3), ('o_acme', 'c_dm_noseq', 4, 2)")
+        c.execute("INSERT INTO chat_messages (org, conv, thread, seq, root, thread_seq, kind) "
+                  "VALUES ('o_acme', 'c_general', 0, 10, 2, 3, 'thread')")
     assert all(not i["read"] for i in _inbox(daemon) if i.get("chat"))
 
     chat_cache.set_person(db, "o_acme", "me", {"sub": ME})
-    by_key = {i["item_key"]: i["read"] for i in _inbox(daemon) if i.get("chat")}
-    assert by_key == {"chat:c_general:8": True, "chat-dm:c_dm": True, "chat:c_general:9": False}
+
+    def by_key():
+        return {i["item_key"]: i["read"] for i in _inbox(daemon) if i.get("chat")}
+
+    assert by_key() == {
+        "chat:c_general:8": True, "chat-dm:c_dm": True, "chat-dm:c_dm_noseq": False,
+        "chat:c_general:9": False, "chat:c_general:10": False, "chat:c_general:11": False,
+    }
+    # Reading the sequence-less DM through its head clears it and publishes inbox.changed.
+    with db.tx() as c:
+        c.execute("UPDATE chat_convs SET read_seq=4 WHERE org='o_acme' AND conv='c_dm_noseq'")
     before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
-    inbox_team.note_conv_read(db, ME, "o_acme", "c_general", 8)
+    inbox_team.note_conv_read(db, ME, "o_acme", "c_dm_noseq", 4)
     assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    assert by_key()["chat-dm:c_dm_noseq"] is True
+    # A partial thread read (reply 1) clears none of the reply-3 or unresolved thread mentions.
+    inbox_team.note_thread_read(db, ME, "o_acme", "c_general", 2, 1)
+    assert (by_key()["chat:c_general:9"], by_key()["chat:c_general:10"], by_key()["chat:c_general:11"]) == (False, False, False)
+    # Reading reply 3 clears both the explicit and cache-resolved reply-3 mentions, leaving the unresolved one unread.
+    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
     inbox_team.note_thread_read(db, ME, "o_acme", "c_general", 2, 3)
-    assert next(i for i in _inbox(daemon) if i["item_key"] == "chat:c_general:9")["read"] is True
+    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    assert (by_key()["chat:c_general:9"], by_key()["chat:c_general:10"], by_key()["chat:c_general:11"]) == (True, True, False)

@@ -509,11 +509,16 @@ export function chatMessageRead(
   if (!c || c.waiting || c.org !== chat.org) return false;
   if (item.kind !== "chat_mention" && item.kind !== "chat_direct") return false;
   if (c.root) {
-    const read = chat.threadReads[threadKey(c.conv, c.root)] ?? 0;
-    return read >= (c.thread_seq ?? 1);
+    if (!c.thread_seq) return false;
+    return (chat.threadReads[threadKey(c.conv, c.root)] ?? 0) >= c.thread_seq;
   }
-  const read = chat.convs[c.conv]?.read_seq ?? 0;
-  return !!c.seq && read >= c.seq;
+  const conv = chat.convs[c.conv];
+  if (!conv) return false;
+  if (c.seq) return (conv.read_seq ?? 0) >= c.seq;
+  // A direct-message row with no seq clears only once the conversation is verified fully read.
+  return item.kind === "chat_direct"
+    && (conv.head ?? 0) > 0 && (conv.read_seq ?? 0) >= (conv.head ?? 0)
+    && !(conv.mentions) && conv.unread !== true;
 }
 
 /* The company channel, then channels by name, then the rest (direct messages) in the daemon's order,

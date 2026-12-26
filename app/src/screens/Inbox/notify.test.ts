@@ -146,7 +146,7 @@ it("an @here whose message can't be read still notifies, once", async () => {
 it("a thread mention's notification opens the reply itself, and reading in chat clears the icon count", () => {
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state: { ...signedIn(), conversations: [
-    { conv: "c_general", name: "general", head: 9, read_seq: 3 },
+    { conv: "c_general", name: "general", head: 10, read_seq: 3 },
     { conv: "c_dm", type: "dm", head: 4, read_seq: 1 },
   ] } });
   const notify = vi.fn();
@@ -156,6 +156,10 @@ it("a thread mention's notification opens the reply itself, and reading in chat 
   const threadMention: InboxItemDTO = {
     kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:9",
     chat: { key: "chat:c_general:9", org: "o_acme", conv: "c_general", seq: 9, root: 7, thread_seq: 3 },
+  };
+  const threadMentionNoSeq: InboxItemDTO = {
+    kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:10",
+    chat: { key: "chat:c_general:10", org: "o_acme", conv: "c_general", seq: 10, root: 7 },
   };
   const channelMention: InboxItemDTO = {
     kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:5",
@@ -170,25 +174,36 @@ it("a thread mention's notification opens the reply itself, and reading in chat 
     chat: { key: "chat-dm:c_dm:plain", org: "o_acme", conv: "c_dm" },
   };
   snapshot();
-  snapshot(threadMention, channelMention, dm, dmNoSeq);
+  snapshot(threadMention, threadMentionNoSeq, channelMention, dm, dmNoSeq);
   expect(notify.mock.calls.map(([, , link]) => link)).toEqual([
     "brindle://chat/o_acme/c_general?seq=3&root=7",
+    "brindle://chat/o_acme/c_general?root=7",
     "brindle://chat/o_acme/c_general?seq=5",
     "brindle://chat/o_acme/c_dm?seq=4",
     "brindle://chat/o_acme/c_dm",
   ]);
-  expect(count).toHaveBeenLastCalledWith(4);
+  expect(count).toHaveBeenLastCalledWith(5);
 
-  // Reading the channel clears the channel mention, not the thread mention.
-  store.dispatch({ type: "chat_read", conv: "c_general", read_seq: 9, mentions: 0 });
-  expect(count).toHaveBeenLastCalledWith(3);
-  // A subsequent stale snapshot keeps the channel mention read.
-  snapshot(threadMention, channelMention, dm);
-  expect(count).toHaveBeenLastCalledWith(2);
-  // Reading the thread clears the thread mention, and reading the DM clears the DM.
+  // Reading the channel clears the channel mention, not either thread mention.
+  store.dispatch({ type: "chat_read", conv: "c_general", read_seq: 10, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(4);
+  // A subsequent stale snapshot keeps the channel mention read (and retains dmNoSeq).
+  snapshot(threadMention, threadMentionNoSeq, channelMention, dm, dmNoSeq);
+  expect(count).toHaveBeenLastCalledWith(4);
+  // A partial thread read (reply 1) clears neither reply 3 nor the legacy thread mention missing thread_seq.
+  store.dispatch({ type: "chat_read", conv: "c_general", root: 7, read_seq: 1, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(4);
+  // Reading reply 3 clears threadMention; the legacy row without thread_seq waits for authoritative server read state.
   store.dispatch({ type: "chat_read", conv: "c_general", root: 7, read_seq: 3, mentions: 0 });
-  expect(count).toHaveBeenLastCalledWith(1);
+  expect(count).toHaveBeenLastCalledWith(3);
+  // A partial DM read clears neither the sequenced DM nor the sequence-less DM.
+  store.dispatch({ type: "chat_read", conv: "c_dm", read_seq: 2, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(3);
+  // Reading the DM through its head clears both the sequenced and sequence-less DM rows.
   store.dispatch({ type: "chat_read", conv: "c_dm", read_seq: 4, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(1);
+  // Authoritative server read state clears the legacy thread mention without thread_seq.
+  snapshot(threadMention, { ...threadMentionNoSeq, read: true }, channelMention, dm, dmNoSeq);
   expect(count).toHaveBeenLastCalledWith(0);
   stop();
 });
