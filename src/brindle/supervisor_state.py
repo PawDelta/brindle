@@ -32,7 +32,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from brindle import bus
+from brindle import bus, prompt_answer
 from brindle.db import DB, RESTART_HOLD, Agent, _deliveries_in_flight, _restart_holds
 
 log = logging.getLogger(__name__)
@@ -365,18 +365,11 @@ def context_tokens(path: Path) -> int | None:
     return None
 
 
-_SYSTEM_INPUT = ("[brindle", "<details><summary>Message from", "<task-notification>", "<system-reminder>",
-                 "<command-", "<local-command-")
-
-
 def _from_person(who: str, text: str) -> bool:
-    """Whether a typed-in message may be the person's own. Their messages from
-    the app arrive with brindle's delivery line too (agents.message_lead), so
-    only input known to come from an agent or brindle itself is ruled out."""
-    if who != "message" or text.startswith("brindle delivered this message from "):
-        return False
-    body = text.removeprefix("brindle delivered this message:").lstrip()
-    return not body.startswith(_SYSTEM_INPUT)
+    """Whether a message is the person's own: only the explicit delivery line
+    brindle writes for them (agents.message_lead) says so, never the body."""
+    match = prompt_answer.DELIVERY_LEAD.match(text)
+    return who == "message" and match is not None and match.group(1) == "the person running brindle"
 
 
 def _line(who: str, text: str) -> str:

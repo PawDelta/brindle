@@ -74,7 +74,7 @@ def test_seed_keeps_latest_messages_whole_and_the_persons_newest(db, session, tm
     path = chat(tmp_path, [
         *[said("message", f"older-{i} " + "filler " * 50) for i in range(20)],
         # The app delivers the person's message under brindle's delivery line too.
-        said("message", "brindle delivered this message:\n" + request),
+        said("message", "brindle delivered this message from the person running brindle:\n" + request),
         *[said("message", (f"brindle delivered this message from developer agent w{i}:\n" if i % 2 else
                            "brindle delivered this message:\n[brindle] ") + f"delivery-{i} " + "worker report " * 120)
           for i in range(10)],

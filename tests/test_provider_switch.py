@@ -1198,6 +1198,16 @@ def test_quota_offer_switch_keeps_a_legacy_handoffs_context(db, repo, world, spa
     assert "Preserve the original request" in archive and excerpt in archive
 
 
+@pytest.mark.parametrize("lead", [
+    "brindle delivered this message:\n",
+    "brindle delivered this message from the person running brindle:\n",
+    "brindle delivered this message from developer agent w1:\n",
+])
+def test_handoff_digest_is_the_same_whatever_delivery_lead_the_prompt_carries(lead):
+    body = "Start the review"
+    assert provider_switch.preview_digest(lead + body) == provider_switch.preview_digest(body)
+
+
 def test_switch_back_once_original_limit_resets(db, repo, world, spawned):
     config.set_user("quota_switch", "ask")
     ws = _session(db, repo)
