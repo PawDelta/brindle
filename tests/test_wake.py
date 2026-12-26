@@ -350,9 +350,12 @@ def test_person_answers_reach_a_supervisor_past_a_stopped_pane_delivery(db, boss
     assert _framed(text, _nonce(text)) == [("the person running brindle", "second answer")]
     assert all(db.message_delivered(m.id) for m in taken)
 
-    db.enqueue("boss", "second answer", None)  # legacy mail and brindle notices
+    db.enqueue("boss", "second answer", None)  # mail queued before sender attribution
+    agents.send_message(db, "boss", "automated update")
     text, _ = wake.take(db, db.get_agent("boss"))
-    assert _framed(text, _nonce(text)) == [("brindle", "second answer")]
+    legacy, notice = _framed(text, _nonce(text))
+    assert legacy == ("brindle", "second answer")
+    assert notice[0] == "brindle"
 
     wake._register("w1")
     agents.send_message(db, "w1", "Use the person's example", person=True)
