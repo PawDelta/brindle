@@ -408,9 +408,9 @@ function RecipientInbox() {
   return (
     <div id="frame" className="bg-canvas px-7 pb-7 pt-6 font-sans text-ink" style={{ width: 960 }}>
       <h1 className="m-0 text-[22px] font-semibold tracking-[-0.01em]">Inbox</h1>
-      {group("var(--sap)", "Waiting on you", "1", "what's stopped comes first")}
+      {group("var(--sap)", "Needs you", "1", "what's stopped comes first")}
       <InboxRow face={<Face who="AR" tone="var(--group-2)" />} title="Add CSV export to reports" by="Ana Ruiz" what="needs your sign-off before the build" access="you can comment and suggest" when="just now" action="Review" />
-      {group("var(--ink-3)", "From the team", "2 new", "nothing here is waiting on you")}
+      {group("var(--ink-3)", "From the team", "2 new", "nothing here needs you")}
       <InboxRow face={<Face who="MC" tone="var(--branch)" />} title="Cloud workers for Pro" by="Maya Chen" what="shared this with you" access="you can edit" when="5m" action="Open" />
       <InboxRow face={<Face who="MC" tone="var(--branch)" />} title="OS sandbox for worker shells" by="Maya Chen" what="shared this with Founding Team" access="you can view" when="1h" action="Open" />
       <InboxRow unread={false} face={<Face who="CW" tone="var(--group-1)" />} title="Rate limits for the public API" by="Chen Wei" what="made you an editor" access="you could only comment before" when="3h" action="Open" />

@@ -37,7 +37,7 @@ export interface DocSource<P extends Plan = Plan> {
     remove(rev: number, answer: string): Promise<P>;
   };
   /* Reviewing someone else's design: this person's own sign-off. */
-  signOff?(rev: number, version?: number): Promise<P>;
+  signOff?(rev: number, version?: number, submissionId?: string): Promise<P>;
   /* Whether a failed read means this person can no longer open the doc, so it leaves the screen. */
   lost?(e: unknown): boolean;
 }
@@ -129,7 +129,9 @@ export function linkSource(client: ShareLinkDesignClient, token: string, id: str
   };
 }
 
-export function sharedSource(client: SharedDesignClient, id: string, repo?: string,
+type SharedSourceClient = Omit<SharedDesignClient, "libraryPeople"> & Partial<Pick<SharedDesignClient, "libraryPeople">>;
+
+export function sharedSource(client: SharedSourceClient, id: string, repo?: string,
                              sending?: (item: Delivery | null) => void): DocSource<SharedDesign> {
   const send = async (tail: string, body: Record<string, unknown>, submissionId?: string) => {
     const payload = repo ? { ...body, repo } : body;
@@ -147,9 +149,9 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
   return {
     id,
     replyQuestions: true,
-    people: client.designAccess && client.inviteDesignPerson && client.setDesignPersonAccess && client.setDesignPersonSignOff
+    people: client.libraryPeople && client.designAccess && client.inviteDesignPerson && client.setDesignPersonAccess && client.setDesignPersonSignOff
       && client.removeDesignPerson && client.removeDesignScope ? {
-      members: () => client.libraryPeople(repo),
+      members: () => client.libraryPeople!(repo),
       access: () => client.designAccess!(id, repo),
       invite: (sub, access, signOff) => client.inviteDesignPerson!(id, sub, access, signOff, repo),
       change: (sub, access) => client.setDesignPersonAccess!(id, sub, access, repo),
@@ -175,7 +177,7 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
       edit: (rev, answer, text) => send(`answers/${encodeURIComponent(answer)}`, { rev, text }),
       remove: (rev, answer) => send(`answers/${encodeURIComponent(answer)}`, { rev, remove: true }),
     },
-    signOff: (rev, version) => send("sign-offs", { rev, ...(version === undefined ? {} : { version }) }),
+    signOff: (rev, version, submissionId) => send("sign-offs", { rev, ...(version === undefined ? {} : { version }) }, submissionId),
     lost: accessGone,
   };
 }

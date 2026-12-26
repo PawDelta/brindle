@@ -6,7 +6,7 @@
  * Clip only Claude's prompt + footer rows; permission/selection rows stay usable.
  * Never parse/rewrite output into messages or start a headless transport.
  */
-import { useMemo, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
+import { useMemo, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
 import type { ITheme } from "@xterm/xterm";
 import { PtyTerminal, type PtyTerminalProps } from "../../../components/PtyTerminal";
 
@@ -42,29 +42,22 @@ export interface ChatPaneProps {
 export function ChatPane({ terminal, provider, theme, prompt, composer, onDropFiles, onComposeText }: ChatPaneProps) {
   const palette = useMemo(() => chatTheme(theme), [theme]);
   const clip = promptClipRows(provider, prompt);
-  const [dropping, setDropping] = useState(false);
   const { attachments: _direct, ...pane } = terminal;
   const withFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
   return (
     <div
-      className={`flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-s2 ${dropping ? "outline outline-2 -outline-offset-2 outline-pass" : ""}`}
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-s2"
       style={{ borderRadius: "10px" }}
       data-testid="chat-pane"
       data-theme-mode={theme}
-      data-dropping={dropping ? "1" : undefined}
       onDragOver={(e) => {
         if (!withFiles(e)) return;
         e.preventDefault();
-        setDropping(true);
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
       }}
       onDrop={(e) => {
         if (!withFiles(e)) return;
         e.preventDefault();
         e.stopPropagation();
-        setDropping(false);
         const files = Array.from(e.dataTransfer.files);
         if (files.length) onDropFiles(files);
       }}

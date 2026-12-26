@@ -8,10 +8,11 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Literal, NamedTuple
 
-from brindle import agents, bus, config, git, identity_lock, model_names, paths, pipeline, profiles, providers, status_cache, tmux
+from brindle import agents, bus, config, git, identity_lock, model_names, paths, pipeline, profiles, providers, signin_pause, status_cache, tmux
 from brindle import usage as usage_mod
 from brindle.db import DB, NATIVE_SUBAGENT_STALE, Agent, NativeSubagent, Workspace
 from brindle.native import route as native_route
@@ -112,7 +113,10 @@ def _counts(st: git.Status) -> GitCounts:
 def git_counts(ws: Workspace, now: float | None = None) -> GitCounts:
     """``ws``'s counts as ``status_cache.cached_status`` has them (git runs
     when nothing is cached); unknown when it has no base or git can't say."""
-    if not ws.base_branch or not os.path.isdir(ws.path):
+    if not ws.base_branch:
+        return GitCounts()
+    if not os.path.isdir(ws.path):
+        status_cache.unreadable(ws.path)
         return GitCounts()
     try:
         return _counts(status_cache.cached_status(ws.path, ws.base_branch, now=now))
@@ -629,6 +633,18 @@ def session_workspaces(db: DB, repo_root: str | None) -> list[Workspace]:
     return rows
 
 
+@contextmanager
+def _one_look() -> Iterator[None]:
+    """What every agent's row asks alike (its profile's files, the entitlement
+    they are looked up with, who is signed in) is read once for the whole
+    rendering, not once per agent. The next rendering reads it again."""
+    from brindle.pro import license
+
+    with profiles.reading(join=True), license.reading(join=True), signin_pause.reading():
+        yield
+
+
+@_one_look()
 def snapshot(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
              read_screens: bool = True, known_git: KnownGit | None = None) -> list[dict]:
     """What the sidebar shows: agents closed with `brindle close`, and stopped
@@ -680,7 +696,7 @@ def snapshot(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None
     if known_git is None:
         status_cache.warm([(ws.path, ws.base_branch) for ws, _ in listed if os.path.isdir(ws.path)], now=now)
     db.prepare_autopilots({agents.root_of(db, a.id) for _, shown in listed for a in shown})
-    db.prepare_usage([a for _, shown in listed for a in shown])
+    db.prepare_usage([a for _, shown in listed for a in shown if not identity_lock.locked_by(a.id)])
     out = []
     for ws, shown in listed:
         entry = workspace_entry(db, ws, detail=True, native_subagents=by_parent, now=now,

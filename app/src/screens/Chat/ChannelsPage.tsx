@@ -5,7 +5,9 @@ import type { Route } from "../../routes";
 import type { ChatConvDTO } from "../../store/chat";
 import { chatAccountFresh, chatCreationFresh, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
-import { channelName } from "./CreateChannel";
+
+/* A channel name as the server keeps it: lower case, words joined by dashes. */
+const channelName = (text: string) => text.trim().toLowerCase().replace(/^#/, "").replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
 
 interface ChannelsPageProps {
   client: DaemonClient;
@@ -27,14 +29,14 @@ export function ChannelsPage({ client, navigate }: ChannelsPageProps): ReactElem
 function Page({ children, newChannel, orgName }: { children: ReactNode; newChannel?: ReactNode; orgName?: string }): ReactElement {
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Channels">
-      <header className="flex min-h-[52px] shrink-0 items-center gap-3.5 border-b border-line px-6 lg:px-8">
+      <header className="flex min-h-[52px] shrink-0 items-center gap-3.5 border-b border-line px-6">
         <h1 className="text-base font-semibold text-ink">Channels</h1>
         {newChannel && <>
           <p className="hidden truncate text-xs text-ink-3 xl:block">Open to everyone {orgName ? `at ${orgName}` : "in your organization"}. Private channels are not listed.</p>
           <div className="ml-auto">{newChannel}</div>
         </>}
       </header>
-      <div className="flex-1 overflow-y-auto px-6 pt-7 pb-8 lg:px-8"><div className="max-w-[696px]">{children}</div></div>
+      <div className="flex-1 overflow-y-auto px-6 pt-6 pb-8"><div className="max-w-[696px]">{children}</div></div>
     </section>
   );
 }

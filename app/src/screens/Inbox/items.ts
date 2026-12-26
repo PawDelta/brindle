@@ -26,11 +26,13 @@ export function loginProvider(item: InboxItemDTO, provider?: string | null): Log
 export const REVIEW_KINDS = ["review_requested", "changes_requested", "signed_off", "shared_with_you", "access_requested"];
 
 /* A plan changed hands, or its owner updated it to match the code (inbox_team.OWNERSHIP): who did it (from_person),
-   the owner now (to_person), the plan. */
-export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built"];
+   the owner now (to_person), the plan. Of one part of a plan (`part`): it can start, or it changed hands. */
+export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built", "part_ready", "part_moved"];
 
 /* Team rows told apart by their Library key, not an agent's id. */
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
+
+export const isWaitingApproval = (item: InboxItemDTO) => item.kind === "waiting_approval";
 
 export const KIND_LABEL: Record<string, string> = {
   doc: "Doc to read",
@@ -50,6 +52,8 @@ export const KIND_LABEL: Record<string, string> = {
   plan_moved: "Plan moved",
   plan_as_built: "Plan updated",
   plan_admin_released: "Released by an admin",
+  part_ready: "Ready to start",
+  part_moved: "Part moved",
   waiting: "Waiting for you",
   permission: "Permission",
   question: "Question",
@@ -117,6 +121,8 @@ export const KIND_SHORT: Record<string, string> = {
   plan_moved: "plan moved",
   plan_as_built: "plan updated",
   plan_admin_released: "plan released",
+  part_ready: "ready to start",
+  part_moved: "part moved",
   waiting: "waiting",
   permission: "permission",
   question: "question",
@@ -286,6 +292,8 @@ export const itemKey = (item: InboxItemDTO) => {
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
+  } else if (isWaitingApproval(item)) {
+    id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
   } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
@@ -319,14 +327,14 @@ export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
 
 export const filterOf = (item: InboxItemDTO) => FILTERS.find((f) => f.kinds.includes(item.kind))?.key ?? "other";
 
-/* When each item was first seen by this window (the daemon serves no time):
-   the age shown is how long it has been waiting here. */
+/* Keep a first-seen time for rows without a daemon timestamp. */
 const firstSeen = new Map<string, number>();
 
 export function seenAt(item: InboxItemDTO, now = Date.now()): number {
+  if (item.created_at != null) return Math.min(item.created_at * 1000, now);
   const key = itemKey(item);
   const at = firstSeen.get(key);
-  if (at !== undefined) return at;
+  if (at !== undefined) return Math.min(at, now);
   firstSeen.set(key, now);
   return now;
 }

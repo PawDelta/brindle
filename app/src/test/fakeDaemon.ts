@@ -1066,11 +1066,15 @@ export class FakeDaemon {
       ? new Response(null, { status: step.reply.status }) : json(step.reply.body, step.reply.status);
   }
 
-  /* What a recorded event changed that the fake's own reads show: an agent's status. */
+  /* What a recorded event changed that the fake's own reads show: an agent's status, or a session's wait for quota. */
   private applyRecorded(event: BusEvent): void {
+    const d = this.data;
+    if (event.kind === "provider_switch.waiting") {
+      const quota_wait = { reset: Number(event.payload.reset), stays: event.payload.stays === true };
+      d.sessions = d.sessions.map((s) => (s.id === event.root_id ? { ...s, quota_wait } : s));
+    }
     if (event.kind !== "agent.status") return;
     const status = event.payload.status as AgentDTO["status"];
-    const d = this.data;
     d.sessions = d.sessions.map((s) => (s.id === event.agent_id ? { ...s, status } : s));
     d.workspaces = d.workspaces.map((w) => ({ ...w, agents: w.agents?.map((a) => (a.id === event.agent_id ? { ...a, status } : a)) }));
   }
@@ -4367,7 +4371,7 @@ export class FakeDaemon {
         this.visualDismissals.push({ id: row.id, rev: row.rev });
         d.inbox = d.inbox.filter((i) => !(i.kind === "visual" && i.visual_id === row.id));
         const session = d.sessions.find((s) => s.id === row.session);
-        this.publish("visual.dismissed", { root_id: row.session, repo_root: session ? this.repoOf(session) : null, payload: { visual: row.id, rev: row.rev } });
+        this.publish("visual.dismissed", { root_id: row.session, repo_root: session ? this.repoOf(session) : null, payload: { visual: row.id, rev: row.rev, visual_rev: row.rev } });
         return json(row);
       }
       if (path === "/inbox/read") {
@@ -4765,7 +4769,8 @@ export class FakeDaemon {
       return json({ repos: (this.data.repos ?? []).map((r) => ({ repo_root: r.repo_root, address: chatAddress(chat, r.repo_root) })) });
     }
     if (path === "/chat/search" && method === "GET") {
-      // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15).
+      // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15). With `server=1`
+      // the team server is asked first: this fake reaches it, so `source` says "server" (the same cache answers).
       const words = (query.q ?? "").toLowerCase().match(/\w+/g) ?? [];
       const kept = (conv: string, m: ChatPostDTO) => (!query.conv || query.conv === conv)
         && (!query.sender || m.by?.sub === query.sender)
@@ -4774,7 +4779,7 @@ export class FakeDaemon {
       const hits = Object.entries(chat.messages).flatMap(([conv, rows]) => rows
         .filter((m) => kept(conv, m) && words.some((w) => (m.text ?? "").toLowerCase().includes(w)))
         .map((m) => ({ conv, seq: m.seq, root: m.root ?? null, snippet: m.text ?? "", at: m.at ?? null, by: m.by ? chatByOut(m.by) : null })));
-      return json({ hits, source: "device" });
+      return json({ hits, source: query.server === "1" ? "server" : "device" });
     }
     const outbox = path.match(/^\/chat\/outbox\/([^/]+)(\/send)?$/);
     if (outbox) {

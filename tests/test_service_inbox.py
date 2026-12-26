@@ -2,15 +2,240 @@
 
 import json
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from brindle import bus, identity_lock, workspaces
+from brindle import (bus, company_identity, company_login, identity_lock, inbox_related, inbox_team, kb,
+                     provider_homes, providers, signin_pause, visuals, workspaces)
 from brindle.db import DB, Agent, Workspace
-from brindle.pro import status as org_status
+from brindle.pro import auth, review_queue, status as org_status
 from brindle.service import inbox
+from brindle.service.dto import InboxItemDTO, PersonDTO, WaitingApprovalDTO
 from test_plans import asked
+
+_REAL_SIGNIN_CHECK = signin_pause.check
+
+
+@pytest.mark.parametrize("kind", [
+    pytest.param("question", marks=pytest.mark.variant("a stopped supervisor's question finds its project through its workspace")),
+    inbox_team.COMMENT,
+])
+def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
+    repo = str(tmp_path)
+    owner = "reader"
+    question = "Does runbook.md cover certificate rotation?"
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (owner, None))
+    monkeypatch.setattr(inbox_related, "_BUDGET", 1)
+    dotgit = tmp_path / ".git"
+    gitdir = dotgit
+    if kind == "question":
+        dotgit.mkdir()
+        worktree_gitdir = dotgit
+    else:
+        gitdir = tmp_path / "common.git"
+        worktree_gitdir = gitdir / "worktrees" / "linked"
+        worktree_gitdir.mkdir(parents=True)
+        (worktree_gitdir / "commondir").write_text("../..\n")
+        dotgit.write_text(f"gitdir: {worktree_gitdir}\n")
+    (worktree_gitdir / "HEAD").write_text("ref: refs/heads/main\n")
+    git_config = gitdir / "config"
+    config_text = '[remote "origin"]\n\turl = https://example.com/team/project.git\n'
+    git_config.write_text(config_text)
+    source = kb.add_source(db, "example.com/team/project", "folder", repo)
+    kb.sync(db, source)
+    if kind == "question":
+        db.add_workspace(Workspace("ws", repo, "Project", "main", "main", None, repo, None, "root", 1))
+        db.add_agent(Agent("root", "ws", "supervisor", "claude", None, "interactive", "idle", "", None, 1))
+        db.add_autopilot("root")
+        db.update_autopilot("root", state="blocked", question=question)
+        rows = [{"id": "ws", "branch": "main", "agents": [{"id": "root", "status": "idle"}]}]
+    else:
+        rows = []
+        with db.tx() as c:
+            c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, created_at, updated_at)"
+                      " VALUES ('plan','root',?,'root','plan','Certificate rotation',1,1,1)", (repo,))
+            c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at,"
+                      " owner, library_doc_id) VALUES ('plan','root',1,'Certificate rotation','[]','[]','open',1,1,?,"
+                      " 'ad_plan')", (owner,))
+        monkeypatch.setitem(inbox_team._seen, owner, inbox_team._rows({"items": [
+            {"kind": kind, "doc_id": "ad_plan", "item_key": "comment", "title": "Certificate rotation",
+             "thread_id": 5, "excerpt": question},
+        ]}))
+
+    def read():
+        return [i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == kind]
+
+    empty, = read()
+    assert empty.to_json()["related"] == []
+    (tmp_path / "runbook.md").write_text("# Runbook\n\n## Certificates\n\nCertificate rotation uses the issuer.\n")
+    kb.sync(db, source)
+    item, = read()
+    result, = item.to_json()["related"]
+    assert result["target"]["repo"] == repo
+    assert result["target"]["section"] == "Runbook > Certificates"
+    assert result["snippet"] == "Certificate rotation uses the issuer."
+    git_config.write_text(config_text + '[include]\n\tpath = elsewhere.config\n')
+    unknown, = read()       # its project can't be told: links shown before may be another project's
+    assert unknown.to_json()["related"] == []
+    git_config.write_text(config_text)
+
+    document = kb.document
+
+    def switch_while_opening_document(*args, **kwargs):
+        auth._write_marker()
+        return document(*args, **kwargs)
+
+    with patch.object(kb, "document", side_effect=switch_while_opening_document):
+        assert read() == [item.model_copy(update={"related": None})]
+    (tmp_path / "runbook.md").unlink()
+    empty, = read()
+    assert empty.to_json()["related"] == []
+    inbox.dismiss_item(db, item.to_json())
+    assert read() == []
+
+
+@pytest.mark.parametrize("access", ["session", "shared_plan", "queue", "listing"])
+def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
+    repo = str(tmp_path)
+    owner = "reader"
+    name, org = "Current", "same"
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (owner, None))
+    monkeypatch.setattr(inbox_related, "_BUDGET", 1)
+    monkeypatch.setattr(visuals, "enabled", lambda: True)
+    monkeypatch.setattr(company_identity, "_setup", lambda: None)
+    db.add_workspace(Workspace("ws", repo, "Project", "main", "main", None, repo, None, "root", 1))
+    db.add_agent(Agent("root", "ws", "supervisor", "claude", None, "interactive", "idle", "", None, 1))
+    db.add_autopilot("root")
+    db.update_autopilot("root", state="blocked", question="Where is Certificate Rotation?")
+    rows = [{"id": "ws", "branch": "main", "agents": [{"id": "root", "status": "idle"}]}]
+    if access == "session":
+        claude_home = provider_homes.source("claude")
+        claude_home.mkdir(exist_ok=True)
+        global_config = claude_home / ".claude.json"
+        account = {"accountUuid": "original-user", "organizationUuid": org}
+        global_config.write_text(json.dumps({"oauthAccount": account}))
+        isolated_home = tmp_path / "brindle-claude"
+        isolated_home.mkdir()
+        (isolated_home / provider_homes.LOGIN_STARTED).touch()
+        monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", str(isolated_home))
+        monkeypatch.setattr(provider_homes, "_confirm", lambda *a, **kw: False)
+        monkeypatch.setattr(company_identity, "_cache", {})
+        monkeypatch.setattr(company_login, "which", lambda exe: exe)
+        monkeypatch.setattr(company_login, "run_cmd", lambda *a, **kw: (
+            0, json.dumps({"loggedIn": True, "orgName": name, "orgId": org}),
+        ))
+        db.add_agent(Agent("past", "ws", "supervisor", "claude", None, "interactive", "done", "", None, 1))
+        db.update_agent("past", name="Certificate Rotation")
+        monkeypatch.setattr(signin_pause, "_read_state", lambda: {"identity": {"past": "claude org Old name (same)"}})
+        target = ("session", "past")
+    else:
+        with db.tx() as c:
+            c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, created_at, updated_at)"
+                      " VALUES ('plan','past',?,'past','plan','Certificate Rotation',1,1,1)", (repo,))
+            c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at,"
+                      " owner) VALUES ('plan','past',1,'Certificate Rotation','[]','[]','open',1,1,?)", (owner,))
+            if access == "shared_plan":
+                c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev)"
+                          " VALUES ('plan','doc_rotation',?,4)", (owner,))
+            else:
+                c.execute("UPDATE plans SET library_doc_id='doc_rotation' WHERE id='plan'")
+        target = ("shared_plan", "doc_rotation")
+        if access == "queue":
+            monkeypatch.setattr(review_queue, "_seen", {})
+            monkeypatch.setattr(review_queue, "_verified", {})
+            reply = {"requests": [{"doc_id": target[1], "title": "Certificate Rotation"}]}
+            client = SimpleNamespace(call=lambda *a, **kw: (200, reply))
+            review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation())
+        elif access == "listing":
+            from brindle.daemon import library_listings
+
+            monkeypatch.setitem(library_listings._listings, ("backend", owner, "org", "", ()),
+                                (time.monotonic(), [{"doc_id": target[1], "can_comment": True}],
+                                 auth.signin_generation(), frozenset()))
+
+    def read():
+        item, = [i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == "question"]
+        return [(r.target.kind, r.target.id) for r in item.related]
+
+    def read_losing_access_after_the_match(lose):
+        search = inbox_related.related
+
+        def related(*args, **kwargs):
+            results = search(*args, **kwargs)
+            assert [(r.target.kind, r.target.id) for r in results] == [target]
+            lose()
+            return results
+
+        with patch.object(inbox_related, "related", side_effect=related):
+            return read()
+
+    if access == "session":
+        _REAL_SIGNIN_CHECK("claude", cache=True)
+        with provider_homes.using("claude", str(tmp_path / "other-home")):
+            name, org = "Another home", "other"
+            _REAL_SIGNIN_CHECK("claude")
+        with monkeypatch.context() as m:
+            m.setattr(company_identity, "claude_identity", lambda *a: pytest.fail("Inbox must not probe Claude"))
+            assert read() == [target]
+            later = time.monotonic() + company_identity.CACHE_SECONDS + 1
+            m.setattr(signin_pause, "time", SimpleNamespace(monotonic=lambda: later))
+            global_config.write_text(json.dumps({"oauthAccount": account, "numStartups": 21}))
+            assert read() == [target]
+            # An empty list, not an omitted field: the app keeps the last results when the field is missing.
+            assert read_losing_access_after_the_match(lambda: global_config.write_text(
+                json.dumps({"oauthAccount": {**account, "accountUuid": "new-user"}}))) == []
+            global_config.write_text(json.dumps({"oauthAccount": account}))
+            assert read() == [target]
+            source = kb.add_source(db, repo, "folder", repo)
+            (tmp_path / "runbook.md").write_text("# Runbook\n\nCertificate rotation uses the issuer.\n")
+            kb.sync(db, source)
+            doc_id = db.conn.execute("SELECT id FROM kb_docs WHERE external_id='runbook.md'").fetchone()[0]
+            document = kb.document
+
+            def switch_while_opening(*args, **kwargs):
+                global_config.write_text(json.dumps({"oauthAccount": {**account, "accountUuid": "new-user"}}))
+                return document(*args, **kwargs)
+
+            with patch.object(kb, "document", side_effect=switch_while_opening):
+                assert read() == [("document", doc_id)]
+            assert read() == [("document", doc_id)]
+            (tmp_path / "runbook.md").unlink()
+            global_config.write_text(json.dumps({"oauthAccount": account}))
+            providers.invalidate_signed_in("claude")
+            assert read() == []
+    else:
+        assert read() == [target]
+        if access == "shared_plan":
+            def unshare():
+                with db.tx() as c:
+                    c.execute("INSERT INTO plan_unshares (doc_id, owner, created_at) VALUES (?, ?, 2)",
+                              (target[1], owner))
+
+            assert read_losing_access_after_the_match(unshare) == []
+            assert read() == [("local_plan", "plan")]
+        if access == "queue":
+            refused = (SimpleNamespace(call=lambda *a, **kw: (403, {})), owner, None)
+            polls = [review_queue.poll(signed=refused, signin=auth.signin_generation()) for _ in range(2)]
+            assert polls == [True, False]       # told once, so the app drops the links it shows
+            assert read() == [("local_plan", "plan")]
+            review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation())
+            assert read() == [target]
+            # Unconfirmed for too long, the link goes; confirmed again, the app is told once.
+            lapsed = review_queue.monotonic() + review_queue._READABLE_FOR
+            monkeypatch.setattr(review_queue, "monotonic", lambda: lapsed)
+            assert read() == [("local_plan", "plan")]
+            polls = [review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation()) for _ in range(2)]
+            assert polls == [True, False]
+            assert read() == [target]
+            # Keep the same account, but replace its sign-in and the associated access proof.
+            auth._write_marker()
+            assert read() == [("local_plan", "plan")]
+    owner, name, org = "another-reader", "Another", "other"
+    if access == "session":
+        _REAL_SIGNIN_CHECK("claude")
+    assert read() == []
 
 
 def test_inbox_actor_keeps_local_rows_after_same_org_sign_in_change(db, monkeypatch):
@@ -18,7 +243,7 @@ def test_inbox_actor_keeps_local_rows_after_same_org_sign_in_change(db, monkeypa
 
     from starlette.requests import Request
 
-    from brindle import codex_hook, inbox_team
+    from brindle import codex_hook
     from brindle.daemon import routes_read
     from brindle.pro import license, review_queue
 
@@ -199,6 +424,26 @@ def test_dismissal_only_hides_the_current_occurrence(db, repo, kind, monkeypatch
         restarted.conn.close()
 
 
+@pytest.mark.variant("progress on a dismissed version stays hidden, a new version doesn't")
+def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatch):
+    waiting = WaitingApprovalDTO(plan="v_audit", version=1, waiting_on=[PersonDTO(sub="ana")], approved_by=[])
+    row = InboxItemDTO(kind="waiting_approval", reason="Approval requested", detail="Audit log", root_id="sup1",
+                       waiting_approval=waiting)
+    monkeypatch.setattr(inbox, "_team_items", lambda *_: [row])
+
+    def cards():
+        return [item.waiting_approval.version for item in inbox.items(db, None, snapshot_rows=[])
+                if item.waiting_approval is not None]
+
+    assert cards() == [1]
+    inbox.dismiss_item(db, row.to_json())
+    row = row.model_copy(update={"waiting_approval": waiting.model_copy(update={"holding_up": "The build"})})
+    assert cards() == []
+
+    row = row.model_copy(update={"waiting_approval": waiting.model_copy(update={"version": 2})})
+    assert cards() == [2]
+
+
 def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo):
     from brindle import agents, autopilot
 
@@ -305,7 +550,7 @@ def inbox_plan(db, tmp_path, monkeypatch):
     monkeypatch.setattr("brindle.daemon.holds.app_connected", lambda: True)
     monkeypatch.setattr(agents, "flush", lambda *args: None)
     monkeypatch.setattr(shared_docs, "sync", lambda *args, **kwargs: {})
-    monkeypatch.setattr(inbox, "_my_sub", lambda: "owner")
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: ("owner", None))
     repo = str(tmp_path)
     db.add_workspace(Workspace("ws", repo, "project", "root", "main", None, repo, None, "", 0))
     root = Agent("r1", "ws", "supervisor", "claude", None, "interactive", "idle", "", None, 0)
@@ -320,32 +565,50 @@ def inbox_plan(db, tmp_path, monkeypatch):
     pytest.param("held_approval", marks=pytest.mark.variant("the owner's approval is saved while reviewers sign off")),
     pytest.param("revised", marks=pytest.mark.variant("old objections still gate the build without re-announcing them")),
 ])
-def test_plan_notification_clears(db, tmp_path, inbox_plan, action):
-    from brindle import plan_docs, plans, visuals
+def test_plan_notification_clears(db, tmp_path, monkeypatch, inbox_plan, action):
+    from brindle import inbox_team, plan_docs, plans, visuals
     from brindle.approval_sources import PERSON_IN_APP
 
     root, markdown, plan_id = inbox_plan
     review = {"rev": 1, "reviewers": [{"sub": "reviewer", "required": True}],
               "policy_reviewers": [], "sign_offs": []}
 
-    def sync_review(rev):
+    def sync_review(rev, *, freeze=True):
         with db.tx() as c:
             c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev, review)"
                       " VALUES (?, 'doc', 'owner', ?, ?, ?) ON CONFLICT(plan_id) DO UPDATE"
                       " SET local_rev=excluded.local_rev, remote_rev=excluded.remote_rev, review=excluded.review",
                       (plan_id, rev, rev, json.dumps(review)))
-        asked(db, plan_id)
+        if freeze:
+            asked(db, plan_id)
 
     def cards():
         return {i.kind for i in inbox.items(db, str(tmp_path), snapshot_rows=[])
                 if i.visual_id == plan_id or i.doc == "doc"}
 
-    sync_review(1)
+    sync_review(1, freeze=action != "held_approval")
     if action == "held_approval":
         assert cards() == {"visual"}
+        asked(db, plan_id)
+        # The team feed can arrive separately from the plan sync. Its aggregate progress
+        # would repeat the shelf row while this version still needs an approver.
+        monkeypatch.setitem(inbox_team._seen, "owner", inbox_team._rows({"items": [{
+            "kind": "signed_off", "item_key": "signoff:doc:1:maya", "created_at": 1,
+            "doc_id": "doc", "title": "Rollout", "rev": 1, "signer": {"sub": "maya", "name": "Maya"},
+            "signed": 1, "required": 2, "waiting": [{"sub": "reviewer"}],
+        }]}))
+        assert cards() == {"waiting_approval"}
         plans.decide(db, plan_id, 1, True, approval=PERSON_IN_APP, then_build=True)
         assert plans.gate(db, plans.get(db, plan_id))["approval_held"]
-        assert cards() == set()
+        assert cards() == {"waiting_approval"}
+        waiting = next(i for i in inbox.items(db, str(tmp_path), snapshot_rows=[])
+                       if i.kind == "waiting_approval")
+        assert (waiting.doc, waiting.root_id, waiting.waiting_approval.plan) == ("doc", root.id, plan_id)
+        assert [p.sub for p in waiting.waiting_approval.waiting_on] == ["reviewer"]
+        # A narrowed Inbox must scope the plan before reading its review state.
+        db.conn.execute("UPDATE plan_shares SET review='invalid' WHERE plan_id=?", (plan_id,))
+        assert not any(i.kind == "waiting_approval" for i in inbox.items(db, "/other", snapshot_rows=[]))
+        monkeypatch.setitem(inbox_team._seen, "owner", [])
         review["sign_offs"] = [{"sub": "reviewer", "rev": 1, "at": 1}]
         sync_review(1)
         assert cards() == set()
@@ -479,7 +742,7 @@ def test_withdrawn_plan_notification_clears_after_unshare(db, monkeypatch, inbox
     root, _, plan_id = inbox_plan
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, 'doc', 'owner')", (plan_id,))
-    monkeypatch.setattr(inbox, "_my_sub", lambda: account)
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (account, None))
     monkeypatch.setitem(inbox_team._seen, account, inbox_team._rows({"items": [{
         "kind": inbox_team.CHANGES, "doc_id": "doc", "item_key": "doc:10", "thread_id": 10,
     }]}))

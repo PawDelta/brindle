@@ -118,6 +118,8 @@ export interface ApiSchema {
   InboxActionDTO: InboxActionDTO;
   InboxChoiceDTO: InboxChoiceDTO;
   InboxItemDTO: InboxItemDTO;
+  InboxRelatedDTO: InboxRelatedDTO;
+  InboxRelatedTargetDTO: InboxRelatedTargetDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
   MediaBestTimeDTO: MediaBestTimeDTO;
@@ -182,6 +184,12 @@ export interface ApiSchema {
   PlanOwnershipCanDTO: PlanOwnershipCanDTO;
   PlanOwnershipDTO: PlanOwnershipDTO;
   PlanOwnershipReplyDTO: PlanOwnershipReplyDTO;
+  PlanPartCanDTO: PlanPartCanDTO;
+  PlanPartCodeDTO: PlanPartCodeDTO;
+  PlanPartDTO: PlanPartDTO;
+  PlanPartWaitDTO: PlanPartWaitDTO;
+  PlanPartsCanDTO: PlanPartsCanDTO;
+  PlanPartsDTO: PlanPartsDTO;
   PlanPausedDTO: PlanPausedDTO;
   PlanPersonDTO: PlanPersonDTO;
   PlanPointDTO: PlanPointDTO;
@@ -207,6 +215,7 @@ export interface ApiSchema {
   ProviderChoiceDTO: ProviderChoiceDTO;
   ProviderConnectionDTO: ProviderConnectionDTO;
   QueuedChatMessageDTO: QueuedChatMessageDTO;
+  QuotaWaitDTO: QuotaWaitDTO;
   RepoDTO: RepoDTO;
   RoutingAgentDTO: RoutingAgentDTO;
   RoutingConvertedDTO: RoutingConvertedDTO;
@@ -242,6 +251,7 @@ export interface ApiSchema {
   VisualChoiceDTO: VisualChoiceDTO;
   VisualDTO: VisualDTO;
   VisualOptionDTO: VisualOptionDTO;
+  WaitingApprovalDTO: WaitingApprovalDTO;
   WindowForecast: WindowForecast;
   WorkspaceDTO: WorkspaceDTO;
 }
@@ -661,7 +671,7 @@ export interface ChatRequestDTO {
   from?: ChatPartyDTO;
   kind?: string;
   mine?: ("assignee" | "sender") | null;
-  offer?: "plan" | null;
+  offer?: ("plan" | "part") | null;
   open_question?: boolean;
   pending_decision?: ("accept" | "reject") | null;
   preset?: string | null;
@@ -980,7 +990,7 @@ export interface ChatInboxDTO {
   count?: number;
   id?: string | null;
   key: string;
-  offer?: "plan" | null;
+  offer?: ("plan" | "part") | null;
   org: string;
   request?: string | null;
   request_role?: ("assignee" | "sender") | null;
@@ -1926,6 +1936,7 @@ export interface InboxItemDTO {
   chat?: ChatInboxDTO | null;
   checks_state?: ("passed" | "failed" | "running") | null;
   choices?: InboxChoiceDTO[] | null;
+  created_at?: number | null;
   decision_count?: number | null;
   detail?: string | null;
   doc?: number | string | null;
@@ -1940,6 +1951,7 @@ export interface InboxItemDTO {
   media_offer?: MediaOfferDTO | null;
   media_stories?: MediaStoryDTO[] | null;
   notice_id?: string | null;
+  part?: string | null;
   permission?: PermissionDTO | null;
   plan_offer?: PlanOfferDTO | null;
   plan_version?: number | null;
@@ -1949,6 +1961,7 @@ export interface InboxItemDTO {
   product?: "media" | null;
   read?: boolean | null;
   reason: string;
+  related?: InboxRelatedDTO[] | null;
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
@@ -1959,6 +1972,8 @@ export interface InboxItemDTO {
   url?: string | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
+  visual_rev?: number | null;
+  waiting_approval?: WaitingApprovalDTO | null;
   workspace_id?: string | null;
 }
 /**
@@ -2108,6 +2123,30 @@ export interface PreflightActionDTO {
   path: string;
 }
 /**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "InboxRelatedDTO".
+ */
+export interface InboxRelatedDTO {
+  kind: "document" | "plan" | "session";
+  snippet: string;
+  target: InboxRelatedTargetDTO;
+  title: string;
+}
+/**
+ * A local_plan opens the local plan reader by repo-local v_… id.
+ * A shared_plan opens by its Library document id.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "InboxRelatedTargetDTO".
+ */
+export interface InboxRelatedTargetDTO {
+  id: number | string;
+  kind: "document" | "local_plan" | "shared_plan" | "session";
+  repo?: string | null;
+  revision?: number | null;
+  section?: string | null;
+}
+/**
  * A design's sign-off progress, as of its newest sign-off: ``signed`` of
  * ``required`` required reviewers on revision ``rev``, and who is still to sign.
  *
@@ -2119,6 +2158,22 @@ export interface SignoffDTO {
   rev: number;
   signed: number;
   waiting?: PersonDTO[];
+}
+/**
+ * What the person waits for on a specific version of a plan: an approval, or its author's revision.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "WaitingApprovalDTO".
+ */
+export interface WaitingApprovalDTO {
+  approved_by: PersonDTO[];
+  asked_at?: number | null;
+  holding_up?: string | null;
+  needs?: "approval" | "revision";
+  plan: number | string;
+  requested?: string | null;
+  version: number;
+  waiting_on: PersonDTO[];
 }
 /**
  * A kept visual: outlives its session. Its page: /v1/kept-visuals/{id}/html.
@@ -2725,6 +2780,7 @@ export interface PlanDTO {
   };
   threads?: PlanThreadDTO[];
   title: string;
+  updated_at?: number | null;
   verdict?: PlanVerdictDTO | null;
   version?: PlanVersionSummaryDTO | null;
   versions?: PlanVersionSummaryDTO[];
@@ -2977,6 +3033,8 @@ export interface PlanWorkerDTO {
   after?: string[];
   agent_id?: string | null;
   files?: string[];
+  held?: boolean | null;
+  holder?: PlanPersonDTO | null;
   id: string;
   state?: "queued" | "working" | "in review" | "merged" | "cancelled";
   task_id?: string | null;
@@ -3131,6 +3189,7 @@ export interface PlanOwnershipCanDTO {
  * A shared plan's ownership block (the Library's design detail ``ownership``): its author,
  * its owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:
  * approved before ownership existed, and locked until its owner's upgraded app syncs it.
+ * ``parts``: None from a Library that doesn't offer them, or with nothing approved.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanOwnershipDTO".
@@ -3143,6 +3202,78 @@ export interface PlanOwnershipDTO {
   can: PlanOwnershipCanDTO;
   last_release?: PlanLastReleaseDTO | null;
   owner: PlanOwnerDTO | null;
+  parts?: PlanPartsDTO | null;
+}
+/**
+ * The parts of a shared plan's approved (or building) revision ``rev``. ``newer_rev``: a
+ * later approved revision than the one being built.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPartsDTO".
+ */
+export interface PlanPartsDTO {
+  can?: PlanPartsCanDTO;
+  items?: PlanPartDTO[];
+  newer_rev?: number | null;
+  ready_to_ship?: boolean;
+  rev: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPartsCanDTO".
+ */
+export interface PlanPartsCanDTO {
+  build?: boolean;
+}
+/**
+ * One part of a shared plan: who took it (None: nobody), where it stands and its code.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPartDTO".
+ */
+export interface PlanPartDTO {
+  after?: string[];
+  can?: PlanPartCanDTO;
+  code?: PlanPartCodeDTO | null;
+  holder?: PlanPersonDTO | null;
+  id: string;
+  ready?: boolean;
+  since?: number | null;
+  state?: "free" | "queued" | "working" | "in review" | "merged" | "cancelled";
+  title: string;
+  waits_on?: PlanPartWaitDTO[];
+}
+/**
+ * What this viewer may do to the part now, by the server's own checks.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPartCanDTO".
+ */
+export interface PlanPartCanDTO {
+  offer?: boolean;
+  put_back?: boolean;
+  take?: boolean;
+}
+/**
+ * A part's code on the repository's own remote. ``merged``: the part is finished.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPartCodeDTO".
+ */
+export interface PlanPartCodeDTO {
+  branch: string;
+  merged?: boolean;
+  sha: string;
+}
+/**
+ * An earlier part this one waits on, and who holds it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPartWaitDTO".
+ */
+export interface PlanPartWaitDTO {
+  holder?: PlanPersonDTO | null;
+  id: string;
 }
 /**
  * The daemon's answer to a board action (take, assign, build, release, admin release):
@@ -3158,9 +3289,12 @@ export interface PlanOwnershipDTO {
  * via the `definition` "PlanOwnershipReplyDTO".
  */
 export interface PlanOwnershipReplyDTO {
+  client_id?: string | null;
+  conv?: string | null;
   ownership: PlanOwnershipDTO;
   plan_id?: string | null;
   session?: string | null;
+  state?: ("waiting" | "sent") | null;
   work_saved?: string[];
   work_trashed?: string[];
   work_trashed_entries?: {
@@ -3311,6 +3445,16 @@ export interface StoppedAgentDTO {
   id: string;
   name: string;
   profile: string;
+}
+/**
+ * A session at its provider's limit that no other provider can take.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "QuotaWaitDTO".
+ */
+export interface QuotaWaitDTO {
+  reset: number;
+  stays?: boolean;
 }
 /**
  * A repo brindle has worked in. ``demo``: brindle's practice repo (under the
@@ -3624,6 +3768,7 @@ export interface SessionDTO {
   mode: string;
   name?: string | null;
   profile: string;
+  quota_wait?: QuotaWaitDTO | null;
   request?: string | null;
   status: string;
   status_since?: number | null;
@@ -3726,6 +3871,7 @@ export interface SharedDesignDTO {
   };
   threads?: PlanThreadDTO[];
   title: string;
+  updated_at?: number | null;
   verdict?: PlanVerdictDTO | null;
   version?: PlanVersionSummaryDTO | null;
   versions?: PlanVersionSummaryDTO[];

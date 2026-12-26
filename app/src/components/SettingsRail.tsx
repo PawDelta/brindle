@@ -31,7 +31,8 @@ function Icon({ id }: { id: SettingsTab }) {
   );
 }
 
-export function AccountAvatar() {
+/* `small`: 24px, as the sidebar foot's pill holds it. */
+export function AccountAvatar({ small = false }: { small?: boolean }) {
   const account = useAppState((s) => s.account);
   const name = account?.signed_in ? account.name?.trim() : "";
   const email = account?.signed_in ? account.email?.trim() : "";
@@ -39,9 +40,9 @@ export function AccountAvatar() {
   const initials = letters === "?" ? "" : letters;
   return (
     <ProfileAvatar
-      size={28}
+      size={small ? 24 : 28}
       fallback={
-        <span className={`flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] ${account?.signed_in ? "border-pass/35 bg-pass-soft text-pass" : "border-dashed border-line-strong text-ink-3"}`}>
+        <span className={`flex shrink-0 items-center justify-center rounded-full border font-mono ${small ? "size-6 text-[9.5px]" : "size-7 text-[10px]"} ${account?.signed_in ? "border-pass/35 bg-pass-soft text-pass" : "border-dashed border-line-strong text-ink-3"}`}>
           {initials || <Icon id="account" />}
         </span>
       }

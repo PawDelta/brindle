@@ -1103,7 +1103,7 @@ describe("visuals", () => {
 
   it("inbox drops a read visual without navigating", async () => {
     const session: SessionDTO = { id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: now };
-    const notice: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "v_notice", reason: "visual is ready", detail: "Flow notice" };
+    const notice: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "v_notice", visual_rev: 1, reason: "visual is ready", detail: "Flow notice" };
     const prompt: InboxItemDTO = { ...notice, visual_id: visual.id, reason: "asks you to choose", detail: "Pick a flow" };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [notice, prompt] });
     const { client, store, sync } = connectDaemon(daemon);
@@ -1111,7 +1111,7 @@ describe("visuals", () => {
     // it still waits) in the payload. Elsewhere: another window or the CLI, nothing this app asked for.
     const engine = async (kind: string, id: string, pending?: boolean) => {
       if (!pending) daemon.data.inbox = daemon.data.inbox.filter((i) => i.visual_id !== id);
-      await act(async () => { daemon.publish(kind, { repo_root: REPO, root_id: "sup1", payload: { visual: id, ...(pending === undefined ? {} : { pending }) } }); });
+      await act(async () => { daemon.publish(kind, { repo_root: REPO, root_id: "sup1", payload: { visual: id, visual_rev: 1, ...(pending === undefined ? {} : { pending }) } }); });
     };
     const cards = () => screen.queryAllByTestId("inbox-row").map((c) => c.textContent?.includes("Flow notice") ? "notice" : "prompt");
     const badge = () => screen.queryByTestId("inbox-badge")?.textContent ?? null;
@@ -1162,8 +1162,6 @@ describe("visuals", () => {
     const terminal = await screen.findByTestId("terminal", {}, { timeout: 4000 });
     const sidebar = () => screen.getByRole("complementary", { name: "Sidebar" });
     const aside = sidebar();
-    // The person folds the open session's agents away; Back must find them still folded.
-    fireEvent.click(await within(aside).findByRole("button", { name: "Hide sup1's agents" }));
     // The header uses an icon with an unread dot and an accessible Documents name.
     const entry = await screen.findByTestId("visuals-button");
     expect(entry.querySelector("svg")).toBeTruthy();
@@ -1212,7 +1210,6 @@ describe("visuals", () => {
     expect(screen.getByTestId("terminal")).toBe(terminal);
     expect(sidebar()).toBe(aside);
     expect(within(sidebar()).getByTestId("tree-session-sup1")).toBeTruthy();
-    expect(within(sidebar()).getByRole("button", { name: "Show sup1's agents" })).toBeTruthy();
 
     // Opened again, the sidebar hides again.
     fireEvent.click(screen.getByTestId("visuals-button"));
@@ -1227,7 +1224,6 @@ describe("visuals", () => {
     vi.spyOn(client, "keptVisuals").mockResolvedValue([{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: { option: "B", note: "", at: now }, kept_at: now }]);
     fireEvent.click(screen.getByTestId("visual-back"));
     expect(sidebar()).toBe(aside);
-    expect(within(sidebar()).getByRole("button", { name: "Show sup1's agents" })).toBeTruthy();
     expect(screen.getByTestId("terminal")).toBe(terminal);
 
     // Library › Kept docs: the kept copy opens in the same reader, read-only, on its own scheme path.

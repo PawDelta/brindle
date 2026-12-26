@@ -775,7 +775,7 @@ def test_a_teammate_with_no_local_plan_gets_the_review_requested_card_from_the_l
             return 200, {"requests": [{"doc_id": "ad_bob", "title": "Bob's private design"}]}
         return queue["status"], dict(queue)
     backend.routes["GET /me/analysis-docs/review-requests"] = answer
-    monkeypatch.setattr(inbox, "_my_sub", signed_in)
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (signed_in(), None))
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     rq.clear()
     cards = lambda: [(i.kind, i.doc, i.detail) for i in inbox._review_items(db, None)]  # noqa: E731
@@ -1824,6 +1824,229 @@ def test_reviewers_change_after_sharing_and_a_folder_is_only_used_when_named(db,
     with pytest.raises(RuntimeError):
         sd.set_reviewers(db, pid, [{"required": True}], **net)
     assert lib.reviewers == [{"sub": "u_b", "required": False}]
+
+
+def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, parts, backend, monkeypatch):
+    from test_plan_library_versions import VersionedLibrary, asking
+
+    pid, _, net = parts
+    lib = VersionedLibrary(backend, newer=True)
+    monkeypatch.setattr(ad, "_session", lambda *a: (net["client"], net["store"]))
+
+    def put_person(sub, form):
+        if "sign_off" in form:
+            lib.reviewers = [r for r in lib.reviewers if r["sub"] != sub]
+            if form["sign_off"] != "none":
+                lib.reviewers.append({"sub": sub, "required": form["sign_off"] == "required"})
+            lib.permissions[sub] = {"can_edit": False, **lib.permissions.get(sub, {}),
+                                    "can_comment": True, "can_suggest": True}
+        return 200, lib.view()
+
+    def delete_reviewer(sub):
+        lib.reviewers = [r for r in lib.reviewers if r["sub"] != sub]
+        return 200, lib.view()
+
+    for sub in ("u_a", "u_b", "u_c", "u_d", "u_e", "u_f", "u_new"):
+        backend.routes[f"PUT {DESIGN}/permissions/{sub}"] = lambda f, h, sub=sub: put_person(sub, f)
+        backend.routes[f"DELETE {DESIGN}/reviewers/{sub}"] = lambda f, h, sub=sub: delete_reviewer(sub)
+
+    initial = [{"sub": "u_a", "required": True}, {"sub": "u_c", "required": True}, {"sub": "u_b", "required": False}]
+    asking(db, pid, lib, net, initial)
+    version = db.latest_plan_version(pid)["version"]
+    requested = [{"sub": "u_new", "required": True}, {"sub": "u_c", "required": True}, {"sub": "u_b", "required": False}]
+
+    def write_calls():
+        return [k for k, _, _ in backend.calls if k.startswith((f"PUT {DESIGN}/permissions", f"PUT {DESIGN}/reviewers",
+                                                                f"DELETE {DESIGN}/reviewers"))]
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        # 1. Teammate edits the roster between the caller's read and write: refused before grant, stage or write.
+        lib.reviewers.append({"sub": "u_d", "required": False})
+        before_writes = len(write_calls())
+        refused = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": requested, "expected_version": version, "expected_reviewers": initial,
+        })
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "stale"
+        assert len(write_calls()) == before_writes
+        assert sd.link(db, pid)["reviewers_wanted"] is None
+        assert lib.reviewers == [*initial, {"sub": "u_d", "required": False}]
+
+        # 2. Matching expectations write per person, so an edit landing after GET /design is not overwritten.
+        seen_roster = [*initial, {"sub": "u_d", "required": False}]
+        next_requested = [*requested, {"sub": "u_d", "required": False}]
+        base_get = backend.routes[f"GET {DESIGN}"]
+        interleaved = False
+
+        def get_with_concurrent_edit(form, headers):
+            nonlocal interleaved
+            status, body = base_get(form, headers)
+            if not interleaved:
+                interleaved = True
+                lib.reviewers.append({"sub": "u_e", "required": False})
+            return status, body
+
+        backend.routes[f"GET {DESIGN}"] = get_with_concurrent_edit
+        before_writes = len(write_calls())
+        ok = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": next_requested, "expected_version": version, "expected_reviewers": seen_roster,
+        })
+        backend.routes[f"GET {DESIGN}"] = base_get
+        assert ok.status_code == 200, ok.text
+        assert write_calls()[before_writes:] == [f"PUT {DESIGN}/permissions/u_new", f"DELETE {DESIGN}/reviewers/u_a"]
+        assert sorted((r["sub"], r["required"]) for r in lib.reviewers) == sorted([
+            ("u_new", True), ("u_c", True), ("u_b", False), ("u_d", False), ("u_e", False),
+        ])
+
+        # A reviewer who answered after the caller looked keeps their place: the roster and the version still match.
+        for answer in ("approved", "asked for changes"):
+            if answer == "approved":
+                lib.sign_offs.append({"sub": "u_c", "rev": lib.rev, "at": 5.0})
+            else:
+                lib.sign_offs.pop()
+                lib.threads.append({"id": 90, "kind": "comment", "rev": lib.rev, "author": "u_c", "text": "Not yet",
+                                    "anchor": {"kind": "doc"}, "status": "open", "at": 6.0, "replies": []})
+            before_writes = len(write_calls())
+            answered = app.post(f"/v1/plans/{pid}/reviewers", json={
+                "reviewers": [r for r in lib.reviewers if r["sub"] != "u_c"] + [{"sub": "u_a", "required": True}],
+                "expected_version": version, "expected_reviewers": list(lib.reviewers),
+            })
+            assert (answered.status_code, len(write_calls())) == (409, before_writes), answer
+        lib.threads.pop()
+
+        # A second window replacing the same reviewer, and an approval landing while the replacement is added.
+        roster = list(lib.reviewers)
+        swap = {"expected_version": version, "expected_reviewers": roster}
+        others = [r for r in roster if r["sub"] != "u_c"]
+        put_replacement = backend.routes[f"PUT {DESIGN}/permissions/u_a"]
+        second = []
+
+        def meanwhile(form, headers):
+            second.append(app.post(f"/v1/plans/{pid}/reviewers", json={
+                "reviewers": [*others, {"sub": "u_f", "required": True}], **swap}))
+            second.append(app.put(f"/v1/plans/{pid}/reviewers/u_c", json={"required": False}))
+            second.append(app.delete(f"/v1/plans/{pid}/reviewers/u_b"))
+            # The Share panel's own routes.
+            second.append(app.put(f"/v1/plans/{pid}/people/u_c/sign-off", json={"must": False}))
+            second.append(app.delete(f"/v1/plans/{pid}/people/u_b"))
+            # Whole lists: a save that says nothing of what it saw, one with a share, and one still owed.
+            second.append(app.post(f"/v1/plans/{pid}/reviewers", json={"reviewers": others}))
+            second.append(app.post(f"/v1/plans/{pid}/share", json={"scope": TEAM, "reviewers": others}))
+            with db.tx() as c:
+                c.execute("UPDATE plan_shares SET reviewers_wanted=? WHERE plan_id=?", (json.dumps(others), pid))
+            assert not sd.try_send_wanted_reviewers(db, pid, **net)
+            lib.sign_offs.append({"sub": "u_c", "rev": lib.rev, "at": 7.0})
+            return put_replacement(form, headers)
+
+        backend.routes[f"PUT {DESIGN}/permissions/u_a"] = meanwhile
+        before_writes = len(write_calls())
+        overtaken = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": [*others, {"sub": "u_a", "required": True}], **swap})
+        backend.routes[f"PUT {DESIGN}/permissions/u_a"] = put_replacement
+        assert [r.status_code for r in second] == [409] * 7
+        # The one added stays asked beside the one who answered: said so, and kept here as the Library has it.
+        assert (overtaken.status_code, overtaken.json()["error"]["code"]) == (409, "partly_changed")
+        review = db.conn.execute("SELECT review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()["review"]
+        assert sd._roster_key(sd._listed(review)) == sd._roster_key([*roster, {"sub": "u_a", "required": True}])
+        assert write_calls()[before_writes:] == [f"PUT {DESIGN}/permissions/u_a"]
+        assert sd.link(db, pid)["reviewers_wanted"] is not None
+        with db.tx() as c:
+            c.execute("UPDATE plan_shares SET reviewers_wanted=NULL WHERE plan_id=?", (pid,))
+        assert "u_c" in [r["sub"] for r in lib.reviewers]
+        lib.reviewers, lib.sign_offs = roster, []
+
+        # A newer version reaching the Library during any one of the writes stops the ones after it.
+        added = [{"sub": "u_a", "required": True}, {"sub": "u_f", "required": True}]
+        fewer = [r for r in others if r["sub"] != "u_b"]
+        steps = [f"PUT {DESIGN}/permissions/u_a", f"PUT {DESIGN}/permissions/u_f",
+                 f"DELETE {DESIGN}/reviewers/u_b", f"DELETE {DESIGN}/reviewers/u_c"]
+        rev = lib.rev
+        for i, step in enumerate(steps[:-1]):
+            write = backend.routes[step]
+
+            def newer_version(form, headers, write=write):
+                lib.rev = rev + 1
+                return write(form, headers)
+
+            backend.routes[step] = newer_version
+            lib.reviewers = list(roster)
+            before_writes = len(write_calls())
+            overtaken = app.post(f"/v1/plans/{pid}/reviewers", json={"reviewers": [*fewer, *added], **swap})
+            backend.routes[step] = write
+            made = write_calls()[before_writes:]
+            assert (overtaken.status_code, len(made), made[-1]) == (409, i + 1, step)
+            lib.reviewers, lib.rev = list(roster), rev
+
+        # A Library too old for {sign_off} refuses it; an answer landing by then stops the older grant too.
+        def refuse_sign_off(form, headers):
+            if "sign_off" not in form:
+                return put_replacement({"sign_off": "required"}, headers)
+            lib.sign_offs.append({"sub": "u_c", "rev": lib.rev, "at": 8.0})
+            return 422, {"error": "invalid_request"}
+
+        backend.routes[f"PUT {DESIGN}/permissions/u_a"] = refuse_sign_off
+        before_writes = len(write_calls())
+        overtaken = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": [*others, {"sub": "u_a", "required": True}], **swap})
+        backend.routes[f"PUT {DESIGN}/permissions/u_a"] = put_replacement
+        assert (overtaken.status_code, len(write_calls()) - before_writes, lib.reviewers) == (409, 1, roster)
+        lib.sign_offs.pop()
+
+        # 3. Owner withdraws the ask locally between read and write: refused before staging on the draft or writing.
+        current_roster = list(lib.reviewers)
+        plans.withdraw_ask(db, pid, version, by=plan_docs.PERSON)
+        assert plans.is_quiet(db, pid)
+        before_writes = len(write_calls())
+        withdrawn = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": requested, "expected_version": version, "expected_reviewers": current_roster,
+        })
+        assert withdrawn.status_code == 409, withdrawn.text
+        assert withdrawn.json()["error"]["code"] == "stale"
+        assert sd.link(db, pid)["reviewers_wanted"] is None
+        assert len(write_calls()) == before_writes
+
+        # 4. Ask withdrawn remotely at the Library before local sync: refused before granting, staging or writing.
+        lib.freeze()
+        sd.sync(db, pid, **net)
+        version2 = db.latest_plan_version(pid)["version"]
+        lib.withdraw({"rev": lib.frozen}, {})
+        before_writes = len(write_calls())
+        remote_withdrawn = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": requested, "expected_version": version2, "expected_reviewers": current_roster,
+        })
+        assert remote_withdrawn.status_code == 409, remote_withdrawn.text
+        assert remote_withdrawn.json()["error"]["code"] == "stale"
+        assert sd.link(db, pid)["reviewers_wanted"] is None
+        assert len(write_calls()) == before_writes
+
+        # 5. A new draft can't open between the version check and the write: the replacement holds the plan.
+        sd.sync(db, pid, **net)
+        lib.freeze()
+        sd.sync(db, pid, **net)
+        latest3 = db.latest_plan_version(pid)
+        assert latest3["library_rev"] == lib.frozen
+        version3 = latest3["version"]
+        real_is_quiet = plans.is_quiet
+        opened = False
+
+        def open_draft_before_quiet(check_db, check_pid):
+            nonlocal opened
+            if not opened and check_pid == pid:
+                opened = True
+                with pytest.raises(ServiceError):
+                    plans.start_draft(check_db, pid, author=plan_docs.PERSON)
+            return real_is_quiet(check_db, check_pid)
+
+        monkeypatch.setattr(plans, "is_quiet", open_draft_before_quiet)
+        before_writes = len(write_calls())
+        draft_opened = app.post(f"/v1/plans/{pid}/reviewers", json={
+            "reviewers": requested, "expected_version": version3, "expected_reviewers": current_roster,
+        })
+        monkeypatch.setattr(plans, "is_quiet", real_is_quiet)
+        assert opened
+        assert draft_opened.status_code == 200, draft_opened.text
+        assert not plans.is_quiet(db, pid)
+        assert len(write_calls()) > before_writes
 
 
 def test_an_interrupted_share_or_send_keeps_one_document_and_one_revision(db, parts, backend):

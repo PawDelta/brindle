@@ -559,6 +559,8 @@ export interface GoalEnabledAck {
 }
 
 export interface Meta {
+  /* This daemon has the library plan-parts routes; absent on older API-compatible engines. */
+  plan_parts?: boolean;
   visuals?: boolean;
   model_choice_input_terms?: string[];
   /* The engine takes the session message box's messages (the /agents/{id}/chat routes): the app shows
@@ -816,6 +818,11 @@ export interface KbHit {
 export interface PlanReviewerChoice {
   sub: string;
   required: boolean;
+}
+
+export interface PlanReviewersExpectation {
+  expectedVersion?: number;
+  expectedReviewers?: PlanReviewerChoice[];
 }
 
 export interface LibraryPerson {
@@ -1191,6 +1198,8 @@ export interface AnalysisDocDetail extends AnalysisDoc {
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
     can_edit?: boolean; can_comment?: boolean;
+    /* What the Library offers for this design ("plan_parts": its parts can be shared out). */
+    features?: string[];
     /* Every version frozen so far, and the newest one's number. */
     versions?: DesignVersion[]; latest_version?: number;
     /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */
@@ -2634,14 +2643,14 @@ export class DaemonClient {
     return this.get<{ photo: string | null }>(`/chat/people/${encodeURIComponent(sub)}/photo`, expectedAccount(account));
   }
 
-  /* This machine's checkouts with a chat address (UC-70: one suggested channel per address). */
+  /* This machine's checkouts with a chat address: which channel, if any, holds a session's repository. */
   chatRepos(account?: ChatAccount) {
     return this.get<{ repos: ChatRepoDTO[] }>("/chat/repos", expectedAccount(account));
   }
 
-  /* Search on this device's cache alone (`source: "device"`). */
-  chatSearch(q: string, query: ChatSearchFilters & { limit?: number } = {}, account?: ChatAccount) {
-    return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query, ...expectedAccount(account) });
+  /* Search this device's cache; `server: 1` asks the team server first (`source` says which answered). */
+  chatSearch(q: string, query: ChatSearchFilters & { limit?: number; server?: 1 } = {}, account?: ChatAccount) {
+    return this.get<{ hits: ChatHitDTO[]; source: "device" | "server" }>("/chat/search", { q, ...query, ...expectedAccount(account) });
   }
 
   chatDiscard(conv: string, clientId: string, account?: ChatAccount) {
@@ -3226,8 +3235,12 @@ export class DaemonClient {
     return this.post<Plan & { access?: ShareAccess | null }>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers, access, only_if_exists: onlyIfExists, include_access: includeAccess || undefined });
   }
 
-  setPlanReviewers(id: string, reviewers: PlanReviewerChoice[]) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/reviewers`, { reviewers });
+  setPlanReviewers(id: string, reviewers: PlanReviewerChoice[], expect: PlanReviewersExpectation = {}) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/reviewers`, {
+      reviewers,
+      ...(expect.expectedVersion !== undefined ? { expected_version: expect.expectedVersion } : {}),
+      ...(expect.expectedReviewers !== undefined ? { expected_reviewers: expect.expectedReviewers } : {}),
+    });
   }
 
   planPeople(id: string, query: PeopleQuery = {}) {
@@ -3296,8 +3309,8 @@ export class DaemonClient {
     return this.get<ShareAccess>(`/library/designs/${encodeURIComponent(id)}/access`, { repo });
   }
 
-  inviteDesignPerson(id: string, sub: string, access: ShareAccessLevel, signOff: boolean, repo?: string) {
-    return this.post<SharedDesign>(`/library/designs/${encodeURIComponent(id)}/people`, { sub, access, sign_off: signOff, ...(repo ? { repo } : {}) });
+  inviteDesignPerson(id: string, sub: string, access: ShareAccessLevel, signOff: boolean, repo?: string, account?: ChatAccount) {
+    return this.post<SharedDesign>(`/library/designs/${encodeURIComponent(id)}/people`, { sub, access, sign_off: signOff, ...(repo ? { repo } : {}) }, expectedAccount(account));
   }
 
   setDesignPersonAccess(id: string, sub: string, access: ShareAccessLevel, repo?: string) {
@@ -3336,6 +3349,22 @@ export class DaemonClient {
   /* Claims the build at `rev`, imports the approved plan and starts its session (`plan_id`, `session`). */
   buildFromBoard(docId: string, rev: number) {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/build`, { rev });
+  }
+
+  /* Parts of a plan several people build: takes the named ones, or with none named every part nobody
+     has, and starts their work here as Build does. `rev` is the parts' own (PlanPartsDTO). */
+  takeParts(docId: string, rev: number, parts?: string[]) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/parts/take`, { rev, ...(parts ? { parts } : {}) });
+  }
+
+  /* `stopWorkers` answers a 409 "task_running": the parts' own workers are stopped first. */
+  putBackParts(docId: string, parts: string[], stopWorkers = false) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/parts/put-back`, { parts, ...(stopWorkers ? { stop_workers: true } : {}) });
+  }
+
+  /* Asks the teammate `to`, in conversation `conv`, to take over parts held here; they move once accepted. */
+  offerParts(docId: string, parts: string[], to: string, conv: string) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/parts/offer`, { parts, to, conv });
   }
 
   releasePlan(docId: string, options: PlanHandOver & { note?: string } = {}) {

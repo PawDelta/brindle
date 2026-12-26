@@ -133,3 +133,41 @@ def test_background_sync_covers_the_approved_plans_this_account_builds(db, sessi
     mine = builder == "me"
     assert synced == ([pid] if mine else [])
     assert [b["workers"] for _, _, b in sent] == ([[{"id": "schema", "state": "working"}]] if mine else [])
+
+
+@pytest.mark.parametrize("claimed", [
+    pytest.param(1, marks=pytest.mark.variant(
+        "this copy builds a newer version than the claim (its Build couldn't reach the Library): the next sync must "
+        "claim it, and nothing be reported under the old claim before")),
+    pytest.param(3, marks=pytest.mark.variant(
+        "another copy builds a newer version: this one must neither report its own work under that claim, which "
+        "shipped the new version, nor claim the build back"))])
+def test_a_copy_reports_only_on_the_version_it_builds(db, session, monkeypatch, claimed):
+    boss, _ = session
+    pid, block, _task = _building(db, boss, "me")
+    signed = [{"sub": "me", "rev": 2, "at": 5.0}]
+    block["build"]["rev"] = claimed
+    with db.tx() as c:
+        c.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=?", (pid,))
+        c.execute("UPDATE plan_shares SET review=json_set(review, '$.build.rev', ?, '$.sign_offs', json(?))"
+                  " WHERE plan_id=?", (claimed, json.dumps(signed), pid))
+    sent = _server(monkeypatch, [])
+    assert plan_progress.sweep(db, "me") == 0 and sent == []
+    if claimed == 3:        # nor a copy approved here and built only on another machine
+        with db.tx() as c:
+            c.execute("UPDATE plan_versions SET state='approved' WHERE plan_id=?", (pid,))
+        assert plan_progress.sweep(db, "me") == 0 and sent == [] and not po._holds_build(db, pid)
+        with db.tx() as c:
+            c.execute("UPDATE plan_versions SET state='building' WHERE plan_id=?", (pid,))
+
+    moved = {**block, "build": {**block["build"], "rev": 2, "at": block["build"]["at"] + 1}}
+    monkeypatch.setattr(po, "share_repo_key", lambda p, **kw: None)
+    monkeypatch.setattr(po, "_key_missing", lambda *a, **kw: False)
+    sent = _server(monkeypatch, [(200, {"ownership": moved})] * 3)
+    po.at_sync(db, pid, {"ownership": block})
+
+    if claimed == 3:
+        assert sent == []
+        return
+    assert [(path.rsplit("/", 1)[1], body.get("rev"), body.get("claim")) for _, path, body in sent] == [
+        ("build", 2, None), ("progress", None, moved["build"]["at"]), ("sync", None, None)]

@@ -44,13 +44,21 @@ export function liveWorkers(members: AgentDTO[], alive: Record<string, boolean>)
   return members.filter((a) => !isPastWorker(a) && a.mode !== "interactive" && !STOPPED.has(a.status) && alive[a.id] !== false).length;
 }
 
+/* A list's agents by id, built once: callers ask rootOf about every agent of one list. */
+const indexes = new WeakMap<AgentDTO[], Map<string, AgentDTO>>();
+function indexOf(agents: AgentDTO[]): Map<string, AgentDTO> {
+  let byId = indexes.get(agents);
+  if (!byId) indexes.set(agents, byId = new Map(agents.map((a) => [a.id, a])));
+  return byId;
+}
+
 /* The session an agent belongs to: the top of its parent chain in the
    snapshot (itself when it has no parent), or null when it isn't in it.
    `hidden` (store/sessions.tsx) carries the parents of agents the snapshot
    leaves out (closed ones), so the chain crosses them, as the sidebar's
-   tree does. */
+   tree does. `agents` is not changed after the first call. */
 export function rootOf(agents: AgentDTO[], id: string, hidden: Record<string, string | null> = {}): string | null {
-  const byId = new Map<string, AgentDTO>(agents.map((a) => [a.id, a]));
+  const byId = indexOf(agents);
   const seen = new Set<string>();
   const start = byId.get(id);
   if (!start) return null;
@@ -117,13 +125,28 @@ export function awaitingReview(a: AgentDTO, ws: ReviewFields): string | null {
   return ws.review === "changes" ? "changes requested" : "to review";
 }
 
-/* service/inbox.py needs_you: why a person must act on the agent's row, or null. */
+/* Review states that move on by themselves (pipeline.review_state): checks, a reviewer, or its turn for one. */
+const MOVES_ON = /^(waiting for checks|checks (running|waiting for room)|reviewer running|pending$)/;
+
+/* service/inbox.py needs_you: why a person must act on the agent's row, or null. With autopilot the supervisor
+   reviews, unless the engine says it needs the person ("needs you: ..."). */
 export function needsYouReason(a: AgentDTO, ws: ReviewFields): string | null {
   if (a.status === "waiting") return "needs you";
   if (a.status === "failed") return "credentials need attention";
   if (ws.asking === a.id) return "has a question";
-  return ws.autopilot ? null : awaitingReview(a, ws);
+  const review = awaitingReview(a, ws);
+  if (!review || MOVES_ON.test(review)) return null;
+  return !ws.autopilot || review.startsWith("needs you:") ? review : null;
 }
+
+/* The status its row reads by: stopped on a refused sign-in, it waits on the person like one at a prompt.
+   Any other failure, or one with no reason given (an older brindle), stays stopped. */
+export const shownStatus = (a: Pick<AgentDTO, "status" | "failed_why">): string =>
+  a.status === "failed" && a.failed_why === "auth" ? "waiting" : a.status;
+
+/* Reported, with nothing left to review: whatever its process does now, its work is over. */
+export const isFinished = (a: AgentDTO, ws: ReviewFields): boolean =>
+  a.status === "done" || (!!a.reported && !["processing", "starting", "waiting"].includes(a.status) && ws.asking !== a.id && !awaitingReview(a, ws));
 
 /* The agent's row as the CLI draws it: "● working", "◆ needs you", "◇ to review" ... */
 export function cliStatus(a: AgentDTO, ws: ReviewFields, alive?: boolean): CliStatus {
@@ -131,7 +154,8 @@ export function cliStatus(a: AgentDTO, ws: ReviewFields, alive?: boolean): CliSt
   const status = alive === false && !STOPPED.has(a.status) ? "exited" : a.status;
   let [glyph, label, style] = STATUS_LABEL[status] ?? ["·", status, "normal" as CliStyle];
   if (status === "idle" && a.reported) [glyph, label] = ["✓", "done"];
-  const reason = needsYouReason(a, ws);
+  // A prompt whose process is gone can't be answered.
+  const reason = status === "exited" && a.status === "waiting" ? null : needsYouReason(a, ws);
   if (reason) return { glyph: "◆", label: reason, style: "alert", needs: true };
   const review = awaitingReview(a, ws);
   if (review) return { glyph: "◇", label: review, style: "dim", needs: false };

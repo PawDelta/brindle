@@ -712,6 +712,7 @@ _BASE_ROLES = {"developer": "developer", "reviewer": "reviewer", "supervisor": "
 _LEGACY_ROLE = re.compile(r"^(developer|reviewer)(?:-|$)")
 
 
+@_request_cached
 def base_role(name: str, repo_root: str | None = None) -> str | None:
     """The role ``name`` works in: developer, reviewer, supervisor, helper
     (brindle's coordinator and subagent) or a custom role. It is the

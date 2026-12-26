@@ -16,6 +16,7 @@ import { StoreContext } from "../../store/useStore";
 import { useRequestAccess } from "../Library/useRequestAccess";
 import { attachmentDetails, attachmentLabel, attachmentLine, attachmentLink, attachmentTitle } from "./attachmentStyles";
 import { LibraryCard } from "./LibraryCard";
+import { ShareLinkedPlan, useChatPeople } from "./people";
 
 export interface MessageAttachmentsProps {
   message: ChatPostDTO;
@@ -94,39 +95,45 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
 
 const noSubscribe = () => () => {};
 
-function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void }) {
+function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void; author?: string }) {
   const { doc, title, kind, stage: postedStage } = shown;
+  const channel = useChatPeople();
   const store = useContext(StoreContext);
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const fresh = () => !!(store && account && chatAccountFresh(store.getState().chat, account));
   const current = useSyncExternalStore(store?.subscribe ?? noSubscribe, fresh);
   const generation = useLibraryDocChanges(doc);
   const [details, setDetails] = useState<{
-    link: ChatLibraryLinkDTO; client: DaemonClient; generation: number; review?: ChatLibraryReviewDTO | null;
+    link: ChatLibraryLinkDTO; client: DaemonClient; review?: ChatLibraryReviewDTO | null;
   }>();
-  // A plan the person can't open stays closed until a newer answer says otherwise.
-  const latest = current && details?.client === client
-    && (details.generation === generation || details.link.access === false) ? details : undefined;
+  // Keep the current card and its focused controls mounted while the same account reads again.
+  const latest = current && details?.client === client && details.link.doc === doc ? details : undefined;
   const access = latest && (latest.link.access ?? true);
   const postedPlan = kind === "plan" || (!!postedStage && kind !== "decision" && kind !== "backlog_item");
   const link = { doc, title: latest?.link.title ?? title, kind: latest?.link.kind ?? kind,
     access, stage: access ? latest?.link.stage : undefined };
   const request = useRequestAccess(client, doc, account, fresh);
   useEffect(() => {
-    setDetails((previous) => current && previous?.client === client && previous.link.access === false ? previous : undefined);
-    if (!current || !store || !account) return;
+    if (!current || !store || !account) {
+      setDetails(undefined);
+      return;
+    }
     let live = true;
+    const freshRead = () => live && chatAccountFresh(store.getState().chat, account)
+      && (store.getState().libraryDocChanges.get(doc) ?? 0) === generation;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
-      if (!live || !chatAccountFresh(store.getState().chat, account) ||
-        (store.getState().libraryDocChanges.get(doc) ?? 0) !== generation) return;
+      if (!freshRead()) return;
       const link = got.links.find((l) => l.doc === doc);
-      setDetails((previous) => ({ link: link ?? { ...previous?.link, doc, access: false }, client, generation,
+      setDetails((previous) => ({ link: link ?? { ...previous?.link, doc, access: false }, client,
         review: link && link.access !== false ? got.review : undefined }));
-    }, () => undefined);
+    }, () => {
+      if (freshRead()) setDetails((previous) => previous?.link.access === false ? previous : undefined);
+    });
     return () => { live = false; };
   }, [client, doc, generation, store, account, current]);
   return (
-    <LibraryCard link={link} postedPlan={postedPlan} me={account?.sub} review={latest?.review} request={request}
+    <LibraryCard link={link} postedPlan={postedPlan} inChannel={!!channel?.channel} me={account?.sub} review={latest?.review} request={request}
+      share={channel?.channel && access && author === account?.sub && <ShareLinkedPlan client={client} conv={channel.conv} doc={doc} />}
       onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
 }
@@ -139,7 +146,7 @@ export function MessageAttachments({ message, client, navigate }: MessageAttachm
     <div data-testid="message-attachments">
       {files.length > 0 && <ul>{files.map((f) => <FileChip key={f.file} client={client}
         file={{ ...f, masked: f.masked || noted(message.text, f.name) }} />)}</ul>}
-      {library.map((l) => <Library key={l.doc} shown={l} client={client} navigate={navigate} />)}
+      {library.map((l) => <Library key={l.doc} shown={l} client={client} navigate={navigate} author={message.by?.sub} />)}
     </div>
   );
 }

@@ -43,6 +43,10 @@ export const title = "text-[22px] font-semibold tracking-[-0.015em]";
 export const lede = "text-sm text-ink-2";
 export const h2 = "text-[15px] font-semibold";
 export const label = "text-xs font-medium uppercase tracking-wider text-ink-3";
+/* A tool in the sidebar's foot (Terminal, Settings): a 28px icon with no edge, named in its tooltip, on a soft ground under the pointer. */
+export const FOOT_TOOL = "inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-50";
+/* Shared tooltip styling. Each trigger controls placement and visibility. */
+export const TIP = "absolute z-20 w-max max-w-[260px] whitespace-normal rounded-md border border-line-strong bg-surface px-2.5 font-sans text-[12px] leading-[1.6] text-ink shadow-lg";
 /* Code and identifiers in running text. */
 export const mono = "font-mono text-[13px]";
 /* A small status pill: its tone in the text beside a dot in that tone,

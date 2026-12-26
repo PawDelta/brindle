@@ -291,9 +291,11 @@ def _shared_panes(db: DB) -> tuple[Any, dict[str, str]]:
 
 @_read_json
 def list_sessions(db: DB, request: Request) -> Any:
+    from brindle.provider_switch import quota_wait
+
     repo = _need_repo(request)
     panes, owners = _shared_panes(db)
-    live = [SessionDTO.from_agent(s.root, s.goal).to_json() for s in sessions.live(db, repo, panes, owners)]
+    live = [SessionDTO.from_agent(s.root, s.goal, quota_wait(db, s.root.id)).to_json() for s in sessions.live(db, repo, panes, owners)]
     paused = [SessionDTO.from_agent(s.root, sessions.goal_line(db, s.root)).to_json()
               for s in sessions.paused(db, repo, panes, owners) if s.root.dismissed_at is None]
     listed = {row["id"]: row for row in live + paused}

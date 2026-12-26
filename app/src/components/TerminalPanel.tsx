@@ -26,8 +26,10 @@ import type { SessionDTO, WorkspaceDTO } from "../api/schema";
 import { plain } from "../api/wording";
 import { readLastSession, type Route } from "../routes";
 import { chatContrast, chatTheme } from "../screens/Session/Chat/ChatPane";
+import { TerminalToolIcon } from "./placeIcons";
 import { PtyTerminal } from "./PtyTerminal";
 import { RECONNECTING } from "./ReconnectOverlay";
+import { FOOT_TOOL } from "./ui";
 import { useAppTheme } from "./useAppTheme";
 
 /* Where a shell opened now would start: the repo (its root and name), the
@@ -292,18 +294,25 @@ export function TerminalProvider({ client, here, children }: { client: DaemonCli
 
 export const useTerminals = () => useContext(TerminalContext);
 
-/* The status line's ">_ Terminal ⌃`": lit while the panel is open. In the sidebar's foot (`footLabel`), the label goes once the foot is narrower than 200px: only ">_" is left, still named "Terminal". */
-export function TerminalToggle({ footLabel = false }: { footLabel?: boolean }) {
+/* The status line's ">_ Terminal ⌃`": lit while the panel is open. In the sidebar's foot (`foot`) it is one of the
+   foot's tools, an icon named "Terminal". */
+export function TerminalToggle({ foot = false }: { foot?: boolean }) {
   const terminals = useTerminals();
   if (!terminals) return null;
   const { open, toggle, here } = terminals;
-  const label = footLabel ? "hidden @[200px]/foot:inline" : undefined;
+  if (foot) {
+    return (
+      <button type="button" className={`${FOOT_TOOL} ${open ? "bg-here text-ink" : ""}`} aria-pressed={open} aria-label="Terminal" disabled={!here}
+        title="Show or hide the Terminal (⌃`)" data-testid="terminal-toggle" onClick={toggle}>
+        <TerminalToolIcon className={open ? "" : "text-ink-3"} />
+      </button>
+    );
+  }
   return (
     <button
       type="button"
       className={`ml-auto inline-flex h-5 flex-none items-center gap-1.5 rounded-md border pl-1.5 pr-[7px] text-[11.5px] disabled:opacity-50 ${open ? "border-line-strong bg-here text-ink" : "border-line text-ink-3 hover:border-ink-3 hover:text-ink"}`}
       aria-pressed={open}
-      aria-label={footLabel ? "Terminal" : undefined}
       disabled={!here}
       title="Show or hide the Terminal (⌃`)"
       data-testid="terminal-toggle"
@@ -312,8 +321,8 @@ export function TerminalToggle({ footLabel = false }: { footLabel?: boolean }) {
       <span className={`font-mono text-[10.5px] font-bold tracking-[-0.04em]`} aria-hidden>
         &gt;_
       </span>
-      <span className={label}>Terminal</span>
-      <span className={`font-mono text-[10px] opacity-[var(--dim)] ${label ?? ""}`} aria-hidden>
+      <span>Terminal</span>
+      <span className="font-mono text-[10px] opacity-[var(--dim)]" aria-hidden>
         ⌃`
       </span>
     </button>

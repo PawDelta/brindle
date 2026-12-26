@@ -35,7 +35,7 @@ async function mountDot(session: SessionDTO, goal: GoalDTO | null = null) {
       { daemon: true, providers: true },
     ),
   );
-  const dot = await screen.findByRole("button", { name: "Hide sup1's agents" });
+  const dot = await screen.findByTestId("session-mark");
   const withStatus = (status: string) => act(() => store.dispatch({ type: "snapshot", workspaces: [{ ...root, agents: [{ ...root.agents![0], status }] }] }));
   return { dot, withStatus };
 }

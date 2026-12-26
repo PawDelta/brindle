@@ -173,7 +173,7 @@ def test_change_request_reaches_the_authors_inbox_without_a_local_plan(db, lib, 
 
     # On the author's account the notice reaches the Inbox even without a local plan.
     monkeypatch.setattr(inbox_team, "_seen", {})
-    monkeypatch.setattr(inbox, "_my_sub", lambda: lib.author)
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (lib.author, None))
     monkeypatch.setattr(review_queue, "account", lambda *_: (auth.Client(None, lib.calls), lib.author, "tok"))
     lib.calls.routes[f"GET {inbox_team.FEED}"] = lambda *_: (200, {"items": notices})
     inbox_team.poll(db)
@@ -362,6 +362,26 @@ def test_a_link_opens_the_shared_design_with_the_accounts_own_rights_or_not_at_a
     gone = app.post("/v1/share-links/design", json={"token": token})
     assert (gone.status_code, gone.json()["error"]["code"]) == (404, "not_found")
     assert not db.conn.execute("SELECT 1 FROM plan_shares").fetchone()
+
+
+def test_chat_plan_invite_is_only_written_for_the_expected_account(lib, app, monkeypatch):
+    _, store = ad._session()
+    monkeypatch.setattr(credentials, "default_store", lambda: store)
+
+    def share(form, headers):
+        lib.permissions[form["scope"]["id"]] = {"can_edit": form["access"] == "edit",
+                                                   "can_comment": form["access"] != "view"}
+        return 200, {"design": lib.view()}
+
+    lib.calls.routes[f"POST /analysis-docs/{DOC}/share"] = share
+    url = f"/v1/library/designs/{DOC}/people"
+    invite = {"sub": "u_teammate", "access": "view", "sign_off": False}
+    old = app.post(url, params={"expected_org": "org_other", "expected_sub": "user_1"}, json=invite)
+    assert old.status_code == 409 and "u_teammate" not in lib.permissions
+
+    current = app.post(url, params={"expected_org": "org_1", "expected_sub": "user_1"}, json=invite)
+    assert current.status_code == 200, current.json()
+    assert lib.permissions["u_teammate"] == {"can_edit": False, "can_comment": False}
 
 
 def test_ask_the_supervisor_goes_by_doc_and_thread_after_the_reply(lib, app, monkeypatch):

@@ -16,4 +16,6 @@ The source supervisor's ID keys the switch claim in `session_switches`. Repeated
 
 After an interruption before transfer, a new switch checks that the source still owns the session. It releases the untransferred claim and quarantines any abandoned staged supervisor with its handoff prompt. After transfer, the receipt stays open until every intended member has resumed or finished. A missing checkout is reported by agent ID and can be restored before replay. If launch billing changes, selecting the destination again with a fresh billing preview authorizes the pending launches. Restoring the originally approved credentials and resuming normally can also complete the receipt.
 
+The session is paused for the whole switch, so a message sent meanwhile is queued rather than refused. It moves with the work, or stays with the source if the switch fails. A message sent to the source afterwards goes to its successor.
+
 The provider pin follows the current supervisor through a branch handover. Assignments, queued tasks, reviews and quota replacements resolve it through the caller's current root. Choosing another provider, including the original one, starts another manual switch from that root. Manual switches use no quota hops and create no automatic return offer.

@@ -1277,7 +1277,7 @@ SECTIONS: dict[str, Callable[[Run], None]] = {
 }
 
 
-# -- c1: the chat screens' server half (UC-10, UC-11, UC-12, UC-35, UC-70) and l2's add control (UC-38) -------
+# -- c1: the chat screens' server half (UC-10, UC-11, UC-12, UC-35) and l2's add control (UC-38) -------
 
 
 class C1:
@@ -1460,9 +1460,9 @@ def c1_direct(c: C1) -> str:
             f"group {group['conv'][:6]}… for {people}; the admin gets 404 on one they are not in")
 
 
-def c1_suggested(c: C1) -> str:
-    """UC-70: a project under a root address no channel links has no channel until someone accepts the card;
-    accepting is the app's create then link (CreateChannel with `suggested`), and every member then has it."""
+def c1_project_channel(c: C1) -> str:
+    """A project no channel links gets one when a person creates a channel and links it: the link is taken right
+    after the create, and only that channel has it."""
     address = "github.com/acme-search/search-infra"
     root = c.checkout("search-infra", address)
 
@@ -1471,14 +1471,14 @@ def c1_suggested(c: C1) -> str:
         return [r["conv"] for r in rows if address in [link["address"] for link in r.get("links") or []]]
 
     if linking():
-        raise Failed(f"a channel links {address} before anyone accepted: {linking()}")
+        raise Failed(f"a channel links {address} before anyone linked it: {linking()}")
     made = c.owner.api("POST", "/chat/conversations", {"type": "channel", "name": "search-infra", "visibility": "open", "members": []})
     linked = c.owner.api("PUT", f"/chat/conversations/{made['conv']}/links", {"repos": [str(root)], "if_version": made.get("version")})
     if [link["address"] for link in linked.get("links") or []] != [address]:
-        raise Failed(f"the accepted channel does not link the project: {linked.get('links')}")
-    look(f"the accepted channel, and only it, to link {address} on the owner's device",
+        raise Failed(f"the new channel does not link the project: {linked.get('links')}")
+    look(f"the new channel, and only it, to link {address} on the owner's device",
          lambda: linking() == [made["conv"]], step=SERVER_STEP)
-    return f"no channel linked {address} until accepted; then #search-infra links it"
+    return f"no channel linked {address} until #search-infra was created and linked to it"
 
 
 def c1_library_link(c: C1) -> str:
@@ -1504,7 +1504,7 @@ def c1_library_link(c: C1) -> str:
 
 def section_c1(run: Run) -> None:
     """J1, c1 (and l2's add control): creating a channel, Members, direct and group conversations, the channel
-    header's links and the suggested channel, through the daemons' own chat routes (routes_chat.py) and the
+    header's links and a new channel's project, through the daemons' own chat routes (routes_chat.py) and the
     server code; the server's own answer is read as each person to say who may read what."""
     c = C1(run)
     if not run.check("c1", "a third person joins the organization, outside every conversation", lambda: c1_third_person(c)):
@@ -1516,7 +1516,7 @@ def section_c1(run: Run) -> None:
                   lambda: c1_members_add(c))
     run.check("c1", "direct and group conversations are read only by their people, an admin included (UC-35)",
               lambda: c1_direct(c))
-    run.check("c1", "a suggested channel exists only once accepted, and links its project (UC-70)", lambda: c1_suggested(c))
+    run.check("c1", "a channel links a project as soon as it is created", lambda: c1_project_channel(c))
     run.check("c1", "the composer's add control links a Library document into a message (UC-38)", lambda: c1_library_link(c))
 
 
@@ -1950,8 +1950,8 @@ def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, s
 DESIGN = Path(os.environ.get("BRINDLE_TEAM_CHAT_DESIGN_DIR", ROOT.parent / "brindle-design" / "team-chat"))
 SPEC = DESIGN / "spec.md"
 REPORT = DESIGN / "e2e-report.md"
-# Session transcripts and permission requests are no longer uploaded.
-REMOVED = {"UC-06", "UC-90"}
+# Session transcripts and permission requests are no longer uploaded; the sidebar no longer suggests a channel.
+REMOVED = {"UC-06", "UC-70", "UC-90"}
 USE_CASE_IDS = tuple(
     f"UC-{number:02d}"
     for first, last in ((1, 6), (10, 55), (60, 71), (80, 92))
@@ -1961,7 +1961,8 @@ USE_CASE_IDS = tuple(
 # These cases also require their mapped plan ownership and Inbox filter tests.
 REQUIRED_SUPPLEMENTARY = {"UC-50", "UC-83"}
 BROWSER = "app/e2e/chat.e2e.ts"
-B_C2 = f"{BROWSER}::c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark"
+B_C2 = (f"{BROWSER}::c2 a channel mention stays out of the Inbox, counts on Chat, opens the channel at the message "
+        "and clears its mark")
 B_B2 = (f"{BROWSER}::b2 a channel linked to Slack carries the mark and its pop-up, and a message from Slack is tagged "
         "via Slack")
 B_OFF = f"{BROWSER}::r2 with Team chat switched off for the organization, the Channels and Direct messages groups are gone"
@@ -2003,7 +2004,6 @@ ELSEWHERE: dict[str, list[str]] = {
     "UC-26": [INBOX_KINDS, "tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed"],
     "UC-27": ["tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed"],
     "UC-28": [INBOX_KINDS],
-    "UC-29": [B_C2],
     "UC-31": [INBOX_A3],
     "UC-32": [TOLD],
     "UC-33": [MARKS],
@@ -2052,8 +2052,10 @@ NOTES = [
     "locally. UC-92 says the daemon's chat routes refuse: each now answers 403 `chat_off` first "
     "(`tests/test_routes_chat.py::test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable`).",
     "**Screens the spec records as differing from the mock-up.** UC-45 and UC-88: Team rules is an entry in the "
-    "Library's rail beside Decisions, where the mock-up draws tabs. UC-87: the Library opens from the button at "
-    "the foot of the sidebar, where the app keeps it; the mock-up draws a row near the top. UC-48: Ask a teammate "
+    "Library's rail beside Decisions, where the mock-up draws tabs. UC-87: the Library is the last "
+    "place in the sidebar's rail; the mock-up draws a row near the top. UC-70: removed. The sidebar the owner "
+    "approved has no \"Create #channel\" row, so nothing suggests a channel for a project; a person creates one from "
+    "the channel list and links its repositories from Members. UC-48: Ask a teammate "
     "sends the message only; the plan's owner does not change in this build. UC-89: the settings rail "
     "and an inline status line stand where the mock-up draws tabs and toasts. No other built screen was found to "
     "differ.",
@@ -2063,8 +2065,6 @@ NOTES = [
 
 # c1's screens (and the Inbox filter, UC-83), in the app's own tests beside section c1's steps.
 SCREENS = f"{CHAT}/Chat.test.tsx::"
-SUGGESTED = [SCREENS + "c1 late_dm the suggested channel is created only when accepted, and links the project",
-             SCREENS + "c1 Not now on the suggested channel creates nothing and is remembered on this machine"]
 CREATE = SCREENS + "c1 the create control makes a private channel and Members adds a person and a team to it"
 ELSEWHERE.update({
     "UC-10": [SCREENS + "shows linked repositories and roster in the channel header and lets the signed-in person leave"],
@@ -2072,16 +2072,13 @@ ELSEWHERE.update({
     "UC-12": [CREATE],
     "UC-35": [SCREENS + "c1 a direct conversation becomes a group conversation when a third person is added from Members"],
     "UC-38": [SCREENS + "l2 the composer links a Library document and resolves mentions before sentence punctuation"],
-    "UC-70": SUGGESTED,
-    "UC-83": ["app/src/screens/Inbox/InboxQueue.test.tsx::c2 the Inbox remembers the filter last chosen, per person on "
-              "this device"],
+    "UC-83": [INBOX_KINDS],
 })
 NOTES.insert(-1,
     "**c1, found and built.** UC-35: a direct conversation's people are fixed on the server (adding to one answers "
     "422), so adding a third person from Members now starts the group conversation of all of them and opens it; the "
     "app used to call the members route the server refuses. UC-83: the Inbox filter was one setting for the device; "
-    "it is now kept per person on the device (D-13, D-95). UC-70: the sidebar suggested a channel per local "
-    "checkout; it now suggests one per root Git address, from `GET /v1/chat/repos` (D-93). A daemon cached a "
+    "it is now kept per person on the device (D-13, D-95). A daemon cached a "
     "conversation it created only when the server's member event arrived, so its creator's first send was refused "
     "for a moment (`not_a_member`); it now caches the create reply (D-92). With that, UC-35's step found that a "
     "message posted between another member's bootstrap and their new subscription reached their device only with "
@@ -2122,10 +2119,11 @@ NOTES.insert(-1,
     "needs the session the request concerns (`as`), which only the request_status verb sends, so UC-44's step "
     "sends that same act as the member.")
 
-# The Library from the sidebar's foot (UC-87) and the house style of Team chat's screens (UC-89), in the app's own
+# The Library from the sidebar's rail (UC-87) and the house style of Team chat's screens (UC-89), in the app's own
 # tests.
 ELSEWHERE.update({
-    "UC-87": [SCREENS + "c1 the Library opens from the Library button at the foot of the sidebar"],
+    "UC-87": [SCREENS + "c1 the rail opens the Library, and picking Chat from it goes back with Chat's list, not the "
+              "page's own, at %s wide"],
     "UC-89": [SCREENS + "c1 shows message times, grows the composer, confirms deletion in place and opens the settings rail"],
 })
 

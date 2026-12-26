@@ -10,7 +10,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from uuid import uuid4
 
-from brindle import airgap, bus, config
+from brindle import airgap, bus, config, inbox_team
 from brindle.db import DB
 from brindle.pro.analysis_docs import FIREWALL, Refused, firewall_refused
 from brindle.pro.auth import AuthError
@@ -24,6 +24,10 @@ _locks = [threading.Lock() for _ in range(64)]
 
 class ChatDeliveryDeferred(Exception):
     """Leave this chat row waiting and continue the delivery pass."""
+
+
+class ChatLookupUnanswered(Exception):
+    """A queued row's Library link couldn't be looked up for the moment: it and the rows after it wait."""
 
 
 class AccessLost(Refused):
@@ -191,7 +195,7 @@ def undelivered_questions(db, owner):
         "ORDER BY seq", (owner, owner)).fetchall()
 
 
-def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=None):
+def deliver(db, owner, doc, send, load, *, org_id=None, item=None, legacy=False, observed=None):
     """Persist before sending. A read can supply evidence keyed by its unconfirmed client IDs.
 
     A question (``question`` in its body) is kept with the ID the Library saved it as, so its one
@@ -332,8 +336,26 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                                  "WHERE owner=? AND doc=? AND kind='plan' AND tail=? AND seq<? AND state='refused' "
                                  "AND json_extract(payload,'$.decision') IS ? AND json_extract(payload,'$.rev') IS ?",
                                  (owner, doc, tail, row["seq"], body.get("decision"), body.get("rev")))
-                conn.execute("UPDATE plan_outbox SET state='sent', sent_at=NULL, payload=? WHERE seq=?",
-                             (json.dumps(target), row["seq"]))
+                wait_changed = False
+                requested = target.get("request_changes")
+                # The feed can write to the DB while holding its lock.
+                feed = inbox_team.review_row(owner, doc) if requested else None
+                records_review = requested or tail == "/sign-offs"
+                with (db.tx() if records_review else nullcontext(conn)) as tx:
+                    if records_review:
+                        from brindle import inbox_waiting
+
+                        if requested:
+                            wait_changed = inbox_waiting.remember_revision(
+                                tx, owner, doc, body["rev"], evidence, org_id=org_id,
+                                thread_id=target.get("thread_item"), feed=feed or {}, now=time.time())
+                        else:
+                            wait_changed = inbox_waiting.confirm_signoff(
+                                tx, owner, doc, body["rev"], evidence, org_id=org_id)
+                    tx.execute("UPDATE plan_outbox SET state='sent', sent_at=NULL, payload=? WHERE seq=?",
+                               (json.dumps(target), row["seq"]))
+                if wait_changed:
+                    bus.publish(db, inbox_team.CHANGED)
                 if tail == "/sign-offs":
                     bus.publish(db, "visual.plan_changed", doc_id=doc)
         items = _items(conn, owner, doc)
@@ -678,7 +700,7 @@ def chat_delivery_lock(db, owner, doc):
     return _locks[hash((db.path, owner, doc)) % len(_locks)]
 
 
-def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
+def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wait=True, resolve_library=None):
     """Persist before sending, then send the doc's waiting chat rows in order, one at a time.
 
     ``item`` is ``(client_id, tail, body)``, written first (one row per idempotency key: a double
@@ -690,13 +712,14 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
     ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``.
     ``ChatDeliveryDeferred`` keeps just that row waiting and the pass goes on.
     With ``only`` (an observed outbox row), send just that row if it is at the head and the lock is free;
-    return None when delivery is left to the background sender."""
+    return None when delivery is left to the background sender. ``wait=False`` also leaves a busy queue
+    to the background sender. Only that sender resolves pasted Library links before posting them."""
     conn = db.conn
     if item:
         queue_chat(db, owner, doc, item, kind=kind)
     busy = None
     lock = chat_delivery_lock(db, owner, doc)
-    if not lock.acquire(blocking=only is None):
+    if not lock.acquire(blocking=wait and only is None):
         return None
     try:
         limit = " LIMIT 1" if only is not None else ""
@@ -734,6 +757,22 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
             ).fetchone()
             if current is None:
                 continue
+            if body.pop("resolve_library", False):
+                if resolve_library is None:
+                    break
+                try:
+                    library = resolve_library(body["text"])
+                except ChatLookupUnanswered:
+                    break       # unsaved and first in line: the next pass looks it up again
+                stored = json.loads(row["payload"])
+                stored.pop("resolve_library", None)
+                if library:
+                    stored["library"] = body["library"] = library
+                # Freeze even a plain-text result before POST. The same idempotency key must carry the
+                # same payload after a lost reply, even if the Library gives a different answer by then.
+                if not conn.execute("UPDATE plan_outbox SET payload=? WHERE seq=? AND state='waiting' AND payload=?",
+                                    (json.dumps(stored), row["seq"], row["payload"])).rowcount:
+                    continue
             try:
                 reply = send(row["tail"], body) or {}
             except ChatDeliveryDeferred:
@@ -801,23 +840,33 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
                 kept |= {"masked": True, "name": body.get("name")}
             if row["tail"] == "/messages" and isinstance(reply.get("notices"), list) and reply["notices"]:
                 kept = {"notices": reply["notices"]}
+            view = reply.get("request") or {}
             launch = row["launch"]
             if launch:
                 # Distinguish a consumed intent from an old receipt that never stored local choices.
                 kept = {"launch_recorded": True}
-                view = reply.get("request") or {}
                 if (view.get("state") != "working" or view.get("request") != json.loads(launch)["request"]
                         or view.get("conv") != doc.partition("/")[2] or (view.get("to") or {}).get("sub") != owner):
                     launch = None
+            decision = None
+            if row["kind"] == "request" and (act := _ACT_TAIL.fullmatch(row["tail"])):
+                request = act[1] or act[2]
+                decision = {f"act-accept-{request}": "accepted", f"act-reject-{request}": "rejected",
+                            f"act-delete-{request}": "deleted"}.get(row["client_id"])
+                if decision:
+                    # The feed and exchange share the server clock. A receipt can arrive well after the act.
+                    for entry in reversed(view.get("exchange") or []):
+                        if (entry.get("type") == decision and (entry.get("by") or {}).get("sub") == owner
+                                and type(entry.get("at")) in (int, float)):
+                            kept["acted_at"] = entry["at"]
+                            break
             saved = conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
                                  "WHERE seq=? AND client_id=? AND state='waiting'",
                                  (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
-            if saved.rowcount and row["kind"] == "request" and not row["launch"] and (act := _ACT_TAIL.fullmatch(row["tail"])):
-                request = act[1] or act[2]
-                if row["client_id"] in (f"act-accept-{request}", f"act-reject-{request}", f"act-delete-{request}"):
-                    from brindle import inbox_team
+            if saved.rowcount and decision and (not row["launch"] or launch):
+                from brindle import inbox_team
 
-                    bus.publish(db, inbox_team.CHANGED)
+                bus.publish(db, inbox_team.CHANGED)
             if row["kind"] == "chat" and body.get("delete") and row["tail"].startswith("/messages/"):
                 from brindle import inbox_team
 

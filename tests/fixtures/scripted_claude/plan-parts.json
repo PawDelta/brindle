@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {"say": "Ready to build my parts."},
+    {"await": "input"},
+    {"say": "I have the plan brief."}
+  ]
+}

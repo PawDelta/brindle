@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { ONBOARDED_KEY } from "../api/providers";
 import { DaemonClient, type Usage } from "../api/client";
-import type { SessionDTO } from "../api/schema";
-import type { Route } from "../routes";
-import { UsageProvider } from "../store/usage";
-import { FakeDaemon, freshProviders, type DaemonData } from "../test/fakeDaemon";
+import type { Forecast, SessionDTO } from "../api/schema";
+import { when } from "../screens/Account/usage";
+import { UsageProvider, useUsage } from "../store/usage";
+import { BASE_URL, FakeDaemon, TOKEN, freshProviders, type DaemonData } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
 import { DESIGN_NOW, usageScenario, type UsageScenario } from "../test/usage";
+import { SessionUsage } from "./SessionHeader/SessionUsage";
 import { Sidebar } from "./Sidebar";
 
 vi.mock("./PtyTerminal", () => import("../test/panes"));
@@ -37,24 +38,71 @@ function app(scenario: UsageScenario, data: Partial<DaemonData> = {}) {
 
 const foot = () => screen.getByTestId("sidebar-foot");
 const usageAsked = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "GET" && r.path === "/usage").length;
-/* The button renders as a plain "Usage" before the first load lands, so finding it says nothing about its data. */
+/* The header's reading; it is not there while it has nothing to say. */
+const bar = () => screen.queryByTestId("session-usage");
+const state = () => bar()?.dataset.state ?? "none";
 const loadedReading = () =>
   waitFor(() => {
-    const reading = screen.getByTestId("profile-usage");
+    const reading = screen.getByTestId("session-usage");
     expect(reading.dataset.state).toBe("reading");
     return reading;
   });
+/* The tooltip's lines, one per provider. */
+const rows = () => screen.getAllByTestId("usage-provider");
+const row = (provider: string) => rows().find((p) => p.dataset.provider === provider);
 
-describe("the sidebar's weekly usage reading", () => {
-  it.each(["normal", "several"] as const)("sidebar foot usage line shows weekly usage and warnings, initials open Account, and theme choices live in Settings (%s)", async (scenario) => {
+/* Says when the usage read has come back, either way: only then does "nothing shown" mean anything. */
+function Settled() {
+  const { usage, error } = useUsage();
+  return usage || error != null ? <i data-testid="usage-settled" /> : null;
+}
+
+/* The agent on screen: its provider, or the whole of it; null while none is shown. */
+type Shown = string | { provider: string; route: string } | null;
+
+/* The header's reading alone, for that agent. */
+function reader(daemon: FakeDaemon, agent: Shown, { pollMs = 60_000, client: daemonClient = daemon.client(), sessionProvider }: {
+  pollMs?: number; client?: DaemonClient; sessionProvider?: string;
+} = {}) {
+  const { client, store, sync } = connectDaemon(daemon, daemonClient);
+  store.dispatch({ type: "account", account: daemon.data.account });
+  const open = vi.fn();
+  const tree = (of: Shown) => inTestContext(<><UsageProvider client={client} pollMs={pollMs}>
+          <SessionUsage repo={REPO} agent={typeof of === "string" ? { provider: of } : of} sessionProvider={sessionProvider} onOpen={open} />
+          <Settled />
+        </UsageProvider></>, { client, store }, { daemon: true, sessions: true, providers: true });
+  const view = render(tree(agent));
+  return { open, show: (of: Shown) => view.rerender(tree(of)), stop: () => sync.stop() };
+}
+const reading = (data: Partial<DaemonData>, agent: Shown = "claude", fetch?: (daemon: FakeDaemon) => typeof globalThis.fetch, sessionProvider?: string) => {
+  const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], ...data });
+  return { daemon, ...reader(daemon, agent, { client: fetch ? new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: fetch(daemon) }) : undefined, sessionProvider }) };
+};
+
+/* A provider's forecast as GET /routing carries it; a run-out time gives it one window that runs out. */
+const forecastOf = (provider: string, state: Forecast["state"], exhausts_at: number | null = null): Forecast => ({
+  provider, state, model: null, next_expiry: null, governing_window: exhausts_at ? "weekly" : null,
+  windows: exhausts_at ? [{ scope: "weekly", used: 84, observed_at: Date.now() / 1000, confident: true, exhausts_at, projected_percent: 120, remaining_per_day: null, resets_at: null, reason: null }] : [],
+});
+const unknownReading = (provider: string) => ({ provider, known: false, limited: false, limited_until: null, updated_at: null, windows: [] });
+/* Claude reporting its 5-hour window alone, that full. */
+const fiveHourOnly = (used: number): Usage => {
+  const usage = usageScenario("normal");
+  return { ...usage, providers: usage.providers.map((p) => (p.provider === "claude" ? { ...p, windows: p.windows.filter((w) => w.minutes === 300).map((w) => ({ ...w, used })) } : p)) };
+};
+
+describe("the open session's usage reading", () => {
+  it.each(["normal", "several"] as const)("the header shows usage and warnings, the foot's pill opens Account, and theme choices live in Settings (%s)", async (scenario) => {
     const { daemon } = app(scenario, { account: { signed_in: true, name: "Alex Rivera", plan: "pro" }, providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }) });
     await waitFor(() => expect(usageAsked(daemon)).toBeGreaterThan(0));
     await waitFor(() => expect(screen.getByTestId("sidebar-foot-row")).toBeTruthy());
     const reading = await loadedReading();
     expect(reading.dataset.provider).toBe("claude");
-    expect(reading.dataset.warning).toBe(scenario === "normal" ? undefined : "true");
-    expect(screen.getAllByTestId("usage-provider").map((p) => p.dataset.provider)).toEqual(scenario === "several" ? ["claude", "antigravity"] : ["claude", "codex"]);
-    expect(screen.getByRole("tooltip").textContent).toContain(scenario === "normal" ? "9%" : "63%");
+    expect(reading.dataset.tone).toBe(scenario === "normal" ? "ok" : "warn");
+    expect(rows().map((p) => p.dataset.provider)).toEqual(scenario === "several" ? ["claude", "antigravity"] : ["claude", "codex"]);
+    expect(screen.getByTestId("usage-tip").textContent).toContain(scenario === "normal" ? "9%" : "63%");
+    // The foot carries no reading of its own.
+    expect(foot().contains(reading)).toBe(false);
     expect(screen.queryByRole("group", { name: "Theme" })).toBeNull();
     const account = screen.getByRole("button", { name: /^Open Account Usage/ });
     await waitFor(() => expect(account.firstElementChild!.textContent).toBe("AR"));
@@ -92,7 +140,6 @@ describe("the sidebar's weekly usage reading", () => {
     expect(within(foot()).queryByTestId("connection")).toBeNull();
     // The footer stays on one row.
     const pages = screen.getByTestId("sidebar-foot-row");
-    expect(pages.className).toContain("flex-nowrap");
     expect(pages.className).toContain("whitespace-nowrap");
     expect(within(pages).getByRole("button", { name: /^Open Account Usage/ }).querySelector("button")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Open Account Usage/ }));
@@ -100,17 +147,15 @@ describe("the sidebar's weekly usage reading", () => {
     await screen.findByTestId("plan");
   });
 
-  it("near a limit shows the worst provider's warning and opens Account › Usage", async () => {
+  it("near a limit the header warns for the session's provider and opens Account › Usage", async () => {
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     app("near");
     const reading = await loadedReading();
     expect(reading.dataset.provider).toBe("claude");
-    expect(screen.getByRole("tooltip").textContent).toContain("63%");
-    expect(reading.dataset.warning).toBe("true");
-    expect(reading.closest("button")?.getAttribute("aria-label")).toMatch(/^Open Account Usage/);
-    expect(screen.queryByTestId("usage-more")).toBeNull();
-    expect(reading.closest("button")?.parentElement).toBe(screen.getByTestId("sidebar-foot-row"));
+    expect(screen.getByTestId("usage-tip").textContent).toContain("63%");
+    expect(reading.dataset.tone).toBe("warn");
+    expect(screen.getByTestId("session-bar").contains(reading)).toBe(true);
 
     fireEvent.click(reading);
     const usage = await screen.findByTestId("usage");
@@ -118,75 +163,199 @@ describe("the sidebar's weekly usage reading", () => {
     await waitFor(() => expect(scrolled.mock.contexts).toContain(usage));
     // Near means 97% (provider_health.CLOSING_PERCENT).
     expect(within(usage).getByRole("article", { name: "Claude" }).getAttribute("data-state")).toBe("warn");
-  });
-
-  it("keeps the selected session provider reading in the pill without repeating its model", async () => {
-    const { stop } = app("normal", { workspaces: [{ ...root, agents: root.agents?.map((a) => ({ ...a, model: "claude-opus-4-7" })) }] });
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude"));
-    expect(screen.queryByTestId("usage-model")).toBeNull();
-    // The reading follows the session's provider (Claude 9%), rather than the fuller Codex (41%).
-    const reading = screen.getByTestId("profile-usage");
-    expect(reading.dataset.provider).toBe("claude");
-    expect(screen.getByRole("tooltip").textContent).toContain("9%");
-    stop();
-    cleanup();
-
-    // Switching sessions moves the provider reading. Antigravity is limited with no weekly window;
-    // keep the warning and show the neutral usage state.
-    const sup2: SessionDTO = { ...session, id: "sup2", goal: "Other work" };
-    const agents = [
-      { ...root.agents![0], model: "claude-opus-4-7" },
-      { ...root.agents![0], id: "sup2", provider: "antigravity", profile: "antigravity", model: "gemini-3-pro" },
-    ];
-    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, sup2], workspaces: [{ ...root, agents }], usage: usageScenario("several"), providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }) });
-    const { client, store, sync } = connectDaemon(daemon);
-    const tree = (root: string) => (
-      inTestContext(<><UsageProvider client={client} pollMs={60_000}>
-              <Sidebar route={{ screen: "session", root, repo: REPO, agent: root }} navigate={vi.fn()} refresh={sync.refresh} />
-            </UsageProvider></>, { client, store }, { daemon: true, sessions: true })
-    );
-    const view = render(tree("sup1"));
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude"));
-    expect(screen.queryByTestId("usage-model")).toBeNull();
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude");
-    expect(screen.getByRole("tooltip").textContent).toContain("63%");
-    view.rerender(tree("sup2"));
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.provider).toBe("antigravity"));
-    const second = screen.getByTestId("profile-usage");
-    expect(second.dataset.state).toBe("reading");
-    expect(second.querySelector("[role=progressbar]")).toBeNull();
-    expect(second.dataset.warning).toBe("true");
-    expect(second.className).toContain("text-fail");
-  });
-
-  it("clicked again with Account already open, scrolls back to Usage", async () => {
-    const scrolled = vi.fn();
-    Element.prototype.scrollIntoView = scrolled;
-    app("near");
-    fireEvent.click(await screen.findByTestId("profile-usage"));
-    const usage = await screen.findByTestId("usage");
-    await waitFor(() => expect(scrolled.mock.contexts).toContain(usage));
+    // Asked again from the foot with Account already open, it scrolls back to Usage.
     const before = scrolled.mock.calls.length;
-    fireEvent.click(screen.getByTestId("profile-usage"));
+    fireEvent.click(screen.getByRole("button", { name: /^Open Account Usage/ }));
     await waitFor(() => expect(scrolled.mock.calls.length).toBe(before + 1));
     expect(scrolled.mock.contexts.at(-1)).toBe(usage);
   });
 
+  it("follows the provider of the agent on screen, without repeating its model", async () => {
+    const { stop } = app("normal", { workspaces: [{ ...root, agents: root.agents?.map((a) => ({ ...a, model: "claude-opus-4-7" })) }] });
+    // The reading follows the session's provider (Claude 9%), rather than the fuller Codex (41%).
+    await waitFor(() => expect(bar()?.dataset.provider).toBe("claude"));
+    expect(screen.queryByTestId("usage-model")).toBeNull();
+    expect(screen.getByTestId("usage-tip").textContent).toContain("9%");
+    stop();
+    cleanup();
+
+    // Another agent moves the reading. Antigravity is limited with no weekly window: the limit is said, in red.
+    const { show } = reading({ usage: usageScenario("several"), providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }) });
+    await waitFor(() => expect(bar()?.dataset.provider).toBe("claude"));
+    expect(screen.getByTestId("usage-tip").textContent).toContain("63%");
+    show("antigravity");
+    await waitFor(() => expect(bar()?.dataset.provider).toBe("antigravity"));
+    expect(state()).toBe("reading");
+    expect(bar()!.dataset.tone).toBe("limit");
+    expect(bar()!.className).toContain("text-fail");
+  });
+
+  it("shows both providers' plan details on hover and keyboard focus", async () => {
+    const now = Date.now() / 1000;
+    const usage = usageScenario("normal");
+    const { open } = reading({
+      usage,
+      routingForecast: [forecastOf("claude", "shortfall", now + 86400), forecastOf("codex", "shortfall", now + 2 * 86400)],
+      routingSaving: ["claude", "codex"],
+    });
+    await waitFor(() => expect(rows().map((p) => p.dataset.state)).toEqual(["warn", "warn"]));
+    const trigger = bar()!;
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.mouseEnter(trigger);
+    let tip = screen.getByRole("tooltip");
+    expect(trigger.getAttribute("aria-describedby")).toBe(tip.id);
+    expect(rows().map((p) => p.dataset.provider)).toEqual(["claude", "codex"]);
+    const details = tip.textContent;
+    for (const [provider, name, percent, days] of [["claude", "Claude", 9, 1], ["codex", "Codex", 41, 2]] as const) {
+      const week = usage.providers.find((p) => p.provider === provider)!.windows.find((w) => w.name === "weekly")!;
+      expect(row(provider)?.textContent).toContain(name);
+      expect(row(provider)?.textContent).toContain(`${percent}%`);
+      expect(row(provider)?.textContent).toContain(when(now + days * 86400, now));
+      expect(row(provider)?.textContent).toContain(when(week.resets_at!, now));
+    }
+    fireEvent.mouseLeave(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => trigger.focus());
+    tip = screen.getByRole("tooltip");
+    expect(tip.textContent).toBe(details);
+    act(() => trigger.blur());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.click(trigger);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a second provider running short ahead of a fuller, healthy plan", async () => {
+    const usage = usageScenario("normal");
+    const codex = usage.providers.find((provider) => provider.provider === "codex")!;
+    usage.providers.push({ ...codex, provider: "antigravity", windows: codex.windows.map((window) => ({ ...window, used: 10 })) });
+    reading({
+      usage,
+      routingForecast: [forecastOf("antigravity", "shortfall"), forecastOf("codex", "on_track")],
+      routingSaving: ["antigravity"],
+    });
+    await loadedReading();
+    const second = await screen.findByTestId("usage-second");
+    expect(second.dataset.provider).toBe("antigravity");
+    expect(second.dataset.state).toBe("warn");
+    expect(rows().map((p) => p.dataset.provider)).toEqual(["claude", "codex"]);
+  });
+
+  it.each([
+    ["on_track", [], "ok"],
+    ["shortfall", [], "ok"],
+    ["shortfall", ["claude"], "warn"],
+    ["limited", [], "limit"],
+    ["unknown", [], "unknown"],
+  ] as const)("reads a %s forecast, the daemon saving %j, as %s", async (forecast, saving, status) => {
+    reading({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", forecast)], routingSaving: [...saving] });
+    await waitFor(() => expect(row("claude")?.dataset.state).toBe(status));
+  });
+
+  it("Antigravity's reading is its fullest grouped weekly window, named in full in the reading's label", async () => {
+    const now = Date.now() / 1000;
+    const usage = usageScenario("normal");
+    const weekly = (name: string, used: number) => ({ used, resets_at: now + 86400, minutes: 10080, name, short: name });
+    const agy = { provider: "antigravity", known: true, limited: false, limited_until: null, updated_at: now, windows: [weekly("Claude weekly", 12), weekly("Gemini weekly", 26)] };
+    reading({ usage: { ...usage, providers: usage.providers.map((p) => (p.provider === "antigravity" ? agy : p)) }, routingForecast: [forecastOf("antigravity", "on_track")] }, "antigravity");
+    await waitFor(() => expect(row("antigravity")?.dataset.state).toBe("ok"));
+    expect((screen.getByTestId("usage-meter").firstElementChild as HTMLElement).style.width).toBe("26%");
+  });
+
+  it.each([
+    ["no agent is shown", () => usageScenario("near"), null],
+    ["it runs a model on this machine", () => usageScenario("near"), "native"],
+    ["it runs on OpenCode", () => usageScenario("near"), "opencode"],
+  ] as const)("says nothing while %s", async (_, usage, agent) => {
+    reading({ usage: usage(), providers: freshProviders({ claude: { path: "/bin/claude", version: "2" } }) }, agent);
+    await screen.findByTestId("usage-settled");
+    expect(bar()).toBeNull();
+  });
+
+  it.each([
+    ["no reported usage", (): Usage => ({ providers: [unknownReading("claude"), unknownReading("codex")], near: [] }), "claude"],
+    ["no weekly window", () => fiveHourOnly(36), "claude"],
+    ["an API-key route", () => usageScenario("near"), { provider: "claude", route: "Anthropic API" }],
+    ["a local worker under a subscription supervisor", () => usageScenario("near"), "native"],
+  ] as const)("keeps the session's usage card with %s without an inline reading", async (_, usage, agent) => {
+    reading({
+      usage: usage(),
+      providers: freshProviders({ claude: { path: "/bin/claude", version: "2" }, codex: { path: "/bin/codex", version: "1" } }),
+    }, agent, undefined, "claude");
+    await waitFor(() => expect(state()).toBe("details"));
+    expect(screen.queryByTestId("usage-meter")).toBeNull();
+    expect(rows().map((p) => p.dataset.provider)).toEqual(["claude", "codex"]);
+  });
+
+  it("near a limit in a window other than the weekly one, still warns", async () => {
+    reading({ usage: fiveHourOnly(98) });
+    await waitFor(() => expect(state()).toBe("reading"));
+    expect(bar()!.dataset.provider).toBe("claude");
+    expect(bar()!.dataset.tone).toBe("warn");
+  });
+
+  it("a confirmed limit is shown in red, ahead of a fuller reading, over a forecast that says otherwise, with its reset", async () => {
+    reading({ usage: usageScenario("several"), providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }), routingForecast: [forecastOf("antigravity", "on_track"), forecastOf("codex", "shortfall", Date.now() / 1000 + 86400)], routingSaving: ["codex"] }, "codex");
+    // Codex's forecast arriving means the forecasts are read, so a red that is only the pre-forecast state shows here.
+    await waitFor(() => expect(row("codex")?.dataset.state).toBe("warn"));
+    expect(row("antigravity")?.dataset.state).toBe("limit");
+    const reset = usageScenario("several").providers.find((p) => p.provider === "antigravity")!.limited_until!;
+    expect(row("antigravity")?.textContent).toContain(when(reset, Date.now() / 1000));
+    // The second provider is at its limit, so the header names it beside the agent's own.
+    expect(screen.getByTestId("usage-second").dataset.provider).toBe("antigravity");
+    expect(screen.getByTestId("usage-second").dataset.state).toBe("limit");
+  });
+
+  it("the run-out comes from the governing window, not an earlier non-binding one", async () => {
+    const now = Date.now() / 1000;
+    const window = (scope: string, exhausts_at: number) => ({ scope, used: 84, observed_at: now, confident: true, exhausts_at, projected_percent: 120, remaining_per_day: null, resets_at: null, reason: null });
+    const forecast: Forecast = { provider: "claude", state: "shortfall", model: null, next_expiry: null, governing_window: "weekly", windows: [window("5h", now + 3600), window("weekly", now + 86400)] };
+    reading({ usage: usageScenario("normal"), routingForecast: [forecast], routingSaving: ["claude"] });
+    await waitFor(() => expect(row("claude")?.dataset.state).toBe("warn"));
+    const tip = screen.getByTestId("usage-tip").textContent ?? "";
+    expect(tip).toContain(when(now + 86400, now));
+    expect(tip).not.toContain(when(now + 3600, now));
+  });
+
+  it("a failed forecast read makes the provider's status neutral again", async () => {
+    let fail = false;
+    reading({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400)], routingSaving: ["claude"] }, "claude", (daemon) => (input, init) =>
+      fail && new URL(String(input)).pathname.endsWith("/routing") ? Promise.resolve(new Response("{}", { status: 500 })) : daemon.fetch(input, init));
+    await waitFor(() => expect(row("claude")?.dataset.state).toBe("warn"));
+    fail = true;
+    fireEvent.focus(window);
+    await waitFor(() => expect(row("claude")?.dataset.state).toBe("unknown"));
+  });
+
+  it("shows a pending first read, then clears it when no usage is reported", async () => {
+    reading({ usage: { providers: [], near: [] } });
+    expect(state()).toBe("checking");
+    await screen.findByTestId("usage-settled");
+    expect(state()).toBe("none");
+  });
+
+  it("suppresses a signed-out provider's stale plan reading", async () => {
+    reading({
+      usage: usageScenario("near"),
+      providers: freshProviders({ claude: { path: "/bin/claude", version: "2", signed_in: false } }),
+    });
+    await screen.findByTestId("usage-settled");
+    await act(async () => {});
+    expect(bar()).toBeNull();
+  });
+
+  it.each([
+    ["claude", "failed"],
+    // A model on this machine has no plan to read: a failed read says nothing about it.
+    ["native", "none"],
+  ])("when the load really failed, an agent on %s reads %s", async (provider, shown) => {
+    reading({}, provider, (daemon) => (input, init) =>
+      new URL(String(input)).pathname.endsWith("/usage") ? Promise.resolve(new Response("{}", { status: 500 })) : daemon.fetch(input, init));
+    await screen.findByTestId("usage-settled");
+    await waitFor(() => expect(state()).toBe(shown));
+  });
 });
 
 describe("the usage feed", () => {
-  function sidebar(daemon: FakeDaemon, pollMs: number, daemonClient = daemon.client()) {
-    const { client, store, sync } = connectDaemon(daemon, daemonClient);
-    store.dispatch({ type: "account", account: daemon.data.account });
-    const navigate = vi.fn<(r: Route) => void>();
-    render(
-      inTestContext(<><UsageProvider client={client} pollMs={pollMs}>
-              <Sidebar route={{ screen: "new" }} navigate={navigate} refresh={sync.refresh} />
-            </UsageProvider></>, { client, store }, { daemon: true, sessions: true }),
-    );
-    return { navigate, stop: () => sync.stop() };
-  }
-
   it("shows the saved weekly reading during launch and wake refreshes", async () => {
     const account = { signed_in: true, subject: "sam", claude_usage_scope: "subscription-a" };
     const claudeUsage = (name: UsageScenario) => {
@@ -197,7 +366,7 @@ describe("the usage feed", () => {
       account,
       repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], usage: claudeUsage("normal"),
     });
-    const first = sidebar(daemon, 60_000);
+    const first = reader(daemon, "claude");
     expect((await loadedReading()).dataset.provider).toBe("claude");
     first.stop();
     cleanup();
@@ -206,13 +375,13 @@ describe("the usage feed", () => {
     let finishLaunch!: (usage: Usage) => void;
     const launch = new Promise<Usage>((resolve) => { finishLaunch = resolve; });
     const refresh = vi.spyOn(client, "usage").mockReturnValue(launch);
-    const second = sidebar(daemon, 60_000, client);
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("reading");
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude");
+    const second = reader(daemon, "claude", { client });
+    expect(state()).toBe("reading");
+    expect(bar()!.dataset.provider).toBe("claude");
     expect(refresh).toHaveBeenCalled();
     const empty = { providers: [], near: [], claude_usage_scope: account.claude_usage_scope };
     await act(async () => finishLaunch(empty));
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude");
+    expect(state()).toBe("reading");
 
     let finishWake!: (usage: Usage) => void;
     const wake = new Promise<Usage>((resolve) => { finishWake = resolve; });
@@ -220,16 +389,16 @@ describe("the usage feed", () => {
     const freshWake = () => { freshRequests++; return wake; };
     refresh.mockImplementation((fresh = true) => fresh ? freshWake() : Promise.resolve(empty));
     await act(async () => { fireEvent.focus(window); });
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude");
+    expect(state()).toBe("reading");
     let finishCheck!: (usage: Usage) => void;
     const check = new Promise<Usage>((resolve) => { finishCheck = resolve; });
     refresh.mockImplementation((fresh = true) => fresh ? freshWake() : check);
     fireEvent.focus(window);
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("checking");
+    expect(state()).toBe("checking");
     await act(async () => finishCheck(empty));
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("reading");
+    expect(state()).toBe("reading");
     await act(async () => finishWake(claudeUsage("near")));
-    expect(screen.getByTestId("profile-usage").textContent).toContain("63%");
+    expect(bar()!.textContent).toContain("63%");
     expect(freshRequests).toBe(1);
 
     const switched = { ...account, claude_usage_scope: "subscription-b" };
@@ -242,18 +411,18 @@ describe("the usage feed", () => {
     const switchRefresh = new Promise<Usage>((resolve) => { finishSwitch = resolve; });
     refresh.mockImplementation((fresh = true) => fresh ? switchRefresh : Promise.resolve(switchedUsage));
     await act(async () => { fireEvent.focus(window); });
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("none");
+    expect(state()).toBe("none");
     await act(async () => finishOld(claudeUsage("near")));
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("none");
+    expect(state()).toBe("none");
     await act(async () => finishSwitch(switchedUsage));
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("none");
+    expect(state()).toBe("none");
 
     second.stop();
     cleanup();
     daemon.data.account = switched;
     refresh.mockReturnValue(new Promise(() => {}));
-    sidebar(daemon, 60_000, client);
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("none");
+    reader(daemon, "claude", { client });
+    expect(state()).not.toBe("reading");
   });
 
   it("restores Codex weekly usage before launch refresh and after an empty response", async () => {
@@ -263,7 +432,7 @@ describe("the usage feed", () => {
       repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root],
       usage: { ...usageScenario("normal"), ...account },
     });
-    const first = sidebar(daemon, 60_000);
+    const first = reader(daemon, "codex");
     expect((await loadedReading()).dataset.provider).toBe("codex");
     first.stop();
     cleanup();
@@ -272,14 +441,14 @@ describe("the usage feed", () => {
     let finish!: (usage: Usage) => void;
     const pending = new Promise<Usage>((resolve) => { finish = resolve; });
     vi.spyOn(client, "usage").mockReturnValue(pending);
-    sidebar(daemon, 60_000, client);
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("reading");
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("codex");
+    reader(daemon, "codex", { client });
+    expect(state()).toBe("reading");
+    expect(bar()!.dataset.provider).toBe("codex");
     await act(async () => finish({ providers: [], near: [], ...account }));
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("codex");
+    expect(state()).toBe("reading");
   });
 
-  it("shows Claude while Codex is pending and retains verified Codex usage after an unknown refresh", async () => {
+  it("says nothing of Codex while its read is pending and retains verified Codex usage after an unknown refresh", async () => {
     const scopes = { claude_usage_scope: "claude-login", codex_usage_scope: "codex-login" };
     const { providers, near } = usageScenario("normal");
     const daemon = new FakeDaemon({
@@ -304,55 +473,59 @@ describe("the usage feed", () => {
       }
       return daemon.fetch(input, init);
     } });
-    sidebar(daemon, 60_000, client);
-    const reading = await loadedReading();
-    expect(reading.dataset.provider).toBe("claude");
+    reader(daemon, "codex", { client });
+    // Claude's part is read; Codex's is still out.
+    await screen.findByTestId("usage-settled");
+    expect(state()).not.toBe("reading");
     await act(async () => { fireEvent.focus(window); });
-    expect(reading.dataset.provider).toBe("claude");
+    expect(state()).not.toBe("reading");
     expect(codexRequests).toBe(1);
     await act(async () => finishCodex(codexResponse({
       ...codex, windows: codex.windows.map((w) => w.minutes === 10080 ? { ...w, used: 98 } : w),
     })));
-    expect(reading.dataset.provider).toBe("codex");
-    expect(screen.queryByTestId("usage-warning-dot")).not.toBeNull();
+    expect(bar()!.dataset.provider).toBe("codex");
+    expect(bar()!.dataset.tone).toBe("warn");
 
     await act(async () => { fireEvent.focus(window); });
     expect(codexRequests).toBe(2);
-    expect(reading.dataset.provider).toBe("codex");
-    expect(screen.queryByTestId("usage-warning-dot")).not.toBeNull();
+    expect(bar()!.dataset.provider).toBe("codex");
+    expect(bar()!.dataset.tone).toBe("warn");
 
     nextCodex = codex;
     await act(async () => { fireEvent.focus(window); });
     expect(codexRequests).toBe(3);
-    expect(reading.dataset.provider).toBe("codex");
-    expect(screen.queryByTestId("usage-warning-dot")).toBeNull();
+    expect(bar()!.dataset.provider).toBe("codex");
+    expect(bar()!.dataset.tone).toBe("ok");
 
     daemon.data.usage = { ...daemon.data.usage, codex_usage_scope: "another-codex-login" };
     await act(async () => { fireEvent.focus(window); });
     expect(codexRequests).toBe(4);
-    expect(reading.dataset.provider).toBe("claude");
+    expect(state()).not.toBe("reading");
   });
 
-  it("follows the engine on a gentle poll: the weekly reading changes provider and warning style as usage changes", async () => {
+  it("follows the engine on a gentle poll: the reading warns and calms as usage changes", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], usage: usageScenario("normal") });
-    const { navigate } = sidebar(daemon, 40);
+    const { open } = reader(daemon, "claude", { pollMs: 40 });
     await waitFor(() => expect(usageAsked(daemon)).toBeGreaterThan(0));
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.provider).toBe("codex"));
+    await waitFor(() => expect(bar()?.dataset.tone).toBe("ok"));
     daemon.data.usage = usageScenario("near");
-    const reading = await screen.findByTestId("profile-usage");
-    await waitFor(() => expect(reading.dataset.provider).toBe("claude"));
-    expect(reading.dataset.warning).toBe("true");
-    fireEvent.click(reading);
-    expect(navigate).toHaveBeenLastCalledWith({ screen: "account", section: "usage", ask: expect.any(Number) });
+    await waitFor(() => expect(bar()?.dataset.tone).toBe("warn"));
+    fireEvent.click(bar()!);
+    expect(open).toHaveBeenCalledTimes(1);
     daemon.data.usage = usageScenario("normal");
-    await waitFor(() => expect(reading.dataset.provider).toBe("codex"));
-    expect(reading.className).toContain("text-ink-3");
+    await waitFor(() => expect(bar()?.dataset.tone).toBe("ok"));
   });
 
   it("is never asked per bus event: a burst of events costs no usage requests", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], usage: usageScenario("near") });
-    sidebar(daemon, 60_000);
-    await screen.findByTestId("profile-usage");
+    const { client, store, sync } = connectDaemon(daemon);
+    render(
+      inTestContext(<><UsageProvider client={client} pollMs={60_000}>
+              <Sidebar route={{ screen: "new" }} navigate={vi.fn()} refresh={sync.refresh} />
+              <Settled />
+            </UsageProvider></>, { client, store }, { daemon: true, sessions: true }),
+    );
+    await screen.findByTestId("usage-settled");
     const before = usageAsked(daemon);
     for (let i = 0; i < 30; i++) daemon.publish("agent.status", { agent_id: "sup1", payload: { status: i % 2 ? "idle" : "processing" } });
     // The sessions feed follows the bus; usage stays put.

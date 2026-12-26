@@ -40,8 +40,9 @@ it("opens the created PR even when the daemon suppresses its follow-up Inbox ite
     { client, store }, { daemon: true, sessions: true },
   ));
 
-  const row = within(await screen.findByTestId("inbox-row"));
-  fireEvent.click(row.getByTestId("open-pr"));
+  const row = await screen.findByTestId("inbox-row");
+  if (!row.dataset.open) fireEvent.click(within(row).getByTestId("row-summary"));
+  fireEvent.click(within(row).getByTestId("open-pr"));
 
   await waitFor(() => expect(daemon.prs).toHaveLength(1));
   expect(open.mock.calls.map(([rootId]) => rootId)).toEqual(["sup1"]);
@@ -71,11 +72,9 @@ function mountFailedPr() {
 }
 
 async function openFailedPrReview() {
-  const row = within(await screen.findByTestId("inbox-row"));
-  fireEvent.click(row.getByTestId("row-summary"));
-  expect(row.queryByTestId("row-body")).toBeNull();
-  fireEvent.click(row.getByTestId("row-go"));
-  const body = within(row.getByTestId("row-body"));
+  const row = await screen.findByTestId("inbox-row");
+  if (!row.dataset.open) fireEvent.click(within(row).getByTestId("row-summary"));
+  const body = within(within(row).getByTestId("row-body"));
   fireEvent.click(body.getByTestId("review-pr"));
 
   return within(await screen.findByTestId("review-sheet"));

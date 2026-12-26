@@ -252,6 +252,15 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
                                              (org,))]
 
 
+def only_plan_events(db: DB, org: str, conv: str, after: int, head: int) -> bool:
+    """Only a fully cached run of plan notices can be ignored for the unread badge."""
+    row = conv_row(db, org, conv)
+    after = max(after, int(row["floor"]) - 1) if row else after
+    count = db.conn.execute("SELECT count(*) FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
+                            "AND seq>? AND seq<=? AND kind='plan'", (org, conv, after, head)).fetchone()[0]
+    return count == head - after
+
+
 def orgs(db: DB) -> list[str]:
     """Every organization the cache holds anything for, ``WAS_ON`` aside."""
     rows = db.conn.execute("SELECT org FROM chat_convs UNION SELECT org FROM chat_person WHERE name != ? "
@@ -531,7 +540,8 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
     its thread sequence, merging edits and reply counts with the cached copies.
     The page was read before this runs, so it may be older than what the cache has
     applied since: a deleted message stays deleted (a reply whose ``delete`` event is applied is kept
-    emptied even if never cached) and a root below the floor is not brought back. ``asked`` is the
+    emptied even if never cached), and neither a root below the floor nor a reply past the organization's
+    retention (swept while the page was being read) is brought back. ``asked`` is the
     log's ``have`` when the page was asked for: a reply whose ``edit`` event was applied above it may
     carry the text from before that edit (its read was settled while the reply was not cached yet), so
     the read is owed again (``pending_rereads``). Returns how many replies were new to the cache."""
@@ -545,7 +555,11 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
             return 0        # the conversation was removed while the thread was being read
         if int(root) < int(have[0]):
             return 0        # the log was cut above this root while the thread was being read
+        # Read inside the write: a sweep on another connection, or its new policy, is wholly before or after it.
+        before = retention_cutoff(person(db, org, "retention_days"), time.time()) or 0
         for reply in replies:
+            if 0 < (reply.get("at") or 0) < before:
+                continue
             if _tombstoned(c, org, conv, root, reply["seq"]):
                 reply = {**reply, "deleted": True}
             if reply.get("deleted"):

@@ -71,6 +71,7 @@ import { Decision, Tasks, displayName, overlaps, personName, shortName, useAccou
 import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, ResolvedMarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
 import type { Work } from "./WorkPanel";
 import { planAfterWrite, planSource, type DocSource } from "./docSource";
+import { authorChoice, hasRequestedChanges, ownRequestState, reviewRefusal as refusal, validOption } from "./planReview";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
@@ -121,24 +122,13 @@ const SuggestEditor = lazy(() => import("./DocEditor").then((m) => ({ default: m
 const DocPresence = lazy(() => import("./DocPresence").then((m) => ({ default: m.DocPresence })));
 
 /* Revision numbers are never reused, a discarded draft's included, so the newest revision the plan
-   has had counts: discarding a draft moves `rev` back to its version's, which is further along. */
-const progress = (p: Plan) => Math.max(p.rev, ...(p.revisions ?? []).map((r) => r.rev)) * 2 + (p.state === "open" ? 0 : 1);
+   has had counts: discarding a draft moves `rev` back to its version's, which is further along.
+   Within one, the plan's own time of change says which came later (a sent-back draft discarded, or
+   asked for approval after all, is open again); a source that gives none goes by the state. */
+const newestRev = (p: Plan) => Math.max(p.rev, ...(p.revisions ?? []).map((r) => r.rev));
+const progress = (a: Plan, b: Plan) => newestRev(a) - newestRev(b)
+  || (a.updated_at != null && b.updated_at != null ? a.updated_at - b.updated_at : Number(a.state !== "open") - Number(b.state !== "open"));
 const noSubscribe = () => () => {};
-
-/* The refusals that only mean the plan moved on under the screen (a newer revision or version, or
-   a verdict given elsewhere): the doc is read again. Any other refusal (a template's empty required
-   section, a closed gate, a lock) says why in the engine's or the Library's own words. */
-const MOVED = new Set(["stale", "decided", "conflict", "withdrawn"]);
-
-function refusal(e: unknown): string {
-  const why = planReviewMessage(message(e));
-  if (!(e instanceof DaemonError)) return `Couldn't send: ${why}`;
-  if (e.code === "gate_unverified") return why;
-  if (e.status === 409 && MOVED.has(e.code)) return "This plan changed since you opened it (a new revision, or it was already decided). It is being read again.";
-  // The daemon's own 403s (a session locked to another identity) aren't the Library's.
-  if (e.status === 403 && e.code !== "locked") return `The Library refused this for your account: ${why}`;
-  return `Couldn't send: ${why}`;
-}
 
 /* The doc's writes, kept in order by the reader: `begin` is refused while another is out, and
    `end` hands back the engine's reply (the plan as it is now), or null when the write failed. */
@@ -177,13 +167,6 @@ function keepsRights(was: Plan, now: Plan): boolean {
   const before = was as Partial<Record<(typeof RIGHTS)[number], unknown>>;
   const after = now as typeof before;
   return RIGHTS.every((right) => before[right] !== true || after[right] === true);
-}
-
-function ownRequestState(plan: Plan, rev: number) {
-  const active = plan.gate?.change_request_threads;
-  if (plan.threads?.some(t => t.author === "person" && active?.includes(t.id))) return "changes_requested";
-  if (plan.outbox?.some(item => item.tail === "/comments" && item.body.request_changes && item.body.rev === rev &&
-      (item.state === "waiting" || item.state === "sending" || item.state === "waiting_on_text"))) return "pending";
 }
 
 function storedCollapsed(): boolean {
@@ -244,7 +227,7 @@ export function useDoc<P extends Plan>(source: DocSource<P>, version: unknown, f
   const place = useCallback((p: P, newer = false) => {
     if (p.id !== selected.current) return false;
     const now = latest.current?.id === p.id ? latest.current : null;
-    if (now && (progress(now) > progress(p) || (newer && progress(now) === progress(p)))) return false;
+    if (now && (newer ? progress(p, now) <= 0 : progress(p, now) < 0)) return false;
     // Votes, permissions and sign-offs can change without a revision or thread change.
     // A Sent receipt needs a commit on each accepted read until its acknowledgment reaches the daemon.
     if (!p.outbox?.some(item => item.state === "sent") && now && now.rev === p.rev &&
@@ -713,8 +696,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const ownRequestActive = !!requestState;
   const pendingSignOff = receivedPlan.outbox?.some(item => item.tail === "/sign-offs" &&
     item.state === "waiting" && item.body.rev === reviewVersion);
-  const requestedChanges = requestState === "changes_requested" || plan.gate?.reviewers?.some(row =>
-    row.sub === receivedTeammate?.me && row.status === "changes_requested");
+  const requestedChanges = hasRequestedChanges(plan, receivedTeammate?.me, requestState);
   const signedOff = useLiveReview
     ? !!receivedTeammate?.me && !!liveState?.version?.signOffs.includes(receivedTeammate.me)
     : receivedTeammate?.signedOff;
@@ -954,15 +936,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // supervisor's recommendation starts picked, and approving takes it as theirs unless they change
   // it; a teammate's vote is only the one they make. A pick is saved as it is made (`confirmed`),
   // so one made before the doc was last closed still counts; `picks` holds a pick on its way there.
-  const valid = (d:PlanDecisionDTO, option: string | null | undefined) => (option && (d.options.some((o) => o.id === option) || d.answers?.some((a) => a.id === option)) ? option : undefined);
-  const drafted = (d: PlanDecisionDTO) => valid(d, picks[d.id]) ?? valid(d, d.confirmed);
-  const authorPick = (d: PlanDecisionDTO) => {
-    // The Library's confirmed field follows the signed-in reader, even in a read-only view.
-    const author = teammate?.author;
-    const option = author && Object.keys(d.votes ?? {}).find((id) => d.votes?.[id]?.includes(author));
-    return valid(d, option);
-  };
-  const preselected = (d: PlanDecisionDTO) => (teammate ? undefined : valid(d, d.mine));
+  const drafted = (d: PlanDecisionDTO) => validOption(d, picks[d.id]) ?? validOption(d, d.confirmed);
+  const authorPick = (d: PlanDecisionDTO) => authorChoice(d, teammate?.author);
+  const preselected = (d: PlanDecisionDTO) => (teammate ? undefined : validOption(d, d.mine));
   const chosen = (d: PlanDecisionDTO) => open
     ? (canPick ? drafted(d) ?? preselected(d) : authorPick(d)) ?? null
     : plan.verdict?.picks?.[d.id] ?? d.confirmed ?? d.mine ?? null;
@@ -1672,11 +1648,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const stageStates: Partial<Record<string, string>> = {
     Cancelled: "cancelled",
     "Being written": "working",
-    "Changes requested": "waiting",
-    "Ready to build": "waiting",
+    "Changes requested": "attention",
+    "Ready to build": "attention",
     "As built": "done",
     "Needs your approval": "waiting",
-    Deciding: "pending",
+    Deciding: "attention",
   };
   const stageStatus = stageStates[stage] ?? stage.toLowerCase();
   const accessLine = plan.can_edit ? "You can edit" : canComment ? "You can comment" : "You can view";
@@ -1792,8 +1768,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   );
   // A version is never edited again: choosing Editing on one starts a new draft from it (a building
   // one pauses). A redirected plan is the supervisor's next revision already, a draft with no step
-  // of its own. While a draft opened after a version is open (not paused: the banner has it),
-  // Discard draft sits beside Editing, so a draft started by mistake is undone at once.
+  // of its own. While a draft opened after a version is open, sent back or not, Discard draft sits
+  // beside Editing, so a draft started by mistake is undone at once. "Building paused" has its own
+  // when the draft is on the paused version; on a later version, it is here.
   const draftsOnEdit = builds && !teammate && !!startDraft && isFrozen(receivedPlan) && plan.state !== "redirected";
   const modes = draftsOnEdit ? chrome?.modes.map((m) => (m.id === "editing" ? { ...m, hint: "Starts a new draft from this version; a building one pauses" } : m)) : chrome?.modes;
   const modeAllowed = (m: Mode) => (m === "editing" && draftsOnEdit ? !historical && !busy
@@ -1802,8 +1779,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (m !== "editing" || !draftsOnEdit) return chrome?.onMode(m);
     void startDraft().then((started) => { if (started && alive.current) chrome?.onMode(m); });
   };
-  const draftAfterVersion = phase === "draft" && receivedPlan.version && receivedPlan.version.state !== "archived";
-  const draftControl: DraftControl | undefined = builds && !teammate && !readOnly && discardDraft && draftAfterVersion && plan.state === "open"
+  const pausedDraft = phase === "paused" && receivedPlan.paused?.draft_rev != null && !receivedPlan.paused.ways_out.includes("discard_draft");
+  const draftAfterVersion = (phase === "draft" || pausedDraft) && receivedPlan.version && receivedPlan.version.state !== "archived";
+  // A sent-back draft only where the engine dates its answers: `progress` can't tell it from the reopened plan without.
+  const discardable = plan.state === "open" || (plan.state === "redirected" && plan.updated_at != null);
+  const draftControl: DraftControl | undefined = builds && !teammate && !readOnly && discardDraft && draftAfterVersion && discardable
     ? { run: () => void discardDraft(), busy: sending === "discard", disabled: !!historical || busy }
     : undefined;
   const draftModes = (className: string) => draftControl && { node: <DraftButton draft={draftControl} className={className} />, again: "discard" };

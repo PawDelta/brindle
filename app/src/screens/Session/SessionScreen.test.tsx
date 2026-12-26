@@ -219,7 +219,7 @@ function Harness({ client, root, repo, refresh, store, agents, onOpen }: {
   const [picked, setPicked] = useState<{ agent: string; sheet: SheetRef | null }>({ agent: root, sheet: null });
   return (
     <>
-      {sidebarChanges.shown && <SessionContext session={{ root, repo }} route={{ screen: "session", root, repo }} navigate={() => {}} refresh={refresh} />}
+      {sidebarChanges.shown && <SessionContext session={{ root, repo }} route={{ screen: "session", root, repo }} navigate={() => {}} refresh={refresh} split={330} />}
       <div data-testid="tree">
         {agents.map((id) => (
           <button key={id} type="button" data-agent={id} onClick={() => setPicked({ agent: id, sheet: null })}>
@@ -270,21 +270,16 @@ const surface = () => screen.getByTestId("provider-surface");
 const title = () => screen.getByTestId("surface-title").textContent;
 
 describe("SessionScreen", () => {
-  it("says the conversation is private in a repository a channel links, on a server with @brindle, and that it is in no channel until then", async () => {
+  it("says the conversation is private in a repository a channel links, on a server with @brindle", async () => {
     const chat = { state: { on: true, org: "o_acme", link: "live" as const, me: { sub: "u_me" }, features: ["brindle"], conversations: [] },
       messages: {}, threads: {}, pending: [], members: {}, people: [] };
     const { store } = mount({}, { chat });
     await screen.findByTestId("chat-area");
     expect(screen.queryByTestId("session-private")).toBeNull();
     act(() => store.dispatch({ type: "chat_state", state: chat.state }));
-    expect(await screen.findByTestId("session-no-channel")).toBeTruthy();
-    expect(screen.getByTestId("no-channel")).toBeTruthy();
     act(() => store.dispatch({ type: "chat_state", state: { ...chat.state,
       conversations: [{ conv: "c_general", type: "channel", name: "general", links: [{ address: "github.com/acme/proj", repo_root: REPO }] }] } }));
-    expect(await screen.findByTestId("session-private")).toBeTruthy();
-    expect(screen.queryByTestId("session-no-channel")).toBeNull();
-    expect(screen.queryByTestId("no-channel")).toBeNull();
-  });
+    expect(await screen.findByTestId("session-private")).toBeTruthy();  });
 
   it("labels the session header with the agent role and model display", async () => {
     const reviewer = {
@@ -688,9 +683,24 @@ describe("SessionScreen", () => {
     const shot = (n: string) => new File([new Uint8Array([137, 80, 78, 71])], n, { type: "image/png" });
     const types = ["Files"];
     const area = screen.getByTestId("terminal-surface");
+    const lit = () => within(box).getByTestId("chat-composer").hasAttribute("data-dropping");
+    // The screen-reader announcement lives in a region mounted before any drag: it gains the drop word on enter and loses it on leave.
+    const announcer = within(box).getByTestId("chat-drop-live");
+    const announced = () => announcer.textContent !== "";
+    expect(announced()).toBe(false);
+    fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
+    expect(lit()).toBe(true);
+    expect(announced()).toBe(true);
+    // The draft has text, so the placeholder is hidden: the prompt shows in the box's status line instead.
+    expect(within(box).getByTestId("chat-drop-prompt").hasAttribute("data-dropping")).toBe(true);
+    fireEvent.dragLeave(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
+    expect(lit()).toBe(false);
+    expect(announced()).toBe(false);
     fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
     fireEvent.drop(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
     await waitFor(() => expect(within(box).getAllByTestId("attachment-chip")).toHaveLength(1));
+    expect(lit()).toBe(false);
+    expect(announced()).toBe(false);
     expect(draft.value).toBe("Look at this");
     fireEvent.paste(draft, { clipboardData: { getData: () => "", files: [shot("b.png")] } });
     await waitFor(() => expect(within(box).getAllByTestId("attachment-chip")).toHaveLength(2));
@@ -1028,7 +1038,7 @@ describe("SessionScreen", () => {
     expect(within(screen.getByTestId("native-header")).queryByRole("button", { name: "Pause" })).toBeNull();
     expect(sessionRowOf("sup1")).not.toBeNull();
     // Its row, still in the live group, says paused as the header does.
-    expect(screen.getByRole("button", { name: /sup1's agents/ }).dataset.state).toBe("paused");
+    expect(screen.getByTestId("session-mark").dataset.state).toBe("paused");
   });
 
   it("shows a paused session as a card that names it, and continues it from the bar: the engine's preflight first when it asks", async () => {

@@ -598,6 +598,12 @@ def hold(ent: Entitlement, now: float, refresh_token: str) -> None:
     _cache = (min(now + CACHE_SECONDS, ent.grace_until or ent.exp), ent)
 
 
+def cached_entitlement() -> Entitlement | None:
+    """The entitlement already verified by this process, without loading credentials."""
+    hit = _cache
+    return hit[1] if hit and hit[0] > time.time() else None
+
+
 @request_cached
 def current(*, refresh: bool = True, now: float | None = None, store=None, client=None,
             max_age: float | None = None, _first_read: bool = True) -> Entitlement:

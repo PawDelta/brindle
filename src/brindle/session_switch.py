@@ -73,6 +73,24 @@ ABANDONED_STAGE = "provider-switch-abandoned-stage"
 RESUME_MEMBERS = "provider-switch-resume-members"
 
 
+def leaving(db: DB, root_id: str) -> bool:
+    """Whether a provider switch, quota or manual, is replacing this
+    supervisor now: chat is queued for whoever it leaves, not typed to it. A
+    manual claim counts only while its switch runs, which holds the lock: one
+    whose process died before the pause leaves the supervisor at work."""
+    from brindle import provider_switch
+
+    if db.quota_switching(root_id):
+        return True
+    if db.conn.execute("SELECT 1 FROM session_switches WHERE root_id=? AND state='switching'", (root_id,)).fetchone() is None:
+        return False
+    try:
+        with provider_switch.switch_lock(db, root_id, wait=False):
+            return False
+    except BlockingIOError:
+        return True
+
+
 def _pause_tree(db: DB, root: Agent) -> None:
     from brindle import agents, identity_lock, procs, tmux
 
@@ -144,8 +162,7 @@ def _paid_workers(db: DB, root_id: str, provider: str) -> set[str] | None:
 def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
              selected: str | None = None, recovery: bool = False) -> list[tuple[Target, set[str], ApprovedBilling]]:
     from brindle import (
-        agents, cloud_login, pane_auth, preflight, provider_health, provider_homes, provider_switch, providers,
-        quota,
+        agents, cloud_login, pane_auth, preflight, provider_homes, provider_switch, providers, quota,
     )
 
     cfg, gate, allowed = provider_switch.target_policy(ws.repo_root)
@@ -182,7 +199,7 @@ def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
             per_token = _per_token(provider, profile, ws, billing_env, org_key)
             q = None if per_token else quota.get(provider, now=now, **route)
             window = quota.fullest(q, now=now) if q else None
-            health = provider_health.limit(provider, model, now=now, **route)
+            health = provider_switch._switch_health(provider, model, now=now, **route)
         installed = not any(not isinstance(item, preflight.Item) or item.kind == "off"
                             or item.id == f"{provider}.install" for item in blockers)
         signed_in = installed and not key_problem and not any(item.kind in ("signin", "key") for item in blockers)
@@ -790,7 +807,8 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
         source = (root.provider, root.profile, root.config_home, ws)
         if (live.provider, live.profile, live.config_home, live_ws) != source:
             raise agents.AgentError("the session changed while checking the target provider")
-        with db.tx() as c:
+        # A message being typed to the source goes in first, as at a quota switch's claim.
+        with agents.delivery_lock(root_id), db.tx() as c:
             if row is not None:
                 _release_untransferred(db, row, now)
             check_transfer_source(db, root_id)
@@ -823,6 +841,7 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                 c.execute("DELETE FROM session_switches WHERE root_id=? AND new_root_id IS NULL "
                           "AND source_owner IS NULL", (root_id,))
                 c.execute("UPDATE session_switches SET state='failed' WHERE root_id=? AND state='switching'", (root_id,))
+            provider_switch.release_held(db, root_id)   # it may not have been paused yet
             raise
         return _complete(db, live.id, new)
 

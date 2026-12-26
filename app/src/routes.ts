@@ -69,11 +69,12 @@ export type Route =
      on (a review card's: a question to the supervisor stays there). */
   | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string; archived?: boolean
       /* Team chat r2: `conv`, the channel whose board order the board shows and saves (opened from its
-         header or a source); `card`, a board card to bring into view. */
-      conv?: string; card?: string; channelPlans?: string }
+         header or a source); `card`, a board card to bring into view; `part`, a part of that card's plan,
+         which opens the card at it (an Inbox notice's). */
+      conv?: string; card?: string; part?: string; channelPlans?: string }
   /* A design someone else shared, by its Library doc id (from the Inbox's "Review requested" card):
      `title`, the card's; `repo`, the local project a question to the supervisor should stay in. */
-  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string; workRequest?: string; planOffer?: true; from?: Route }
+  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string; workRequest?: string; planOffer?: true; from?: Route; localPlan?: true }
   /* A plan opened from a brindle:// link (lib/deeplink.ts): `link`, null when it didn't parse;
      `from`, where Back goes. */
   | { screen: "plan-link"; link: PlanLink | null; from?: Route }

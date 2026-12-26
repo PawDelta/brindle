@@ -19,7 +19,7 @@ export interface Page {
   refocus(): Promise<void>;
   /* Hovering shows `shows`. */
   hover(css: string, shows: string): Promise<void>;
-  /* `parts` share one line of `row`, none cut off, in a sidebar 352px wide. */
+  /* `parts` share one line of `row`, none cut off, in a sidebar 328px wide. */
   oneLine(row: string, parts: string[]): Promise<void>;
   /* Types `value` into a field, or swaps `from` for `to` in what it holds. */
   fill(css: string, value: string): Promise<void>;
@@ -52,6 +52,7 @@ const provider = (name: string) => `${id("tokens")} li[data-provider="${name}"]`
 const sessionRow = (root: string) => `[data-row="session:${root}"]`;
 const SWITCH = id("token-saving");
 const ISSUE = `${id("issue")}[data-issue="reviewer"]`;
+const OFFER = id("provider-switch");
 
 /* J1's checks: each size and reviews name a model and why, and nothing needs the person. */
 async function everySizeHasAModel(page: Page, ruled: string[] = []) {
@@ -299,32 +300,70 @@ export const JOURNEYS: Journey[] = [
     },
   },
   {
-    name: "J9 the sidebar's footer fits one line and agrees with Agents",
+    name: "J8 the supervisor is asked, then handed off",
+    open: "inbox",
+    scenario: "usage-75",
+    transcript: "J8",
+    async run(page) {
+      const inbox = id("inbox-row");
+      const offer = `${inbox}[data-kind="provider_switch"]`;
+      const notice = `${inbox}[data-kind="provider_switch_back"]`;
+      await page.count(sessionRow("session"), 1);
+      // 84% used and forecast to run out: nothing to ask yet.
+      await page.count(inbox, 0);
+      // At 97% it asks, once for that limit.
+      await page.advance();
+      await page.click(`${offer} ${id("row-summary")}`);
+      await page.attr(OFFER, "data-state", "ask");
+      await page.press("Not now", OFFER);
+      await page.count(inbox, 0);
+      await page.reload();
+      await page.count(sessionRow("session"), 1);
+      await page.count(inbox, 0);
+      // Used up, it still isn't asked again. Set to switch by itself, the next week's limit hands the session off and pauses it.
+      await page.advance();
+      await page.count(id("tree-session-session"), 0);
+      await page.count(inbox, 0);
+      // The Inbox says where it went.
+      await page.advance();
+      await page.text(notice, /codex/i);
+      await page.count(sessionRow("new1"), 1);
+      // No provider left for the next one: it waits, and says why.
+      const waiting = `${id("quota-wait")}[data-session="waiting"]`;
+      await page.attr(waiting, "data-state", "waiting");
+      await page.text(waiting, /quota/);
+      await page.advance();
+      await page.count(notice, 1);
+    },
+  },
+  {
+    name: "J9 the sidebar's footer fits one line, and the header's usage agrees with Agents",
     open: "session",
     scenario: "usage-75",
     transcript: "J9",
     themes: ["dark", "light"],
     async run(page) {
       const pill = id("profile-pill");
-      const named = `${pill} ${id("usage-provider")}`;
+      const usage = id("session-usage");
+      const named = `${usage} ${id("usage-provider")}`;
       const name = (of: string) => `${named}[data-provider="${of}"]`;
       const tip = (of: string) => `${id("usage-tip")} [data-provider="${of}"]`;
       await page.count(named, 2);
       // Both forecast to run out, neither at its limit: no warning.
       await page.attr(name("claude"), "data-state", "ok");
       await page.attr(name("codex"), "data-state", "ok");
-      await page.oneLine(id("sidebar-foot-row"), [pill, id("library-button"), id("terminal-toggle")]);
-      await page.hover(pill, id("usage-tip"));
-      await page.text(tip("claude"), /^Claude.*84%.*Resets/);
-      await page.text(tip("codex"), /^Codex.*75%.*Resets/);
+      await page.oneLine(id("sidebar-foot-row"), [pill, id("terminal-toggle")]);
+      await page.hover(usage, id("usage-tip"));
+      await page.text(tip("claude"), /84%/);
+      await page.text(tip("codex"), /75%/);
 
-      await page.click(pill);
+      await page.click(usage);
       await page.count(id("usage"), 1);
       await page.press("Agents", '[role="tablist"][aria-label="Settings"]');
       await page.attr(provider("claude"), "data-state", "shortfall");
       await page.attr(provider("codex"), "data-state", "shortfall");
 
-      // Codex's window has room again, then Claude nears its limit and hits it: Agents and the footer move together.
+      // Codex's window has room again, then Claude nears its limit and hits it: Agents and the header move together.
       await page.advance();
       await page.press("← Sessions");
       await openAgents(page);

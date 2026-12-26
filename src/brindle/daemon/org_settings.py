@@ -101,7 +101,7 @@ def read(repo=None, *, expected=None):
 
 def _save_chat(repo, ent, name, value, previous):
     """One chat setting, from the version the person was shown (``previous``); a lost race is 409."""
-    from brindle.pro.chat_link import ChatError
+    from brindle.pro.chat_link import ChatError, recheck_chat
 
     api = _chat_api(ent)
     mode = None
@@ -147,6 +147,8 @@ def _save_chat(repo, ent, name, value, previous):
     except ChatError as e:
         raise ServiceError("policy_changed" if e.code == "conflict" else e.code, str(e),
                            409 if e.code == "conflict" else e.status) from None
+    if name == "team_chat" and want:
+        recheck_chat(ent.org_id, ent.sub)
     if mode is not None and (ent.role not in ("owner", "admin") or "analysis_docs" not in ent.features):
         return read_disk(repo, expected=(ent.org_id, ent.sub))
     return read(repo, expected=(ent.org_id, ent.sub))

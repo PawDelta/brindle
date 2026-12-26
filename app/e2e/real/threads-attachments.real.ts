@@ -44,9 +44,11 @@ async function daemon(who: Who, path: string): Promise<number> {
 
 const sidebar = (p: Page) => p.getByRole("complementary", { name: "Sidebar" });
 
-/* The Inbox, where the whole sidebar is (a fresh daemon with no project shows the first run's slim rail). */
+/* The Inbox, where the whole sidebar is (a fresh daemon with no project shows the first run's slim rail),
+   with Chat's lists beside it. */
 async function toInbox(p: Page) {
   await sidebar(p).getByRole("button", { name: "Inbox" }).click();
+  await sidebar(p).locator('[data-place="chat"]').click();
   await expect(p.getByTestId("chat-groups")).toBeVisible();
 }
 
@@ -156,7 +158,7 @@ async function thread(conv: string, root: string, first: string, reply: string) 
 
 /* A Threads you follow row on `p`'s Inbox, for the reply `text` (its excerpt). */
 const followedRow = (p: Page, text: string): Locator =>
-  p.getByRole("group", { name: "Threads you follow" }).locator('[data-testid="chat-row"][data-kind="chat_thread_reply"]').filter({ hasText: text });
+  p.getByTestId("inbox-quiet-threads").locator('[data-testid="chat-row"][data-kind="chat_thread_reply"]').filter({ hasText: text });
 
 /* `who` chooses what Team chat notifies them about, in Settings › Notifications (UC-33): `all` or the
    default, `mentions` ("Direct messages, mentions and @here"). Back to the Inbox after. */
@@ -208,47 +210,6 @@ test.afterAll(async () => {
 test.describe("channels and their members", () => {
   test.describe.configure({ mode: "serial" });
   let conv = "";
-
-  test("UC-70 [sidebar] a project under an address no channel links brings a card suggesting a channel; Not now drops it for good; the channel exists only once the owner creates it, on both sidebars", async () => {
-    const run = tag();
-    const notes = `github.com/acme-notes-${run}/notes`, billing = `github.com/acme-billing-${run}/billing`;
-    await drive("project", { who: "owner", name: `notes-${run}`, address: notes });
-    await drive("project", { who: "owner", name: `billing-${run}`, address: billing });
-    // The sidebar reads the machine's projects when the app starts: the owner opens it again.
-    const owner = page("owner");
-    await start(owner);
-    const card = owner.getByTestId("suggested-channel");
-    await expect(card).toHaveAttribute("data-address", notes);
-
-    // Not now: that address is not suggested again, even after the app starts again; the next one is.
-    await card.getByRole("button", { name: "Not now" }).click();
-    await expect(card).toHaveAttribute("data-address", billing);
-    await start(owner);
-    await expect(card).toHaveAttribute("data-address", billing);
-
-    // Nothing exists until someone accepts: no channel of the project's name on either screen.
-    const name = `billing-${run}`;
-    for (const who of ["owner", "member"] as const) {
-      await expect(page(who).getByRole("list", { name: "Channels" }).getByText(name, { exact: true })).toHaveCount(0);
-    }
-
-    // Create: the project's name is filled in, and the project is linked once the channel exists.
-    await card.getByRole("button", { name: `Create #${name}` }).click();
-    const form = owner.getByTestId("create-channel");
-    await expect(form.getByPlaceholder("e.g. search")).toHaveValue(name);
-    await expect(form).toContainText(billing);
-    await choose(form.getByTestId("principal-picker"), "person:member", "member");
-    await form.getByRole("button", { name: "Create" }).click();
-    await expect(await channelMenu(owner)).toContainText(`github.com/acme-billing-${run} · billing`);
-    const made = await current("owner");
-    await expect(card).toHaveCount(0);
-
-    // The member's sidebar opens the channel, whose menu names the linked repository.
-    const row = sidebarRow("member", made);
-    await expect(row).toContainText(name);
-    await row.click();
-    await expect(await channelMenu(page("member"))).toContainText(`github.com/acme-billing-${run} · billing`);
-  });
 
   test("UC-11 [sidebar, members] the owner creates an open channel from the sidebar with the member named in the form; with no name it can't be created; it is open on the member's screen", async () => {
     const owner = page("owner");
@@ -391,6 +352,8 @@ test.describe("threads and the Inbox", () => {
     await level("owner", "all");
     const row = followedRow(owner, first);
     await expect(row).toHaveCount(1, FEED_READ);
+    await owner.getByTestId("threads-summary").click();
+    await row.getByTestId("row-summary").click();
     await row.getByTestId("row-go").click();
     await expect(owner.getByTestId("thread-panel")).toContainText(root);
     await expect(owner.getByTestId("thread-panel").getByRole("log", { name: "Replies" })).toContainText(first);
@@ -410,12 +373,17 @@ test.describe("threads and the Inbox", () => {
     const row = followedRow(member, next);
     await expect(row).toHaveCount(1, FEED_READ);
     // Open: the channel, with the thread beside it.
+    await member.getByTestId("threads-summary").click();
+    await row.getByTestId("row-summary").click();
     await row.getByTestId("row-go").click();
     await expect(member.getByTestId("thread-panel").getByRole("log", { name: "Replies" })).toContainText(next);
     await member.getByRole("button", { name: "Close thread" }).click();
 
     // Unfollow, from the Inbox: the row says so.
     await toInbox(member);
+    // The Inbox comes back as it was left: the section and the row still open.
+    await expect(member.getByTestId("inbox-quiet-threads")).toHaveAttribute("open");
+    await expect(row).toHaveAttribute("data-open");
     await row.getByTestId("row-unfollow").click();
     await expect(row.locator('[data-state="unfollowed"]')).toBeVisible();
 
@@ -497,10 +465,10 @@ test.describe("search", () => {
     for (const p of [page("owner"), member]) await p.getByRole("button", { name: "Close thread" }).click();
 
     await sidebarRow("member", elsewhere).click();
-    await member.getByTestId("channel-header").getByRole("button", { name: "Search" }).click();
-    const bar = member.getByTestId("search-bar");
+    const bar = member.getByTestId("channel-header").getByRole("search");
     const box = bar.getByRole("searchbox", { name: "Search messages" });
-    const results = bar.getByRole("list", { name: "Results" });
+    const drop = member.getByTestId("search-drop");
+    const results = drop.getByRole("list", { name: "Results" });
 
     // Nothing found: said so.
     await box.fill(`zyxwvut${tag()}`);
@@ -509,7 +477,9 @@ test.describe("search", () => {
     // In this conversation the reply is not found; in everything the member can read, it is, as in a thread.
     await box.fill(reply);
     await expect(results).toHaveAttribute("data-state", "none");
-    await bar.getByRole("combobox", { name: "Where to search" }).selectOption("all");
+    await bar.getByRole("button", { name: "Filters" }).click();
+    await drop.getByRole("button", { name: /^Where:/ }).click();
+    await drop.getByRole("menuitemradio", { name: "Everywhere" }).click();
     await expect(results).toHaveAttribute("data-state", "found");
     const hit = results.getByRole("button").filter({ hasText: reply });
     await expect(hit).toHaveCount(1);
@@ -522,14 +492,13 @@ test.describe("search", () => {
     await member.getByRole("button", { name: "Close thread" }).click();
   });
 
-  test("UC-15 [search] the search bar has filters for channel, sender, date and thread beside its scope choice", async () => {
+  test("UC-15 [search] the header search opens filters for channel, sender, date and thread", async () => {
     const member = page("member");
     await sidebarRow("member", conv).click();
-    const bar = member.getByTestId("search-bar");
-    if (!(await bar.isVisible())) await member.getByTestId("channel-header").getByRole("button", { name: "Search" }).click();
-    await expect(bar.getByRole("combobox", { name: "Where to search" })).toBeVisible();
-    for (const filter of [/channel/i, /sender|from/i, /date|after|before|when/i, /thread/i]) {
-      await expect(bar.getByLabel(filter).or(bar.getByRole("button", { name: filter })).first()).toBeVisible({ timeout: 5_000 });
+    await member.getByTestId("channel-header").getByRole("button", { name: "Filters" }).click();
+    const filters = member.getByRole("group", { name: "Filters", exact: true });
+    for (const filter of [/^Where:/, /^From:/, /^When:/, /^Threads:/]) {
+      await expect(filters.getByRole("button", { name: filter })).toBeVisible();
     }
   });
 });

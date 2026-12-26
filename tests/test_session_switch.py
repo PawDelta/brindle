@@ -13,6 +13,7 @@ from brindle.db import DB
 from test_daemon_actions import _send
 from test_handover import REAL_SPAWN, setup  # noqa: F401 - worker worktree and fake launcher
 from test_provider_switch import NOW, _session, spawned, world  # noqa: F401 - supervisor launch fakes
+from test_shared_reader import backend, lib, pro_env, signing_key  # noqa: F401 - a shared design to answer
 
 
 @pytest.fixture(autouse=True)
@@ -202,6 +203,46 @@ def test_switch_replays_later_instructions_and_leaves_pending_mail_once(db, repo
     assert db.pending_count(worker.id) == 1 and not db.message_delivered(pending)
     assert db.pop_pending(worker.id).id == pending
     assert db.pop_pending(worker.id) is None
+
+
+@pytest.mark.parametrize("delivered", [True, pytest.param(False, marks=pytest.mark.variant(
+    "a question still unread must move with its reminder, not be left on the old supervisor"))])
+def test_switch_hands_open_design_questions_to_the_new_supervisor(db, repo, world, monkeypatch, lib, delivered):
+    from brindle.pro import doc_questions
+    from brindle.service.errors import ServiceError
+    from test_shared_reader import DOC, SECTION
+
+    _session(db, repo)
+    lib.comment({"rev": 1, "anchor": SECTION, "text": "Why these workers?", "question": True}, {})
+    question = lib.threads[-1]
+    message = db.enqueue("root", "Answer the design question with reply_doc_question", None)
+    if delivered:
+        db.mark_delivered(message)
+    with db.tx() as c:
+        c.execute("INSERT INTO doc_questions (doc_id, thread_id, owner, agent_id, state, message_id)"
+                  " VALUES (?,?,?,?,?,?)",
+                  (DOC, question["id"], "user_1", "root", "sent" if delivered else "reminded", message))
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    new = db.get_agent(session_switch.switch(db, "root", "codex", NOW)["root_id"])
+
+    if delivered:
+        # The replacement ends a turn without posting: one reminder, linked.
+        db.set_status(new.id, "idle")
+        new = db.get_agent(new.id)
+        for _ in range(2):
+            doc_questions.turn_ended(db, new, ended_at=NOW + 10)
+        row = db.conn.execute("SELECT state, message_id FROM doc_questions").fetchone()
+        reminder = db.pop_pending(new.id)
+        assert row["state"] == "reminded" and reminder.id == row["message_id"]
+        assert db.pop_pending(new.id) is None
+
+    with pytest.raises(ServiceError):
+        doc_questions.reply(db, db.get_agent("root"), DOC, question["id"], "The old supervisor's answer")
+    assert doc_questions.reply(db, new, DOC, question["id"], "They own the design.")
+    with pytest.raises(ServiceError):
+        doc_questions.reply(db, new, DOC, question["id"], "A second answer")
+    assert [r["text"] for r in question["replies"]] == ["They own the design."]
 
 
 @pytest.mark.variant("A large delivered instruction must reassemble across text pages while pending mail stays out")

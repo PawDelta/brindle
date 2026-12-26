@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from brindle import spawn
+from brindle import plan_docs, spawn
 from brindle.db import DB
 from brindle.daemon import lifecycle
 from brindle.daemon.app import build_app
@@ -237,6 +237,19 @@ def test_an_offline_invite_lands_after_a_restart_once_the_library_is_back(panel,
     lifecycle._send_share_invites()                 # the new daemon's watch, first tick
     assert person(app, pid, "ann")["access"] == "comment"
     assert share_invites.pending(db, pid) == []
+
+
+@pytest.mark.variant("a local revision-guard conflict keeps the acknowledged invite pending")
+def test_an_invite_waits_for_an_exclusive_plan_update(panel, db, clock):
+    pid, _, app = panel
+    with plan_docs.revision_guard(db, pid, withdrawing=True):
+        assert add_person(app, pid, {**ANN, "sign_off": True}).status_code == 202
+        assert person(app, pid, "ann")["state"] == "sharing"
+
+    clock[0] += share_invites.backoff(1)
+    assert share_invites.run(db) == 1
+    assert share_invites.pending(db, pid) == []
+    assert person(app, pid, "ann")["access"] == "comment"
 
 
 @pytest.mark.parametrize("when", [

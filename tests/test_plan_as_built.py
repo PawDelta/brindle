@@ -8,8 +8,8 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import (agents, disk, git, mcp_server, plan_as_built, plan_docs, plan_find, plan_ownership, plan_reattach, plans,
-                     tasks, view, visual_offers)
+from brindle import (agents, disk, git, mcp_server, plan_as_built, plan_docs, plan_find, plan_ownership,
+                     plan_progress, plan_reattach, plans, tasks, view, visual_offers)
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from brindle.db import Agent
@@ -18,6 +18,7 @@ from brindle.service import sessions
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plan_session_closed import worktree_session  # noqa: F401 - fixture
+from test_plan_taken import built_here, library  # noqa: F401 - library is a fixture
 from test_plan_version_routes import app, build_version_1, pid  # noqa: F401 - fixtures
 from test_plans import AUTH, TOKEN, session, work  # noqa: F401 - session is a fixture
 from test_shared_plan_docs import DESIGN, DOC, TEAM, Relay, parts, sent  # noqa: F401 - parts is a fixture
@@ -55,6 +56,14 @@ def compared(db, pid, state, items=(), turn=2, commit=None, section="goals", ver
 
 def messages(db, agent_id):
     return [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=? ORDER BY id", (agent_id,))]
+
+
+def updated_as_built(db, boss, plan_id, commit):
+    """Version 2 of the plan: version 1 with its first section updated to match the code."""
+    first = plan_docs.revision(db, plan_id)["sections"][0]["id"]
+    compared(db, plan_id, "updating", [("a", "accepted")], commit=commit, section=first)
+    edit = {"op": "replace", "id": first, "markdown": "As the code has it: two files."}
+    assert plan_as_built.propose(db, boss, plan_id, 1, 2, [edit])["version"] == 2
 
 
 def states(db, pid):  # noqa: F811
@@ -638,6 +647,38 @@ def test_update_of_a_shared_plan_tells_the_approvers_and_does_not_wait_for_them(
 
 
 # -- all of it ------------------------------------------------------------------------------
+
+
+@pytest.mark.variant("the update made a second build claim, for a version nobody builds, and progress stopped")
+def test_update_of_a_shared_plan_leaves_its_build_claim_and_progress_going(db, session, library, code,  # noqa: F811
+                                                                           monkeypatch):
+    boss, _ = session
+    plan_id = built_here(db, boss)
+
+    def claim():
+        row = db.conn.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+        return json.loads(row["review"])["build"]
+
+    made = claim()
+    updated_as_built(db, boss, plan_id, code())
+    with db.tx() as c:      # the Library holds both versions: it was built from the first
+        for version, rev in ((1, made["rev"]), (2, made["rev"] + 1)):
+            c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=? AND version=?", (rev, plan_id, version))
+    monkeypatch.setattr(plan_ownership, "_key_missing", lambda *args, **kw: False)
+    monkeypatch.setattr(plan_ownership, "share_repo_key", lambda *args, **kw: None)
+    library.clear()
+    plan_ownership.at_sync(db, plan_id, {"ownership": {"build": made}})
+    assert "build" not in [call[1] for call in library]
+    assert claim()["at"] == made["at"]
+
+    # A card finished after the update counts for the build, in the split it was claimed with.
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_card_completions (plan_id, version, worker_id, summary, completed_at, landed)"
+                  " VALUES (?,2,'schema','Done',3,'abc')", (plan_id,))
+    library.clear()
+    assert plan_progress.publish_due(db, plan_id) is True
+    assert library == [("PUT", "progress", {
+        "claim": made["at"], "workers": [{"id": "schema", "state": "merged"}], "session": boss.id})]
 
 
 @pytest.mark.variant("the parts, routes and tools must fit together")
