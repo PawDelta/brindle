@@ -302,19 +302,51 @@ def _team_active(db: DB, p: dict, store) -> None:
         plan_docs._changed(db, p, p["rev"])
 
 
-def _review_open(p: dict) -> None:
-    """Review closes once building starts: reviewers and sign-offs are settled."""
-    if p["state"] == "approved":
+def _review_open(db: DB, p: dict) -> None:
+    """Review closes once building starts: reviewers and sign-offs are settled. A plan that is as
+    the code has it and was never built (plans.unbuildable) isn't building, so it stays open."""
+    if p["state"] == "approved" and not plans.unbuildable(db, p):
         raise ServiceError("review_closed", "this plan is building, so its review is closed", 409)
 
 
-def _want_reviewers(db: DB, p: dict, people: list[dict]) -> dict:
+STALE_REVIEWERS = "The reviewer list or its approvals changed. Check the current request before trying again."
+
+
+def _stale_reviewers(p: dict) -> ServiceError:
+    return ServiceError("stale", STALE_REVIEWERS, 409, rev=p["rev"])
+
+
+def _expected_reviewers(raw: Any) -> list[dict]:
+    if not isinstance(raw, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("sub"), str) and bool(r["sub"])
+        and ("required" not in r or isinstance(r["required"], bool))
+        for r in raw
+    ):
+        raise ServiceError("invalid", "expected_reviewers is a list of {sub, required}", 400)
+    return [{"sub": r["sub"], "required": bool(r.get("required", True))} for r in raw]
+
+
+def _roster_key(raw: Any) -> list[tuple[str, bool]] | None:
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for r in raw:
+        if not isinstance(r, dict) or not isinstance(r.get("sub"), str) or not r["sub"]:
+            return None
+        out.append((r["sub"], bool(r.get("required"))))
+    return sorted(out)
+
+
+def _want_reviewers(db: DB, p: dict, people: list[dict], *,
+                    expected_key: list[tuple[str, bool]] | None = None) -> dict:
     """While the plan is a draft, which is quiet (plans.is_quiet), no reviewer is asked or told:
     keep the reviewers the person named (plan_shares.reviewers_wanted) for send_wanted_reviewers,
     which asks them once the person asks for approval. Nothing is kept when they are the
     Library's list already (none named on a new share): there is no one to ask. Returns the link."""
     with db.tx() as c:
-        row = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+        row = c.execute("SELECT reviewers_wanted, review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+        if expected_key is not None and (row is None or _roster_key(_wanted_in(row)) != expected_key):
+            raise _stale_reviewers(p)
         wanted = None if row is not None and people == _listed(row["review"]) else json.dumps(people)
         c.execute("UPDATE plan_shares SET reviewers_wanted=? WHERE plan_id=?", (wanted, p["id"]))
     plan_docs._changed(db, p, p["rev"])
@@ -669,7 +701,8 @@ def _set_draft_frozen(c, plan_id: str, frozen: int | None) -> None:
     c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
 
 
-def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None) -> str | None:
+def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None,
+               held: int | None = None) -> str | None:
     """A new draft started on a shared plan whose latest version is out for sign-off at the
     Library (plans.start_draft): its live draft opens for editing again. ``"draft"``: the
     Library started a new draft on the version (POST /design/draft), which keeps the version
@@ -678,7 +711,8 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
     the process. None when nothing at the Library needed opening (not shared, no live draft
     there, or its draft is open already). A failed call raises (the Library's refusal, or the
     network's): nothing is known opened, so the caller starts nothing. One opening per plan at
-    a time: a second waits for the first, then finds the draft open."""
+    a time: a second waits for the first, then finds the draft open. ``held``: a Library revision
+    whose text the caller has found to be here already (default: the latest version's)."""
     with _draft_opening(db, plan_id) as got:
         if got is None:
             return None
@@ -690,7 +724,14 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
         if type(frozen) is not int:
             return None         # open already: another window or machine started this draft
         latest = db.latest_plan_version(p["id"])
-        if latest is None or latest["library_rev"] != frozen:
+        if held is None:
+            from brindle import plan_as_built
+
+            if plan_as_built.unsent_version(db.conn, p["id"], p["rev"]) is not None:
+                # A draft opened now would hold the version before, and its sync would undo this one.
+                raise ServiceError("unsent", "The updated plan hasn't reached the Library yet. Sync it, then try "
+                                   "again.", 409, rev=p["rev"])
+        if frozen != held and (latest is None or latest["library_rev"] != frozen):
             # A version frozen there that hasn't come in here: a draft opened on it would start from words
             # nobody here has read.
             raise ServiceError("stale", "The Library has a newer version of this plan. Read the plan again.", 409,
@@ -799,7 +840,7 @@ def _find(owner: str, p: dict, client, store, *, design: bool = True) -> str | N
     Library, or None. Raises when the Library can't be asked: not knowing
     must never lead to a second document. ``design`` False also finds a
     copy that isn't a design (an earlier approval's record)."""
-    query = urlencode({"scope_kind": "user", "scope_id": owner, "session": p["root_id"],
+    query = urlencode({"scope_kind": "user", "scope_id": owner, "session": p["root_id"], "archived": "1",
                        **({"design": "true"} if design else {})})
     docs = ad.api("GET", f"/analysis-docs?{query}", client=client, store=store).get("docs") or []
     hits = [d for d in docs if (d.get("source") or {}).get("ref") == p["id"]]
@@ -1232,7 +1273,7 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     again if the scope is already gone. Returns the current link."""
     p = plan_docs._plan(db, plan_id)
     if reviewers is not None:
-        _review_open(p)
+        _review_open(db, p)
     scope = _scope(scope)
     body: dict[str, Any] = {"scope": scope}
     if access is not None:
@@ -1295,7 +1336,7 @@ def set_reviewer(db: DB, plan_id: str, sub: str, required: bool | None, *, clien
     from urllib.parse import quote
 
     p = plan_docs._plan(db, plan_id)
-    _review_open(p)
+    _review_open(db, p)
     if plans.is_quiet(db, p["id"]):
         return want_reviewer(db, p, sub, required)
     client, store = ad._session(client, store)
@@ -1341,26 +1382,113 @@ def ask_to_sign(call, sub: str, required: bool) -> dict:
     return call("PUT", f"/permissions/{person}", {"role": "reviewer", "required": required})
 
 
-def set_reviewers(db: DB, plan_id: str, reviewers: Any, *, client=None, store=None) -> dict:
-    """Replace the required and optional reviewers of a shared plan. Returns the link."""
+def _check_local_version(db: DB, p: dict, expected_version: int) -> dict:
+    latest = db.latest_plan_version(p["id"])
+    if latest is None or latest["version"] != expected_version or plans._draft_open(p, latest):
+        raise _stale_reviewers(p)
+    return latest
+
+
+def _check_library_version(p: dict, share_: dict, latest: dict, view: dict) -> None:
+    draft = view.get("draft")
+    lib_rev = latest["library_rev"]
+    if lib_rev is not None:
+        if (isinstance(draft, dict) and draft.get("frozen") != lib_rev) or view.get("rev") != lib_rev:
+            raise _stale_reviewers(p)
+        row = library_version(view.get("versions"), lib_rev)
+        if row is not None and row.get("state") == WITHDRAWN:
+            raise _stale_reviewers(p)
+    else:
+        if share_["remote_rev"] is not None and view.get("rev") != share_["remote_rev"]:
+            raise _stale_reviewers(p)
+        if isinstance(draft, dict) and draft.get("frozen") is None:
+            raise _stale_reviewers(p)
+
+
+def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
+                  expected_version: Any = None, expected_reviewers: Any = None,
+                  client=None, store=None) -> dict:
+    """Replace the required and optional reviewers of a shared plan. Returns the link.
+
+    When ``expected_version`` or ``expected_reviewers`` is given, the current local
+    version and live Library state must match before anything is granted, staged or
+    written, and changes are applied per person (``ask_to_sign`` and ``DELETE
+    /reviewers/{sub}``) so concurrent edits to other reviewers are not overwritten."""
+    from urllib.parse import quote
+
     p = plan_docs._plan(db, plan_id)
-    _review_open(p)
+    _review_open(db, p)
     people = _reviewers(reviewers)
-    if plans.is_quiet(db, p["id"]):
-        return _want_reviewers(db, p, people)
-    client, store = ad._session(client, store)
-    share_ = _shared(db, p["id"], store)
-    if share_["access_refused"] == NOT_FOUND:
-        raise ServiceError("share_not_found", "the Library has no saved plan for this share, so its reviewers "
-                           "can't be changed. Stop sharing and build, then share it again.", 409)
-    _grant(db, p, share_["doc_id"], people, None, client, store)
-    changed = _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(share_["doc_id"], "/reviewers"),
-                                                         {"reviewers": people}, document=False, client=client,
-                                                         store=store))
-    _sent_reviewers(db, p)
-    if changed:
-        plan_docs._changed(db, p, p["rev"])
-    return link(db, p["id"])
+    want_version = None if expected_version is None else plans._version_number(expected_version)
+    want_key = None if expected_reviewers is None else _roster_key(_expected_reviewers(expected_reviewers))
+    guarded = want_version is not None or want_key is not None
+    with (plan_docs.revision_guard(db, p["id"]) if guarded else nullcontext()):
+        if guarded:
+            p = plan_docs._plan(db, plan_id)
+            _review_open(db, p)
+            latest = _check_local_version(db, p, want_version) if want_version is not None else None
+        if plans.is_quiet(db, p["id"]):
+            if want_version is not None:
+                raise _stale_reviewers(p)
+            return _want_reviewers(db, p, people, expected_key=want_key)
+        client, store = ad._session(client, store)
+        share_ = _shared(db, p["id"], store)
+        if share_["access_refused"] == NOT_FOUND:
+            raise ServiceError("share_not_found", "the Library has no saved plan for this share, so its reviewers "
+                               "can't be changed. Stop sharing and build, then share it again.", 409)
+        if not guarded:
+            _grant(db, p, share_["doc_id"], people, None, client, store)
+            changed = _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(share_["doc_id"], "/reviewers"),
+                                                                 {"reviewers": people}, document=False, client=client,
+                                                                 store=store))
+            _sent_reviewers(db, p)
+            if changed:
+                plan_docs._changed(db, p, p["rev"])
+            return link(db, p["id"])
+
+        doc_id = share_["doc_id"]
+
+        def call(method: str, tail: str, body: dict | None = None) -> dict:
+            read = (method, tail) == ("GET", "")
+            return review_policies.ask(db, p, method, _path(doc_id, tail), body, document=read, design=read,
+                                       client=client, store=store)
+
+        view = call("GET", "")
+        if want_version is not None:
+            _check_library_version(p, share_, latest, view)
+        current_key = _roster_key(view.get("reviewers"))
+        if current_key is None or (want_key is not None and current_key != want_key):
+            raise _stale_reviewers(p)
+
+        # Re-check local state after the Library read: start_draft or build can land while GET is in flight.
+        p = plan_docs._plan(db, plan_id)
+        _review_open(db, p)
+        if want_version is not None:
+            _check_local_version(db, p, want_version)
+        elif plans.is_quiet(db, p["id"]):
+            raise _stale_reviewers(p)
+
+        before = {sub: req for sub, req in current_key}
+        after = {r["sub"]: r["required"] for r in people}
+        to_set = [(sub, req) for sub, req in after.items() if before.get(sub) != req]
+        to_remove = [sub for sub in before if sub not in after]
+
+        # Add/update before removing so a partial failure never leaves fewer required reviewers than expected.
+        final_view = view
+        try:
+            for sub, required in to_set:
+                final_view = ask_to_sign(call, sub, required)
+                want_reviewer(db, p, sub, required, notify=False)
+            for sub in to_remove:
+                final_view = call("DELETE", f"/reviewers/{quote(sub, safe='')}")
+                want_reviewer(db, p, sub, None, notify=False)
+        except Exception:
+            if final_view is not view and _remember(db, p["id"], final_view):
+                plan_docs._changed(db, p, p["rev"])
+            raise
+        if _remember(db, p["id"], final_view):
+            plan_docs._changed(db, p, p["rev"])
+        return link(db, p["id"])
 
 
 def _sent_reviewers(db: DB, p: dict) -> None:
@@ -1676,6 +1804,13 @@ def _anchors(view: dict, ours: dict | None) -> dict[str, str]:
     return out
 
 
+def kept_text(field: str, text: str) -> str:
+    """A revision's ``field`` ("lede", or "markdown" for a section's source) as an import of it from
+    the Library keeps it (:func:`_readable`): secrets masked, line ends LF, no outer whitespace. Two
+    texts that are the same in this form are the same text, whichever side holds them."""
+    return plan_docs._body_text(mask_data({field: text})[field], field, math.inf).strip()
+
+
 def _readable(view: dict, ours: dict | None = None) -> dict:
     """The Library's head as a revision of this plan: held to what a
     supervisor's proposal must be, because it is drawn and shown here, and
@@ -1706,8 +1841,10 @@ def _require_share_head(c, plan_id: str, share_: dict) -> None:
 
 
 def _written_past(db: DB, plan_id: str, local_rev: int) -> bool:
-    """Whether the plan has a stored revision past ``local_rev``, the one the Library holds."""
-    return db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>?",
+    """Whether the plan has a stored revision past ``local_rev``, the one the Library holds, a
+    discarded draft's aside."""
+    return db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>? AND discarded_at IS NULL"
+                           f" AND {plan_docs.REVISION}",
                            (plan_id, local_rev)).fetchone() is not None
 
 
@@ -1970,6 +2107,20 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         log.info("shared doc %s: %s refused (%s)", head.doc_id, tail, resp.get("error"))
 
 
+def as_built_write(write, body: dict, **marks) -> tuple[int, dict]:
+    """``write(body)`` for a version updated to match the code (brindle.plan_as_built): marked
+    ``as_built``, so the Library tells its approvers and asks nobody. A Library that doesn't know the
+    mark (422), or refuses it for this version (not_approved: a new review rule covers it, say),
+    takes it as any other version, which its approvers are asked about. ``marks``: what only a
+    Library that knows the mark takes, whichever way it is sent."""
+    status, resp = write({**body, "as_built": True, **marks})
+    if status == 422:
+        return write(body)
+    if status == 409 and resp.get("error") == "not_approved":
+        return write({**body, **marks})
+    return status, resp
+
+
 def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
     sent = _payload(_content(content), client)
     status, resp = write("/revisions", sent)
@@ -2060,7 +2211,12 @@ def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
     since the read, or if the Library refused the text for good (kept on the
     share: _note_refused), so what the person wrote still goes on the head."""
     content = plan_docs.revision(db, plan_id, rev)
-    status, resp, sent = _write_revision(head.write, content, head.client)
+    write = head.write
+    if db.conn.execute("SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND as_built_commit IS NOT NULL",
+                       (plan_id, rev)).fetchone():
+        def write(tail: str, body: dict) -> tuple[int, dict]:
+            return as_built_write(lambda b: head.write(tail, b), body)
+    status, resp, sent = _write_revision(write, content, head.client)
     if status == 409 and resp.get("error") == "stale":
         head.view = {**head.view, "rev": resp.get("rev")}
         return False
@@ -2241,6 +2397,9 @@ def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | 
         # With a live draft the text changes only there: the Library refuses revisions.
         drafting = bool(view.get("draft"))
         pushed = not drafting and _send_text(db, p["id"], head)
+        from brindle import plan_as_built
+
+        plan_as_built.reach_library(db, p, head, drafting)     # before the threads: it files one
         _send_threads(db, p["id"], share_["owner"], head, plan_docs.draft(db, p) if drafting else None, acked)
         _send_actions(db, p["id"], head, drafting, acked)
         from brindle import plan_answers
@@ -2376,12 +2535,17 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     the revision read here, in one transaction. Returns 1 if it ran."""
     if replica is None or p["state"] != "open" or share_["local_rev"] == p["rev"]:
         return 0
+    from brindle import plan_as_built
+
+    if plan_as_built.unsent_version(db.conn, p["id"], p["rev"]) is not None:
+        return 0        # a version made here: it goes into the draft and is frozen there (reach_library)
     if not _written_past(db, p["id"], share_["local_rev"]):
         return 0        # a new draft nobody has written in yet (plans.start_draft): its version's own text
     ours = plan_docs.revision(db, p["id"])
     new = _readable(view, ours)
     authors = {r["author"] for r in db.conn.execute(
-        "SELECT author FROM plan_revisions WHERE plan_id=? AND rev>?", (p["id"], share_["local_rev"]))}
+        f"SELECT author FROM plan_revisions WHERE plan_id=? AND rev>? AND {plan_docs.REVISION}",
+        (p["id"], share_["local_rev"]))}
     by = plan_docs.SUPERVISOR if authors == {plan_docs.SUPERVISOR} else plan_docs.PERSON
     texts = replica.sections()
     onto = {**new, "lede": texts.get(plan_docs.LEDE, new["lede"]),
@@ -2555,7 +2719,7 @@ def sign_off(db: DB, plan_id: str, rev: Any, *, version: Any = None, client=None
     ``version`` is the frozen version on screen: the sync may bring it in as a
     new revision, which is then the one signed. Returns the link."""
     p = plan_docs._plan(db, plan_id)
-    _review_open(p)
+    _review_open(db, p)
     version = plans._version(version)
     if plans.came_in_as(db, p, version):
         rev = p["rev"]          # an earlier sync brought the version on screen in: it is this revision
@@ -2879,6 +3043,9 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
                                " WHERE s.doc_id IS NOT NULL AND ((a.id IS NOT NULL AND (p.state IN ('open','redirected')"
                                " OR (p.state='approved' AND ? IN (json_extract(s.review, '$.owner.id'),"
                                " json_extract(s.review, '$.build.by.id')))))"
+                               # A version updated to match the code that the Library doesn't have yet.
+                               " OR (p.state<>'taken' AND EXISTS (SELECT 1 FROM plan_versions v WHERE v.plan_id=p.id"
+                               " AND v.rev=p.rev AND v.as_built_commit IS NOT NULL AND v.library_rev IS NULL))"
                                " OR (a.id IS NULL AND p.state<>'taken' AND s.owner=?"
                                " AND json_extract(s.review, '$.owner.id')=s.owner"
                                " AND json_extract(s.review, '$.awaiting_owner_sync')=1))",

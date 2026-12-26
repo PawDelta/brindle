@@ -228,6 +228,7 @@ export interface ChatPrincipalDTO {
 }
 
 export interface ChatMemberDTO extends ChatPrincipalDTO {
+  presence?: "active" | "away" | null;      // null or missing: not known (an older server, a former member)
   added_by?: string | null;                 // the sub of whoever added them, or "brindle"
   can_open_plan?: boolean;
   can_take_plan?: boolean;

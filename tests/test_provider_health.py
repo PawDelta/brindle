@@ -44,7 +44,8 @@ def _profile(repo, name, text):
 def test_claude_api_key_profile_has_its_own_quota_with_sign_in_saved(db, repo, clock, available, monkeypatch):
     from brindle import config, connections, limit_report, preflight, provider_health, provider_switch, subscription_usage
 
-    config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}}}))
+    config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}},
+                                                     "quota_switch": "ask"}))
     monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
     monkeypatch.setattr(subscription_usage, "identity", lambda: "subscriber")
     monkeypatch.setattr(preflight, "check", lambda provider, repo_root: [] if provider == "codex" else ["unavailable"])
@@ -364,8 +365,9 @@ def test_quota_cooldown_keeps_an_agy_limit_on_its_model(db, repo, health, monkey
     """A limit agy's own turn end records (a 429 the stop-failure hook doesn't
     read as a limit) keeps the model that hit it, so another model's success
     leaves that model held."""
-    from brindle import antigravity
+    from brindle import antigravity, config
 
+    config.set_user("quota_switch", "ask")     # both sessions stay on agy
     monkeypatch.setattr(antigravity, "_flush_soon", lambda agent_id: None)
     monkeypatch.setattr(antigravity, "_tell_parent_stopped_on_error", lambda *a: None)
     _agy_profiles(repo)

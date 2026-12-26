@@ -214,19 +214,22 @@ class ChatApi:
                 raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for")
         return client.base, cur.get("access_token") or ""
 
-    def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
+    def _call(self, method: str, tail: str, body: dict | None = None, **extra: Any) -> dict:
         """``/orgs/<org>/chat<tail>`` as the signed-in account, with the device id."""
         from brindle.pro import auth
 
-        return self._request(method, f"/orgs/{self.org}/chat{tail}", auth.JSONBody(body) if body is not None else None)
+        return self._request(method, f"/orgs/{self.org}/chat{tail}",
+                             auth.JSONBody(body) if body is not None else None, **extra)
 
-    def _request(self, method: str, path: str, form: dict | None) -> dict:
-        """``path`` as the signed-in account, with the device id; a refusal raises ``ChatError``."""
+    def _request(self, method: str, path: str, form: dict | None, **extra: Any) -> dict:
+        """``path`` as the signed-in account, with the device id; a refusal raises ``ChatError``.
+        ``extra``: for ``auth.authed``."""
         from brindle.pro import analysis_docs, auth
 
         client, store = (self._session or analysis_docs._session)()
         self._only_pinned_account()      # after the credentials are taken: they are not newer than this check
-        extra = {} if self.pinned_sub is None else {"expect": self._record_is_pinned(client)}
+        if self.pinned_sub is not None:
+            extra["expect"] = self._record_is_pinned(client)
         try:
             status, reply = auth.authed(client, store, method, path, form,
                                         headers={"X-Brindle-Device-Id": self._device()}, **extra)
@@ -252,6 +255,10 @@ class ChatApi:
 
     def bootstrap(self) -> dict:
         return self._call("GET", "")
+
+    def presence(self, wanted: Callable[[], bool]) -> None:
+        """``wanted``: asked right before it is sent, however long the token took."""
+        self._call("PUT", "/presence", {}, wanted=wanted)
 
     def register_device(self) -> None:
         """The device record's public key: the install's Ed25519 key, the one the device id is made from."""
@@ -913,6 +920,8 @@ RECHECK = 300.0             # seconds before a refused, switched-off or signed-o
 AT_ONCE = 4                 # conversations catching up at once (section 5.3), and subscribes awaiting an answer
 DAY = 86400.0               # the retention sweep runs at start and once a day
 UPLOAD_EVERY = 10.0         # seconds between the session uploader's passes (s2; renewals are every 60)
+PRESENCE_EVERY = 60.0       # seconds between presence heartbeats; the server forgets a person after 180
+PRESENCE_FRESH = 120.0      # a heartbeat goes out only for use of brindle younger than this
 _REMOVED = object()         # a fetched page says the person left the conversation
 SIGNIN = "signin"           # chat_person: the sign-in generation the cache was read under (signin_key)
 
@@ -989,6 +998,10 @@ class ChatLink:
         self._retained_days: Any = None             # the policy that sweep used
         self._delivery: dict = {}
         self.me: dict = {}
+        self.person_at: float | None = None         # when the app last said the person was using it
+        self._presence: asyncio.Task | None = None  # the heartbeat loop, while the server offers it
+        self._presence_offered = False              # by the last bootstrap accepted
+        self._beat_due = 0.0                        # no heartbeat before this, whatever the connection
         self.off: str | None = None                 # the bootstrap's code while Team chat is off
         self.unavailable = False                    # the server has no Team chat (a 404): not off
         self.photos: dict[tuple[str, str | int], str] = {}  # (subject, version), under cache_lock
@@ -1127,10 +1140,11 @@ class ChatLink:
             self.forget_directory()
         bus.publish(db, "chat.changed", org=self.org, what=what, **{k: v for k, v in fields.items() if v is not None})
 
-    def _spawn(self, coro: Awaitable[Any]) -> None:
+    def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
         task = asyncio.get_running_loop().create_task(self._quietly(coro))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     @staticmethod
     async def _quietly(coro: Awaitable[Any]) -> None:
@@ -1268,6 +1282,7 @@ class ChatLink:
             await self.drain_outbox(wait=False)     # a conversation waiting out chat_busy holds up no event
             if self._upload:
                 self._spawn(self.upload_sessions())
+            self._follow_presence()
             quiet = getattr(conn, "quiet", None)
             while True:
                 try:
@@ -1337,6 +1352,9 @@ class ChatLink:
             self.unavailable = False
             self.me = me
             self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
+            features = boot.get("features")
+            self._presence_offered = isinstance(features, list) and "presence" in features
+            self._follow_presence()         # before the save: a beat coming due meanwhile follows this answer
             got = await self._db(self._save, boot, *base, gen)
             if got is None or self._gen != gen:
                 return
@@ -1399,6 +1417,7 @@ class ChatLink:
         # All before the first await: a refresh in flight sees the generation moved and stands down, and
         # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
+        self._follow_presence()
         self.members.clear()
         self.created.clear()
         self._again.clear()
@@ -2358,6 +2377,55 @@ class ChatLink:
                 return
             if not await self._busy_wait(result["busy"]):
                 return
+
+    # the person's presence
+    def saw_person(self) -> None:
+        """From any thread (the app's ``POST /v1/chat/presence``): the person is using the app now. Kept
+        in memory for the next heartbeat; nothing is sent here."""
+        self.person_at = self._clock()
+
+    def _presence_on(self) -> bool:
+        return bool(self._upload and self.live and self.off is None and self._presence_offered and not self._stopping)
+
+    def _follow_presence(self) -> None:
+        """One heartbeat loop while the link is live, chat is on and the last accepted bootstrap offers
+        ``presence``; none otherwise. Synchronous: no beat comes due between a change and this."""
+        if not self._presence_on():
+            if self._presence is not None:
+                self._presence.cancel()
+                self._presence = None
+        elif self._presence is None or self._presence.done():
+            self._presence = self._spawn(self.keep_presence())
+
+    def _beat_wait(self) -> float:
+        """Seconds until a heartbeat may be tried again, 0 when one may be now."""
+        left = self._beat_due - self._clock()
+        return left if 0 < left <= PRESENCE_EVERY else 0.0      # a clock set back holds nothing up
+
+    async def keep_presence(self) -> None:
+        """While this connection lasts: every ``PRESENCE_EVERY`` seconds, say the person is here if they
+        are (``_person_here``). A beat that fails waits for the next one, on a new connection too."""
+        while True:
+            try:
+                if not self._beat_wait() and await self._person_here() and self._presence_on():
+                    self._beat_due = self._clock() + PRESENCE_EVERY
+                    await self._server(self.api.presence, self._presence_on)
+            except Exception:  # noqa: BLE001 - presence never drops the link
+                log.debug("brindle: the presence heartbeat failed", exc_info=True)
+            if not await self._busy_wait(self._beat_wait() or PRESENCE_EVERY):
+                return
+
+    async def _person_here(self) -> bool:
+        """Whether the person used the app or typed in a session under ``PRESENCE_FRESH`` seconds ago.
+        What agents do never counts."""
+        from brindle import tmux
+
+        try:
+            typed = await asyncio.to_thread(tmux.last_input, typed=True)
+        except tmux.TmuxError:
+            typed = None
+        at = max((t for t in (typed, self.person_at) if t is not None), default=None)
+        return at is not None and self._clock() - at < PRESENCE_FRESH
 
     # s2: the local sessions (section 5.11)
     async def upload_sessions(self) -> None:

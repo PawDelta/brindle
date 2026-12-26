@@ -40,6 +40,7 @@ import { InboxShelf } from "./InboxShelf";
 import { inboxPlace } from "./inboxDrafts";
 import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
+import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
 import { askKey, forgetGone, isSetAside, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys } from "./items";
 import { isChatOnly } from "./queue";
@@ -320,6 +321,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </section>
         )}
         {session === null && <StorageNudge client={client} onNavigate={onNavigate} />}
+        <QuotaWaits session={session} />
         {(synced || !error) && (
           <InboxQueue
             key={JSON.stringify([queueView.key, workRequest])}

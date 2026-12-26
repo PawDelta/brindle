@@ -633,7 +633,7 @@ def _members(link: Any, sub: str, conv: str, *, include_teams: bool = False) -> 
     roster = _server(link.directory, sub, conv, "members")
     members = [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
                              photo=m.get("photo"), member=not m.get("former"), ai=bool(m.get("ai")),
-                             added_by=m.get("added_by")).to_json()
+                             presence=m.get("presence"), added_by=m.get("added_by")).to_json()
                for m in roster.get("members") or [] if isinstance(m, dict)]
     teams = roster.get("teams") if include_teams else None
     if teams is None:
@@ -891,6 +891,13 @@ def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
 # event) and leave through the outbox, in order with the conversation's messages; neither is a message,
 # so neither shows as pending. Changing the profile waits on the server: a taken handle is refused
 # before it is shown.
+
+
+def chat_presence(db: DB, params: Params, body: Body) -> dict:
+    """The app saw the person use it: the link's next heartbeat counts it (``ChatLink.keep_presence``)."""
+    _org, _sub, link = _expected_account(db, params)
+    link.saw_person()
+    return {}
 
 
 def _queue_quiet(db: DB, org: str, sub: str, conv: str, tail: str, payload: dict,
@@ -2530,6 +2537,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/read", chat_read, "PUT"),
     _r(f"{CONV}/prefs", chat_prefs, "PUT"),
     _r("/me", chat_me, "PUT"),
+    _r("/presence", chat_presence, "POST"),
     # s2
     _r("/sessions/{owner}/{device}/{session}/log", chat_session_log, "GET"),
     _r(SESSION, chat_session_get, "GET"),

@@ -546,17 +546,21 @@ def _stopped_root(db: DB, a: Agent, alive: set[str], now: float,
     if recent and not (superseded and a.status in ("paused", "done")):
         return False
     if a.status not in ("paused", "done"):
-        # It ended without pausing its session (agents.ended runs from inside
-        # the chat's own pane, so it never runs when tmux itself goes away).
-        # Record what agents.pause would have, so `brindle continue` can bring
-        # it back and sessions.enforce's retention eventually drops it.
-        for m in members:
-            if m.status in ("paused", "done"):
-                continue
-            db.writer.end_native_subagents(m.id)
-            db.writer.set_status(m.id, "done" if m.mode != "interactive" and m.result is not None
-                                 else "paused")
+        record_stopped(db, members)
     return True
+
+
+def record_stopped(db: DB, members: list[Agent]) -> None:
+    """``members`` of a session ended without pausing it (agents.ended runs from inside
+    the chat's own pane, so it never runs when tmux itself goes away).
+    Record what agents.pause would have, so `brindle continue` can bring
+    it back and sessions.enforce's retention eventually drops it."""
+    for m in members:
+        if m.status in ("paused", "done"):
+            continue
+        db.writer.end_native_subagents(m.id)
+        db.writer.set_status(m.id, "done" if m.mode != "interactive" and m.result is not None
+                             else "paused")
 
 
 def _finished(a: Agent) -> bool:

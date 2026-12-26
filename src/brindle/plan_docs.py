@@ -443,9 +443,15 @@ def keep(c, cur: dict) -> None:
                json.dumps(cur["changed"]), cur["created_at"], cur.get("title")))
 
 
+# Which plan_revisions rows are revisions of the plan: an as-built text (brindle.plan_as_built) is one
+# only once it is a version. While it waits for the person, or after it was dropped, it is not.
+REVISION = ("(source<>'as_built' OR EXISTS (SELECT 1 FROM plan_versions v"
+            " WHERE v.plan_id=plan_revisions.plan_id AND v.rev=plan_revisions.rev))")
+
+
 def _history(db: DB, p: dict) -> list[dict]:
     rows = [_decode(r) for r in db.conn.execute(
-        "SELECT * FROM plan_revisions WHERE plan_id=? ORDER BY rev", (p["id"],))]
+        f"SELECT * FROM plan_revisions WHERE plan_id=? AND {REVISION} ORDER BY rev", (p["id"],))]
     if not rows or rows[-1]["rev"] != p["rev"]:
         rows.append(revision(db, p["id"]))
     elif rows[-1]["title"] is None:
@@ -816,6 +822,26 @@ def _insertion(cur: dict, anchor: dict, out: dict) -> dict:
 def _attachments(db: DB, p: dict, raw: Any) -> list[dict]:
     names, refs = visuals._answer_attachments(db, p["root_id"], raw)
     return [{"name": n, "ref": r} for n, r in zip(names, refs, strict=True)]
+
+
+def _file_paths(db: DB, p: dict, files: list[dict]) -> list[str]:
+    """Where :func:`_attachments` found or put ``files``: the folder of the plan's session."""
+    if not files:
+        return []
+    ws = db.get_workspace(db.get_agent(p["root_id"]).workspace_id)
+    return [str(Path(ws.path).resolve() / ".brindle" / "attachments" / f["name"]) for f in files]
+
+
+def _attachments_again(db: DB, p: dict, paths: list[str]) -> list[dict]:
+    """Files sent with an earlier verdict, for the session that has the plan now. One that is gone,
+    or that this session can't take, is left out: it must not hold up the feedback it came with."""
+    found = []
+    for path in paths:
+        try:
+            found += _attachments(db, p, [path])
+        except ServiceError:
+            logging.getLogger(__name__).info("brindle: a file sent before with plan %s can't be passed on", p["id"])
+    return found
 
 
 def _changed(db: DB, p: dict, rev: int) -> None:
@@ -1323,7 +1349,8 @@ def supervise(db: DB, p: dict, replica, base: Any, was: dict, lede: str, section
                and any(old[s["id"]].get(k) != s.get(k) for k in ("title", "kind", "caption"))]
     missed += changed
     todo = [sid for sid in [LEDE, *old] if sid in mine and sid in texts and mine[sid] != texts[sid]]
-    missed += [old[sid]["title"] for sid in old if sid in mine and sid not in texts]
+    # The Library keeps no text for an empty section: leaving one empty misses nothing.
+    missed += [old[sid]["title"] for sid in old if mine.get(sid) and sid not in texts]
     edits, filed = [], []
     for sid in todo:
         if sid not in present:
@@ -1433,10 +1460,11 @@ def _title(p: dict, cur: dict, anchor: dict) -> str:
     return f"the diagram in {title}" if anchor["kind"] == "diagram" else title
 
 
-def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], list[str], list[int]]:
+def pending(db: DB, p: dict, *, for_build: bool = False, again: int | None = None) -> tuple[list[str], list[str], list[int]]:
     """Feedback on the doc that hasn't reached the supervisor. Build carries
     the person's own open comments, suggestions and replies. A verdict also
-    carries teammates' threads and edits since the supervisor's last revision. Returns the
+    carries teammates' threads and edits since the supervisor's last revision. ``again``: the
+    revision whose feedback went to a session that stopped before acting on it, carried once more. Returns the
     message's lines (with attachment references), the library record's lines
     (with file names) and the threads to mark sent with the verdict."""
     cur = revision(db, p["id"])
@@ -1445,10 +1473,10 @@ def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], lis
         # Questions go directly to the supervisor. System notes about failed delivery stay on the doc.
         # Resolving a comment hides its replies until reopened. Accepting a suggestion doesn't.
         "SELECT * FROM plan_threads AS t WHERE plan_id=? AND (author=? OR (? AND author LIKE ?))"
-        " AND sent_rev IS NULL AND status='open' AND question=0 AND failed_question_id IS NULL"
+        " AND (sent_rev IS NULL OR sent_rev=?) AND status='open' AND question=0 AND failed_question_id IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM plan_threads AS parent WHERE parent.id=t.parent_id"
         " AND (parent.question=1 OR parent.status='resolved'))"
-        " ORDER BY id", (p["id"], PERSON, not for_build, TEAMMATE + "%"))]
+        " ORDER BY id", (p["id"], PERSON, not for_build, TEAMMATE + "%", again))]
     for t in rows:
         files = json.loads(t["attachments"])
         teammate = _shown_name(t) if t["author"].startswith(TEAMMATE) else None
@@ -1474,10 +1502,10 @@ def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], lis
         ids.append(t["id"])
     if for_build:
         return message, record, ids
-    last = db.conn.execute("SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND author=?",
+    last = db.conn.execute(f"SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND author=? AND {REVISION}",
                            (p["id"], SUPERVISOR)).fetchone()[0] or 0
     for r in db.conn.execute("SELECT author, rev, source, changed FROM plan_revisions WHERE plan_id=?"
-                             " AND (author=? OR author LIKE ?) AND rev>? ORDER BY rev",
+                             " AND (author=? OR author LIKE ?) AND rev>? AND discarded_at IS NULL ORDER BY rev",
                              (p["id"], PERSON, TEAMMATE + "%", last)):
         titles = [_title(p, cur, {"kind": "text", "section": s}) for s in json.loads(r["changed"])]
         how = "accepted a suggestion in" if r["source"] == "suggestion" else "edited"
@@ -1490,10 +1518,10 @@ def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], lis
 
 
 def mark_sent(c, ids: list[int], rev: int) -> None:
-    """In the verdict's transaction: these threads went to the supervisor with it."""
+    """In the verdict's transaction: these threads went to the supervisor with it, ones sent
+    before included, so a later verdict finds them all at the latest one's revision (pending's ``again``)."""
     if ids:
-        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))}) AND sent_rev IS NULL",
-                  (rev, *ids))
+        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))})", (rev, *ids))
 
 
 # -- what the app shows -----------------------------------------------------------------
@@ -1567,7 +1595,7 @@ def comparison(db: DB, plan_id: str, rev: Any) -> dict:
     p = _plan(db, plan_id)
     current = revision_dto(db, p["id"], rev)
     n = current["rev"]
-    retained = db.conn.execute("SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND rev<?",
+    retained = db.conn.execute(f"SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND rev<? AND {REVISION}",
                                (p["id"], n)).fetchone()[0]
     previous = revision_dto(db, plan_id, str(retained)) if retained is not None else None
     return compare_revisions(current, previous)
@@ -1618,13 +1646,19 @@ def compare_revisions(current: dict, previous: dict | None) -> dict:
 
 def revision_dto(db: DB, plan_id: str, rev: Any) -> dict:
     """One revision's full content, for reading an earlier one."""
-    from brindle.service.dto import PlanRevisionDetailDTO
-
     p = _plan(db, plan_id)
     n = int(rev) if isinstance(rev, str) and rev.isdigit() else 0
     r = revision(db, p["id"], n) if 1 <= n <= p["rev"] else None
-    if r is None:
+    if r is None or db.conn.execute(f"SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev=? AND NOT {REVISION}",
+                                    (p["id"], n)).fetchone():
         raise ServiceError("not_found", "no such revision", 404)
+    return detail(r)
+
+
+def detail(r: dict) -> dict:
+    """Stored revision ``r`` with its full text, as the reader takes it."""
+    from brindle.service.dto import PlanRevisionDetailDTO
+
     return PlanRevisionDetailDTO(**_revision_dto(r), lede=r["lede"], sections=r["sections"], markdown=r["markdown"],
                                  decisions=r["decisions"], split=[], ask=r["ask"]).to_json()
 
@@ -1660,13 +1694,14 @@ def fields(db: DB, p: dict) -> dict:
     for r in rows:
         if r["parent_id"] is not None:
             replies.setdefault(r["parent_id"], []).append(r)
-    from brindle import plans
+    from brindle import plan_as_built, plans
 
     rows_of = db.plan_versions(p["id"])
     versions = _version_summaries(p, rows_of)
     return {"lede": cur["lede"], "sections": cur["sections"], "decisions": decisions,
             "phase": plans.phase_of(p, rows_of), "version": next((v for v in versions if not v.get("draft")), None),
-            "versions": versions, "teammate_names": teammate_names(db, p["id"]),
+            "versions": versions, "comparison": plan_as_built.dto(db, p, rows_of),
+            "teammate_names": teammate_names(db, p["id"]),
             "revisions": [_revision_dto(r) for r in _history(db, p)],
             "threads": [_thread_dto(t, cur, replies.get(t["id"], []), replica) for t in rows
                         if t["parent_id"] is None],
@@ -1682,7 +1717,7 @@ def require_draft(db: DB, p: dict) -> None:
     ``archived`` on an earlier version, which is read-only). Replaces _editable's state
     checks for every write path (edit, accept, restore, supervise)."""
     if p["state"] == "approved":
-        raise ServiceError("approved", "this plan is approved and building; start a new draft to change it", 409)
+        raise ServiceError("approved", "this plan is approved; start a new draft to change it", 409)
     if p["state"] != "open":
         raise ServiceError("redirected", "the supervisor is revising this plan; edit its next revision", 409)
     versions = db.plan_versions(p["id"])
@@ -1709,7 +1744,9 @@ def _version_summary(v: dict, latest: bool) -> dict:
             "latest": latest, "asked_by": v["asked_by"], "asked_at": v["asked_at"],
             # Only the person approves a version (plans.approve_version).
             "approved_by": PERSON if v["approved_at"] is not None else None,
-            "approved_at": v["approved_at"], "built_at": v["built_at"]}
+            "approved_at": v["approved_at"], "built_at": v["built_at"],
+            "as_built": v["as_built_commit"] is not None, "as_built_commit": v["as_built_commit"],
+            "as_built_by": v["as_built_by"]}
 
 
 def _version_summaries(p: dict, versions: list[dict]) -> list[dict]:

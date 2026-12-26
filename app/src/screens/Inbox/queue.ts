@@ -15,7 +15,7 @@ export type Part = "wait" | "team";
 
 /* inbox_team.TEAM_KINDS: team news by default (a plan assigned to the person waits on them). */
 const TEAM_KINDS = ["signoff_progress", "shared_doc_comment", "signed_off", "changes_requested", "org_notice", "shared_with_you", "plan_approved",
-  "plan_taken", "plan_released", "plan_moved", "plan_admin_released"];
+  "plan_compared", "plan_taken", "plan_released", "plan_moved", "plan_admin_released", "plan_as_built"];
 
 export function partOf(item: InboxItemDTO): Part {
   if (isWaitingApproval(item)) return "team";
@@ -45,7 +45,7 @@ const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(i
 /* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
 const WAIT_ORDER = [
   "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan_paused", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
+  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
 ];
 const rank = (item: InboxItemDTO) => {
   const at = WAIT_ORDER.indexOf(item.kind);
@@ -109,7 +109,7 @@ export interface Row {
   items: InboxItemDTO[];
 }
 
-export const isOwnNextStep = (row: Row) => row.kind === "pr_ready" || row.kind === "plan_approved";
+export const isOwnNextStep = (row: Row) => ["pr_ready", "plan_approved", "plan_compared"].includes(row.kind);
 
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
@@ -156,7 +156,7 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
   { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened"] },
-  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
+  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
   { key: "media", label: "Encore", kinds: ["media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"] },

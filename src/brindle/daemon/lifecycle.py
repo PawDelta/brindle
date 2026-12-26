@@ -1013,7 +1013,7 @@ def _resume_session(db, entry: dict, server: str | None, recovery: Recovery, env
         if root is None or root.status == "done":       # closed meanwhile (failed isn't: its pane may well be alive)
             recovery.settled(entry)
             return False
-        if db.mark(root.id, sessions.TRANSFERRED_TO):
+        if db.mark(root.id, sessions.TRANSFERRED_TO) or db.unused_launch(root.id):    # the switch sweep's to stop
             recovery.settled(entry)
             return False
         if entry.get("server") != server or not agents.same_server(root):
@@ -1216,7 +1216,7 @@ def _returning(db, entries: list[dict], server: str | None) -> set[str]:
     return {entry["id"] for entry in entries
             if entry.get("tries", 0) < RESUME_TRIES and entry.get("server") == server
             and (root := db.get_agent(entry["id"])) is not None
-            and root.status != "done" and not db.mark(root.id, sessions.TRANSFERRED_TO)
+            and root.status != "done" and not db.mark(root.id, sessions.TRANSFERRED_TO) and not db.unused_launch(root.id)
             and agents.same_server(root) and root.id not in held}
 
 
@@ -1889,13 +1889,14 @@ def _poll_review_queue() -> None:
     without one a request waited for some unrelated event."""
     from brindle import bus, inbox_team, inbox_waiting
     from brindle.db import DB
-    from brindle.pro import review_queue
+    from brindle.pro import auth, review_queue
 
     try:
+        signin = auth.signin_generation_or_none()
         signed = review_queue.account()
         if signed is None:
             return
-        changed = review_queue.poll(signed=signed)
+        changed = review_queue.poll(signed=signed, signin=signin)
         db = DB()
         try:
             if changed:

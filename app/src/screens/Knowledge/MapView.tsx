@@ -4,6 +4,7 @@ import type { DecisionDTO } from "../../api/schema";
 import { notice, button, card, field, h2 } from "../../components/ui";
 import { Reader } from "./DocsView";
 import { scopeName } from "../Library/libraryStages";
+import { usePeople, WhoContext, type PlanPeople } from "../Library/people";
 import { DecisionCard } from "./KnowledgeScreen";
 import { docGraph } from "./graphLayout";
 import { joinLocal, MapGraph, type GraphNode } from "./MapGraph";
@@ -40,6 +41,12 @@ function MapArea({ client, repo, decisions, sources }: MapViewProps) {
   const [local, setLocal] = useState<{ id: string; title: string; text: string } | null>(null);
   const selected = useRef<{ node: string; gen: number } | null>(null);
   const generation = useRef(0);
+  // Its documents' authors and the open reader's people, by name (Library/people).
+  const [readPeople, setReadPeople] = useState<PlanPeople | null>(null);
+  const who = usePeople(client, repo, map, [
+    ...(doc && readPeople?.id === doc ? [readPeople] : []),
+    ...(map?.nodes ?? []).flatMap((n) => n.kind === "doc" && !n.local_path ? [{ id: n.doc_id ?? n.id, ids: [n.created_by] }] : []),
+  ]);
   useEffect(() => {
     let active = true;
     selected.current = null; generation.current++; setLocal(null); setPreview(null);
@@ -124,7 +131,7 @@ function MapArea({ client, repo, decisions, sources }: MapViewProps) {
   const deselect = useCallback(() => { selected.current = null; generation.current++; setPreview(null); setOpen(null); }, []);
   const viewable = open?.kind === "doc" && !open.local_path ? open.doc_id ?? open.id : null;
   const onDoc = viewable ? () => setDoc(viewable) : open?.kind === "doc" && preview?.node === open.id && preview.text ? () => setLocal({ id: open.id, title: open.title ?? open.id, text: preview.text! }) : undefined;
-  return <section className="flex flex-col gap-s2" aria-label="Map" data-testid="map">
+  return <WhoContext.Provider value={who}><section className="flex flex-col gap-s2" aria-label="Map" data-testid="map">
     <header><h2 className={h2}>Library map</h2><p className="text-sm text-ink-2">All knowledge in this library scope, including local decisions and imported folders in Mine. Code paths optionally narrow the map. Shared paths and topics connect records.</p></header>
     {!repo ? <p className="text-ink-3">Choose a repo to explore its knowledge.</p> : <form onSubmit={submit} className={`${card} flex flex-wrap items-end gap-s1 p-s2`}>
       <label className="flex flex-col gap-1 text-xs text-ink-2">Library scope<select className={field} value={scopeKey} onChange={(e) => changeScope(e.target.value)}>{scopes.map((s) => <option key={`${s.kind}:${s.id}`} value={`${s.kind}:${s.id}`}>{scopeName(s)}</option>)}</select></label>
@@ -139,6 +146,6 @@ function MapArea({ client, repo, decisions, sources }: MapViewProps) {
     </>}
     {open?.kind === "decision" && <ul><DecisionCard d={open.decision} /></ul>}
     {local && <Reader key={local.id} client={client} repo={repo} id={local.id} local={{ title: local.title, markdown: local.text }} targets={scopes} titles={titles} onBack={() => setLocal(null)} onDeleted={() => setLocal(null)} onOpen={setDoc} onScopes={learn} />}
-    {doc && <Reader key={doc} client={client} repo={repo} id={doc} targets={scopes} titles={titles} onBack={close} onDeleted={close} onOpen={setDoc} onScopes={learn} />}
-  </section>;
+    {doc && <Reader key={doc} client={client} repo={repo} id={doc} targets={scopes} titles={titles} onBack={close} onDeleted={close} onOpen={setDoc} onScopes={learn} onRead={setReadPeople} />}
+  </section></WhoContext.Provider>;
 }
