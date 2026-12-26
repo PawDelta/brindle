@@ -155,7 +155,7 @@ def resolve(db: DB, root: str, oid: str, accept: bool) -> dict:
             mid = c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at, held) VALUES (?,?,?,?,0)",
                             (maker, PERSON_SENDER, f"The person asked for a visual of: {row['question']}",
                              time.time())).lastrowid
-            c.execute("INSERT INTO inbox_unfolded (message_id) VALUES (?)", (mid,))
+            c.execute("INSERT INTO inbox_visual_offers (message_id) VALUES (?)", (mid,))
     if accept:
         agents.flush(db, maker)
     log.debug("visual offer %s", "accepted" if accept else "dismissed")

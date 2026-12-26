@@ -153,7 +153,7 @@ def _lead(sender: str | None) -> str:
 
 def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInput | None:
     """Claim the oldest queued message for supervisor ``agent_id``, or None:
-    the runner's next turn. A message from PERSON_SENDER does, once, at its
+    the runner's next turn. A chat message from PERSON_SENDER does, once, at its
     claim, what the prompt-submit hook does for a CLI supervisor
     (autopilot.user_spoke, visual_offers.person_spoke). ``mid_turn``: claimed
     while a turn still runs (drain), so, as for a CLI's mid-turn prompt, it
@@ -162,15 +162,18 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     if msg is None:
         return None
     person = msg.sender_id == PERSON_SENDER
-    # Plan and visual actions already recorded the person's decision at the source.
-    if person and db.conn.execute("SELECT 1 FROM plan_messages WHERE message_id=?", (msg.id,)).fetchone() is None:
+    # Plan decisions and accepted offers are already handled at the source.
+    if person and db.conn.execute(
+        "SELECT 1 FROM plan_messages WHERE message_id=? UNION ALL "
+        "SELECT 1 FROM inbox_visual_offers WHERE message_id=?", (msg.id, msg.id),
+    ).fetchone() is None:
         agent = db.get_agent(agent_id)
         if agent is not None:
             from brindle import autopilot, visual_offers
 
             autopilot.user_spoke(db, agent)
-            if db.message_folds(msg.id):
-                visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn)
+            visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn,
+                                       fold_visuals=db.message_folds(msg.id))
     sender = _sender(db, msg.sender_id)
     display_content = None
     # Interactive deliveries can point to a full copy already kept as read.

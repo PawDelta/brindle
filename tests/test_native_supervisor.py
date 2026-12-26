@@ -236,6 +236,18 @@ def test_native_lead_claims_a_generated_follow_up_without_folding_visuals(db, ro
     assert supervisor.take_turn_input(db, "boss").person
     assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is False
 
+    def person_turn():
+        return db.conn.execute("SELECT COALESCE(MAX(turn),0) FROM visual_person_turns WHERE root_id='boss'").fetchone()[0]
+
+    # A visual answer counts as input. Accepting an offer queues the
+    # supervisor's own question, which must not count as another chat turn.
+    assert person_turn() == 1
+    monkeypatch.setattr(visual_offers.config, "visuals_setting", lambda: "on")
+    offer = visual_offers.offer(db, db.get_agent("boss"), "Which layout?", "layout")
+    visual_offers.resolve(db, "boss", offer["id"], True)
+    assert supervisor.take_turn_input(db, "boss").person
+    assert person_turn() == 1
+
     # A plan decision carries the person's identity, but its generated text
     # is not a chat reply to an unrelated visual.
     with db.tx() as c:

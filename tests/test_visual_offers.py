@@ -155,9 +155,9 @@ def test_accept_and_explicit_ask_allow_one_publish(db, session):
         assert any(e["kind"] == "visual.offer_resolved" for e in feed.events())
         assert client.post(path, json={"offer": oid, "accept": True}).status_code == 409
         assert terminal_input(client, boss.id)("").status_code == 200
-        messages = db.conn.execute("SELECT id, body, sender_id FROM inbox WHERE agent_id=?", (boss.id,)).fetchall()
+        messages = db.conn.execute("SELECT body, sender_id FROM inbox WHERE agent_id=?", (boss.id,)).fetchall()
         assert len(messages) == 1 and "Which layout?" in messages[0]["body"]
-        assert messages[0]["sender_id"] == "person" and not db.message_folds(messages[0]["id"])
+        assert messages[0]["sender_id"] == "person"
         with pytest.raises(ServiceError):
             visuals.publish(db, worker, "Unasked plan", "<p>no</p>", kind="plan")
         visuals.publish(db, worker, "Layout", "<p>layout</p>")

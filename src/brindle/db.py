@@ -156,6 +156,11 @@ CREATE TABLE IF NOT EXISTS inbox_workers (
 CREATE TABLE IF NOT EXISTS inbox_unfolded (
     message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
 );
+-- Accepting an offer queues the supervisor's question on the person's behalf.
+-- Unlike a visual answer it carries no new chat input.
+CREATE TABLE IF NOT EXISTS inbox_visual_offers (
+    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
+);
 -- Autopilot: one row per session (keyed by its supervisor) that has it on.
 CREATE TABLE IF NOT EXISTS autopilot (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
