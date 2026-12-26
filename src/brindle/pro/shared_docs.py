@@ -73,8 +73,6 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
-from functools import partial
 from typing import Any, Protocol
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -892,8 +890,6 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
                 # What was saved is now in this document, not in the private copy.
                 c.execute("UPDATE plan_library_saves SET local_rev=?, remote_rev=?, claimed_at=NULL WHERE plan_id=?",
                           (local_rev, remote_rev, plan_id))
-                # The plan is in: the access given for it stands.
-                c.execute("DELETE FROM task_share_undo WHERE account=? AND task_doc=?", (claim["owner"], doc_id))
     if not mine:
         now = link(db, plan_id)
         if now is None or now["owner"] != claim["owner"] or now["doc_id"] != doc_id:
@@ -949,14 +945,27 @@ def _paired_task(db: DB, plan_id: str, owner: str) -> dict | None:
     return None if row is None else dict(row)
 
 
-def _write_into_task(doc_id: str, base: int, cur: dict, client, store) -> tuple[int, dict]:
-    """The one write that puts a plan into a task's document, on its revision ``base``: ``(status, answer)``,
-    whose ``rev`` is the revision that holds the plan."""
-    def write(tail: str, body: dict) -> tuple[int, dict]:
-        return ad._call("POST", _path(doc_id, tail), {"rev": base, **body}, client=client, store=store)
+def _publish_into_task(doc_id: str, base: int, title: str, content: dict, client, store) -> int:
+    """Put a plan into a task's document as the revision after ``base``, and return that revision. The Library
+    checks in the same write that the task is still this account's, a task, at ``base`` and not being edited,
+    so a refusal wrote nothing."""
+    from brindle import plan_ownership
 
-    status, resp, _ = _write_revision(write, cur, client)
-    return status, resp
+    status, resp = ad._call("POST", _path(doc_id, "/task/publish"),
+                            {"title": title, "design": content, "expect": {"task_version": base}}, client=client, store=store)
+    if status == 200:
+        return resp["version"]
+    if _older_server(status, resp):
+        raise plan_ownership._task_refused("library_outdated", "Your Library can't put a plan into a task yet. Try again "
+                                           "once it's updated, or unlink the task to share the plan on its own.")
+    if status == 409 and resp.get("error") == "task_changed":
+        raise plan_ownership._task_changed()
+    if status == 409 and resp.get("error") == "not_yours":
+        raise plan_ownership._task_refused("not_yours", "This task isn't yours any more.")
+    if status == 409 and resp.get("error") == "live_draft":
+        raise plan_ownership._task_refused("live_draft", "Someone is editing this task in the Library, so the plan can't "
+                                           "go into it. Unlink the task to share the plan on its own.")
+    raise ad.Refused.from_response(status, resp)
 
 
 def _landed_in_task(db: DB, plan_id: str, doc_id: str, base: int, local_rev: int, client, store) -> int | None:
@@ -974,186 +983,13 @@ def _landed_in_task(db: DB, plan_id: str, doc_id: str, base: int, local_rev: int
     return base + 1
 
 
-def _task_live() -> ServiceError:
-    return ServiceError("live_draft", "This task is open for editing in the Library, so the plan can't go into it. "
-                        "Unlink the task to share the plan on its own.", 409)
-
-
-@dataclass(frozen=True)
-class Grant:
-    """The access a share asks for: ``apply`` gives it on a document. ``scope`` gets ``access`` (view when
-    None), each of ``people`` an access level and, where the share decides it, whether they sign off
-    (``signs``: True, or None for not asked)."""
-    scope: dict
-    access: str | None
-    people: dict[str, dict]
-    apply: Callable[[str], Any]
-
-    def undo(self, doc: dict) -> dict:
-        """What was given and what ``doc`` (plan_ownership.read_task) had before, as data that outlives this
-        process: enough for _undo_steps to take back this share's part and nobody else's."""
-        held, signs = doc["design"].get("permissions") or {}, _signs(doc["design"])
-        return {"title": doc.get("title") or "", "hands": _hands(doc),
-                "scope": {**self.scope, "gave": self.access or "view", "had": _scope_access(doc, self.scope)},
-                "people": {sub: {"gave": gave, "grant": held.get(sub), "signs": signs.get(sub)}
-                           for sub, gave in self.people.items()}}
-
-
-def _hands(doc: dict) -> list:
-    """Who holds a document and since when: it differs once it changed hands, also when it came back."""
-    ownership = doc.get("ownership") or doc["design"].get("ownership") or {}
-    return [(ownership.get("owner") or {}).get("id"), (ownership.get("assigned") or {}).get("at"),
-            (ownership.get("last_release") or {}).get("at")]
-
-
-def _scope_access(doc: dict, scope: dict) -> str | None:
-    """The access ``scope`` has on ``doc``, None when it isn't shared there."""
-    return next((s.get("access") or "view" for s in doc.get("scopes") or []
-                 if (s.get("kind"), s.get("id")) == (scope["kind"], scope["id"])), None)
-
-
-def _undo_steps(call: Callable[..., dict], doc: dict, undo: dict) -> list[Callable[[], Any]]:
-    """The writes that bring back who had ``doc`` before a share (Grant.undo). Only what still is exactly as
-    the share gave it: anything else was chosen since. ``call(method, tail, body)`` asks under the document."""
-    from urllib.parse import quote
-
-    from brindle.pro.share_access import _level
-
-    scope, now = undo["scope"], _scope_access(doc, undo["scope"])
-    held, signs = doc["design"].get("permissions") or {}, _signs(doc["design"])
-    unshare = partial(call, "DELETE", f"/share/{scope['kind']}/{quote(scope['id'], safe='')}")
-    steps: list[Callable[[], Any]] = []
-    if scope["kind"] != "user" and now == scope["gave"] != scope["had"]:
-        steps.append(unshare if scope["had"] is None else partial(
-            call, "POST", "/share", {"scope": {"kind": scope["kind"], "id": scope["id"]}, "access": scope["had"]}))
-    grants: dict[str, dict | None] = {}
-    asks: list[Callable[[], Any]] = []
-    for sub, was in undo["people"].items():
-        gave = was["gave"]
-        level = _level(held.get(sub)) == gave["access"]
-        if scope["kind"] == "user" and (scope["had"], was["grant"], was["signs"]) == (None, None, None):
-            if now is not None and level and signs.get(sub) == gave["signs"]:
-                steps.append(unshare)               # their share, grant and sign-off go together
-            continue
-        if "signs" in gave and signs.get(sub) == gave["signs"] != was["signs"]:
-            if was["signs"] is None:
-                steps.append(partial(call, "DELETE", f"/design/reviewers/{quote(sub, safe='')}"))
-            else:
-                asks.append(partial(ask_to_sign, lambda method, tail, body=None: call(method, f"/design{tail}", body),
-                                    sub, was["signs"]))
-        if level and sub in held and held[sub] != was["grant"]:
-            grants[sub] = was["grant"]
-
-    def put_grants() -> None:
-        """The list is written whole, so it is read again, and a grant someone changed since stays theirs."""
-        current = call("GET", "/design").get("permissions") or {}
-        ours = {sub: was for sub, was in grants.items() if current.get(sub) == held[sub]}
-        if ours:
-            call("PUT", "/design/permissions", {"permissions": {
-                sub: g for sub, g in {**current, **ours}.items() if g is not None}})
-
-    # Asking to sign can raise a grant, so it comes after the grants were compared; the steps before change none.
-    return [*steps, *([put_grants] if grants else []), *asks]
-
-
-def _signs(view: dict) -> dict[str, bool]:
-    """Who is asked to sign a design off, and whether the build waits for them."""
-    return {r["sub"]: bool(r.get("required", True)) for r in view.get("reviewers") or []}
-
-
-def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> None:
-    """Take back the access that a share which put no plan in task ``doc_id`` gave there. Once the task
-    changed hands, or the Library refuses, what is left there is a person's to decide on: the record is
-    ``held``, shown with the plan (task_plan_questions.state) and never acted on by itself again. Raises
-    when the Library can't be asked: it stays owed. Safe to run again."""
-    from brindle import plan_ownership, task_plan_questions
-
-    row = _undo_row(db, owner, doc_id)
-    if row is None or row["held"]:
-        return
-
-    def call(method: str, tail: str, body: dict | None = None) -> dict:
-        return ad.api(method, ad._doc_path(doc_id, tail), body, client=client, store=store)
-
-    undo = json.loads(row["undo"])
-    try:
-        doc = plan_ownership.read_task(doc_id, client=client, store=store)
-        steps = _undo_steps(call, doc, undo)
-        hold = bool(steps) and _hands(doc) != undo["hands"]
-        for step in () if hold else steps:
-            step()
-    except (ad.Refused, ServiceError) as e:
-        if (e.status if isinstance(e, ad.Refused) else e.http_status) not in (403, 404):
-            raise
-        hold = True
-    if not hold:
-        _undone(db, owner, doc_id, row)
-    else:
-        with db.tx() as c:
-            c.execute("UPDATE task_share_undo SET held=1 WHERE account=? AND task_doc=? AND undo=?",
-                      (owner, doc_id, row["undo"]))
-        log.warning("brindle: task %s changed hands, so the access a share gave to it was left as it is", doc_id)
-        task_plan_questions.changed(db, row["plan_id"])
-
-
-def _undo_row(db: DB, owner: str, doc_id: str):
-    return db.conn.execute("SELECT plan_id, undo, held FROM task_share_undo WHERE account=? AND task_doc=?",
-                           (owner, doc_id)).fetchone()
-
-
-def _undone(db: DB, owner: str, doc_id: str, row) -> None:
-    from brindle import task_plan_questions
-
-    with db.tx() as c:
-        c.execute("DELETE FROM task_share_undo WHERE account=? AND task_doc=? AND undo=?", (owner, doc_id, row["undo"]))
-    if row["held"]:
-        task_plan_questions.changed(db, row["plan_id"])
-
-
-def note_task_access(db: DB, owner: str, doc: dict) -> None:
-    """``doc`` (plan_ownership.read_task) was just read: a held record ends once nothing in it is as the
-    share left it, whoever changed that."""
-    row = _undo_row(db, owner, doc["doc_id"])
-    if row is not None and row["held"] and not _undo_steps(lambda *a: {}, doc, json.loads(row["undo"])):
-        _undone(db, owner, doc["doc_id"], row)
-
-
-def _take_back_access(db: DB, owner: str, doc_id: str, client, store) -> None:
-    try:
-        _restore_access(db, owner, doc_id, client, store)
-    except Exception:  # noqa: BLE001 - what stopped the share is what the person is told; still owed
-        log.info("brindle: couldn't take back the access given to task %s yet", doc_id, exc_info=True)
-
-
-def _take_back_owed(db: DB, owner: str, client, store) -> None:
-    """The access still to take back after shares that ended. One whose share may have reached the task is
-    left to that share's next attempt, and a held one to the person."""
-    owed = ("SELECT u.plan_id, u.task_doc FROM task_share_undo u WHERE u.account=? AND u.held=0 AND NOT EXISTS (SELECT 1 FROM"
-            " plan_shares s JOIN plan_task_links l ON l.plan_id=s.plan_id WHERE l.task_doc=u.task_doc)")
-    for row in db.conn.execute(owed, (owner,)).fetchall():
-        with _creating_lock:
-            if row["plan_id"] in _creating:
-                continue
-            _creating.add(row["plan_id"])       # no share of it begins meanwhile
-        try:
-            if db.conn.execute(owed + " AND u.task_doc=?", (owner, row["task_doc"])).fetchone():
-                _take_back_access(db, owner, row["task_doc"], client, store)
-        finally:
-            with _creating_lock:
-                _creating.discard(row["plan_id"])
-
-
-def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, task: dict, client, store,
-               grant: Grant | None) -> str:
+def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: bool | None, task: dict,
+               client, store) -> str:
     """The first share of a plan linked to a task: the plan's text becomes the next revision of the task's
     document, which is the plan's one document from then on. ``claim`` keeps the revision written on
     (``remote_rev``, 0 before the first write) and the plan's revision sent, so that a write whose answer
     never came is recognized instead of made twice or taken for a teammate's. A refusal gives the claim
-    up and leaves the plan linked and unshared. The private copy goes once the task's document has the text.
-
-    ``grant`` gives the task's document the access this share asked for, before the plan's text goes in: a
-    plan in a task's document can't be taken out again, so a refused share must be refused before it. Who
-    had the task is kept first, and whatever ends the share without the plan in the task brings it back."""
+    up and leaves the plan linked and unshared. The private copy goes once the task's document has the text."""
     from brindle import plan_ownership
 
     plan_id, doc_id = p["id"], task["task_doc"]
@@ -1162,7 +998,6 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, ta
         with db.tx() as c:
             c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
                       (plan_id, claim["owner"], claim["claimed_at"]))
-        _take_back_access(db, claim["owner"], doc_id, client, store)
 
     def done(rev: int, local_rev: int) -> str:
         _linked(db, claim, doc_id, rev, local_rev, private_copy=copy)
@@ -1177,12 +1012,8 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, ta
                 return done(landed, claim["local_rev"])
         if resumed is None:
             raise CreateInFlight("this plan is already being shared: it hasn't reached its task yet")
-        # An earlier attempt's: this one starts anew.
-        _restore_access(db, claim["owner"], doc_id, client, store)
         doc = plan_ownership.read_task(doc_id, client=client, store=store)
         plan_ownership.check_task(p, claim["owner"], doc, task["task_version"], client=client, store=store)
-        if doc["design"].get("draft"):
-            raise _task_live()
     except Exception as e:
         # A sign-in refused says nothing about the task, so it doesn't end a claim that may have written.
         refused = isinstance(e, ServiceError) and e.http_status in (403, 404, 409)
@@ -1197,26 +1028,16 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, ta
                          " AND owner=? AND claimed_at IS ?",
                          (base, cur["rev"], plan_id, claim["owner"], claim["claimed_at"])).rowcount:
             raise RuntimeError("this plan's share changed while it was being saved: share it again")
-        if grant is not None:
-            # A held record ends here: the task is theirs and they share again, so who has it now is their choice.
-            c.execute("INSERT OR REPLACE INTO task_share_undo (account, task_doc, plan_id, undo) VALUES (?,?,?,?)",
-                      (claim["owner"], doc_id, plan_id, json.dumps(grant.undo(doc))))
-    if grant is not None:
-        try:
-            grant.apply(doc_id)
-        except Exception:       # refused or unanswered, the plan's text was never sent
-            give_up()
-            raise
-    status, resp = _write_into_task(doc_id, base, cur, client, store)
-    if status == 200:
-        return done(resp["rev"], cur["rev"])
-    if status < 500 and status not in plan_ownership.UNSETTLED:
+    try:
+        rev = _publish_into_task(doc_id, base, _title(p) or doc["title"], content, client, store)
+    except ServiceError:
         give_up()
-        if status == 409 and resp.get("error") == "live_draft":
-            raise _task_live()
-        if status == 409 and resp.get("error") == "stale":
-            raise plan_ownership._task_changed()
-    raise ad.Refused.from_response(status, resp)
+        raise
+    except ad.Refused as e:
+        if e.status < 500 and e.status not in plan_ownership.UNSETTLED:     # else it may have been written
+            give_up()
+        raise
+    return done(rev, cur["rev"])
 
 
 def _private_copy(db: DB, p: dict, owner: str, client, store) -> str | None:
@@ -1259,6 +1080,12 @@ def _drop_private_copies(db: DB, owner: str, client, store) -> None:
         _drop_private_copy(db, row["plan_id"], client, store)
 
 
+def _title(p: dict) -> str:
+    """The plan's own title as the Library takes it, or an empty string."""
+    title = p["visual"].get("title") if isinstance(p.get("visual"), dict) else None
+    return title.strip()[:TITLE_MAX] if isinstance(title, str) else ""
+
+
 def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store) -> tuple[int, dict, dict]:
     """Make the plan's document in ``owner``'s Library, private (scope user), holding revision
     ``cur``: ``(status, answer, body sent)``. An older server refusing Decision.section gets the
@@ -1268,11 +1095,11 @@ def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store) -> t
 
     sent = _payload(content, client)
     repo_key = plan_ownership.share_repo_key(p, client=client, store=store)
-    # The plan's own title: without it the Library names the doc by the text's first # heading, which a
-    # plan's text (its lede and ## sections) seldom has, else by the plan's id.
-    title = p["visual"].get("title") if isinstance(p.get("visual"), dict) else None
+    # Without a title the Library names the doc by the text's first # heading, which a plan's text (its lede
+    # and ## sections) seldom has, else by the plan's id.
+    title = _title(p)
     body = {"scope": {"kind": "user", "id": owner}, "files": [{"name": f"plan-{p['id']}.md", "md": cur["markdown"]}],
-            **({"title": title.strip()[:TITLE_MAX]} if isinstance(title, str) and title.strip() else {}),
+            **({"title": title} if title else {}),
             "source": {"kind": "goal", "ref": p["id"], "session": p["root_id"]}, "design": sent}
     # The key is an HMAC, which masking would take for a secret: sent beside the masked body, and only
     # when there is one.
@@ -1538,13 +1365,11 @@ def _file_in_repo(doc_id: str, folder: dict | None, client, store) -> None:
                                  api=lambda method, path, body=None: ad.api(method, path, body, client=client, store=store))
 
 
-def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None,
-               grant: Grant | None = None) -> str:
+def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None) -> str:
     """The plan's Library document, saved there first if it has none: the
     upload a first share makes, or, for a plan linked to a task, the write
     into the task's (_into_task). ``team`` and ``folder`` choose the format
-    the plan must meet (doc_templates.SHARE). ``grant``: called only for a plan
-    going into its task's document, before it does (_into_task)."""
+    the plan must meet (doc_templates.SHARE)."""
     from brindle.pro import library_folders
 
     # Validate the requested sharing scope before authorizing its Library writes.
@@ -1572,7 +1397,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     try:
         # Read under the claim: from here on the plan can be neither linked nor unlinked.
         if task := _paired_task(db, p["id"], ent.sub):
-            return _into_task(db, p, row, cur, resumed, task, client, store, grant)
+            return _into_task(db, p, row, cur, content, resumed, task, client, store)
         return _create(db, p, row, cur, content, resumed, client, store, destination)
     finally:
         with _creating_lock:
@@ -1651,8 +1476,9 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         body["only_if_exists"] = True
     elif only_if_exists:
         return link(db, p["id"])
+    doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now)
 
-    def send(doc_id: str) -> None:
+    def send() -> None:
         try:
             review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
                                 client=client, store=store)
@@ -1664,32 +1490,15 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
             if _scope_exists(db, p, doc_id, scope, client, store) is not False:
                 raise
 
-    def offer(doc_id: str) -> None:
-        try:
-            send(doc_id)
-        except ad.Refused as e:
-            # The person's own share switch is off (moving their plans to this Mac turns it off) and it
-            # alone refused this share: they just asked to share, so it goes back on and the share is asked
-            # once more. Whenever that can't be established, nothing is written and the refusal stands.
-            if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
-                raise
-            send(doc_id)
-
-    offered = False
-
-    def give(doc_id: str) -> None:
-        nonlocal offered
-        offer(doc_id)
-        if permissions:
-            _grant(db, p, doc_id, [], permissions, client, store)
-        offered = True
-
-    from brindle.pro.share_access import _level
-
-    gives = Grant(scope, access, {sub: {"access": _level(g)} for sub, g in (permissions or {}).items()}, give)
-    doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now, grant=gives)
-    if not offered:
-        offer(doc_id)
+    try:
+        send()
+    except ad.Refused as e:
+        # The person's own share switch is off (moving their plans to this Mac turns it off) and it
+        # alone refused this share: they just asked to share, so it goes back on and the share is asked
+        # once more. Whenever that can't be established, nothing is written and the refusal stands.
+        if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
+            raise
+        send()
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
     with plan_docs.revision_guard(db, p["id"]) if people is not None else nullcontext():
@@ -3425,7 +3234,6 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
         # Every plan is saved to the Library, private until shared: a Library without Team keeps them too.
         save_owed(db, client=client, store=store, now=now)
         _drop_private_copies(db, ent.sub, client, store)
-        _take_back_owed(db, ent.sub, client, store)
         if TEAM_FEATURE not in ent.features:
             unavailable = ad.NotEntitled("Sharing a plan requires a Team plan.")
     if unavailable is not None:

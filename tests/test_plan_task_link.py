@@ -7,7 +7,7 @@ import copy
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import plan_ownership, task_plan_questions, task_plan_suggestions
+from brindle import plan_ownership, task_plan_suggestions
 from brindle.daemon.app import build_app
 from brindle.db import DB
 from brindle.pro import auth, share_access, shared_docs
@@ -26,15 +26,14 @@ def text(body: str) -> dict:
 
 
 class Tasks(Library):
-    """The Library with a task in it: David's document, given to this account. ``lose``: a write lands
-    and its answer never comes."""
+    """The Library with a task in it: David's document, given to this account. ``lose``: the plan lands in it
+    and the answer never comes. A document's ``refuses`` is how it answers a plan, whatever it was read as."""
 
     def __init__(self):
         super().__init__()
-        self.lose, self.refuse_delete, self.refuse_share = False, False, False
-        self.on_share = lambda: None                    # what someone else does right after a share
+        self.lose, self.refuse_delete = False, False
         self.docs[TASK] = {"scope": {"kind": "user", "id": "david"}, "scopes": [dict(TEAM)], "source": {},
-                           "heads": [text("Cold start is slow.")], "owner": "me", "draft": None}
+                           "heads": [text("Cold start is slow.")], "owner": "me"}
 
     def __call__(self, method, path, body=None, *, client=None, store=None, expect=None, keys=None):
         parts = path.split("?")[0].split("/")
@@ -43,16 +42,17 @@ class Tasks(Library):
             if doc is None:
                 self.calls.append((method, path.split("?")[0]))
                 return 404, {"error": "not_found"}
-            if parts[3:4] == ["share"]:
+            if parts[3:] == ["design", "task", "publish"]:
+                if "refuses" in doc:
+                    return doc["refuses"]
+                if body["expect"] != {"task_version": len(doc["heads"])}:
+                    return 409, {"error": "task_changed"}
                 self.calls.append((method, path))
-                if self.refuse_share or doc.get("owner", "me") != "me":
-                    return 403, {"error": "forbidden"}
-                if method == "DELETE":
-                    doc["scopes"] = [s for s in doc["scopes"] if [s["kind"], s["id"]] != parts[4:]]
-                else:
-                    doc["scopes"].append(body["scope"])
-                    self.on_share()
-                return 200, {}
+                doc["heads"].append(body["design"])
+                doc["title"] = body["title"]
+                if self.lose:
+                    raise auth.TransportError("no answer")
+                return 200, {"id": parts[2], "version": len(doc["heads"])}
             if method == "DELETE":
                 self.calls.append((method, path.split("?")[0]))
                 if self.refuse_delete:
@@ -64,19 +64,14 @@ class Tasks(Library):
             if method == "GET" and parts[-1] == "design":
                 return 200, self.view(doc)
             if method == "GET" and len(parts) == 3:
-                return 200, {"id": parts[2], "kind": "backlog_item", "title": "Cold start", "version": len(doc["heads"]),
-                             "scope": doc["scope"], "scopes": doc["scopes"]}
-            if method == "POST" and parts[-1] == "revisions" and body["rev"] != len(doc["heads"]):
-                return 409, {"error": "stale"}
-        got = super().__call__(method, path, body, client=client, store=store, expect=expect)
-        if self.lose and method == "POST" and parts[-1] == "revisions":
-            raise auth.TransportError("no answer")
-        return got
+                return 200, {"id": parts[2], "kind": "backlog_item", "title": doc.get("title", "Cold start"),
+                             "version": len(doc["heads"]), "scope": doc["scope"], "scopes": doc["scopes"]}
+        return super().__call__(method, path, body, client=client, store=store, expect=expect)
 
     def view(self, doc):
-        return {**copy.deepcopy(doc["heads"][-1]), "rev": len(doc["heads"]), "author": "david", "draft": doc.get("draft"),
+        return {**copy.deepcopy(doc["heads"][-1]), "rev": len(doc["heads"]), "author": "david", "draft": None,
                 "permissions": {"ana": {"can_comment": True}}, "reviewers": [],
-                "ownership": {"owner": {"id": doc.get("owner", "me")}, "assigned": doc.get("assigned")}}
+                "ownership": {"owner": {"id": doc.get("owner", "me")}}}
 
     def writes(self):
         return [c for c in self.calls if c[0] != "GET"]
@@ -135,10 +130,11 @@ def test_a_linked_plan_is_shared_as_its_task_and_leaves_no_second_card(db, plan,
     shared_docs.share(db, plan, TEAM, now=NOW)
 
     assert tasks.text(TASK) == "Answer from the snapshot." and len(tasks.docs[TASK]["heads"]) == 2
+    assert tasks.docs[TASK]["title"] == "Org presets"   # the plan's own
     assert shared_docs.link(db, plan)["doc_id"] == doc_of(db, plan) == TASK
     assert shared_docs.link(db, plan)["remote_rev"] == 2
     writes = [path for _, path in tasks.writes()]
-    assert writes.index(f"/analysis-docs/{TASK}/design/revisions") < writes.index(f"/analysis-docs/{private}")
+    assert writes.index(f"/analysis-docs/{TASK}/design/task/publish") < writes.index(f"/analysis-docs/{private}")
     assert set(tasks.docs) == {TASK, private}           # its deletion failed: the background pass finishes it
     tasks.refuse_delete = False
     shared_docs.sync_open(db, now=NOW)
@@ -181,8 +177,12 @@ def test_a_share_whose_answer_was_lost_finishes_in_the_same_document(db, plan, t
     pytest.param({"owner": "ana"}, "not_yours", id="given to someone else"),
     pytest.param({"heads": [text("Cold start is slow."), text("Ana's words.")]}, "task_changed", id="a teammate wrote",
                  marks=pytest.mark.variant("still this person's task, so only its version shows the teammate's text")),
-    pytest.param({"draft": {"frozen": None}}, "live_draft", id="open for editing",
+    pytest.param({"refuses": (409, {"error": "task_changed"})}, "task_changed", id="changed after it was read",
+                 marks=pytest.mark.variant("only the Library's own check of the write can see it")),
+    pytest.param({"refuses": (409, {"error": "live_draft"})}, "live_draft", id="being edited",
                  marks=pytest.mark.variant("neither owner nor version moved, and the person needs another reason")),
+    pytest.param({"refuses": (404, {"detail": "Not Found"})}, "library_outdated", id="a Library without the route",
+                 marks=pytest.mark.variant("must not be read as a missing task, nor written another way")),
 ])
 def test_a_task_that_changed_stops_the_share_and_keeps_everything(db, plan, tasks, change, code):
     plan_ownership.attach_task(db, plan, TASK)
@@ -198,169 +198,6 @@ def test_a_task_that_changed_stops_the_share_and_keeps_everything(db, plan, task
     plan_ownership.detach_task(db, plan)                # the way out: shared on its own, as any plan
     shared_docs.share(db, plan, TEAM, now=NOW)
     assert shared_docs.link(db, plan)["doc_id"] == private
-
-
-@pytest.mark.parametrize("share", [
-    pytest.param(lambda db, plan: shared_docs.share(db, plan, TEAM, now=NOW), id="with a team"),
-    pytest.param(lambda db, plan: share_access.plan_write(
-        db, plan, lambda call: share_access.invite(call, "zoe", "view", False), first=("zoe", "view", False)), id="with a person"),
-])
-def test_a_refused_share_puts_no_plan_text_in_the_task(db, plan, tasks, share):
-    plan_ownership.attach_task(db, plan, TASK)
-    private = doc_of(db, plan)
-    tasks.refuse_share = True
-    before = copy.deepcopy(tasks.docs)
-
-    with pytest.raises(RuntimeError):
-        share(db, plan)
-
-    assert tasks.docs == before and doc_of(db, plan) == private
-    plan_ownership.detach_task(db, plan)                # nothing went out, so it can still be unlinked
-
-
-def test_a_task_edited_after_the_team_was_added_goes_back_to_who_had_it(db, plan, tasks):
-    plan_ownership.attach_task(db, plan, TASK)
-    tasks.docs[TASK]["scopes"] = []
-    tasks.on_share = lambda: tasks.docs[TASK]["heads"].append(text("Ana's words."))
-
-    refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW)
-
-    assert tasks.docs[TASK]["scopes"] == [] and tasks.text(TASK) == "Ana's words."
-
-
-def test_access_given_for_a_write_that_never_landed_is_taken_back_by_the_next_attempt(db, plan, tasks):
-    """The write's outcome was unknown, so the access stood; then a teammate's edit ended the share."""
-    plan_ownership.attach_task(db, plan, TASK)
-    tasks.docs[TASK]["scopes"] = []
-    tasks.on_share = lambda: setattr(tasks, "down", auth.TransportError("no route"))
-    with pytest.raises(auth.TransportError):
-        shared_docs.share(db, plan, TEAM, now=NOW)
-    assert tasks.docs[TASK]["scopes"] == [TEAM]
-    tasks.down = None
-    tasks.docs[TASK]["heads"].append(text("Ana's words."))
-
-    refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW + shared_docs.CLAIM_FOR + 1)
-
-    assert tasks.docs[TASK]["scopes"] == [] and tasks.text(TASK) == "Ana's words."
-    plan_ownership.detach_task(db, plan)
-
-
-@pytest.mark.parametrize("meanwhile, left", [
-    pytest.param([dict(TEAM)], TASK, id="as the share left it"),
-    pytest.param([{**TEAM, "access": "edit"}], None, id="changed by its owner"),
-])
-def test_access_on_a_task_that_changed_hands_is_left_to_a_person(db, plan, tasks, meanwhile, left):
-    plan_ownership.attach_task(db, plan, TASK)
-    tasks.docs[TASK]["scopes"] = []
-    tasks.on_share = lambda: setattr(tasks, "down", auth.TransportError("no route"))
-    with pytest.raises(auth.TransportError):
-        shared_docs.share(db, plan, TEAM, now=NOW)
-    tasks.down = None
-    tasks.docs[TASK]["owner"] = "ana"
-
-    refused("not_yours", shared_docs.share, db, plan, TEAM, now=NOW + shared_docs.CLAIM_FOR + 1)
-
-    assert task_plan_questions.state(db, plan).access_left.doc == TASK
-    tasks.docs[TASK].update(owner="me", assigned={"at": 9}, scopes=meanwhile)
-    task_plan_questions._read(db, "me", TASK)                   # as its new Inbox row does
-    tasks.calls.clear()
-    shared_docs.sync_open(db, now=NOW)
-
-    assert not [c for c in tasks.writes() if TASK in c[1]] and tasks.docs[TASK]["scopes"] == meanwhile
-    assert getattr(task_plan_questions.state(db, plan).access_left, "doc", None) == left
-    tasks.docs[TASK]["scopes"] = []                             # closed in the Library
-    task_plan_questions._read(db, "me", TASK)
-    assert task_plan_questions.state(db, plan).access_left is None
-
-
-ZOE = {"kind": "user", "id": "zoe"}
-EDIT = {"can_edit": True}
-
-
-@pytest.mark.parametrize("scope, gave, before, now, writes", [
-    pytest.param(ZOE, {"access": "comment", "signs": True}, ([], {}, []),
-                 ([ZOE], {"zoe": {"can_comment": True}}, [{"sub": "zoe"}]), [("DELETE", "/share/user/zoe", None)],
-                 id="new here: all of it goes"),
-    pytest.param(ZOE, {"access": "comment", "signs": True}, ([], {}, []),
-                 ([ZOE], {"zoe": EDIT}, [{"sub": "zoe"}]), [], id="raised by someone since"),
-    pytest.param(ZOE, {"access": "comment", "signs": None}, ([ZOE], {"zoe": EDIT}, [{"sub": "zoe"}]),
-                 ([ZOE], {"zoe": {"can_comment": True}}, []),
-                 [("PUT", "/design/permissions", {"permissions": {"ana": EDIT, "zoe": EDIT}}),
-                  ("PUT", "/design/permissions/zoe", {"sign_off": "required"})], id="had more before"),
-    pytest.param(TEAM, {"access": "edit"}, ([TEAM], {}, []), ([TEAM], {"zoe": EDIT}, []),
-                 [("PUT", "/design/permissions", {"permissions": {"ana": EDIT}})], id="named beside a team"),
-])
-def test_undoing_a_share_touches_only_what_it_gave(scope, gave, before, now, writes):
-    def doc(scopes, permissions, reviewers):
-        return {"scopes": scopes, "design": {"permissions": {"ana": EDIT, **permissions}, "reviewers": reviewers}}
-
-    done = []
-
-    def call(method, tail, body=None):
-        if method != "GET":
-            done.append((method, tail, body))
-        return doc(*now)["design"]
-
-    access = gave["access"] if scope is ZOE else None
-    undo = shared_docs.Grant(scope, access, {"zoe": gave}, None).undo(doc(*before))
-    for step in shared_docs._undo_steps(call, doc(*now), undo):
-        step()
-
-    assert done == writes
-
-
-def test_a_grant_changed_while_a_share_is_undone_stays():
-    before = {"scopes": [TEAM], "design": {"permissions": {}, "reviewers": []}}
-    given = {"scopes": [TEAM], "design": {"permissions": {"zoe": {"can_comment": True}}, "reviewers": []}}
-    undo = shared_docs.Grant(TEAM, None, {"zoe": {"access": "comment"}}, None).undo(before)
-    done = []
-
-    def call(method, tail, body=None):
-        done.append(method)
-        return {"permissions": {"zoe": EDIT}, "reviewers": []}      # raised after the task was read
-
-    for step in shared_docs._undo_steps(call, given, undo):
-        step()
-
-    assert done == ["GET"]
-
-
-def test_a_later_share_keeps_the_access_a_held_undo_left(db, plan, tasks):
-    """The Library refused the undo for a while; the same team was then given the task again on purpose."""
-    plan_ownership.attach_task(db, plan, TASK)
-    tasks.docs[TASK]["scopes"] = []
-
-    def edited_and_locked():
-        tasks.docs[TASK]["heads"].append(text("Ana's words."))
-        tasks.refuse_share = True
-
-    tasks.on_share = edited_and_locked
-    refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW)
-    assert task_plan_questions.state(db, plan).access_left.doc == TASK
-    tasks.refuse_share = False
-
-    refused("task_changed", shared_docs.share, db, plan, TEAM, now=NOW)      # not eligible: still linked at version 1
-
-    assert tasks.docs[TASK]["scopes"] == [TEAM]
-
-
-def test_access_that_could_not_be_taken_back_at_once_is_taken_back_in_the_background(db, plan, tasks):
-    plan_ownership.attach_task(db, plan, TASK)
-    tasks.docs[TASK]["scopes"] = []
-
-    def cut_off():
-        tasks.down = auth.TransportError("no route")
-        raise tasks.down
-
-    tasks.on_share = cut_off
-    with pytest.raises(auth.TransportError):
-        shared_docs.share(db, plan, TEAM, now=NOW)
-    assert tasks.docs[TASK]["scopes"] == [TEAM]
-    tasks.down = None
-
-    shared_docs.sync_open(db, now=NOW)
-
-    assert tasks.docs[TASK]["scopes"] == [] and shared_docs.link(db, plan) is None
 
 
 def test_a_database_from_before_the_link_kept_a_version_still_opens(tmp_path):

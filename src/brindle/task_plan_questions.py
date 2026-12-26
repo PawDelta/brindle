@@ -52,7 +52,6 @@ def _read(db: DB, account: str, doc_id: str) -> dict | None:
                     changed(db, row["plan_id"])         # it may be on screen
     else:
         suggestions.task_is_mine(db, account, doc)
-        shared_docs.note_task_access(db, account, doc)
     return doc
 
 
@@ -62,17 +61,6 @@ def state(db: DB, plan_id: str) -> PlanTaskStateDTO:
     plan = account and suggestions._plan(db, plan_id)
     if not plan:
         return PlanTaskStateDTO()
-    found = _linked_or_asked(db, account, plan)
-    left = db.conn.execute("SELECT task_doc, undo FROM task_share_undo WHERE plan_id=? AND account=? AND held=1",
-                           (plan_id, account)).fetchone()
-    if left is None:
-        return found
-    title = suggestions._safe(json.loads(left["undo"])["title"]) or ""
-    return found.model_copy(update={"access_left": PlanTaskDTO(doc=left["task_doc"], title=title)})
-
-
-def _linked_or_asked(db: DB, account: str, plan: dict) -> PlanTaskStateDTO:
-    plan_id = plan["id"]
     link = db.conn.execute(
         "SELECT l.*, m.title FROM plan_task_links l LEFT JOIN task_link_mine m"
         " ON m.account=l.account AND m.doc_id=l.task_doc WHERE l.plan_id=? AND l.account=?",

@@ -1599,16 +1599,6 @@ CREATE TABLE IF NOT EXISTS task_link_answers (
     at INTEGER NOT NULL,
     PRIMARY KEY (account, plan_key, task_doc)
 );
--- Who had a task before a share of the plan linked to it gave others access, kept until the plan's text is
--- in the task or that access is taken back (shared_docs._into_task).
-CREATE TABLE IF NOT EXISTS task_share_undo (
-    account TEXT NOT NULL,
-    task_doc TEXT NOT NULL,
-    plan_id TEXT NOT NULL,
-    undo TEXT NOT NULL,            -- JSON (shared_docs.Grant.undo)
-    held INTEGER NOT NULL DEFAULT 0,    -- the task changed hands since: shown, and the person's to decide on
-    PRIMARY KEY (account, task_doc)
-);
 -- What task_plan_questions.drain has to look at. A changed plan is queued with its event (bus.publish), and
 -- leaves when it was answered for. owed: the Library couldn't answer; asked again beside the next new row.
 -- event tells one queueing from the next, so that work on an older one never settles a newer one.
