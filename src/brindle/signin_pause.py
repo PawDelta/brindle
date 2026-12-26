@@ -236,7 +236,9 @@ def check(provider: str, cache: bool = False) -> tuple[Check, bool] | None:
     if cloud is not None:
         key = (org_id, route, cloud)
         hit = _cloud.get(route)
-    if hit and hit[0] == key:
+    # A fresh check with available access inputs needs a probe bound
+    # to those inputs. Cache-enabled callers can still use the cloud answer.
+    if hit and hit[0] == key and (cache or stamp is None or hit[2] == stamp):
         res = hit[1]
         verified = stamp is not None and hit[2] == stamp
     else:
@@ -285,11 +287,11 @@ def _claude_stamp(org_id: str | None, claude, signin: str | None, cloud: str | N
              *providers.managed_settings_paths()]
     account = None
     if cloud is None:
-        # A pending login can switch the effective home. Resolving launch_env
-        # during that switch would ask Claude to confirm it.
+        # An unfinished login still uses the existing home. A confirmed
+        # switch changes the markers, so it invalidates the earlier proof.
         started, signed_in, signed_out = (home / marker for marker in (
             provider_homes.LOGIN_STARTED, provider_homes.SIGNED_IN, provider_homes.SIGNED_OUT))
-        if started.exists() or signed_out.exists():
+        if signed_out.exists():
             return None
         isolated = signed_in.exists()
         credentials = home if isolated else provider_homes.source("claude")

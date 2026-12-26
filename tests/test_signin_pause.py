@@ -474,6 +474,32 @@ def _cloud_signin_resumes_only_after_the_fingerprint_changes(w, brindle_login, m
     assert w.status("c1") == "processing" and w.resumed == ["c1"]
 
 
+def _cloud_sweep_verifies_after_agent_launch(w, brindle_login, monkeypatch):
+    from brindle import provider_homes
+    from brindle.pro import auth
+
+    brindle_login["in"] = True
+    w.route = "bedrock"
+    w.claude = AWS_OK
+    worker = w.agent("c1")
+    with provider_homes.using("claude", ""):
+        signin_pause.record_launch(w.db.get_agent(worker))
+    assert signin_pause.check("claude", cache=True)[0].ident == AWS_OK.ident
+    assert w.claude_probes == 1
+    assert signin_pause.verified_claude_identity() is None
+
+    signin_pause.run(w.db)
+    assert signin_pause.verified_claude_identity() == AWS_OK.ident
+    assert w.claude_probes == 2
+
+    auth._write_marker()
+    assert signin_pause.verified_claude_identity() is None
+    signin_pause.run(w.db)
+    assert signin_pause.verified_claude_identity() == AWS_OK.ident
+    signin_pause.run(w.db)
+    assert w.claude_probes == 3
+
+
 def _setup_without_a_brindle_login_keeps_agents_adoptable(w, brindle_login, monkeypatch):
     w.claude = PERSONAL
     w.agent("c1")
@@ -490,6 +516,7 @@ def _setup_without_a_brindle_login_keeps_agents_adoptable(w, brindle_login, monk
 @pytest.mark.parametrize("scenario", [
     _an_unused_org_route_checks_the_personal_signin,
     _cloud_signin_resumes_only_after_the_fingerprint_changes,
+    _cloud_sweep_verifies_after_agent_launch,
     pytest.param(_setup_without_a_brindle_login_keeps_agents_adoptable,
                  id="setup_without_a_brindle_login_keeps_agents_adoptable",
                  marks=pytest.mark.variant("identity: company setup without a Brindle login cannot lock otherwise adoptable agents")),

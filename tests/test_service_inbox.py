@@ -113,6 +113,11 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
         global_config = claude_home / ".claude.json"
         account = {"accountUuid": "original-user", "organizationUuid": org}
         global_config.write_text(json.dumps({"oauthAccount": account}))
+        isolated_home = tmp_path / "brindle-claude"
+        isolated_home.mkdir()
+        (isolated_home / provider_homes.LOGIN_STARTED).touch()
+        monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", str(isolated_home))
+        monkeypatch.setattr(provider_homes, "_confirm", lambda *a, **kw: False)
         monkeypatch.setattr(company_identity, "_cache", {})
         monkeypatch.setattr(company_login, "which", lambda exe: exe)
         monkeypatch.setattr(company_login, "run_cmd", lambda *a, **kw: (
