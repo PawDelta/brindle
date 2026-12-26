@@ -626,7 +626,12 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items):
         plans = {}
         received = {}
         for wait in shared.incoming:
-            (plans if wait.kind == "plan" else received).setdefault(wait.id, wait)
+            if wait.kind == "plan":
+                plans.setdefault(wait.id, wait)
+            elif wait.need == "question":
+                received[wait.id] = wait
+            else:
+                received.setdefault(wait.id, wait)
         # Optional reviews and Library-only plans still use the review queue.
         for index, item in enumerate(reviews):
             if item.kind != inbox_team.REVIEW or (wait := plans.pop(item.doc, None)) is None:
@@ -640,23 +645,29 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items):
             reviews.append(InboxItemDTO(kind=inbox_team.REVIEW, reason="Review requested",
                                         doc=doc, detail=wait.title, created_at=wait.since,
                                         from_person=inbox_team_work.person(wait.waiter, {})))
-        known_requests = {item.chat.request for item in team_items if item.chat and item.chat.org == org}
+        known_requests = set()
         reconciled = []
         for item in team_items:
             chat = item.chat
-            if chat and chat.org == org and chat.request_role != "sender" and chat.request:
+            if item.kind == "chat_work_request" and chat and chat.org == org and chat.request:
+                known_requests.add(chat.request)
                 wait = received.get(chat.request)
-                if wait is None and chat.request_role == "assignee" and chat.waiting and not chat.offer:
-                    continue
-                if wait is not None:
-                    if wait.state == "working" and chat.waiting:
+                reason = item.reason
+                if wait is not None and wait.need == "question":
+                    chat = chat.model_copy(update={"request_role": "sender", "waiting": True})
+                    reason = "Asked you"
+                elif chat.request_role != "sender":
+                    if wait is None and chat.request_role == "assignee" and chat.waiting and not chat.offer:
+                        continue
+                    if wait is not None and wait.state == "working" and chat.waiting:
                         chat = chat.model_copy(update={"waiting": False})
-                    item = item.model_copy(update={"chat": chat, "set_aside": wait.set_aside,
+                if wait is not None:
+                    item = item.model_copy(update={"chat": chat, "reason": reason, "set_aside": wait.set_aside,
                                                    "set_aside_until": wait.until, "set_aside_note": wait.note})
             reconciled.append(item)
         team_items = reconciled
         for request, wait in received.items():
-            if request in known_requests or wait.state != "submitted":
+            if request in known_requests or (wait.need != "question" and wait.state != "submitted"):
                 continue
             # The feed can already have hidden this ask after a local act. A
             # wait snapshot taken before that act must not put the card back.

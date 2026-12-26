@@ -20,6 +20,7 @@ class Wait:
     kind: str
     id: str
     title: str
+    need: str
     actor: str
     waiter: str
     since: int
@@ -73,7 +74,7 @@ def _wait(raw: dict) -> Wait:
     asked_at = None if set_aside else since
     if asked is not None:
         asked_at = _epoch(asked)
-    return Wait(kind, id_, mask(raw["title"]), raw["actor_id"], raw["waiting_id"], since, asked_at,
+    return Wait(kind, id_, mask(raw["title"]), raw["need"], raw["actor_id"], raw["waiting_id"], since, asked_at,
                 raw.get("request_state"), set_aside,
                 raw.get("set_aside_until"), raw.get("set_aside_note"))
 
@@ -93,7 +94,7 @@ def _pages(read, direction: str) -> tuple[Wait, ...] | None:
             raise ValueError("could not read team waits")
         for raw in body["items"]:
             item = _wait(raw)
-            key = (item.id, raw["need"], item.actor, item.waiter, item.since)
+            key = (item.id, item.need, item.actor, item.waiter, item.since)
             waits[key] = item
         if body.get("complete") is True:
             return tuple(waits.values())
@@ -175,8 +176,10 @@ def poll(db, signed, *, org: str | None, signin: str | None) -> None:
 
 def incoming_request(wait: Wait, org: str) -> InboxItemDTO:
     key = f"chat-req:{wait.id}"
-    return InboxItemDTO(kind="chat_work_request", reason="Asked for work", excerpt=wait.title, item_key=key,
+    question = wait.need == "question"
+    return InboxItemDTO(kind="chat_work_request", reason="Asked you" if question else "Asked for work",
+                        excerpt=wait.title, item_key=key,
                         created_at=wait.asked_at, from_person=person(wait.waiter, {}),
-                        chat=ChatInboxDTO(key=key, org=org, conv="", request=wait.id, request_role="assignee",
-                                          waiting=wait.state == "submitted"),
+                        chat=ChatInboxDTO(key=key, org=org, conv="", request=wait.id,
+                                          request_role="sender" if question else "assignee", waiting=True),
                         set_aside=wait.set_aside, set_aside_until=wait.until, set_aside_note=wait.note)

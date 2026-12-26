@@ -200,3 +200,28 @@ def test_repeated_waits_and_feed_copies_share_one_row(db, server, add_plan):
     assert [item.inbox_group for item in inbox.items(db, None) if item.item_key == "chat-req:export"] == [
         "needs_you",
     ]
+
+    # The shared read now reverses the wait as soon as Ana asks a question.
+    # Its first answer can arrive before the feed labels that same card waiting.
+    server.feed[0]["waiting"] = False
+    server.page.clear()
+    question = dict(work("export", actor="person:me", waiter="person:ana"),
+                    need="question", request_state="working")
+    server.received.extend((question, question))
+    lifecycle._poll_review_queue()
+
+    card, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:export"]
+    assert (card.inbox_group, card.chat.request_role, card.chat.conv, card.chat.waiting) == (
+        "needs_you", "sender", "channel", True,
+    )
+    assert sent(db) == []
+
+    server.feed.clear()
+    lifecycle._poll_review_queue()
+    card, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:export"]
+    assert (card.inbox_group, card.chat.request_role) == ("needs_you", "sender")
+
+    server.received = [wait for wait in server.received if wait["need"] != "question"]
+    server.sent = [ask]
+    lifecycle._poll_review_queue()
+    assert [item.kind for item in inbox.items(db, None) if item.item_key == "chat-req:export"] == [inbox_team.SENT_WORK]
