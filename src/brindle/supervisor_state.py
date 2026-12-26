@@ -32,7 +32,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from brindle import bus
+from brindle import bus, prompt_answer
 from brindle.db import DB, RESTART_HOLD, Agent, _deliveries_in_flight, _restart_holds
 
 log = logging.getLogger(__name__)
@@ -365,18 +365,24 @@ def context_tokens(path: Path) -> int | None:
     return None
 
 
-_SYSTEM_INPUT = ("[brindle", "<details><summary>Message from", "<task-notification>", "<system-reminder>",
-                 "<command-", "<local-command-")
+_SYSTEM_ENVELOPES = ("[brindle", "<details><summary>Message from", "<task-notification>", "<system-reminder>",
+                     "<command-", "<local-command-")
 
 
 def _from_person(who: str, text: str) -> bool:
-    """Whether a typed-in message may be the person's own. Their messages from
-    the app arrive with brindle's delivery line too (agents.message_lead), so
-    only input known to come from an agent or brindle itself is ruled out."""
-    if who != "message" or text.startswith("brindle delivered this message from "):
+    """Whether a message may be the person's own. The explicit person line
+    (agents.message_lead) and direct input are eligible alike. A legacy line with
+    no sender is eligible as a retention fallback. A line naming another sender
+    is not. Known system envelopes never are, with or without a delivery line.
+    Sender identity comes only from the delivery line, never the body."""
+    if who != "message":
         return False
-    body = text.removeprefix("brindle delivered this message:").lstrip()
-    return not body.startswith(_SYSTEM_INPUT)
+    body, match = text, prompt_answer.DELIVERY_LEAD.match(text)
+    if match is not None:
+        if match.group(1) is not None:
+            return match.group(1) == "the person running brindle"
+        body = text[match.end():]
+    return not body.startswith(_SYSTEM_ENVELOPES)
 
 
 def _line(who: str, text: str) -> str:
