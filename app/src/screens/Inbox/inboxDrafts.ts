@@ -64,11 +64,11 @@ interface Draft {
 const empty: Draft = { text: "", choice: null, start: 0, end: 0, direction: "none" };
 const memory = new Map<string, unknown>();
 
-function storageKey(identity: InboxDraftKey) {
+export function storageKey(identity: InboxDraftKey) {
   return `brindle.inbox.draft:${JSON.stringify([identity.owner ?? null, identity.item, identity.revision ?? null])}`;
 }
 
-function readSaved<T>(key: string): T | undefined {
+export function readSaved<T>(key: string): T | undefined {
   if (memory.has(key)) return memory.get(key) as T | undefined;
   try {
     const saved = localStorage.getItem(key);
@@ -78,7 +78,7 @@ function readSaved<T>(key: string): T | undefined {
   }
 }
 
-function save(key: string, value: unknown) {
+export function save(key: string, value: unknown) {
   try {
     if (value !== undefined) localStorage.setItem(key, JSON.stringify(value));
     else localStorage.removeItem(key);

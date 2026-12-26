@@ -2,6 +2,7 @@ import { Component, createRef, useId, useLayoutEffect, useRef, useState, type Re
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { formatAgo } from "../Session/GoalPanel";
 import { itemKey } from "./items";
+import type { ShelfRemind } from "./Remind";
 import type { ShelfItem } from "./ShelfDetail";
 import "./InboxShelf.css";
 
@@ -9,6 +10,7 @@ export interface InboxShelfProps {
   items: readonly ShelfItem[];
   queue?: RefObject<HTMLDivElement | null>;
   renderDetail(item: ShelfItem): ReactNode;
+  remind?: ShelfRemind;
 }
 
 const versionKey = (item: ShelfItem) => JSON.stringify([
@@ -83,7 +85,7 @@ export class InboxShelf extends Component<InboxShelfProps> {
 }
 
 /** The bottom shelf owns expansion and selection. The screen supplies session-scoped rows. */
-function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
+function ShelfContent({ items, renderDetail, sectionRef, remind }:InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
   const [open, setOpen] = useState(false);
   const [shelfWidth, setShelfWidth] = useState(0);
   const [selected, setSelected] = useState<ShelfItem>();
@@ -96,7 +98,18 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
   const id = useId();
   const selectedKey = selected && versionKey(selected);
   const liveSelection = selectedKey && items.find((item) => versionKey(item) === selectedKey);
-  const visible = items.length > 0 || !!selected;
+  const writingKey = remind?.writing && versionKey(remind.writing);
+  const visible = items.length > 0 || !!selected || !!writingKey;
+  const wasWriting = useRef(writingKey);
+
+  // Cancel, Escape and Send give the keyboard back to the row's Remind, or the heading if the row left.
+  useLayoutEffect(() => {
+    const before = wasWriting.current;
+    wasWriting.current = writingKey;
+    if (!before || writingKey || document.activeElement !== document.body) return;
+    const button = [...body.current?.querySelectorAll<HTMLElement>("[data-remind]") ?? []].find((el) => el.dataset.remind === before);
+    (button ?? heading.current)?.focus({ preventScroll: true });
+  }, [writingKey]);
 
   useLayoutEffect(() => {
     const shelf = heading.current?.parentElement;
@@ -117,7 +130,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     }
     if (liveSelection && liveSelection !== selected) setSelected(liveSelection);
     if (!liveSelection && selected?.waiting_approval.needs === "revision") setSelected(undefined);
-    if (next.size === 0 && (!selected || selected.waiting_approval.needs === "revision")) setOpen(false);
+    if (next.size === 0 && !writingKey && (!selected || selected.waiting_approval.needs === "revision")) setOpen(false);
   }
 
   useLayoutEffect(() => {
@@ -132,11 +145,13 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     row?.scrollIntoView?.({ block: "nearest" });
   }, [open, selectedKey]);
 
-  if (!items.length && !selected) return <p className="inbox-shelf-empty">Nothing sent to teammates right now</p>;
+  if (!visible) return <p className="inbox-shelf-empty">Nothing sent to teammates right now</p>;
 
   // A feed update can arrive before an action's response. Keep the same keyed
   // detail mounted so it can show the response even after its row has left the feed.
   const shown = open && selected && !liveSelection ? [...items, selected] : [...items];
+  // So does a row being written on, to say there why it can't be sent.
+  if (writingKey && !shown.some((item) => versionKey(item) === writingKey)) shown.push(remind!.writing!);
   const sorted = shown.sort((a, b) => Number(arrivals.has(versionKey(b))) - Number(arrivals.has(versionKey(a)))
     || (a.waiting_approval.asked_at ?? Infinity) - (b.waiting_approval.asked_at ?? Infinity));
   const namesByFirst = new Map<string, Set<string>>();
@@ -177,8 +192,10 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
     const who = names.length === waiting.length && names.length ? names.join(", ")
       : revision ? "A teammate" : `${waiting.length} ${waiting.length === 1 ? "person" : "people"}`;
     const landed = arrivals.has(key);
+    const sentAt = open ? remind?.offer(item)?.sentAt : undefined;
     return <button type="button" className="inbox-shelf-row" data-arrived={landed || undefined} data-shelf-key={key}
       aria-expanded={open && selectedKey === key} onClick={() => {
+        remind?.cancel();
         if (!open) {
           focusRow.current = true;
           setOpen(true);
@@ -192,6 +209,7 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
         <span className="block truncate text-xs text-ink-2">
           {who} to {revision ? "revise" : "approve"}{asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
           {open && !revision && approved.length > 0 && ` · ${approved.length} approved`}
+          {sentAt !== undefined && ` · reminded ${formatAgo(sentAt / 1000)}`}
         </span>
       </span>
       {landed && <span className="inbox-shelf-sent" aria-label={revision ? "Changes requested" : "Sent for approval"}>Sent</span>}
@@ -206,10 +224,27 @@ function ShelfContent({ items, renderDetail, sectionRef }: InboxShelfProps & { s
       </svg>
     </button>
     <div id={id} ref={body} data-shelf-body className={open ? "inbox-shelf-list" : "inbox-shelf-previews"}>
-      {(open ? sorted : sorted.slice(0, previews)).map((item) => <div key={versionKey(item)} className="min-w-0" data-selected={open && selectedKey === versionKey(item) || undefined}>
-        {row(item)}
-        {open && selectedKey === versionKey(item) && renderDetail(item)}
-      </div>)}
+      {(open ? sorted : sorted.slice(0, previews)).map((item) => {
+        const key = versionKey(item);
+        const writing = open && writingKey === key;
+        const offer = open && !writing ? remind?.offer(item) : undefined;
+        const sent = offer?.sentAt !== undefined;
+        return <div key={key} className="inbox-shelf-item min-w-0" data-selected={open && (selectedKey === key || writing) || undefined}
+          data-remind-state={offer ? sent ? "sent" : "ready" : undefined}>
+          {row(item)}
+          {offer && <span className="inbox-shelf-remind">
+            <button type="button" className="btn btn-quiet text-xs" data-remind={key} aria-disabled={sent || undefined}
+              aria-describedby={sent ? `${id}-${key}` : undefined} onClick={() => {
+                if (sent) return;
+                setSelected(undefined);
+                remind!.start(item);
+              }}>Remind {offer.name}</button>
+            {sent && <span id={`${id}-${key}`} className="-ml-2 mr-2 text-xs text-ink-3">again tomorrow</span>}
+          </span>}
+          {writing && remind!.box()}
+          {open && !writing && selectedKey === key && renderDetail(item)}
+        </div>;
+      })}
       {!open && more > 0 && <button type="button" className="inbox-shelf-more" onClick={() => {
         heading.current?.focus({ preventScroll: true });
         setOpen(true);

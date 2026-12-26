@@ -38,6 +38,7 @@ import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { InboxQueue, type QueueContext } from "./InboxQueue";
 import { InboxShelf } from "./InboxShelf";
 import { inboxPlace } from "./inboxDrafts";
+import { useRemind } from "./Remind";
 import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { QuotaWaits } from "./QuotaWaits";
@@ -90,6 +91,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const error = useAppState((s) => s.error);
   const { find, repoOf, hidden, repos, sessions } = useSessions();
   const actions = useInboxActions(client, refresh);
+  const remind = useRemind(client, session);
   const asks = usePermissionAsks(client, inbox);
   const permissionArea = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
@@ -341,8 +343,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           />
         )}
       </div>
+      <p aria-live="polite" data-testid="remind-status" className={remind.notice.stopped ? "text-xs text-sap" : "sr-only"}>{remind.notice.text}</p>
       {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue} renderDetail={(item) =>
-        <ShelfDetail item={item} ctx={ctx} />} />}
+        <ShelfDetail item={item} ctx={ctx} />} remind={remind.shelf} />}
     </section>
   );
   return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1 gap-s2" data-testid="inbox-layout">
