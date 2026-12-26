@@ -82,9 +82,9 @@ const THREADS: ["" | "only" | "none", string][] = [["", "Messages and replies"],
 /* A filter in use, with the row closed: what it is, and its own way off. */
 function InUse({ text, onClear }: { text: string; onClear(): void }): ReactElement {
   return (
-    <span className="inline-flex h-7 items-center gap-1 rounded-[var(--r-ctl)] border border-line-strong pl-2.5 pr-1 text-[13px] font-medium text-ink" data-testid="search-filter-on">
-      <span className="max-w-[16rem] truncate">{text}</span>
-      <button type="button" className="inline-flex size-5 items-center justify-center rounded-[3px] text-ink-3 hover:bg-ink/8 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
+    <span className="inline-flex h-7 max-w-full items-center gap-1 rounded-[var(--r-ctl)] border border-line-strong pl-2.5 pr-1 text-[13px] font-medium text-ink" data-testid="search-filter-on">
+      <span className="min-w-0 max-w-[16rem] truncate">{text}</span>
+      <button type="button" className="inline-flex size-5 shrink-0 items-center justify-center rounded-[3px] text-ink-3 hover:bg-ink/8 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
         aria-label={`Remove filter: ${text}`} onClick={onClear}><CloseIcon size={12} /></button>
     </span>
   );
@@ -140,7 +140,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
   const device = useRef<{ request: typeof request; read(): void; show(hits: ChatHitDTO[]): void } | null>(null);
   const current = answer?.request === request ? answer : undefined;
   const full = fuller?.request === fullRequest ? fuller : undefined;
-  const failed = current?.hits === null && !full?.reached;
+  const failed = current?.hits === null;
   const shown = current?.hits;
   const hits = shown?.filter((hit) => {
     const at = hit.conv && names[hit.conv];
@@ -261,7 +261,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
             {filters.map((f) => (
               <ChipMenu key={f.name} outline label={f.name} value={f.text} width={f.width} items={f.items} footer={f.footer}
                 searchable={f.items.length > 8}
-                chip={<span className={f.on ? "font-medium text-ink" : undefined}>{f.text}</span>} />
+                chip={<span className={`min-w-0 truncate ${f.on ? "font-medium text-ink" : ""}`}>{f.text}</span>} />
             ))}
             {inUse.length > 0 && <button type="button" className={`${quiet} -mr-2 ml-auto text-xs`} onClick={clearAll}>Clear</button>}
           </div>

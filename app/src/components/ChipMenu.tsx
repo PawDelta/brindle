@@ -205,11 +205,11 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
   };
 
   return (
-    <span ref={box} className="relative inline-flex">
+    <span ref={box} className={`relative inline-flex ${outline ? "max-w-full" : ""}`}>
       <button
         ref={button}
         type="button"
-        className={`${CHIP_BASE} ${shape.chip} ${shape.focus} ${shape.chipAt(open, tone === "ask")}`}
+        className={`${CHIP_BASE} ${outline ? "min-w-0 max-w-full" : ""} ${shape.chip} ${shape.focus} ${shape.chipAt(open, tone === "ask")}`}
         aria-label={`${label}: ${value}`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -224,7 +224,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
         }}
       >
         {chip}
-        {outline ? <ChevronDownIcon size={12} className="-mr-0.5 text-ink-3" /> : (
+        {outline ? <ChevronDownIcon size={12} className="-mr-0.5 shrink-0 text-ink-3" /> : (
           <span className="text-[10px] text-ink-3" aria-hidden>
             ▾
           </span>

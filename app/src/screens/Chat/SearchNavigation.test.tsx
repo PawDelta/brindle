@@ -512,7 +512,7 @@ describe("search_navigation", () => {
     expect(shows("device xy")).toBe(true);
   });
 
-  it("search_fuller removes a deleted hit whether the event follows or precedes the server answer, and shows what a partial answer loaded", async () => {
+  it("search_fuller removes a deleted hit whether the event follows or precedes the server answer, shows what a partial answer loaded, and says when a refresh fails", async () => {
     const deleted: ChatHitDTO = { conv: "c_a", seq: 2, snippet: "deleted match" };
     const kept: ChatHitDTO = { conv: "c_a", seq: 1, snippet: "kept match" };
     const data = { c_a: conversation("c_a", 2, 0) };
@@ -520,7 +520,9 @@ describe("search_navigation", () => {
     const answers: (() => void)[] = [];
     let cached = [deleted];
     let source: "server" | "device" = "server";
+    let broken = false;
     client.chatSearch = (_q, filters) => {
+      if (!filters?.server && broken) return Promise.reject(new Error("no answer"));
       if (!filters?.server) return Promise.resolve({ hits: cached, source: "device" });
       return new Promise((resolve) => {
         const hits = [...cached, kept];
@@ -566,6 +568,17 @@ describe("search_navigation", () => {
     expect(snippets()).toEqual([]);
     await act(async () => { answers[2](); });
     expect.soft(snippets()).toEqual([kept.snippet]);
+
+    // The refresh an event asks for fails after the server answered: said so, never a blank panel.
+    source = "server";
+    await act(async () => { fireEvent.change(field, { target: { value: "m" } }); });
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    await act(async () => { answers[3](); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    broken = true;
+    await remove();
+    expect.soft(snippets()).toEqual([]);
+    expect.soft(within(screen.getByTestId("search-drop")).getByRole("alert").dataset.state).toBe("failed");
   });
 
   it("search_filter_menu keeps an outline filter menu inside its conversation section, when that is narrower than its clipping pane and when it narrows", async () => {
