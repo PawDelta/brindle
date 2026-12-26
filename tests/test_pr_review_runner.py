@@ -90,12 +90,30 @@ def review(db, repo, tmp_path, monkeypatch):
     return run
 
 
-def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review):
+@pytest.mark.parametrize("listing_fails", [False, pytest.param(True, marks=pytest.mark.variant(
+    "Git fails listing ignored files after the verdict: it is still reported and the checkout kept"))])
+def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review, monkeypatch, listing_fails):
     (Path(repo) / ".git" / "info" / "exclude").write_text(".pytest_cache/\n")
+    if listing_fails:
+        real, calls = pr_review._ignored_files, []
+
+        def listing(tree):
+            calls.append(tree)
+            if len(calls) == 2:     # the first is before the reviewer launches
+                raise git.GitError("listing failed")
+            return real(tree)
+
+        monkeypatch.setattr(pr_review, "_ignored_files", listing)
     verdict = review("ignored-cache")
 
     assert verdict.approved
-    assert _left_behind(db, repo, review.seen) == (None, False, False)
+    if not listing_fails:
+        assert _left_behind(db, repo, review.seen) == (None, False, False)
+        return
+    ws = review.seen["ws"]
+    assert _left_behind(db, repo, review.seen) == (ws, True, True)
+    git.run(["worktree", "remove", "--force", ws.path], repo)
+    shutil.rmtree(Path(ws.path).parent)
 
 
 def _left_behind(db, repo, seen):
