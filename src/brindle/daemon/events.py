@@ -168,11 +168,16 @@ def _read_status(shared: _SessionChanges, status, ws, now: float, marker: _Check
 
 @sweep_timing.timed("event_git_status")
 def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
-               alive: dict[str, bool], panes) -> dict[str, tuple[str, dict]]:
+               alive: dict[str, bool], panes) -> None:
+    """Count every workspace into ``shared.git``, each as soon as it is read: a slow
+    checkout never holds back another's count until a client has a newer one."""
     from brindle import agents, status_cache
 
+    def tell(ws, st: dict) -> None:
+        with shared.lock:
+            shared.git = {**shared.git, ws.id: (ws.repo_root, st)}
+
     status = git_status or status_cache.cached_any_status
-    snapshot = {}
     changed = []
     roots = {}
     candidates = {}
@@ -193,7 +198,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
                 and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, panes)
                             for agent in candidates.get(ws.id, ()))):
             observed[ws.id] = previous
-            snapshot[ws.id] = (ws.repo_root, previous.status)
+            tell(ws, previous.status)
             continue
         st = _read_status(shared, status, ws, now, marker)
         if st is None:
@@ -208,7 +213,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
         # refs before sampling again on the next sweep.
         settled = status_cache.upstream_ref_names(ws.path) == upstream
         observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled)
-        snapshot[ws.id] = (ws.repo_root, st)
+        tell(ws, st)
         if not root_ids or marker is None:
             continue
         # Counts miss an amend, reset, or staging a different patch in an
@@ -227,7 +232,6 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
             view.store_counts(db, changed)    # what the next daemon shows before it has counted
         except Exception:  # noqa: BLE001 - a display extra: never stops the feed
             log.exception("brindle: couldn't store git counts")
-    return snapshot
 
 
 class Feed:
@@ -371,6 +375,7 @@ class Feed:
             if now >= shared.git_due and not shared.sweeping:
                 shared.sweeping = True
                 start_sweep = True
+                shared.git = {}     # a client that joins mid-sweep hears only what this one has read
             snapshot = shared.git
         if start_sweep:
             if self._background_git and self.db.path != ":memory:":
@@ -394,15 +399,13 @@ class Feed:
 
     def _finish_sync_git_sweep(self, now: float) -> dict[str, tuple[str, dict]]:
         shared = self._changes
-        snapshot = None
         try:
-            snapshot = _sweep_git(shared, self.db, now, self._git_status, self._alive or {}, self._last_panes)
-            return snapshot
+            _sweep_git(shared, self.db, now, self._git_status, self._alive or {}, self._last_panes)
+            with shared.lock:
+                shared.git_due = now + GIT_SECONDS
+                return shared.git
         finally:
             with shared.lock:
-                if snapshot is not None:
-                    shared.git = snapshot
-                    shared.git_due = now + GIT_SECONDS
                 shared.sweeping = False
 
     def _start_git_sweep(self, now: float) -> None:
@@ -416,11 +419,10 @@ class Feed:
         def run() -> None:
             from brindle.db import DB
 
-            snapshot = None
             sweep_db = None
             try:
                 sweep_db = DB(db_path)
-                snapshot = _sweep_git(shared, sweep_db, now, git_status, alive, panes)
+                _sweep_git(shared, sweep_db, now, git_status, alive, panes)
             except Exception:  # noqa: BLE001 - a sweep error never kills the feed
                 log.exception("brindle: git sweep failed")
             finally:
@@ -434,8 +436,6 @@ class Feed:
                 except Exception:  # noqa: BLE001
                     due = now + GIT_SECONDS
                 with shared.lock:
-                    if snapshot is not None:
-                        shared.git = snapshot
                     shared.git_due = due
                     shared.sweeping = False
 

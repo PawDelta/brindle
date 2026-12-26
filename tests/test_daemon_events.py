@@ -721,6 +721,48 @@ def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, mo
     assert [(m["root_id"], m["workspace_id"]) for m in changed] == [("s", "w")]
 
 
+@pytest.mark.variant("one slow checkout held back another's count until it was older than the client's: same lines, another order")
+def test_each_git_count_goes_out_once_read_and_never_from_the_sweep_before(db, tmp_path):
+    import threading
+    from brindle import git
+    from brindle.daemon.events import Feed, GIT_SECONDS
+    from brindle.db import Workspace
+
+    for name in ("w1", "w2"):
+        (tmp_path / name).mkdir()
+        db.add_workspace(Workspace(name, "/repo", name, "worktree", name, "main", str(tmp_path / name), None, name, 0))
+    held, release, read = threading.Event(), threading.Event(), []
+
+    def status(path, base):
+        read.append(path)
+        if len(read) == 4:      # the second sweep's second checkout
+            held.set()
+            release.wait()
+        return git.Status("s", "main", 1 if len(read) < 3 else 2, 0, [], 0)
+
+    def counts(feed, now):
+        return [m["status"]["ahead"] for m in feed.tick(now) if m["type"] == "git"]
+
+    def finish():
+        for thread in threading.enumerate():
+            if thread.name == "brindle-git-sweep":
+                thread.join()
+
+    feed = Feed(db, panes=list, git_status=status, background_git=True)
+    feed.tick(0.0)
+    finish()
+    assert counts(feed, 0.0) == [1, 1]
+    try:
+        feed.tick(GIT_SECONDS)
+        held.wait()
+        assert counts(feed, GIT_SECONDS) == [2]
+        assert counts(Feed(db, panes=list, git_status=status, background_git=True), GIT_SECONDS) == [2]
+    finally:
+        release.set()
+        finish()
+    assert counts(feed, GIT_SECONDS) == [2]
+
+
 @pytest.mark.variant("an event committed between the feed's two reads was skipped for good: same lines, another order")
 def test_a_filtered_feed_keeps_an_event_published_while_it_reads(db, monkeypatch):
     from brindle.daemon.events import Feed
