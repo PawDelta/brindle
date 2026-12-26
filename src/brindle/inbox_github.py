@@ -15,7 +15,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -148,12 +148,12 @@ def local_account() -> str | None:
     return github_connect.login() or git.gh_login()
 
 
-def open_repos(db: DB) -> dict[str, list[str]]:
+def open_repos(roots: Iterable[str]) -> dict[str, list[str]]:
     """The repositories open in brindle that are on github.com: {owner/name, lowercased: roots}."""
     from brindle.demo import is_demo_repo
 
     out: dict[str, list[str]] = {}
-    for root in db.repo_activity():
+    for root in roots:
         if is_demo_repo(root) or not (Path(root) / ".git").exists():
             continue
         try:
@@ -180,17 +180,24 @@ def _visible(state: dict, account: str | None) -> list[dict]:
     return state.get("rows", [])
 
 
-def refresh(db: DB, *, reader: Callable[[list[str]], Reading | None] = read_github) -> None:
+def refresh(db: DB, *, listed_repos: Callable[[DB], dict[str, float]],
+            reader: Callable[[list[str]], Reading | None] = read_github) -> None:
     """Read GitHub once for every open repository and keep the answer; publishes
     ``inbox.changed`` when the rows the Inbox shows changed."""
     state = _load(db)
-    repos = open_repos(db)
+    repos = open_repos(listed_repos(db))
     if not repos and not state:
         return
     reading = reader(sorted(repos)) if repos else None
     account = local_account()
     if reading and (account or "").casefold() != reading.login.casefold():
         reading = None      # not the account this computer says it is signed in as (or switched mid-read)
+
+    if repos:
+        # The GitHub call can outlast a chat. Keep only roots that are still listed.
+        listed = listed_repos(db)
+        repos = {name: remaining for name, roots in repos.items()
+                 if (remaining := [root for root in roots if root in listed])}
 
     def still_open(rows: list[dict]) -> list[dict]:
         return [{**r, "roots": repos[r["repository"].lower()]} for r in rows if r["repository"].lower() in repos]
