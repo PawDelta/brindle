@@ -322,6 +322,68 @@ def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
+def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_home, monkeypatch):
+    """A sidebar no client shows, with a commit every tick: no view read and no
+    drawing, while its notices and come-home check go on; a client appearing
+    reads at once."""
+    import collections
+    import time as t
+    from types import SimpleNamespace
+
+    from brindle import watch_costs
+    start = 1_700_000_000.0
+    n, now, db, ticks, reads, shown_at = collections.Counter(), [start], DB(), [0], [], []
+    hit = lambda name: lambda *a, **k: n.update([name])  # noqa: E731
+
+    class Scr:
+        timeout = clear = lambda *a: None
+        getmaxyx = lambda self: (30, 60)  # noqa: E731
+
+        def getch(self):
+            ticks[0] += 1
+            now[0] += watch.REFRESH_SECONDS
+            with sqlite3.connect(db.path) as other:   # an agent at work
+                other.execute("INSERT INTO events (ts, kind) VALUES (?, 'test')", (now[0],))
+            if ticks[0] == 30:   # a client attaches
+                shown_at.append((now[0], len(reads), n.copy()))
+            return ord("q") if ticks[0] > 32 else -1
+
+    for target, value in {
+        "curses.curs_set": lambda *a: None, "curses.mousemask": lambda *a: None,
+        "brindle.watch._styles": lambda bg=None: {}, "brindle.watch._start_status": lambda: None,
+        "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
+        "brindle.watch_costs.local": lambda *a: watch_costs.Local(), "brindle.watch.render": lambda *a, **k: [],
+        "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
+        "brindle.tmux.list_panes": dict, "brindle.tmux.shared_panes": dict,
+        "brindle.agents.sidebar_root": lambda pane: "lead", "brindle.agents.sidebar_come_home": hit("home"),
+        "brindle.agents.quit_later": lambda root: None, "brindle.check_scope.deliver_notice": hit("notice"),
+        "brindle.view.snapshot": lambda *a, **k: reads.append(now[0]) or [],
+        "brindle.view.autopilot_entry": lambda *a, **k: None,
+        "brindle.sidebar_logo.viewer": lambda: "tty" if shown_at else "", "brindle.watch._paint": hit("paint"),
+        "brindle.watch.time": SimpleNamespace(time=lambda: now[0], localtime=t.localtime,
+                                              strftime=lambda f, s=None: t.strftime(f, s or t.localtime(now[0]))),
+    }.items():
+        monkeypatch.setattr(target, value)
+    watch._loop(Scr(), "/repo", sidebar=True)
+    appeared, unseen_reads, unseen = shown_at[0]
+    assert unseen_reads == 0 and unseen["paint"] == 0
+    assert unseen["notice"] >= 2 and unseen["home"] >= 10
+    assert reads[0] == appeared and n["paint"] >= 1
+
+
+@pytest.mark.parametrize("answer, seen", [
+    pytest.param("1|0||/dev/ttys004", True, id="the app's view of a linked window"),
+    pytest.param("0|0||", False, id="no client"),
+])
+def test_nobody_viewing_is_only_what_tmux_says_it_is(monkeypatch, answer, seen):
+    from brindle import sidebar_logo
+
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setattr(sidebar_logo, "_tmux_format", lambda fmt: answer)
+    assert (sidebar_logo.viewer() != "") is seen
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
 def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brindle_home, tmp_path, monkeypatch):
     """A quiet sidebar reads the view once, not on every 10 s tick, and the tmux look
     is out of reach here, so only what can change reads. Over a minute of ticks

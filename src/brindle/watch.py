@@ -990,7 +990,9 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
     stale = True
     armed: tuple[str, float] | None = None
     shown: tuple | None = None  # the braid image last sent, by pane size and sixel
-    seen_by: str | None = None  # the tty of the terminal showing this pane
+    seen_by: str | None = None  # who is showing this pane (sidebar_logo.viewer)
+    held = -1                        # a key typed into an unseen pane, for the pass that reads the view
+    unseen_version = None            # the database at the last unseen tick
     notice, notice_until = "", 0.0
     culled_at = homed_at = viewed_at = 0.0
     look = TmuxLook()
@@ -1040,9 +1042,10 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
             culled_at = time.time()
             _cull_in_background()
         # While quiet, the two tmux looks below go with a fresh TmuxLook (at most
-        # one each per look), not with every idle refresh.
+        # one each per look), not with every idle refresh. An unseen sidebar takes
+        # no looks, so it comes home at the look's pace.
         if (own_root and time.time() - homed_at >= (IDLE_SECONDS if quiet else HOME_SECONDS)
-                and not (quiet and homed_look == look.taken)):
+                and not (quiet and homed_look == look.taken and time.time() - homed_at < TMUX_LOOK_SECONDS)):
             homed_at, homed_look = time.time(), look.taken
             try:
                 agents.sidebar_come_home(db, own_root, tmux.DIALECT.own_pane())
@@ -1053,15 +1056,38 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         # Once per refresh, not per key: each look is a tmux call, and a mouse
         # wheel sends a burst of keys.
         viewed = False
-        if (time.time() - viewed_at >= (IDLE_SECONDS if quiet else REFRESH_SECONDS)
-                and not (quiet and viewed_look == look.taken)):
+        # An unseen sidebar behind the database is asked every refresh, so that
+        # a viewer appearing reads at once; one that isn't behind shows a frame
+        # that still holds, and is asked at the idle pace.
+        unseen = sidebar and seen_by == ""
+        slow = quiet and not (unseen and db.data_version() != seen_version)
+        if (time.time() - viewed_at >= (IDLE_SECONDS if slow else REFRESH_SECONDS)
+                and not (quiet and not unseen and viewed_look == look.taken)):
             viewed_at, viewed_look, viewed = time.time(), look.taken, True
             if (viewer := sidebar_logo.viewer()) != seen_by:
+                if unseen:
+                    stale = True
+                    look.invalidate()
                 seen_by = viewer
                 stdscr.clear()
                 shown = last_frame = None
                 if logo is not None:
                     logo.recheck()
+        if sidebar and seen_by == "":
+            # Nobody is looking: no read and no drawing. What acts outside the
+            # pane ran above; the org poll's pace still follows working agents.
+            if poller is not None and own_root and any(
+                    a.status in ("processing", "starting") for a in agents.tree(db, own_root)):
+                from brindle.pro import status as org_status
+
+                org_status.touch()
+            key = _read_key(stdscr, state)
+            version = db.data_version()
+            quiet, unseen_version = version == unseen_version, version
+            if key != -1:   # a resize, the follow hook's redraw: someone may be there
+                held, seen_by, viewed_at, quiet, stale = key, None, time.time(), False, True
+                look.invalidate()
+            continue
         h, w = stdscr.getmaxyx()
         # The braid image's sixel and width in cells, when the terminal shows it.
         braid = (logo.image(ask=viewed or not quiet) if logo is not None and h >= 18 else None) \
@@ -1151,7 +1177,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 sidebar_logo.show(1, braid[0])
             shown = image
 
-        key = _read_key(stdscr, state)
+        key, held = held if held != -1 else _read_key(stdscr, state), -1
         # A complete frame, nothing typed, nothing committed, no notice to expire, no
         # redraw due for the ages, no git stamp check or tmux look due: this tick has
         # nothing to do. Waiting here, not looping back, keeps a quiet tick from
