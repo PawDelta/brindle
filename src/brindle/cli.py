@@ -2867,7 +2867,8 @@ app.add_typer(docs_app, name="docs")
 
 
 plans_app = typer.Typer(no_args_is_help=True,
-                        help="Plans written by your sessions' supervisors: find, build, archive, withdraw an approval request.")
+                        help="Plans written by your sessions' supervisors: find, build, compare with the code, "
+                             "archive, withdraw an approval request.")
 app.add_typer(plans_app, name="plans")
 
 # -- plans: finding (list, show) ---------------------------------------------------------
@@ -2964,8 +2965,53 @@ def plans_status(plan_id: str) -> None:
         typer.echo(f"{plan_id}  {progress['plan_phase']}")
         for card in progress["tasks"]:
             typer.echo(f"  {card['id']}  {card['state']}  {card['title']}")
+        _echo_comparison(db, p)
     except ServiceError as exc:
         _fail(str(exc))
+
+
+def _echo_comparison(db: DB, p: dict) -> None:
+    """Where the plan's comparison with the code stands, if it has one."""
+    from brindle import plans
+
+    at = plans.comparison_standing(db, p)
+    if at is None:
+        return
+    who = {"person": "you", "session": "the plan's session"}.get(at["turn_of"], "nobody")
+    typer.echo(f"Compared with the code (version {at['version']}): {at['state']}")
+    typer.echo(f"  turn: {who}")
+    typer.echo(f"  undecided differences: {at['undecided']}")
+    typer.echo(f"  next: {at['next']}")
+
+
+# -- plans: compare with the code --------------------------------------------------------
+
+
+@plans_app.command("compare")
+def plans_compare(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
+    """Compare a plan's latest approved version with the code. Approves nothing; needs brindle's daemon."""
+    from brindle import plans, visuals
+    from brindle.service.errors import ServiceError
+
+    if why := _run_by_an_agent():
+        _fail(f"brindle: {why}, and brindle plans compare is for the person. Supervisors use compare_plan_with_code.")
+    _docs_arm()    # "airgap": true applies before anything is sent
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        visuals._unlocked(p["root_id"])
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_approved", "This plan has no approved version yet.", 409)
+        at = plans.comparison_standing(db, p)
+        # A comparison under way is only shown: starting again would drop what it holds.
+        if at is None or at["turn_of"] is None or at["state"] == "comparing":
+            turn = at["turn"] if at and at["version"] == latest["version"] else 0
+            _daemon_person_post(f"/v1/plans/{p['id']}/versions/{latest['version']}/compare", {"turn": turn},
+                                f"check `brindle plans status {plan_id}` before trying again")
+        _echo_comparison(db, p)
+    except ServiceError as e:
+        _fail(e.message)
 
 
 # -- plans: build ------------------------------------------------------------------------

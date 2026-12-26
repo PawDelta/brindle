@@ -116,7 +116,9 @@ function signed(view: View): Map<string, number> {
 /* The review's standing as this account sees it (shared_reader._gate over plans.tally). */
 export function gate(view: View, me: string, scope: "current" | "history" = "current"): PlanGateDTO {
   const read = reviewRows(view);
-  const [people, rules] = read ?? [new Map<string, boolean>(), []];
+  // A version updated to match the code has nothing to approve.
+  const asBuilt = view.as_built === true;
+  const [people, rules] = !read ? [new Map<string, boolean>(), []] : asBuilt ? [new Map([...read[0].keys()].map((sub) => [sub, false])), []] : read;
   const asked = new Map<string, number>();
   for (const t of list(view.threads)) {
     if (!isObj(t) || t.status !== "open" || t.question || !str(t.author)) continue;
@@ -161,6 +163,7 @@ export function gate(view: View, me: string, scope: "current" | "history" = "cur
   const unmet = required.filter((r) => !MET.includes(r.status)).map((r) => r.sub ?? r.name!);
   const changes = required.filter((r) => r.status === CHANGES).flatMap((r) => (r.sub ? [r.sub] : r.changes_by));
   const [state, reason] = !current ? [WAITING, "brindle can't read this plan's review state."]
+    : asBuilt ? ["closed", "Updated to match the code: it needs no approval."]
     : changes.length ? [CHANGES, `Changes requested by ${changes.join(", ")}.`]
     : unmet.length ? [WAITING, `Waiting on ${unmet.join(", ")} (${met} of ${required.length} required sign-offs).`]
     : ["ready", null];
@@ -256,7 +259,7 @@ export function sharedDesign(docId: string, view: View, me: string, names?: Reco
     threads, teammate_names: { ...names, ...written }, gate: gate(view, me), me,
     author: str(author) ? who(author, me) : null,
     can_edit: can(view, me, "can_edit"), can_comment: can(view, me, "can_comment"), can_suggest: can(view, me, "can_suggest"),
-    can_sign_off: canSign(view, me, author), sign_off: signOff, sign_offs: signOffs,
+    can_sign_off: view.as_built !== true && canSign(view, me, author), sign_off: signOff, sign_offs: signOffs,
     access_request: (view.access_request ?? null) as SharedDesign["access_request"],
     signed_off: signOffs.some((s) => s.sub === me && s.rev === view.rev),
   } as SharedDesign;

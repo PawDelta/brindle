@@ -55,10 +55,10 @@ export function StagePill({ stage, need, record }: { stage: DesignStage; need: "
   if (need) return <span className={`${pill} whitespace-nowrap text-sap`} data-stage="needs-you">{need === "review" ? "Needs your approval" : "Changes requested"}</span>;
   const progress = taskProgress(record);
   const { wordClass } = stateAppearance(stage);
-  const label = { building: "Building", approved: "Ready to build", shipped: "Shipped", "in-review": "In review", drafting: "Drafting" }[stage];
+  const label = { building: "Building", approved: record?.as_built ? "As built" : "Ready to build", shipped: "Shipped", "in-review": "In review", drafting: "Drafting" }[stage];
   const shape = stage === "drafting" || stage === "in-review" ? "pill-hollow" : stage === "shipped" ? "" : "whitespace-nowrap";
   const tone = stage === "drafting" ? "text-ink-3" : wordClass;
-  return <span className={`${pill} ${shape} ${tone}`} data-stage={stage}>
+  return <span className={`${pill} ${shape} ${tone}`} data-stage={stage} data-as-built={(stage === "approved" && record?.as_built) || undefined}>
     {label}{stage === "building" && progress ? ` · ${progress.merged} of ${progress.total} green` : ""}
   </span>;
 }

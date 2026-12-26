@@ -670,6 +670,109 @@ def withdraw_plan_ask(plan_id: str) -> str:
     return f"Withdrew the approval request for plan {plan_id}, Version {got['version']}."
 
 
+class PlanDifference(BaseModel):
+    id: str = Field(description="your stable id, 1-32 letters, digits, _ or -; use the same one in every report")
+    kind: Literal["missing", "different", "extra"] = Field(
+        description="missing (in the plan, not in the code), different, or extra (in the code, not in the plan)")
+    section: str | None = Field(default=None, description="the plan section's id, as read_plan lists it; leave "
+                                "out only for an extra")
+    plan_says: str = Field(default="", description="what the plan says, in a sentence or two")
+    code_does: str = Field(default="", description="what the code does instead")
+    refs: list[str] = Field(default_factory=list, description="where, from the repo root: src/a.py:12")
+    fixed: bool = Field(default=False, description="true once you fixed one the person sent back and checked it")
+
+
+@mcp.tool()
+def compare_plan_with_code(plan_id: str) -> str:
+    """Supervisors: check a plan against the code, when the person asks in any words:
+    "compare the plan with the code", "does the plan still match what we built?", "what
+    drifted from the plan?", "update the plan to reflect as-built". It starts comparing
+    the plan's latest approved version (a plan in this repository). It approves nothing
+    and changes neither plan nor code: the person decides on each difference in the
+    app, and approves any updated plan there. If a comparison is already under way it
+    says where it stands. When this session works on the plan, the reply says what to
+    do now."""
+    from brindle import plan_as_built, plan_reattach, plans, visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    caller, _ = _caller(db)
+    try:
+        visuals.require_enabled()
+        p = plans.get(db, plan_id)
+        root_id = plans.require_repo_supervisor(db, caller, p)
+        mine = plan_reattach.builder_of(db, p) == root_id
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_approved", "This plan has no approved version yet.", 409)
+        at = plans.comparison_standing(db, p)
+        started = False
+        # "comparing" is compare's double press: it only tells a session that replaced one that ended.
+        if at is None or at["turn_of"] is None or at["state"] == "comparing":
+            turn = at["turn"] if at and at["version"] == latest["version"] else 0
+            started = plan_as_built.compare(db, p["id"], latest["version"], turn, supervisor=caller)["changed"]
+            at = plans.comparison_standing(db, p)
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    if mine and at["turn_of"] == "session":
+        row = plan_as_built._row(db.conn, p["id"], at["version"])
+        return ("Go ahead now; this session works on the plan.\n"
+                + plan_as_built._message(p, row, plan_as_built._differences(db.conn, p["id"], at["version"])))
+    who = {"person": "the person", "session": "the plan's session"}.get(at["turn_of"])
+    said = (f"Started comparing version {at['version']} of plan {plan_id} with the code."
+            if started else f"Version {at['version']} of plan {plan_id} has already been compared, or is being compared.")
+    return (f"{said} Turn: {who or 'nobody'}. Differences undecided: {at['undecided']}. {at['next']} "
+            "The person decides on each difference in the app.")
+
+
+@mcp.tool()
+def report_plan_differences(plan_id: str, version: int, commit: str, differences: list[PlanDifference]) -> str:
+    """Supervisors: when asked to compare your plan's version with the code, record
+    every difference you found; an empty list means the code matches the plan. The
+    person then marks each one fix or accept: that choice is theirs. After fixing the
+    ones they sent back, report each again by its id, with fixed=true or as it still
+    differs. One you leave out stays as it was, and you say it still holds. commit: the
+    commit you read the code at, which must be your branch's HEAD with nothing
+    uncommitted; if the code has moved since, check it again first."""
+    from brindle import plan_as_built
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    caller, _ = _caller(db)
+    try:
+        return json.dumps(plan_as_built.report(db, caller, plan_id, version, commit,
+                                               [d.model_dump() for d in differences]))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+
+
+@mcp.tool()
+def propose_as_built(plan_id: str, version: int, turn: int, edits: list[PlanEdit]) -> str:
+    """Supervisors: when asked to update your plan to as-built, write it as the code has
+    it: `edits` as in propose_plan, always against that version's own text. `turn`: the
+    one in the latest request, or the latest reply of this tool or report_plan_differences.
+    Change only the text of the sections the accepted differences name: then it is the
+    plan's next version at once. Anything else changed (another section, or one added,
+    renamed or removed) and the person reads it and approves it first. The build
+    goes on meanwhile, and no task starts or stops. While it waits for the person, sending
+    it again replaces the text. Refused if the code has moved past the commit you last
+    reported on: check it again and call report_plan_differences first, with an empty
+    list if nothing else differs."""
+    from brindle import plan_as_built
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    caller, _ = _caller(db)
+    try:
+        got = plan_as_built.propose(db, caller, plan_id, version, turn, [e.model_dump() for e in edits])
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    if got["version"]:
+        return f"Plan {plan_id} is updated to match the code: version {got['version']} (r{got['rev']})."
+    return (f"The as-built text of plan {plan_id} (r{got['rev']}) is with the person, who approves it in the app. "
+            f"To replace it, send it again with turn={got['turn']}.")
+
+
 @mcp.tool()
 def resend_plan_sync(plan_id: str) -> str:
     """Supervisors: send your shared plan to its Library again and bring back what
