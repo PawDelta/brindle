@@ -223,20 +223,20 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
             raise RuntimeError(f"Review session in use at {tree}")
         # Normal status can overlook recreated skip-worktree files.
         if any(os.path.lexists(p) for p in excluded):
-            raise RuntimeError(f"Review checkout changed: excluded file recreated at {tree}")
+            raise RuntimeError(f"Review checkout changed at {tree}")
         if git.head(tree) != target.head_sha:
-            raise RuntimeError(f"Review checkout changed: HEAD moved at {tree}")
+            raise RuntimeError(f"Review checkout changed at {tree}")
         dirty = git.dirty_files(tree)
         if dirty:
-            raise RuntimeError(f"Review checkout changed: edits at {tree}")
+            raise RuntimeError(f"Review checkout changed at {tree}")
         ignored = _ignored_files(tree)
         if any(not _review_ignored(path, ignored_review) for path in ignored):
-            raise RuntimeError(f"Review checkout changed: unexpected ignored path at {tree}")
+            raise RuntimeError(f"Review checkout changed at {tree}")
 
     def clean_review_ignored() -> None:
         ignored = _ignored_files(tree)
         if any(not _review_ignored(path, ignored_review) for path in ignored):
-            raise RuntimeError(f"Review checkout changed: unexpected ignored path at {tree}")
+            raise RuntimeError(f"Review checkout changed at {tree}")
         if ignored:
             git.run(["clean", "-f", "-d", "-X", "--", *sorted(ignored)], tree)
 

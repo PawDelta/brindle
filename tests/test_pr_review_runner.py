@@ -90,6 +90,7 @@ def review(db, repo, tmp_path, monkeypatch):
 
 
 def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review):
+    (Path(repo) / ".git" / "info" / "exclude").write_text(".pytest_cache/\n")
     verdict = review("ignored-cache")
 
     assert verdict.approved
