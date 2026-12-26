@@ -561,11 +561,15 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
             elif "draft" in old:
                 kept["draft"] = old["draft"]
             # The ownership block's fields (plan_ownership): as the Library answered them, else as kept.
+            from brindle import plan_parts
             from brindle.plan_ownership import OWNERSHIP_KEYS, older
 
             block = view.get("ownership")
-            if older(block, old):
-                block = None        # read before a change of hands applied here: what is kept stands
+            if older(block, old) or plan_parts.moves(old, block, share_["owner"]):
+                # Read before a change of hands applied here, or parts came or left, which apply_ownership acts on.
+                block = None        # what is kept stands
+            if plan_parts.HERE in old:
+                kept[plan_parts.HERE] = old[plan_parts.HERE]
             kept.update({k: block[k] if isinstance(block, dict) and k in block else old[k]
                          for k in OWNERSHIP_KEYS if (isinstance(block, dict) and k in block) or k in old})
             _record_signatures(c, plan_id, share_, view)
@@ -2712,7 +2716,8 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
     changes = _pull(db, p, share_, view, doc_id=doc_id, owner=names_share["owner"])
     from brindle import plan_ownership
 
-    plan_ownership.apply_view(db, p["id"], view)    # who owns it now, whatever the send below does (never raises)
+    # Who owns it now, whatever the send below does (never raises).
+    plan_ownership.apply_view(db, p["id"], view, client=client, store=store)
     if not include_access and share_["doc_id"] == doc_id and (changes or imported or share_["names_pending"]):
         names_share = share_
         names = member_names(doc_id, client=client, store=store)
@@ -3073,15 +3078,18 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     for row in db.conn.execute("SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
                                " LEFT JOIN agents a ON a.id=p.root_id"
                                " WHERE s.doc_id IS NOT NULL AND ((a.id IS NOT NULL AND (p.state IN ('open','redirected')"
-                               " OR (p.state='approved' AND ? IN (json_extract(s.review, '$.owner.id'),"
-                               " json_extract(s.review, '$.build.by.id')))))"
+                               " OR (p.state='approved' AND (:me IN (json_extract(s.review, '$.owner.id'),"
+                               " json_extract(s.review, '$.build.by.id'))"
+                               # or it builds parts of someone else's plan
+                               " OR EXISTS (SELECT 1 FROM json_each(s.review, '$.parts.items') i"
+                               " WHERE json_extract(i.value, '$.holder.id')=:me)))))"
                                # A version updated to match the code that the Library doesn't have yet.
                                " OR (p.state<>'taken' AND EXISTS (SELECT 1 FROM plan_versions v WHERE v.plan_id=p.id"
                                " AND v.rev=p.rev AND v.as_built_commit IS NOT NULL AND v.library_rev IS NULL))"
-                               " OR (a.id IS NULL AND p.state<>'taken' AND s.owner=?"
+                               " OR (a.id IS NULL AND p.state<>'taken' AND s.owner=:me"
                                " AND json_extract(s.review, '$.owner.id')=s.owner"
                                " AND json_extract(s.review, '$.awaiting_owner_sync')=1))",
-                               (ent.sub, ent.sub)).fetchall():
+                               {"me": ent.sub}).fetchall():
         try_send_wanted_reviewers(db, row["plan_id"], client=client, store=store)    # still owed: the next pass asks again
         try:
             sync(db, row["plan_id"], client=client, store=store, now=now, background=True)

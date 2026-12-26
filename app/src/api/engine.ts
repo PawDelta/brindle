@@ -36,6 +36,8 @@ export function speaksOwnership(apiVersion: string | undefined): boolean {
   return major > OWNERSHIP_API[0] || (major === OWNERSHIP_API[0] && minor >= OWNERSHIP_API[1]);
 }
 
+export const speaksPlanParts = (meta?: Pick<Meta, "plan_parts">): boolean => meta?.plan_parts === true;
+
 /* What the app knows about its engine, for the EngineBanner. */
 export type EngineStatus =
   | { state: "connecting" }

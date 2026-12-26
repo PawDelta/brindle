@@ -337,14 +337,15 @@ export const JOURNEYS: Journey[] = [
     },
   },
   {
-    name: "J9 the sidebar's footer fits one line and agrees with Agents",
+    name: "J9 the sidebar's footer fits one line, and the header's usage agrees with Agents",
     open: "session",
     scenario: "usage-75",
     transcript: "J9",
     themes: ["dark", "light"],
     async run(page) {
       const pill = id("profile-pill");
-      const named = `${pill} ${id("usage-provider")}`;
+      const usage = id("session-usage");
+      const named = `${usage} ${id("usage-provider")}`;
       const name = (of: string) => `${named}[data-provider="${of}"]`;
       const tip = (of: string) => `${id("usage-tip")} [data-provider="${of}"]`;
       await page.count(named, 2);
@@ -352,17 +353,17 @@ export const JOURNEYS: Journey[] = [
       await page.attr(name("claude"), "data-state", "ok");
       await page.attr(name("codex"), "data-state", "ok");
       await page.oneLine(id("sidebar-foot-row"), [pill, id("terminal-toggle")]);
-      await page.hover(pill, id("usage-tip"));
-      await page.text(tip("claude"), /^Claude.*84%.*Resets/);
-      await page.text(tip("codex"), /^Codex.*75%.*Resets/);
+      await page.hover(usage, id("usage-tip"));
+      await page.text(tip("claude"), /84%/);
+      await page.text(tip("codex"), /75%/);
 
-      await page.click(pill);
+      await page.click(usage);
       await page.count(id("usage"), 1);
       await page.press("Agents", '[role="tablist"][aria-label="Settings"]');
       await page.attr(provider("claude"), "data-state", "shortfall");
       await page.attr(provider("codex"), "data-state", "shortfall");
 
-      // Codex's window has room again, then Claude nears its limit and hits it: Agents and the footer move together.
+      // Codex's window has room again, then Claude nears its limit and hits it: Agents and the header move together.
       await page.advance();
       await page.press("← Sessions");
       await openAgents(page);

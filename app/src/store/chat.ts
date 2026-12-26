@@ -232,6 +232,7 @@ export interface ChatMemberDTO extends ChatPrincipalDTO {
   added_by?: string | null;                 // the sub of whoever added them, or "brindle"
   can_open_plan?: boolean;
   can_take_plan?: boolean;
+  can_take_part?: boolean;
 }
 
 /* A checkout on this machine and its chat address (host/owner/name; null: it has none), from GET
@@ -301,7 +302,7 @@ export interface ChatRequestDTO {
   seq?: number;
   title?: string;
   text?: string;
-  about?: { plan?: string; branch?: string; session?: string; repo?: string };
+  about?: { plan?: string; parts?: string[]; branch?: string; session?: string; repo?: string };
   allow?: { write_files?: boolean };
   preset?: string | null;
   created_at?: number;
@@ -317,7 +318,7 @@ export interface ChatRequestDTO {
   actions?: string[];
   session?: string | null;
   via?: string | null;                       // "brindle": it passed the request on
-  offer?: "plan" | null;
+  offer?: "plan" | "part" | null;            // a plan, or parts of one (about.parts), to take over
 }
 
 export type ChatGrantLevel = "none" | "read" | "propose";
@@ -454,7 +455,7 @@ export type ChatAction =
   | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
-  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number }
+  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean }
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
@@ -817,7 +818,8 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const row = state.convs[action.conv];
       if (!row) return state;
       const convs = { ...state.convs, [action.conv]: { ...row, read_seq: action.read_seq, mentions: action.mentions,
-        unread: (row.head ?? 0) > action.read_seq } };
+        // Only the daemon knows if the tail consists entirely of plan notices. A newer head wins.
+        unread: (row.head ?? 0) > action.read_seq && !(action.unread === false && (action.head ?? 0) >= (row.head ?? 0)) } };
       return { ...state, convs };
     }
     case "chat_me":
@@ -837,6 +839,8 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   if (m.type !== "event") return state;
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
+  // A bootstrap ahead of the cache couldn't yet tell whether the unseen events counted as unread.
+  if (e.what === "plan" && e.conv && state.convs[e.conv] && !state.convs[e.conv].behind) return state;
   if (e.what === "here") {
     if (!state.org || !e.conv || e.seq === undefined || e.at === undefined) return state;
     return { ...state, here: [...state.here, { conv: e.conv, seq: e.seq, root: e.root, reply: e.reply, at: e.at }].slice(-50) };

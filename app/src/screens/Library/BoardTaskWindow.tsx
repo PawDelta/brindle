@@ -19,7 +19,9 @@ import type { SharedDesignClient } from "../Session/Visuals/client";
 import type { PlanReaderClient } from "../Session/Visuals/readerClient";
 import { BOARD_STAGES, changedAgo, signOffs, stageOf, taskProgress, type DesignRecord, type Queue } from "./libraryStages";
 import { givenName, useWho } from "./people";
-import { nameOf, refusalText, type Ownership } from "./PlanOwnership";
+import type { AskTeammateProps } from "./AskTeammate";
+import { nameOf, partsOf, refusalText, type Ownership } from "./PlanOwnership";
+import { PlanParts } from "./PlanParts";
 import { TaskAttachments, type TaskAttachmentClient } from "./TaskAttachments";
 
 export type TaskClient = TaskAttachmentClient & Partial<Pick<DaemonClient,
@@ -50,10 +52,13 @@ function TaskQuestion({ client, question, refresh, children }: {
 
 type Answer = { button: ReactNode; prompt: ReactNode };
 
-export function BoardTaskWindow({ client, doc, repo, record, queue, folder, means, me, question, refresh,
+export function BoardTaskWindow({ client, doc, repo, record, queue, folder, means, me, ask, part, question, refresh,
   restoreFocus, draft = emptyDraft, updateDraft, onClose, onOpen, onOpenLink }: {
   client: TaskClient; doc: AnalysisDoc; repo?: string; record?: DesignRecord; queue: Queue; folder?: string;
-  means?: Ownership | null; me?: string; question?: InboxItemDTO; refresh?: () => Promise<void>;
+  means?: Ownership | null; me?: string; ask?: Omit<AskTeammateProps, "docId" | "title"> | null;
+  /* The part a notice opened the window for. */
+  part?: string;
+  question?: InboxItemDTO; refresh?: () => Promise<void>;
   restoreFocus(): void; draft?: TaskDraft;
   updateDraft(update: (draft: TaskDraft) => TaskDraft): void;
   onClose(): void; onOpen(): void; onOpenLink?(url: string): void;
@@ -119,6 +124,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
     : (stage === "in-review" || stage === "approved") && approval?.required
       ? `${approval.signed} of ${approval.required} approvals` : null;
   const mark = stateAppearance(stage, progress ? progress.merged / progress.total : undefined);
+  const parts = partsOf(record?.design);
   const steps = plan?.split ?? [];
   // The wire field is optional until all servers include it.
   const build: (PlanBuildDTO & { step_status?: Pick<PlanWorkerDTO, "id" | "state">[] }) | null | undefined = ownership?.build;
@@ -214,7 +220,8 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
               </div>
             </div>}
           </div>
-          {steps.length > 0 && <section aria-label="Steps">
+          {parts ? <PlanParts docId={doc.id} title={planTitle(doc)} parts={parts} means={means} ask={ask} focus={part} build onOpen={onOpen} />
+            : steps.length > 0 && <section aria-label="Steps">
             <h3 className="mb-2 flex justify-between gap-2 text-xs font-medium text-ink-3">Steps <span>{steps.length}</span></h3>
             <ul className="space-y-2">
               {steps.map((step) => {

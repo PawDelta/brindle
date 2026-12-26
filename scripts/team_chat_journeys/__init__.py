@@ -56,11 +56,14 @@ class Driver:
             self.server("owner", "PUT", "/settings", {**on, "if_version": got.get("version", 0)})
 
     def in_owner(self, code: str, *args: str) -> str:
-        """``code`` run in the owner's brindle home: its last line of output."""
-        got = subprocess.run([sys.executable, "-c", code, *args], env=self.owner.env(), capture_output=True,
-                             text=True, cwd=str(self.owner.home), check=False)
+        return self.in_daemon(self.owner, code, *args)
+
+    def in_daemon(self, daemon: tc.Daemon, code: str, *args: str) -> str:
+        """Run code in a journey daemon's home and return its last line of output."""
+        got = subprocess.run([sys.executable, "-c", code, *args], env=daemon.env(), capture_output=True,
+                             text=True, cwd=str(daemon.home), check=False)
         if got.returncode != 0:
-            raise tc.Failed(f"in the owner's brindle home: {got.stderr[-2000:]}")
+            raise tc.Failed(f"in the {daemon.name}'s brindle home: {got.stderr[-2000:]}")
         lines = got.stdout.strip().splitlines()
         return lines[-1] if lines else ""
 
