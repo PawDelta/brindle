@@ -61,20 +61,22 @@ function Settled() {
 type Shown = string | { provider: string; route: string } | null;
 
 /* The header's reading alone, for that agent. */
-function reader(daemon: FakeDaemon, agent: Shown, { pollMs = 60_000, client: daemonClient = daemon.client() }: { pollMs?: number; client?: DaemonClient } = {}) {
+function reader(daemon: FakeDaemon, agent: Shown, { pollMs = 60_000, client: daemonClient = daemon.client(), sessionProvider }: {
+  pollMs?: number; client?: DaemonClient; sessionProvider?: string;
+} = {}) {
   const { client, store, sync } = connectDaemon(daemon, daemonClient);
   store.dispatch({ type: "account", account: daemon.data.account });
   const open = vi.fn();
   const tree = (of: Shown) => inTestContext(<><UsageProvider client={client} pollMs={pollMs}>
-          <SessionUsage repo={REPO} agent={typeof of === "string" ? { provider: of } : of} onOpen={open} />
+          <SessionUsage repo={REPO} agent={typeof of === "string" ? { provider: of } : of} sessionProvider={sessionProvider} onOpen={open} />
           <Settled />
         </UsageProvider></>, { client, store }, { daemon: true, sessions: true, providers: true });
   const view = render(tree(agent));
   return { open, show: (of: Shown) => view.rerender(tree(of)), stop: () => sync.stop() };
 }
-const reading = (data: Partial<DaemonData>, agent: Shown = "claude", fetch?: (daemon: FakeDaemon) => typeof globalThis.fetch) => {
+const reading = (data: Partial<DaemonData>, agent: Shown = "claude", fetch?: (daemon: FakeDaemon) => typeof globalThis.fetch, sessionProvider?: string) => {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], ...data });
-  return { daemon, ...reader(daemon, agent, { client: fetch ? new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: fetch(daemon) }) : undefined }) };
+  return { daemon, ...reader(daemon, agent, { client: fetch ? new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: fetch(daemon) }) : undefined, sessionProvider }) };
 };
 
 /* A provider's forecast as GET /routing carries it; a run-out time gives it one window that runs out. */
@@ -98,7 +100,7 @@ describe("the open session's usage reading", () => {
     expect(reading.dataset.provider).toBe("claude");
     expect(reading.dataset.tone).toBe(scenario === "normal" ? "ok" : "warn");
     expect(rows().map((p) => p.dataset.provider)).toEqual(scenario === "several" ? ["claude", "antigravity"] : ["claude", "codex"]);
-    expect(screen.getByRole("tooltip").textContent).toContain(scenario === "normal" ? "9%" : "63%");
+    expect(screen.getByTestId("usage-tip").textContent).toContain(scenario === "normal" ? "9%" : "63%");
     // The foot carries no reading of its own.
     expect(foot().contains(reading)).toBe(false);
     expect(screen.queryByRole("group", { name: "Theme" })).toBeNull();
@@ -151,7 +153,7 @@ describe("the open session's usage reading", () => {
     app("near");
     const reading = await loadedReading();
     expect(reading.dataset.provider).toBe("claude");
-    expect(screen.getByRole("tooltip").textContent).toContain("63%");
+    expect(screen.getByTestId("usage-tip").textContent).toContain("63%");
     expect(reading.dataset.tone).toBe("warn");
     expect(screen.getByTestId("session-bar").contains(reading)).toBe(true);
 
@@ -173,14 +175,14 @@ describe("the open session's usage reading", () => {
     // The reading follows the session's provider (Claude 9%), rather than the fuller Codex (41%).
     await waitFor(() => expect(bar()?.dataset.provider).toBe("claude"));
     expect(screen.queryByTestId("usage-model")).toBeNull();
-    expect(screen.getByRole("tooltip").textContent).toContain("9%");
+    expect(screen.getByTestId("usage-tip").textContent).toContain("9%");
     stop();
     cleanup();
 
     // Another agent moves the reading. Antigravity is limited with no weekly window: the limit is said, in red.
     const { show } = reading({ usage: usageScenario("several"), providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }) });
     await waitFor(() => expect(bar()?.dataset.provider).toBe("claude"));
-    expect(screen.getByRole("tooltip").textContent).toContain("63%");
+    expect(screen.getByTestId("usage-tip").textContent).toContain("63%");
     show("antigravity");
     await waitFor(() => expect(bar()?.dataset.provider).toBe("antigravity"));
     expect(state()).toBe("reading");
@@ -188,23 +190,37 @@ describe("the open session's usage reading", () => {
     expect(bar()!.className).toContain("text-fail");
   });
 
-  it("puts the agent's provider first and names a second only when it is short", async () => {
+  it("shows both providers' plan details on hover and keyboard focus", async () => {
+    const now = Date.now() / 1000;
+    const usage = usageScenario("normal");
     const { open } = reading({
-      usage: usageScenario("normal"),
-      routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400), forecastOf("codex", "on_track")],
-      routingSaving: ["claude"],
+      usage,
+      routingForecast: [forecastOf("claude", "shortfall", now + 86400), forecastOf("codex", "shortfall", now + 2 * 86400)],
+      routingSaving: ["claude", "codex"],
     });
-    await waitFor(() => expect(rows().map((p) => p.dataset.state)).toEqual(["warn", "ok"]));
+    await waitFor(() => expect(rows().map((p) => p.dataset.state)).toEqual(["warn", "warn"]));
+    const trigger = bar()!;
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.mouseEnter(trigger);
+    let tip = screen.getByRole("tooltip");
+    expect(trigger.getAttribute("aria-describedby")).toBe(tip.id);
     expect(rows().map((p) => p.dataset.provider)).toEqual(["claude", "codex"]);
-    expect(bar()!.dataset.tone).toBe("warn");
-    expect(screen.queryByTestId("usage-second")).toBeNull();
-    // The tooltip names each provider in full, with its usage, and is linked to the button.
-    const tip = screen.getByRole("tooltip");
-    expect(bar()!.getAttribute("aria-describedby")).toBe(tip.id);
-    expect(row("claude")?.textContent).toContain("Claude");
-    expect(row("claude")?.textContent).toContain("9%");
-    expect(row("codex")?.textContent).toContain("41%");
-    fireEvent.click(bar()!);
+    const details = tip.textContent;
+    for (const [provider, name, percent, days] of [["claude", "Claude", 9, 1], ["codex", "Codex", 41, 2]] as const) {
+      const week = usage.providers.find((p) => p.provider === provider)!.windows.find((w) => w.name === "weekly")!;
+      expect(row(provider)?.textContent).toContain(name);
+      expect(row(provider)?.textContent).toContain(`${percent}%`);
+      expect(row(provider)?.textContent).toContain(when(now + days * 86400, now));
+      expect(row(provider)?.textContent).toContain(when(week.resets_at!, now));
+    }
+    fireEvent.mouseLeave(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => trigger.focus());
+    tip = screen.getByRole("tooltip");
+    expect(tip.textContent).toBe(details);
+    act(() => trigger.blur());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.click(trigger);
     expect(open).toHaveBeenCalledTimes(1);
   });
 
@@ -221,6 +237,7 @@ describe("the open session's usage reading", () => {
     const second = await screen.findByTestId("usage-second");
     expect(second.dataset.provider).toBe("antigravity");
     expect(second.dataset.state).toBe("warn");
+    expect(rows().map((p) => p.dataset.provider)).toEqual(["claude", "codex"]);
   });
 
   it.each([
@@ -246,16 +263,27 @@ describe("the open session's usage reading", () => {
 
   it.each([
     ["no agent is shown", () => usageScenario("near"), null],
-    ["its provider has reported nothing", (): Usage => ({ providers: [unknownReading("claude")], near: [] }), "claude"],
-    ["its provider has room and no weekly window", () => fiveHourOnly(36), "claude"],
     ["it runs a model on this machine", () => usageScenario("near"), "native"],
     ["it runs on OpenCode", () => usageScenario("near"), "opencode"],
-    // Its plan is near a limit, but an API key's requests spend none of it.
-    ["its requests go by an API key", () => usageScenario("near"), { provider: "claude", route: "Anthropic API" }],
   ] as const)("says nothing while %s", async (_, usage, agent) => {
     reading({ usage: usage(), providers: freshProviders({ claude: { path: "/bin/claude", version: "2" } }) }, agent);
     await screen.findByTestId("usage-settled");
     expect(bar()).toBeNull();
+  });
+
+  it.each([
+    ["no reported usage", (): Usage => ({ providers: [unknownReading("claude"), unknownReading("codex")], near: [] }), "claude"],
+    ["no weekly window", () => fiveHourOnly(36), "claude"],
+    ["an API-key route", () => usageScenario("near"), { provider: "claude", route: "Anthropic API" }],
+    ["a local worker under a subscription supervisor", () => usageScenario("near"), "native"],
+  ] as const)("keeps the session's usage card with %s without an inline reading", async (_, usage, agent) => {
+    reading({
+      usage: usage(),
+      providers: freshProviders({ claude: { path: "/bin/claude", version: "2" }, codex: { path: "/bin/codex", version: "1" } }),
+    }, agent, undefined, "claude");
+    await waitFor(() => expect(state()).toBe("details"));
+    expect(screen.queryByTestId("usage-meter")).toBeNull();
+    expect(rows().map((p) => p.dataset.provider)).toEqual(["claude", "codex"]);
   });
 
   it("near a limit in a window other than the weekly one, still warns", async () => {
@@ -283,7 +311,7 @@ describe("the open session's usage reading", () => {
     const forecast: Forecast = { provider: "claude", state: "shortfall", model: null, next_expiry: null, governing_window: "weekly", windows: [window("5h", now + 3600), window("weekly", now + 86400)] };
     reading({ usage: usageScenario("normal"), routingForecast: [forecast], routingSaving: ["claude"] });
     await waitFor(() => expect(row("claude")?.dataset.state).toBe("warn"));
-    const tip = screen.getByRole("tooltip").textContent ?? "";
+    const tip = screen.getByTestId("usage-tip").textContent ?? "";
     expect(tip).toContain(when(now + 86400, now));
     expect(tip).not.toContain(when(now + 3600, now));
   });
@@ -299,7 +327,7 @@ describe("the open session's usage reading", () => {
   });
 
   it("shows a pending first read, then clears it when no usage is reported", async () => {
-    reading({});
+    reading({ usage: { providers: [], near: [] } });
     expect(state()).toBe("checking");
     await screen.findByTestId("usage-settled");
     expect(state()).toBe("none");

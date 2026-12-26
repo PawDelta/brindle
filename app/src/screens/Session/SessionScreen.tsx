@@ -386,6 +386,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         root={root}
         repo={repo}
         node={shownNode}
+        sessionProvider={rootAgent?.provider}
         alive={nodeAlive}
         sessionStatus={sessionStatus}
         restarting={restarting}
@@ -530,7 +531,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 }
 
 /* The selected agent's status and controls. */
-function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, onUsage, visuals, practice, hidePause = false, name, raw, inChannel = false }: {
+function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, onUsage, visuals, practice, hidePause = false, name, raw, inChannel = false }: {
   client: DaemonClient;
   /* To Account › Usage, from the usage reading. */
   onUsage?(): void;
@@ -549,6 +550,7 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
   root: string;
   repo: string;
   node: AgentNode | null;
+  sessionProvider?: string;
   alive: boolean | undefined;
   sessionStatus: string | null;
   /* Paused by the last daemon on its way out, and being brought back by this one (a restart). */
@@ -602,7 +604,7 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
         </button>
       )}
       {practice}
-      <SessionUsage repo={repo} agent={node?.agent} onOpen={onUsage} />
+      <SessionUsage repo={repo} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} />
       <TokenSavingSwitch
         client={client}
         root={root}

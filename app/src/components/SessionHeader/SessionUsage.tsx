@@ -2,11 +2,10 @@
    agent on screen runs on, by name ("Claude 41%" beside a small meter), from the same reads Account › Usage
    and Agents use. Quiet while there is room; near a limit it names the window that is filling and when it
    resets, and at a limit says so in red. A second provider joins it only when that one is running low or at
-   its limit. Hover or focus lists each in full; a click opens Account › Usage. A provider with no plan
-   reading (a local model, an API key, a sign-in that lapsed) shows nothing here: its header and state card
-   already say what it runs on. */
+   its limit. Hover or focus keeps the full plan details available, even when the session has no inline
+   reading. A click opens Account › Usage. */
 
-import { useContext, useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useState, type ReactNode } from "react";
 import type { ProviderUsage, Usage } from "../../api/client";
 import { DaemonContext } from "../../api/context";
 import { connected } from "../../api/providers";
@@ -78,17 +77,16 @@ function useForecasts(repo: string | undefined, usage: Usage | null): typeof NO_
 let usageAsks = 0;
 export const usageRoute = (): Route => ({ screen: "account", section: "usage", ask: ++usageAsks });
 
-/* Live readings win over saved ones. The shown agent's provider comes first, followed by a provider at
-   its limit or running short, or the fullest remaining plan for the tooltip. */
-function useSessionUsage(repo: string | undefined, provider: string | undefined) {
+/* Live readings win over saved ones. The tooltip keeps the fullest remaining plan after any confirmed
+   limit. The inline warning can surface a different provider that's running short. */
+function useSessionUsage(repo: string, provider: string | undefined, sessionProvider: string | undefined) {
   const client = useContext(DaemonContext);
   const feed = useContext(UsageContext);
   const usage = feed?.usage ?? null;
   const { rows: providerRows } = useProviders();
   const rowOf = (name: string) => providerRows?.find((r) => r.provider === name);
   const reports = !!provider && provider !== "native" && provider !== "opencode" && rowOf(provider)?.signed_in !== false;
-  const { forecasts, saving } = useForecasts(reports ? repo : undefined, usage);
-  if (!reports) return { shown: [], live: undefined, warning: false, failed: false, checking: false };
+  const { forecasts, saving } = useForecasts(reports || sessionProvider ? repo : undefined, usage);
 
   const readings = new Map<string, WeeklyReading>();
   for (const reading of [...(usage?.providers.flatMap((p) => weeklyReading(p) ?? groupedWeekly(p) ?? []) ?? []), ...(feed?.saved ?? [])]) {
@@ -113,23 +111,24 @@ function useSessionUsage(repo: string | undefined, provider: string | undefined)
     const status: UsageStatus = entry.limited ? "limit" : !forecast ? "unknown" : warned ? "warn" : FORECAST_STATUS[forecast.state];
     return { ...entry, exhaustsAt: exhaustionOf(forecast), status };
   });
-  const own = described.find((entry) => entry.provider === provider);
+  const own = reports ? described.find((entry) => entry.provider === provider) : undefined;
   const others = described.filter((entry) => entry !== own);
-  const other = others.find((entry) => entry.status === "limit") ?? others.find((entry) => entry.status === "warn") ?? others[0];
-  const shown = own ? (other ? [own, other] : [own]) : [];
-  const live = usage?.providers.find((p) => p.provider === provider);
+  const second = others.find((entry) => entry.status === "limit") ?? others.find((entry) => entry.status === "warn");
+  const primary = own ?? described.find((entry) => entry.provider === sessionProvider);
+  const shown = primary ? [primary, ...described.filter((entry) => entry !== primary).slice(0, 1)] : [];
+  const live = reports ? usage?.providers.find((p) => p.provider === provider) : undefined;
   const warning = !!live && (live.limited || planWindows(live).some((window) => window.used >= WARN));
   const failed = feed?.error != null;
   const pending = feed?.checking || (client && feed && !usage && !failed);
-  const checking = !!pending && (provider === "claude" || provider === "codex");
-  return { shown, live, warning, failed, checking };
+  const checking = reports && !!pending && (provider === "claude" || provider === "codex");
+  return { own, second, shown, live, warning, failed: reports && failed, checking };
 }
 
 /* On hover or focus: each provider's full name, status, % used, projected run-out and reset. */
-function UsageTip({ id, shown }: { id: string; shown: ShownProvider[] }) {
+function UsageTip({ id, shown, open }: { id: string; shown: ShownProvider[]; open: boolean }) {
   const now = nowSeconds();
   return (
-    <span role="tooltip" id={id} className={`${TIP} right-0 top-full mt-2 hidden py-2 text-left font-normal group-hover:block group-focus-visible:block`} data-testid="usage-tip">
+    <span role="tooltip" id={id} hidden={!open} className={`${TIP} right-0 top-full mt-2 py-2 font-normal`} data-testid="usage-tip">
       {shown.map((s) => (
         <span key={s.provider} className="block" data-testid="usage-provider" data-provider={s.provider} data-state={s.status}>
           <b className="font-semibold">{providerName(s.provider)}</b> · {STATUS_LABEL[s.status]}{s.used != null && <> · {Math.round(s.used)}% used</>}
@@ -161,37 +160,26 @@ function reading(own: ShownProvider, live: ProviderUsage | undefined, now: numbe
   return { text: own.used >= RESET_SHOWN_FROM ? `${percent}${resetWords(own.resetsAt, now)}` : percent, used: own.used };
 }
 
-export function SessionUsage({ repo, agent, onOpen }: {
+export function SessionUsage({ repo, agent, sessionProvider = agent?.provider, onOpen }: {
   repo: string;
   /* The agent on screen; none while no agent is shown. */
   agent?: Pick<AgentDTO, "provider" | "route"> | null;
+  /* The supervisor's provider for the card when the selected agent has no plan reading. */
+  sessionProvider?: string;
   /* To Account › Usage. */
   onOpen?(): void;
 }) {
   // Requests that go by a route of their own (an API key, a cloud account, a model on this machine) spend no plan.
   const provider = agent && !agent.route ? agent.provider : undefined;
-  const { shown, live, warning, failed, checking } = useSessionUsage(repo, provider);
-  const tipId = useId();
-  const [own, other] = shown;
+  const { own, second, shown, live, warning, failed, checking } = useSessionUsage(repo, provider, sessionProvider);
   const tone: Tone = own?.status === "limit" ? "limit" : warning || own?.status === "warn" ? "warn" : "ok";
   // A provider with no weekly reading says nothing while all is well: the header already names its model.
   const said = own && (own.used != null || tone !== "ok") ? reading(own, live, nowSeconds()) : null;
-  const state = said ? "reading" : !provider ? "none" : checking ? "checking" : failed ? "failed" : "none";
+  const state = said ? "reading" : checking ? "checking" : failed ? "failed" : shown.length ? "details" : "none";
   if (state === "none") return null;
-  const second = said && other && (other.status === "warn" || other.status === "limit") ? other : null;
   return (
-    <button
-      type="button"
-      className={`group relative inline-flex h-7 flex-none items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12.5px] tabular-nums hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink ${said ? TONE_TEXT[tone] : "text-ink-3"}`}
-      aria-label={said ? usageLabel(shown) : undefined}
-      aria-describedby={said ? tipId : undefined}
-      title={said ? undefined : "Open Account Usage"}
-      data-testid="session-usage"
-      data-provider={own?.provider ?? provider}
-      data-state={state}
-      data-tone={said ? tone : undefined}
-      onClick={onOpen}
-    >
+    <UsageButton shown={shown} provider={own?.provider ?? shown[0]?.provider ?? provider}
+      state={state} tone={said ? tone : undefined} onOpen={onOpen}>
       {said ? (
         <>
           {said.used != null && (
@@ -205,9 +193,43 @@ export function SessionUsage({ repo, agent, onOpen }: {
               {providerName(second.provider)} {STATUS_LABEL[second.status].toLowerCase()}
             </span>
           )}
-          <UsageTip id={tipId} shown={shown} />
         </>
-      ) : state === "checking" ? "Checking usage…" : "Usage unavailable"}
+      ) : state === "checking" ? "Checking usage…" : state === "failed" ? "Usage unavailable" : "Usage"}
+    </UsageButton>
+  );
+}
+
+function UsageButton({ shown, provider, state, tone, onOpen, children }: {
+  shown: ShownProvider[];
+  provider?: string;
+  state: "reading" | "checking" | "failed" | "details";
+  tone?: Tone;
+  onOpen?(): void;
+  children: ReactNode;
+}) {
+  const tipId = useId();
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const hasTip = shown.length > 0;
+  return (
+    <button
+      type="button"
+      className={`relative inline-flex h-7 flex-none items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12.5px] tabular-nums hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink ${tone ? TONE_TEXT[tone] : "text-ink-3"}`}
+      aria-label={state === "reading" || state === "details" ? usageLabel(shown) : undefined}
+      aria-describedby={hasTip ? tipId : undefined}
+      title={hasTip ? undefined : "Open Account Usage"}
+      data-testid="session-usage"
+      data-provider={provider}
+      data-state={state}
+      data-tone={tone}
+      onClick={onOpen}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+    >
+      {children}
+      {hasTip && <UsageTip id={tipId} shown={shown} open={hovered || focused} />}
     </button>
   );
 }
