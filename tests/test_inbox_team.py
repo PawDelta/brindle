@@ -493,6 +493,10 @@ def test_answered_work_request_only_returns_with_news(db, library, daemon, actio
     assert bus.tail(db, last_change, kinds=(inbox_team.CHANGED,))
     assert all(i["item_key"] != key for i in _inbox(daemon))
 
+    library.items[0]["waiting"] = False
+    lifecycle._poll_review_queue()
+    assert all(i["item_key"] != key for i in _inbox(daemon))
+
     library.items[0].update(waiting=action == "accept", created_at=61 if action == "accept" else 60)
     lifecycle._poll_review_queue()
     [news] = [i for i in _inbox(daemon) if i["item_key"] == key]

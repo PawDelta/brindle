@@ -664,9 +664,9 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 refused = plan_outbox.refused_act(db, sub, f"{chat.org}/{chat.conv}", chat.request)
                 if plan_outbox.stopped_plan_offer(refused):
                     chat = chat.model_copy(update={"offer": "plan", "waiting": False})
-            if r["kind"] == "work_request" and chat.waiting and chat.request and db is not None:
-                # Settled rows are teammate news. A waiting row can still be the original ask,
-                # or carry newer news while the accepted work is underway.
+            if r["kind"] == "work_request" and chat.request and db is not None:
+                # The original ask can survive a waiting-state change. Activity after the
+                # local decision can still be unread news from the other participant.
                 receipt = db.conn.execute(
                     "SELECT COALESCE(json_extract(payload, '$.acted_at'), sent_at) AS acted_at FROM plan_outbox "
                     "WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
@@ -678,10 +678,12 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 ).fetchone()
                 if receipt is not None:
                     acted_at = receipt["acted_at"]
-                    older = not r["created_at"] or (acted_at and r["created_at"] < int(acted_at))
+                    created_at = r["created_at"]
+                    older = created_at < int(acted_at) if created_at and acted_at else not created_at and chat.waiting
                     if chat.request_role != "sender" and older:
                         continue
-                    chat = chat.model_copy(update={"waiting": False})
+                    if chat.waiting:
+                        chat = chat.model_copy(update={"waiting": False})
             # Their own request waits on the person when a question about it is open: asked, not asked for work.
             said = "question" if chat.waiting and chat.request_role == "sender" else r["kind"]
             offered = chat.offer == "plan" and chat.request_role != "sender"     # not their own offer
