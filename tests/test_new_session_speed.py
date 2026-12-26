@@ -147,6 +147,13 @@ def test_a_start_over_the_size_limit_is_refused_before_it_is_read_whole(db, monk
     assert len(requested) == 2
 
 
+def test_a_malformed_attachment_is_refused_without_quoting_it(db):
+    app = TestClient(build_app(TOKEN), headers={"Authorization": f"Bearer {TOKEN}"})
+    got = app.post("/v1/sessions", json={"repo": "/x", "attachments": [{"data_base64": "cHJpdmF0ZQ=="}]})
+    assert got.status_code == 400 and "name" in got.text
+    assert "cHJpdmF0ZQ" not in got.text
+
+
 @pytest.mark.parametrize("data", ["not base64", pytest.param(
     base64.b64encode(b"12345").decode(), marks=pytest.mark.variant("each file fits, and the request does, but not together"))])
 def test_files_that_cannot_be_attached_start_nothing(db, repo, monkeypatch, data):
