@@ -2790,7 +2790,7 @@ def test_account_switch_io_cache_read_never_mixes_two_owners(monkeypatch, path, 
     def switched(db, org, *args, **kwargs):
         with monkeypatch.context() as patch:
             patch.setattr(chat_cache, reader, read)
-            chat_cache.forget_org(db, org)
+            chat_cache.forget_org(DB(), org)  # a sign-in is another connection's write, as the page reads in a snapshot
             signed_in(patch, new)
             return read(db, org, *args, **kwargs)
 
