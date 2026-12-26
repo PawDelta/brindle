@@ -197,7 +197,8 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   // A channel's mention picker (c2, Mentions.tsx): open only where `people` is given.
   const mentions = useChatMentions({ scope: disabled ? undefined : people, value: text, onText, box: editor });
   const picker = useRef<HTMLInputElement>(null);
-  const caret = useRef<number | null>(null);
+  // A box that opens on a saved draft carries on at its end.
+  const caret = useRef<number | null>(text.length || null);
   const shown = useRef({ draftKey, mounted: true });
   shown.current.draftKey = draftKey;
   useEffect(() => {

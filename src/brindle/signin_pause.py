@@ -42,6 +42,7 @@ import os
 import threading
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -354,9 +355,36 @@ def _from(ident) -> Check:
     return Check("ok", ident=ident.ident, problem=ident.problem, line=ident.line)
 
 
+_reads: ContextVar[dict | None] = ContextVar("signin_pause_reads", default=None)
+
+
+@contextlib.contextmanager
+def reading(*, fresh: bool = False):
+    """Share the recorded identities, and whether each is the one signed in
+    now (``identity_lock``), among the agents one rendering shows: the state
+    file holds every agent ever launched, and was read for each one shown.
+    The next rendering asks again. ``fresh``: share nothing within, whatever
+    the caller holds (a check right before a write)."""
+    token = _reads.set(None if fresh else {})
+    try:
+        yield
+    finally:
+        _reads.reset(token)
+
+
+def shared(key, ask):
+    """``ask()``, or what it answered for ``key`` earlier in this ``reading``."""
+    memo = _reads.get()
+    if memo is None:
+        return ask()
+    if key not in memo:
+        memo[key] = ask()
+    return memo[key]
+
+
 def recorded_identity(agent_id: str) -> str | None:
     """The identity (an id, never a token) ``agent_id`` launched under, if recorded."""
-    got = _load()["identity"].get(agent_id)
+    got = shared("identity", lambda: _load()["identity"]).get(agent_id)
     return got if isinstance(got, str) and got else None
 
 

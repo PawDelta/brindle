@@ -16,6 +16,7 @@ import { StoreContext } from "../../store/useStore";
 import { useRequestAccess } from "../Library/useRequestAccess";
 import { attachmentDetails, attachmentLabel, attachmentLine, attachmentLink, attachmentTitle } from "./attachmentStyles";
 import { LibraryCard } from "./LibraryCard";
+import { ShareLinkedPlan, useChatPeople } from "./people";
 
 export interface MessageAttachmentsProps {
   message: ChatPostDTO;
@@ -94,8 +95,9 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
 
 const noSubscribe = () => () => {};
 
-function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void }) {
+function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void; author?: string }) {
   const { doc, title, kind, stage: postedStage } = shown;
+  const channel = useChatPeople();
   const store = useContext(StoreContext);
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const fresh = () => !!(store && account && chatAccountFresh(store.getState().chat, account));
@@ -126,7 +128,8 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
     return () => { live = false; };
   }, [client, doc, generation, store, account, current]);
   return (
-    <LibraryCard link={link} postedPlan={postedPlan} me={account?.sub} review={latest?.review} request={request}
+    <LibraryCard link={link} postedPlan={postedPlan} inChannel={!!channel?.channel} me={account?.sub} review={latest?.review} request={request}
+      share={channel?.channel && access && author === account?.sub && <ShareLinkedPlan client={client} conv={channel.conv} doc={doc} />}
       onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
 }
@@ -139,7 +142,7 @@ export function MessageAttachments({ message, client, navigate }: MessageAttachm
     <div data-testid="message-attachments">
       {files.length > 0 && <ul>{files.map((f) => <FileChip key={f.file} client={client}
         file={{ ...f, masked: f.masked || noted(message.text, f.name) }} />)}</ul>}
-      {library.map((l) => <Library key={l.doc} shown={l} client={client} navigate={navigate} />)}
+      {library.map((l) => <Library key={l.doc} shown={l} client={client} navigate={navigate} author={message.by?.sub} />)}
     </div>
   );
 }

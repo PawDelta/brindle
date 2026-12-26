@@ -59,7 +59,7 @@ export function usePrReadiness(client: DaemonClient, root: string, store: AppSto
     };
     load();
     let seen = store.getState().lastEventId;
-    let stale = store.getState().stale;
+    let { stale, eventGap } = store.getState();
     let workspaces = store.getState().workspaces;
     const unsubscribe = store.subscribe(() => {
       const s = store.getState();
@@ -70,13 +70,13 @@ export function usePrReadiness(client: DaemonClient, root: string, store: AppSto
         return before && ws !== before && ws.agents === before.agents;
       });
       workspaces = s.workspaces;
-      let changed = swept || (s.stale && !stale);
+      let changed = swept || (s.stale && !stale) || s.eventGap !== eventGap;
       if (s.lastEventId !== seen) {
         const fresh = s.recent.filter((e) => e.id > seen);
         seen = s.lastEventId;
         changed ||= fresh.some((e) => concernsReadiness(e, root));
       }
-      stale = s.stale;
+      ({ stale, eventGap } = s);
       if (changed) load();
     });
     return () => {

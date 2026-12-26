@@ -1244,10 +1244,27 @@ def _design_access_write(doc_id: str, repo: str | None, work: Callable[[Any], An
 
 
 def design_person_invite(db: DB, params: dict, body: dict) -> Any:
+    from brindle.daemon.library_listings import expected_identity
     from brindle.pro import share_access as sa
 
-    return _design_access_write(params["id"], _get(body, "repo"), lambda call: sa.invite(
-        call, body.get("sub"), body.get("access"), _get(body, "sign_off", bool, default=False)))
+    repo, doc = _get(body, "repo"), params["id"]
+    org, sub = params.get("expected_org"), params.get("expected_sub")
+
+    def invite(call):
+        return sa.invite(call, body.get("sub"), body.get("access"), _get(body, "sign_off", bool, default=False))
+
+    if org is None and sub is None:
+        return _design_access_write(doc, repo, invite)
+    if not org or not sub:
+        raise ServiceError("invalid", "expected_org and expected_sub go together", 400)
+
+    def pinned(reader):
+        identity = expected_identity(repo, (org, sub))
+        sa.design_write(doc, invite, client=identity.client, store=identity.store, expect=identity.owns)
+        identity.check()
+        return reader.read(doc, client=identity.client, store=identity.store)
+
+    return _shared_design(repo, pinned, require_entitlement=False)
 
 
 def design_person_put(db: DB, params: dict, body: dict) -> Any:

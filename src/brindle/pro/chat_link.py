@@ -41,6 +41,51 @@ DIRECTORY_KEPT_SECONDS = 30
 log = logging.getLogger(__name__)
 
 
+def _pasted_library_doc(text: str, api: ChatApi) -> str | None:
+    """Library metadata for a queued message, as its own account. A lookup that failed for the moment
+    raises ``ChatLookupUnanswered``; a permanent answer gives None."""
+    from brindle import plan_outbox
+    from brindle.pro import analysis_docs, auth, shared_reader
+
+    org = api.org
+    urls = re.findall(r'''(?<![\w:/])(?:brindle://(?:doc|plan)/|https://plans\.pawdelta\.com/)[^\s<>\[\]()"'`*]+''', text)
+    remaining = 3  # one message carries one attachment; bound the work for long lists of links
+    for url in dict.fromkeys(url.rstrip(".,;!?:") for url in urls):
+        doc_match = re.fullmatch(rf"brindle://doc/({shared_reader.DOC_ID.pattern})(?:\?org=([^?]+))?", url)
+        token_match = re.fullmatch(r"(?:brindle://plan/|https://plans\.pawdelta\.com/)"
+                                   rf"(?:b/|(?:[A-Za-z0-9_-]{{1,100}}/){{2,3}})({shared_reader.LINK_TOKEN.pattern})/?", url)
+        if not token_match and (not doc_match or doc_match[2] not in (None, org)):
+            continue
+        if not remaining:
+            break
+        remaining -= 1
+        try:
+            pin = api.library_pin()
+            if token_match:
+                plan = analysis_docs.api("GET", f"/share-links/{token_match[1]}/design", **pin)
+                doc = plan.get("doc_id")
+                if not isinstance(doc, str) or not shared_reader.DOC_ID.fullmatch(doc) or plan.get("org_id") not in (None, org):
+                    continue
+            else:
+                doc = doc_match[1]
+            item = analysis_docs.api("GET", analysis_docs._doc_path(doc), **pin)
+            scope = item.get("scope") or {}
+            if (item and item.get("org_id") in (None, org) and scope.get("org") in (None, org)
+                    and (scope.get("kind") != "org" or scope.get("id") == org)):
+                return doc
+        except analysis_docs.Refused as e:
+            if (e.status in (401, 408, 429) or e.status >= 500
+                    or analysis_docs.temporary_refusal_status(e.status, e.code) is not None):
+                raise plan_outbox.ChatLookupUnanswered from e
+            if e.status not in (403, 404):
+                break
+        except (auth.AuthError, analysis_docs.SignInBusy, analysis_docs.SignInUnconfirmed, ChatError) as e:
+            raise plan_outbox.ChatLookupUnanswered from e      # offline, or the sign-in can't be used yet
+        except Exception:  # noqa: BLE001 - anything else would not change: send the original text
+            break
+    return None
+
+
 def fill_thread(db: DB, org: str, conv: str, root: int, fetch: Callable[[int, int], dict],
                 keep: Callable[[dict, int], int | None], *, live: Callable[[], bool],
                 through: int | None = None, max_pages: int = THREAD_PAGES) -> int:
@@ -2407,7 +2452,8 @@ class ChatLink:
                         read_roots.append(root if type(root) is int and root > 0 else None)
                     return reply
 
-                result = plan_outbox.deliver_chat(db, owner, doc, dispatch)
+                result = plan_outbox.deliver_chat(db, owner, doc, dispatch,
+                                                  resolve_library=lambda text: _pasted_library_doc(text, self.api))
                 # Take request locks only after releasing the conversation's delivery lock.
                 for request in plan_outbox.confirmed_launches(db, owner, doc):
                     from brindle.daemon.routes_chat import resume_accept

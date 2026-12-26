@@ -9,6 +9,7 @@ import { createContext, useContext, useEffect, useLayoutEffect,useRef, useState,
 import type { PlanReplyDTO, PlanThreadDTO } from "../../../api/schema";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { PersonAvatar } from "../../../components/PersonAvatar";
+import { FileIcon } from "../../../components/icons";
 import { Avatar } from "./PlanCards";
 
 export interface MentionPerson {
@@ -55,6 +56,8 @@ export interface MentionScope {
   /* A direct conversation where @brindle exists: nobody is offered, and it is asked in a channel. */
   askElsewhere?: boolean;
   replyQuestions?: boolean;
+  /* Team chat: selecting a plan attaches the document to this draft. */
+  plans?: { key: string; name: string; pick(): void }[];
 }
 
 export const Mentions = createContext<MentionScope>({ people: [], repliesReach: false });
@@ -304,7 +307,7 @@ export function MentionBox({ multiline = false, reply = false, value, picked = [
    handle or full name; Enter, Tab or a click picks; Esc leaves a plain "@". Where @brindle is a member
    it is listed with the people, marked an AI agent; a direct conversation says to ask it in a channel. */
 
-type PickRow = { key: string; name: string; group: "here" | "member" | "outside"; full?: string; ai?: boolean; self?: boolean };
+type PickRow = { key: string; name: string; group: "here" | "member" | "outside" | "plan"; full?: string; ai?: boolean; self?: boolean; pick?(): void };
 
 const words = (text: string) => text.toLowerCase().split(/[\s._-]+/).filter(Boolean);
 const EVERYONE = ["here", "channel", "everyone", "all"];
@@ -329,7 +332,7 @@ export function useChatMentions({ scope, value, onText, box }: {
   const [token, setToken] = useState<{ start: number; query: string } | null>(null);
   // A picked or dismissed "@" stays closed until the text is cut back into it.
   const closed = useRef<{ start: number; end: number } | null>(null);
-  const [active, setActive] = useState<number | null>(null);
+  const [active, setActive] = useState<string | null>(null);
   const caret = useRef<number | null>(null);
 
   const onCaret = (el: HTMLInputElement | HTMLTextAreaElement) => {
@@ -369,13 +372,17 @@ export function useChatMentions({ scope, value, onText, box }: {
     ...found.filter((p) => p.group !== "outside").sort((a, b) => Number(!!a.self) - Number(!!b.self)).map(row("member")),
     ...found.filter((p) => p.group === "outside").map(row("outside")),
     ...(everyone ? [{ key: "@here", name: "here", group: "here" as const }] : []),
+    ...(q ? (scope?.plans ?? []).filter((plan) => plan.name.toLowerCase().includes(q))
+      .map((plan) => ({ ...plan, key: `plan:${plan.key}`, group: "plan" as const })) : []),
   ] : [];
   const agents = !!people?.some((p) => p.ai);
   const open = rows.length > 0;
-  const someone = rows.findIndex((r) => r.group !== "here" && !r.self);
-  // Nothing starts chosen when only `@here` matches: Enter must not turn a word into a channel-wide mention.
-  const first = someone >= 0 ? someone : rows.findIndex((r) => r.group !== "here");
-  const chosen = active === null ? first : Math.min(active, rows.length - 1);
+  const isPerson = (r: PickRow) => r.group === "member" || r.group === "outside";
+  const someone = rows.findIndex((r) => isPerson(r) && !r.self);
+  // A person can be preselected. Plans and @here need an explicit choice.
+  const first = someone >= 0 ? someone : rows.findIndex(isPerson);
+  const activeIndex = rows.findIndex((row) => row.key === active);
+  const chosen = activeIndex < 0 ? first : activeIndex;
   // In place of the list: why nobody is offered.
   const none = !token || !people || open || q.includes(" ") ? null
     : elsewhere ? "direct" : q ? "nobody" : null;
@@ -396,11 +403,13 @@ export function useChatMentions({ scope, value, onText, box }: {
   const pick = (row: PickRow) => {
     if (!token) return;
     const rest = value.slice(token.start + 1 + token.query.length).replace(/^[\w.-]+/, "");
-    const word = `@${row.name}${rest ? "" : " "}`;
+    // A title can contain text that would notify a person or @here in chat.
+    const word = `${row.group === "plan" ? row.name.replaceAll("@", "") : `@${row.name}`}${rest ? "" : " "}`;
     caret.current = token.start + word.length;
     closed.current = { start: token.start, end: caret.current };
     setToken(null);
     onText(value.slice(0, token.start) + word + rest);
+    row.pick?.();
     box.current?.focus();
   };
   const onKeyDown = (e: KeyboardEvent) => {
@@ -410,8 +419,8 @@ export function useChatMentions({ scope, value, onText, box }: {
     // With nothing chosen, Enter is the box's own: the text goes as typed, and the list with it.
     if (e.key === "Enter" && chosen < 0) shut();
     if (!open) return false;
-    if (e.key === "ArrowDown") { setActive((chosen + 1) % rows.length); return handled(); }
-    if (e.key === "ArrowUp") { setActive((chosen - 1 + rows.length) % rows.length); return handled(); }
+    if (e.key === "ArrowDown") { setActive(rows[(chosen + 1) % rows.length].key); return handled(); }
+    if (e.key === "ArrowUp") { setActive(rows[chosen < 0 ? rows.length - 1 : (chosen - 1 + rows.length) % rows.length].key); return handled(); }
     if (chosen >= 0 && ((e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) || e.key === "Tab")) { pick(rows[chosen]); return handled(); }
     return false;
   };
@@ -429,22 +438,24 @@ export function useChatMentions({ scope, value, onText, box }: {
       className={`${panel} max-h-[min(430px,70vh)] list-none overflow-y-auto`}
       onMouseDown={(e) => e.preventDefault()}>
       {rows.map((row, i) => {
-        const group = row.group === "here" ? "here" : "people";
-        const heading = i === 0 || (row.group === "here") !== (rows[i - 1].group === "here");
+        const section = (item: PickRow) => isPerson(item) ? "people" : item.group;
+        const group = section(row);
+        const heading = i === 0 || group !== section(rows[i - 1]);
         return [
-          heading && <li key={`h:${group}`} role="presentation" className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase leading-[1.4] tracking-[0.08em] text-ink-3" data-group-heading={group}>{group === "here" ? "Everyone" : "People"}</li>,
+          heading && <li key={`h:${group}`} role="presentation" className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase leading-[1.4] tracking-[0.08em] text-ink-3" data-group-heading={group}>{group === "here" ? "Everyone" : group === "plan" ? "Plans" : "People"}</li>,
           <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.group} data-key={row.key}
             className="grid cursor-pointer grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 aria-selected:bg-here"
-            onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
+            onMouseEnter={() => setActive(row.key)} onClick={() => pick(row)}>
             {row.group === "here" ? <span className="inline-grid size-5 place-items-center rounded-full bg-surface-2 font-mono text-ink-3">@</span>
+              : row.group === "plan" ? <FileIcon size={15} />
               : row.ai ? <BrindleAvatar /> : <PersonAvatar name={row.full || row.name} sub={row.key} size="sm" quiet you={row.self} />}
             <span className="truncate">
               {(row.ai || row.full) && <><span className="font-semibold">{row.ai ? "brindle" : row.full}</span><span className="text-ink-2"> · </span></>}
-              <span className="font-mono font-medium">@{row.name}</span>
+              {row.group === "plan" ? row.name : <span className="font-mono font-medium">@{row.name}</span>}
               {row.group === "here" && <span className="text-ink-2">{hereLine}</span>}
             </span>
             <span className="font-mono text-[11px] text-ink-2">
-              {row.group === "here" ? "people only" : row.group === "outside" ? "won't be notified" : row.ai ? "AI" : row.self ? "you" : "person"}
+              {row.group === "plan" ? "" : row.group === "here" ? "people only" : row.group === "outside" ? "won't be notified" : row.ai ? "AI" : row.self ? "you" : "person"}
             </span>
           </li>,
         ];
