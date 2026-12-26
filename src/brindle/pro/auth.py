@@ -1816,7 +1816,8 @@ def observe_unauthorized(observe: Callable[[], None] | None):
 
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
            *, now: float | None = None, headers: dict | None = None,
-           expect: Callable[[dict], bool] | None = None) -> tuple[int, dict]:
+           expect: Callable[[dict], bool] | None = None,
+           wanted: Callable[[], bool] | None = None) -> tuple[int, dict]:
     """Call a Bearer endpoint (with extra ``headers``), refreshing the access
     token first if it is about to expire and once more if the backend answers 401.
     With a warm sign-in for ``store`` (the daemon's), its in-memory token is used:
@@ -1826,8 +1827,15 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
     another sign-in or backend than the one ``store`` (a pinned view) and ``client``
     were made for. ``expect``: on the store's own record (every one it reads, also after a
     renewal), ``expect(record)`` must hold or nothing is sent (``record_changed``): the caller's
-    way to send only for the sign-in it was made for when the store is read from disk here."""
+    way to send only for the sign-in it was made for when the store is read from disk here.
+    ``wanted``: asked right before each send, after any wait for a token; nothing is sent
+    (``not_wanted``) once it says no."""
     from brindle.pro import credentials
+
+    def send(token: str | None) -> tuple[int, dict]:
+        if wanted is not None and not wanted():
+            raise AuthError("the request is no longer wanted", code="not_wanted")
+        return client.call(method, path, form, token=token, headers=headers)
 
     def checked(record: dict) -> dict:
         if expect is not None and not expect(record):
@@ -1838,13 +1846,13 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
     warm = _warm_for(store) if now is None else None
     if warm is not None:
         token, generation = warm.grant(client, getattr(store, "generation", None))
-        status, body = client.call(method, path, form, token=token, headers=headers)
+        status, body = send(token)
         if status == 401:
             if observe is not None:
                 observe()
             newer = warm.refused(client, token, generation)
             if newer is not None:
-                status, body = client.call(method, path, form, token=newer, headers=headers)
+                status, body = send(newer)
         return status, body
     t = time.time() if now is None else now
     cur = checked(credentials.request_load(store) or {})
@@ -1854,13 +1862,13 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
     if float(cur.get("access_expires_at") or 0) <= t + ACCESS_SLACK:
         refresh(client, store, cur, now=now)
         cur = checked(credentials.request_load(store) or {})
-    status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
+    status, body = send(cur.get("access_token"))
     if status == 401:
         if observe is not None:
             observe()
         refresh(client, store, cur, now=now, force=True)
         cur = checked(credentials.request_load(store) or {})
-        status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
+        status, body = send(cur.get("access_token"))
     return status, body
 
 

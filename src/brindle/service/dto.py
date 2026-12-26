@@ -2409,8 +2409,9 @@ class ChatPrincipalDTO(_DTO):
 
 
 class ChatMemberDTO(ChatPrincipalDTO):
-    """A member's row. ``added_by``: the sub of whoever added them (or ``brindle``), where the server
-    says."""
+    """A member's row. ``presence``: ``active`` or ``away``; None where the server says neither.
+    ``added_by``: the sub of whoever added them (or ``brindle``), where the server says."""
+    presence: str | None = None
     added_by: str | None = None
 
 

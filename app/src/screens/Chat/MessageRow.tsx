@@ -158,6 +158,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
         <PersonCard client={client} navigate={navigate} sub="brindle" name="brindle" handle="brindle" anchor={card} onClose={() => setCard(null)} ai />
       ) : (
         <PersonCard client={client} navigate={navigate} sub={by!.sub!} name={name} handle={handle} anchor={card} onClose={() => setCard(null)}
+          conv={people?.conv}
           role={by!.sub === me ? "you" : people?.channel && person?.member ? `member of # ${people.channel}` : undefined} />
       ))}
       {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}

@@ -2606,6 +2606,11 @@ export class DaemonClient {
     return this.get<ChatChannelPlansResponse>(`${chatConvPath(conv)}/plans`, expectedAccount(account));
   }
 
+  /* The person is using brindle: the daemon's next presence heartbeat counts it. */
+  chatPresence(account?: ChatAccount) {
+    return this.post<Record<string, never>>("/chat/presence", {}, expectedAccount(account));
+  }
+
   chatAddMembers(conv: string, add: Who[], notifySeq?: number, account?: ChatAccount) {
     return this.post<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`,
       { add, ...(notifySeq ? { notify_seq: notifySeq } : {}) }, expectedAccount(account));
