@@ -32,10 +32,12 @@ GIT_SECONDS = 5.0
 # Working-tree edits need not touch Git's metadata. Check live workspaces
 # every sweep, and periodically recheck the rest.
 GIT_IDLE_SECONDS = 60.0
+# Completed worktrees still track their own Git changes every sweep. Shared
+# refs and unstaged changes have a longer cadence once all agents are done.
+GIT_FINISHED_SECONDS = 900.0
 # A checkout whose status can't be read (its folder or git files gone: a
 # benchmark's temp repo the OS cleaned up, say) is looked at again after twice
-# as long each time it fails, up to this. A Git marker change bypasses the
-# backoff when the workspace is still in use.
+# as long each time it fails, up to this, and at once when its .git changes.
 # Without it each sweep started git there again: on the owner's machine 24
 # such workspaces cost 46 failing git processes per sweep, every 5 s per app
 # client, each a fork of the whole daemon.
@@ -55,7 +57,8 @@ def _stamp(path: Path) -> tuple | None:
 @dataclasses.dataclass(frozen=True)
 class _CheckoutMarker:
     index: tuple | None
-    files: tuple
+    local: tuple
+    shared: tuple | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -63,7 +66,6 @@ class _Failing:
     look_at: float      # the sweep clock's time of its next look
     delay: float        # the wait that set look_at: doubled on the next failure
     marker: _CheckoutMarker | None
-    finished_checkout: tuple | None
 
 
 @lru_cache(maxsize=512)
@@ -90,24 +92,28 @@ def _ref_stamps(private: Path, common: Path, refs: tuple[str, ...]) -> tuple:
     return tuple(stamps.items())
 
 
-def _checkout_marker(path: str, base: str | None, upstream: tuple[str, ...]) -> _CheckoutMarker | None:
+def _checkout_marker(path: str, base: str | None,
+                     upstream: tuple[str, ...] | None) -> _CheckoutMarker | None:
+    """Pass None for a marker of the checkout's own Git state only."""
     from brindle import status_cache
 
     try:
         checkout = Path(path)
         dotgit = _stamp(checkout / ".git")
         private = status_cache._worktree_gitdir(checkout)
-        common = status_cache._common_gitdir(private)
         head = private / "HEAD"
         head_stamp = _stamp(head)
         target = _symbolic_target(head, head_stamp) if head_stamp is not None else None
-        refs = (target,) if target is not None else ()
-        if base:
-            refs += (f"refs/heads/{base}", f"refs/remotes/origin/{base}")
-        files = (private, common, base, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"),
-                 _stamp(common / "packed-refs"), _stamp(common / "config"), _stamp(private / "config.worktree"),
-                 _ref_stamps(private, common, (*refs, *upstream)))
-        return _CheckoutMarker(_stamp(private / "index"), files)
+        # A detached worktree's HEAD is entirely private.
+        common = status_cache._common_gitdir(private) if target is not None or upstream is not None else private
+        head_refs = _ref_stamps(private, common, (target,)) if target is not None else ()
+        local = (private, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"), head_refs)
+        shared = None
+        if upstream is not None:
+            base_refs = (f"refs/heads/{base}", f"refs/remotes/origin/{base}") if base else ()
+            shared = (common, base, _stamp(common / "packed-refs"), _stamp(common / "config"),
+                      _stamp(private / "config.worktree"), _ref_stamps(private, common, (*base_refs, *upstream)))
+        return _CheckoutMarker(_stamp(private / "index"), local, shared)
     except (OSError, ValueError, IndexError, RuntimeError):
         return None
 
@@ -152,21 +158,18 @@ def _session_changes(db) -> _SessionChanges:
         return shared
 
 
-def _read_status(shared: _SessionChanges, status, ws, now: float, marker: _CheckoutMarker | None,
-                 finished_checkout: tuple | None) -> dict | None:
+def _read_status(shared: _SessionChanges, status, ws, now: float, marker: _CheckoutMarker | None) -> dict | None:
     """``ws``'s status as a dict, or None when it can't be read now: it
     failed, or failed before and its next look isn't due (see GIT_BACKOFF_MAX)."""
     failing = shared.failing
     held = failing.get(ws.id)
-    if held is not None and held.finished_checkout != finished_checkout:
-        held = None
     if held is not None and now < held.look_at and held.marker == marker:
         return None
     try:
         st = dataclasses.asdict(status(ws.path, ws.base_branch))
     except Exception:  # noqa: BLE001 - a vanished worktree is the liveness cull's business
         delay = min(GIT_BACKOFF_MAX, 2 * (held.delay if held is not None else GIT_SECONDS))
-        failing[ws.id] = _Failing(now + delay, delay, marker, finished_checkout)
+        failing[ws.id] = _Failing(now + delay, delay, marker)
         return None
     failing.pop(ws.id, None)
     return st
@@ -202,23 +205,20 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
         held = shared.failing.get(ws.id)
         finished_checkout = None
         if ws.id in with_done_agents and ws.id not in candidates:
-            # Use the idle cadence for a completed checkout's metadata too.
-            # New work or a DB checkout change takes the normal marker path
-            # on the next sweep.
             finished_checkout = (ws.path, ws.branch, ws.base_branch, ws.created_at)
-            if held is not None and held.finished_checkout == finished_checkout and now < held.look_at:
-                if previous is not None:
-                    observed[ws.id] = previous
-                continue
             if (held is None and previous is not None and previous.settled
+                    and previous.marker is not None
                     and previous.finished_checkout == finished_checkout and previous.roots == root_ids
-                    and now - previous.checked_at < GIT_IDLE_SECONDS):
-                observed[ws.id] = previous
-                tell(ws, previous.status)
-                continue
+                    and now - previous.checked_at < GIT_FINISHED_SECONDS):
+                local = _checkout_marker(ws.path, ws.base_branch, None)
+                if (local is not None and local.local == previous.marker.local
+                        and local.index == previous.marker.index):
+                    observed[ws.id] = previous
+                    tell(ws, previous.status)
+                    continue
         upstream = status_cache.upstream_ref_names(ws.path)
         marker = _checkout_marker(ws.path, ws.base_branch, upstream)
-        if (marker is not None and previous is not None and previous.settled
+        if (finished_checkout is None and marker is not None and previous is not None and previous.settled
                 and previous.marker == marker and previous.roots == root_ids
                 and previous.finished_checkout == finished_checkout
                 and held is None and now - previous.checked_at < GIT_IDLE_SECONDS
@@ -227,7 +227,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
             observed[ws.id] = previous
             tell(ws, previous.status)
             continue
-        st = _read_status(shared, status, ws, now, marker, finished_checkout)
+        st = _read_status(shared, status, ws, now, marker)
         if st is None:
             if previous is not None:
                 observed[ws.id] = previous
