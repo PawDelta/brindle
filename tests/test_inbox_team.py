@@ -467,19 +467,17 @@ def _chat_item(key, kind, *, org="o_acme", waiting=False, **fields):
             "request": None, "session": None, "id": None, **fields}
 
 
-@pytest.mark.parametrize("action,waiting", [
-    pytest.param("reject", False, marks=pytest.mark.variant("a delivered decline stays cleared when the feed settles")),
-    pytest.param("delete", False, marks=pytest.mark.variant("a delivered deletion stays cleared when the feed settles")),
-    pytest.param("accept", True, marks=pytest.mark.variant("a confirmed accept clears stale waiting during local launch")),
+@pytest.mark.parametrize("action", [
+    pytest.param("reject", marks=pytest.mark.variant("settled news from the sender survives a local receipt")),
+    pytest.param("accept", marks=pytest.mark.variant("new activity after an accept survives the local receipt")),
 ])
-def test_answered_work_request_does_not_return(db, library, daemon, action, waiting):
+def test_answered_work_request_only_returns_with_news(db, library, daemon, action):
     from brindle import plan_outbox
 
     request = "r_9"
     doc = "o_acme/c_general"
     key = f"chat-req:{request}"
-    role = None if action == "delete" else "assignee"  # older feed without a request role
-    library.items = [_chat_item(key, "work_request", waiting=True, request=request, request_role=role)]
+    library.items = [_chat_item(key, "work_request", waiting=True, request=request, request_role="assignee")]
     lifecycle._poll_review_queue()
     assert next(i for i in _inbox(daemon) if i["item_key"] == key)["inbox_group"] == "needs_you"
     last_change = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
@@ -487,25 +485,19 @@ def test_answered_work_request_does_not_return(db, library, daemon, action, wait
     launch = {"request": request} if action == "accept" else None
     plan_outbox.queue_chat(db, ME, doc, (f"act-{action}-{request}", f"/requests/{request}/act", {"action": action}),
                            kind="request", launch=launch)
-    state = {"accept": "working", "reject": "rejected", "delete": "canceled"}[action]
+    state, entry = ("working", "accepted") if launch else ("rejected", "rejected")
     plan_outbox.deliver_chat(db, ME, doc, lambda tail, body: {
-        "request": {"request": request, "state": state, "conv": "c_general", "to": {"sub": ME}},
+        "request": {"request": request, "state": state, "conv": "c_general", "to": {"sub": ME},
+                    "exchange": [{"type": entry, "by": {"kind": "person", "sub": ME}, "at": 60}]},
     })
     assert bus.tail(db, last_change, kinds=(inbox_team.CHANGED,))
-    library.items[0]["waiting"] = waiting
-    lifecycle._poll_review_queue()
     assert all(i["item_key"] != key for i in _inbox(daemon))
 
-
-def test_own_work_request_activity_without_a_local_receipt(db, library, daemon):
-    own = _chat_item("chat-req:r_8", "work_request", request="r_8", request_role="assignee", waiting=True)
-    own["from"]["sub"] = ME
-    canceled = _chat_item("chat-req:r_9", "work_request", request="r_9", request_role="assignee")
-    library.items = [own, canceled]
+    library.items[0].update(waiting=action == "accept", created_at=61 if action == "accept" else 60)
     lifecycle._poll_review_queue()
-
-    [row] = [i for i in _inbox(daemon) if i["kind"] == "chat_work_request"]
-    assert (row["item_key"], row["inbox_group"], row["read"]) == (canceled["item_key"], "from_team", False)
+    [news] = [i for i in _inbox(daemon) if i["item_key"] == key]
+    assert (news["inbox_group"], news["read"], news["chat"]["waiting"]) == ("from_team", False, False)
+    assert news["created_at"] == library.items[0]["created_at"]
 
 
 def test_deleting_a_work_request_preserves_the_other_persons_question(db, library, daemon):

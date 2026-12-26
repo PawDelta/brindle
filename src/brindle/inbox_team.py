@@ -664,23 +664,23 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 refused = plan_outbox.refused_act(db, sub, f"{chat.org}/{chat.conv}", chat.request)
                 if plan_outbox.stopped_plan_offer(refused):
                     chat = chat.model_copy(update={"offer": "plan", "waiting": False})
-            if r["kind"] == "work_request":
-                if sender and sender.kind == "person" and sender.sub == sub:
-                    continue
-                # The feed can keep the original ask after a delivered decision. A recorded
-                # launch counts once confirmed, either with a live intent or a finished attempt.
-                if chat.request and db is not None and db.conn.execute(
-                    "SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
+            if r["kind"] == "work_request" and chat.waiting and chat.request and db is not None:
+                # Settled rows are teammate news. A waiting row can still be the original ask,
+                # or carry newer news while the accepted work is underway.
+                receipt = db.conn.execute(
+                    "SELECT COALESCE(json_extract(payload, '$.acted_at'), sent_at) AS acted_at FROM plan_outbox "
+                    "WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
                     "AND tail=? AND client_id IN (?, ?, ?) AND (launch IS NOT NULL "
                     "OR json_extract(payload, '$.launch_recorded') IS NOT 1 "
-                    "OR json_extract(payload, '$.launch_finished') IS NOT NULL)",
+                    "OR json_extract(payload, '$.launch_finished') IS NOT NULL) ORDER BY seq DESC LIMIT 1",
                     (sub, f"{chat.org}/{chat.conv}", f"/requests/{chat.request}/act", f"act-accept-{chat.request}",
                      f"act-reject-{chat.request}", f"act-delete-{chat.request}"),
-                ).fetchone():
-                    if chat.request_role != "sender":
+                ).fetchone()
+                if receipt is not None:
+                    acted_at = receipt["acted_at"]
+                    older = not r["created_at"] or (acted_at and r["created_at"] < int(acted_at))
+                    if chat.request_role != "sender" and older:
                         continue
-                    # A sender's row is news about the assignee, including a question
-                    # that was still unread when the sender deleted their request.
                     chat = chat.model_copy(update={"waiting": False})
             # Their own request waits on the person when a question about it is open: asked, not asked for work.
             said = "question" if chat.waiting and chat.request_role == "sender" else r["kind"]
@@ -690,7 +690,8 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
                 read=_chat_read_in_conv(r, chat, sub, read_seqs, thread_reads),
-                excerpt=r["excerpt"], detail=chat.conv_name, chat=chat, created_at=r["at"] or None)))
+                excerpt=r["excerpt"], detail=chat.conv_name, chat=chat,
+                created_at=(r["created_at"] if chat.request else r["at"]) or r["at"] or None)))
             continue
         if r["kind"] in (SHARED, ACCESS):
             access = r["kind"] == ACCESS
