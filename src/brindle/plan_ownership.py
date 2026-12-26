@@ -2138,7 +2138,11 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
         held = dict(review)
         review.update({k: block[k] for k in OWNERSHIP_KEYS if k in block})
         if "owner" in block and not plan_parts.offered(block):
-            review.pop("parts", None)
+            if (plan_parts._split(held) and plan_progress.claim_of(held) is not None
+                    and plan_progress.claim_of(held) == plan_progress.claim_of(review)):
+                review["parts"] = held["parts"]
+            else:
+                review.pop("parts", None)
         plan_parts.note(held, review, share["owner"])
         c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
         p = c.execute("SELECT p.state, p.root_id, p.rev, a.id AS supervisor"
@@ -2147,7 +2151,7 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
             return
         owner, root = _owner_id(block), p["root_id"]
         last = block.get("last_release") if isinstance(block.get("last_release"), dict) else {}
-        keeps = owner == share["owner"] or (bool(plan_parts.held_ids(block, share["owner"]))
+        keeps = owner == share["owner"] or (bool(plan_parts.held_ids(review, share["owner"]))
                                             and plan_progress.claim_here(db, plan_id, block) is not None)
         if not keeps and (p["state"] in LIVE or _retained_build(db, plan_id, p["state"])):
             since = (block["owner"] or {}).get("since") if owner else last.get("at")

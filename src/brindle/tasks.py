@@ -2217,7 +2217,7 @@ def _start_owned_task(db: DB, task: Task, *, guard: str | None = None) -> Agent 
 
     branch = _queued_branch(task, profile)
     start = _holder_start(db, caller_ws, _loads(task.depends_on), task.caller_id)
-    plan_parts.before_start(db, task, caller_ws, start)
+    plan_parts.before_start(db, task, caller_ws, start, branch)
     try:
         worker, _wws = agents.delegate(
             db, caller, caller_ws, profile, task.task_text, task.mode,

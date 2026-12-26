@@ -254,6 +254,8 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
 
 def only_plan_events(db: DB, org: str, conv: str, after: int, head: int) -> bool:
     """Only a fully cached run of plan notices can be ignored for the unread badge."""
+    row = conv_row(db, org, conv)
+    after = max(after, int(row["floor"]) - 1) if row else after
     count = db.conn.execute("SELECT count(*) FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
                             "AND seq>? AND seq<=? AND kind='plan'", (org, conv, after, head)).fetchone()[0]
     return count == head - after

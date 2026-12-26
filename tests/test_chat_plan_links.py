@@ -39,6 +39,14 @@ def test_plan_events_refresh_once_without_unread(db, monkeypatch):
     assert _conv_dto(chat_cache.conv_row(db, ORG, CONV), db=db)["unread"]
 
 
+def test_retained_plan_notices_do_not_leave_channel_unread(db, monkeypatch):
+    api = LibraryApi(convs={CONV: []})
+    link = signed_in(monkeypatch, api)
+    link._apply(db, CONV, link._epoch_of(CONV), {
+        "floor": 3, "events": [{"t": "plan", "doc": "doc_1", "seq": 3}]})
+    assert not _conv_dto(chat_cache.conv_row(db, ORG, CONV), db=db)["unread"]
+
+
 @pytest.mark.variant("a reply keeps its root, and missing or foreign links must not stop the send")
 @pytest.mark.parametrize("url,root,attached,expected", [
     (f"brindle://doc/doc_1?org={ORG}", None, None, "doc_1"),
