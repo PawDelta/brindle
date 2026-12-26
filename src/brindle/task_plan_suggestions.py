@@ -1,0 +1,180 @@
+"""Which of the person's assigned tasks a local plan may belong to.
+
+Two strengths. Known: a recorded fact (the plan was written in a session started from the task),
+which links them on this machine (``link_of``). Ask: ``check`` returns up to three tasks to ask
+about, by word matching; asking changes nothing.
+
+Nothing here reaches the network. The caller passes ``read_task``, its Library read of one
+document: the document, or None when this account may not read it or it is gone; it raises when
+the Library can't be asked. No task is linked or listed without that read.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+
+from brindle import plan_find, plans, task_plan_match
+from brindle.db import DB
+from brindle.inbox_related import _safe
+from brindle.pro import shared_docs
+
+ReadTask = Callable[[str], "dict | None"]
+
+_FIRST_LINES = 240
+
+
+def is_task(doc: dict) -> bool:
+    """Whether the Board draws Library document ``doc`` as a task."""
+    return doc.get("kind") == "backlog_item" and doc.get("stage") in (None, "drafting")
+
+
+def _mine(doc: dict, account: str) -> bool:
+    ownership = doc.get("ownership") or (doc.get("design") or {}).get("ownership") or {}
+    return (is_task(doc) and (ownership.get("owner") or {}).get("id") == account
+            and not (doc.get("superseded_by") or doc.get("archived") or doc.get("archived_at")))
+
+
+def task_is_mine(db: DB, account: str, doc: dict) -> None:
+    """Take note of a task document brindle has just read: listed while it is an active task
+    of ``account``'s, forgotten once it isn't."""
+    doc_id = doc.get("doc_id") or doc.get("id")
+    if not account or not doc_id:
+        return
+    with db.tx() as c:
+        if _mine(doc, account):
+            c.execute("INSERT OR REPLACE INTO task_link_mine (account, doc_id, title) VALUES (?,?,?)",
+                      (account, doc_id, doc.get("title") or ""))
+        else:
+            c.execute("DELETE FROM task_link_mine WHERE account=? AND doc_id=?", (account, doc_id))
+
+
+def started_from_task(db: DB, root_id: str, account: str, task_doc: str) -> None:
+    """Record that session ``root_id`` was started from a task. The first record stands."""
+    with db.tx() as c:
+        c.execute("INSERT OR IGNORE INTO task_link_sessions (root_id, task_doc, account, at) VALUES (?,?,?,?)",
+                  (root_id, task_doc, account, time.time()))
+
+
+def link_of(db: DB, plan_id: str) -> dict | None:
+    """The task plan ``plan_id`` is linked to under the signed-in account."""
+    row = db.conn.execute("SELECT task_doc, state, because FROM plan_task_links WHERE plan_id=? AND account=?",
+                          (plan_id, shared_docs.account())).fetchone()
+    return dict(row) if row else None
+
+
+def never_ask(db: DB, plan_id: str) -> None:
+    """"None of these" (and Unlink): this plan is not asked about, or linked by itself, again."""
+    account = shared_docs.account()
+    plan = account and _plan(db, plan_id)
+    if not plan:
+        return
+    with db.tx() as c:
+        c.executemany("INSERT OR IGNORE INTO task_link_asked (account, plan_key, at) VALUES (?,?,?)",
+                      [(account, key, int(time.time())) for key in plan["keys"]])
+
+
+def _plan(db: DB, plan_id: str) -> dict | None:
+    """The plan, when it is an active one of the signed-in person's."""
+    row = db.conn.execute(
+        "SELECT p.id, p.root_id, p.rev, p.markdown, p.owner, p.library_doc_id, p.created_at, v.title,"
+        " s.owner AS shared_owner, s.doc_id AS shared_id, s.plan_id IS NOT NULL AS shared"
+        " FROM plans p JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
+        " WHERE p.id=? AND p.rev>0 AND p.state!=?"
+        " AND p.id NOT IN (SELECT plan_id FROM plan_archives)", (plan_id, plans.CLOSED)).fetchone()
+    if row is None or not plan_find._visible(db, [dict(row)], ask_library=False):
+        return None
+    phase = plans.phase(db, plan_id)
+    if phase not in (plans.P_DRAFT, plans.P_ASKING, plans.P_APPROVED, plans.P_BUILDING):
+        return None
+    keys = {row["id"], row["library_doc_id"], row["shared_id"]} - {None, ""}
+    return {**dict(row), "phase": phase, "keys": keys}
+
+
+def _open(db: DB, plan_id: str, account: str) -> dict | None:
+    """The plan while a task may still be matched to it: not linked and not answered."""
+    plan = _plan(db, plan_id)
+    if plan is None or db.conn.execute("SELECT 1 FROM plan_task_links WHERE plan_id=?", (plan_id,)).fetchone():
+        return None
+    marks = ",".join("?" * len(plan["keys"]))
+    if db.conn.execute(f"SELECT 1 FROM task_link_asked WHERE account=? AND plan_key IN ({marks})",
+                       (account, *plan["keys"])).fetchone():
+        return None
+    return plan
+
+
+def _taken(db: DB, task_doc: str) -> bool:
+    return db.conn.execute("SELECT 1 FROM plan_task_links WHERE task_doc=?", (task_doc,)).fetchone() is not None
+
+
+def _fact(db: DB, plan: dict, account: str) -> str | None:
+    """The task this plan's session was started from, if this is the first plan written there."""
+    start = db.conn.execute("SELECT task_doc, at FROM task_link_sessions WHERE root_id=? AND account=?",
+                            (plan["root_id"], account)).fetchone()
+    if start is None or plan["created_at"] < start["at"] or _taken(db, start["task_doc"]):
+        return None
+    first = db.conn.execute("SELECT id FROM plans WHERE root_id=? ORDER BY created_at, rowid LIMIT 1",
+                            (plan["root_id"],)).fetchone()
+    return start["task_doc"] if first["id"] == plan["id"] else None
+
+
+def _confirmed(read_task: ReadTask, task_doc: str, account: str) -> task_plan_match.TaskText | None:
+    """The task as the Library shows it now, with a title safe to draw."""
+    doc = read_task(task_doc)
+    if doc is None or not _mine(doc, account) or not (title := _safe(doc.get("title") or "")):
+        return None
+    return task_plan_match.TaskText(task_doc, title)
+
+
+def _first_lines(markdown: str) -> str:
+    """The plan's opening paragraph, headings left out."""
+    lines: list[str] = []
+    for line in map(str.strip, markdown.splitlines()):
+        if line and not line.startswith("#"):
+            lines.append(line)
+        elif lines:
+            break
+    return " ".join(lines)[:_FIRST_LINES]
+
+
+def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.TaskText]:
+    """The tasks to ask about for this plan, best first and three at most; [] to ask nothing.
+
+    A plan not yet shared, written in a session started from a task, is linked here instead.
+    A shared one is never linked unasked, so that task leads the question."""
+    account = shared_docs.account()
+    plan = account and _open(db, plan_id, account)
+    if not plan:
+        return []
+    mine = [task_plan_match.TaskText(r["doc_id"], r["title"]) for r in db.conn.execute(
+        "SELECT doc_id, title FROM task_link_mine WHERE account=? ORDER BY doc_id", (account,))]
+    if any(task.doc_id in plan["keys"] for task in mine):     # the plan was opened from the task: it is the task
+        return []
+    fact = _fact(db, plan, account)
+    try:
+        if fact and not plan["shared"] and _confirmed(read_task, fact, account):
+            _link_known(db, plan_id, account, fact)
+            return []
+        if plan["phase"] != plans.P_DRAFT:
+            return []
+        picked = [task.doc_id for task in task_plan_match.shortlist(
+            task_plan_match.PlanText(plan["title"], _first_lines(plan["markdown"])),
+            [task for task in mine if not _taken(db, task.doc_id)])]
+        if fact and plan["shared"]:
+            picked = [fact, *(doc for doc in picked if doc != fact)][:3]
+        shown = [task for doc in picked if (task := _confirmed(read_task, doc, account))]
+    except Exception:  # noqa: BLE001 - an optional question: say nothing, the next event asks again
+        return []
+    # The reads took time: the account, the plan or an answer may have changed under them.
+    if shared_docs.account() != account or not _open(db, plan_id, account):
+        return []
+    return [task for task in shown if not _taken(db, task.doc_id)]
+
+
+def _link_known(db: DB, plan_id: str, account: str, task_doc: str) -> None:
+    with db.tx() as c:
+        # Checked again inside the write: the Library read came between.
+        if shared_docs.account() == account and _open(db, plan_id, account) and not _taken(db, task_doc):
+            c.execute("INSERT INTO plan_task_links (plan_id, task_doc, account, state, because, linked_at)"
+                      " VALUES (?,?,?,'paired','started_from_task',?)",
+                      (plan_id, task_doc, account, int(time.time())))
