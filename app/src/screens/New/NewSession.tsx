@@ -94,9 +94,10 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /* What a start runs on, as it was asked for. The rest of it is the draft, as that is when the start goes out. */
 type RunsOn = Pick<StartSession, "provider" | "model" | "profile">;
 
-/* A file, and every file of one start together, as the engine takes them (attachments.MAX_BYTES, MAX_START_BYTES). */
+/* A file, and every file of one start together, as the engine takes them (attachments.MAX_BYTES, MAX_START_BYTES, MAX_START_FILES). */
 const MAX_FILE_MB = 10;
 const MAX_FILES_MB = 50;
+const MAX_FILES = 20;
 const MB = 1024 * 1024;
 
 export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pickFolder, refresh, onSignIn = () => undefined, add }: NewSessionProps) {
@@ -221,19 +222,22 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     const over = given.filter((f) => f.size > MAX_FILE_MB * MB);
     const list = given.filter((f) => !over.includes(f));
     const tooBig = over.length ? `Not attached, over ${MAX_FILE_MB} MB: ${over.map((f) => f.name).join(", ")}.` : null;
-    const size = list.reduce((sum, f) => sum + f.size, 0);
-    if ([...now.reading, size, ...now.files.map((f) => f.bytes)].reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * MB) {
-      notAttached(`The attached files can total ${MAX_FILES_MB} MB at most.`);
+    const sizes = list.map((f) => f.size);
+    const all = [...now.files.map((f) => f.bytes), ...now.reading, ...sizes];
+    if (all.length > MAX_FILES || all.reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * MB) {
+      notAttached(all.length > MAX_FILES ? `A session can start with ${MAX_FILES} files at most.` : `The attached files can total ${MAX_FILES_MB} MB at most.`);
       return;
     }
     notAttached(tooBig);
     if (!list.length) return;
     const read = readAttached(list, pasted).then((got) => {
       const then = draft.get();
-      draft.set({ files: [...then.files, ...got.added], reading: then.reading.filter((_, i) => i !== then.reading.indexOf(size)) });
+      const reading = [...then.reading];
+      for (const size of sizes) reading.splice(reading.indexOf(size), 1);
+      draft.set({ files: [...then.files, ...got.added], reading });
       return got;
     });
-    edit({ reading: [...now.reading, size], reads: Promise.all([now.reads, read]).then(() => undefined) });   // holds no file once read
+    edit({ reading: [...now.reading, ...sizes], reads: Promise.all([now.reads, read]).then(() => undefined) });   // holds no file once read
     const { error } = await read;
     if (error) notAttached(error);
   };

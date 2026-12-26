@@ -456,7 +456,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       case "new-session":
       case "project-picker":
         // Keep the selected project and draft when both steps describe the composer.
-        setRoute((current) => current?.screen === "new" ? current : HOME);
+        if (routeNow.current?.screen !== "new") navigate(HOME);
         break;
       case "inbox":
         navigate({ screen: "inbox" });

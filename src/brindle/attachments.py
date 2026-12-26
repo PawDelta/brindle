@@ -20,6 +20,7 @@ from brindle.service.errors import ServiceError
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_START_BYTES = 50 * 1024 * 1024     # every file of one session start together (the app's composer says it too)
+MAX_START_FILES = 20                    # and how many: each is a file written and a path in the CLI's command line
 SYSTEM_ALIASES = {Path(f"/{name}"): Path(f"/private/{name}") for name in ("tmp", "var", "etc")}
 
 # Windows locations for the same CLI credentials and the profile's OS vaults.

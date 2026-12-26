@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import * as shell from "@tauri-apps/api/core";
 import { deepLinkRoute } from "./lib/deeplink";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openWalkthrough } from "./components/Walkthrough";
 import App, { landing } from "./App";
 import { startupStep } from "./api/startup";
 import type { WebSocketFactory } from "./api/events";
@@ -1337,8 +1338,10 @@ describe("App", () => {
     expect(screen.getByTestId("channel-header")).toBeTruthy();
   });
 
-  it.each(["a new session", "a new session held for a Git identity", "a resumed session"])("%s that finishes starting while the person is in the Inbox leaves them there", async (which) => {
-    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: which === "a resumed session" ? [paused] : [], workspaces: [root], inbox: [] });
+  it.each(["a new session", "a new session held for a Git identity", "a resumed session", "a resumed session, with the tour opened since,"])("%s that finishes starting while the person is in the Inbox leaves them there", async (which) => {
+    const resumed = which.startsWith("a resumed session");
+    const tour = which.includes("tour");
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: resumed ? [paused] : [], workspaces: [root], inbox: [] });
     const identity = which.endsWith("identity");
     if (identity) daemon.gitIdentityMissing.add(REPO);
     const fetch = daemon.fetch;
@@ -1357,8 +1360,8 @@ describe("App", () => {
       return new Response(JSON.stringify({ ...await got.json(), notes: [{ text: "! a.md could not be saved", tone: "warn" }] }), { status: got.status, headers: got.headers });
     };
     const { client, store, sync } = connectDaemon(daemon);
-    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
-    if (which !== "a resumed session") {
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: tour ? "inbox" : "new" }} />);
+    if (!resumed) {
       fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Fix login" } });
       await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1372,14 +1375,16 @@ describe("App", () => {
       fireEvent.click(await screen.findByRole("button", { name: /^Paused/ }));
       fireEvent.click(await screen.findByTestId(`session-resume-${paused.id}`));
     }
-    fireEvent.click(link(/^Inbox/));
-    const inbox = await screen.findByRole("region", { name: "Inbox" });
+    // The tour's first step opens New session itself.
+    if (tour) act(openWalkthrough);
+    else fireEvent.click(link(/^Inbox/));
+    const there = await screen.findByRole("region", { name: tour ? "New session" : "Inbox" });
     await act(async () => { answer(); await held; });
     await waitFor(() => expect(answered).toBe(true));
     if (identity) await waitFor(() => expect(daemon.data.sessions).toHaveLength(1));
     await act(async () => { await sync.refresh(); });
     await waitFor(() => expect(document.querySelector("[data-start-warnings]")).toBeTruthy());
-    expect(screen.getByRole("region", { name: "Inbox" })).toBe(inbox);
+    expect(there.isConnected).toBe(true);
     expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
   });
 
