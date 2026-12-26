@@ -524,7 +524,7 @@ def test_r2_a_repo_no_channel_of_the_org_links_shares_nothing(db, tmp_path, pro,
     assert f"rule {s.key}" in learned_pack_path(root).read_text()
 
 
-def _public_reviews(db, root, branches=("feat/a", "feat/b", "feat/c")):
+def _public_reviews(db, root, branches=("feat/a", "feat/b", "feat/c"), summary="bare except"):
     """A public session's reviewer on each branch, each asking for the same change: findings known to be
     shareable."""
     from brindle.db import Agent, Workspace
@@ -536,7 +536,7 @@ def _public_reviews(db, root, branches=("feat/a", "feat/b", "feat/c")):
     for b in branches:
         db.add_agent(Agent(f"r-{b}", "ws-public", "reviewer", "claude", "lead-public", "review", "done", "",
                            None, 0))
-        review(db, root, b, "bare except", reviewer=f"r-{b}")
+        review(db, root, b, summary, reviewer=f"r-{b}")
 
 
 @pytest.mark.variant("Channel membership can disappear during grouping without an account change")
@@ -831,13 +831,31 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
     assert team.uploads == []
 
 
-def test_summary_keeps_the_rule_when_the_title_and_first_sentence_are_long():
-    """A long title and a long first sentence leave the rule's guidance in the summary, cut at a word."""
-    rule = "Catch a named exception around each network call. " + "Keep each handler narrow and log what it caught. " * 4
-    summary = learned_rules._summary("handler errors " * 20, rule)
+def test_r2_a_group_rule_longer_than_its_first_sentence_budget_keeps_whole_guidance_words(db, tmp_path, pro, team):
+    """A first sentence longer than the room after the title is cut at a word, and the guidance survives: the
+    title's own full stop is not taken as the cut."""
+    root = str(tmp_path)
+    _public_reviews(db, root)
+    long_rule = "Always guard the shared cache with a lock and " + "release it before any slow call " * 12 + "."
 
-    assert len(summary) <= learned_rules.SUMMARY_CHARS
-    assert "named exception" in summary
+    learned_rules.refresh(db, root, FakeModel(lambda ids: [{"title": "bare except", "rule": long_rule,
+                                                            "findings": ids}]))
+
+    [(_repo, rows)] = team.uploads
+    assert all(len(r["summary"]) <= learned_rules.SUMMARY_CHARS for r in rows)
+    assert rows[0]["summary"].startswith("Rule for next time: bare except. Always guard the shared cache")
+
+
+def test_r2_a_group_rule_that_quotes_a_finding_is_not_sent(db, tmp_path, pro, team):
+    """A model that copies a finding's own report into the group's rule: the report itself is not sent."""
+    root = str(tmp_path)
+    report = "The second Add immediately commits the stale draft after Undo."
+    _public_reviews(db, root, summary=report)
+
+    learned_rules.refresh(db, root, FakeModel(lambda ids: [{"title": "stale draft", "rule": report,
+                                                            "findings": ids}]))
+
+    assert team.uploads == []
 
 
 def test_r2_a_group_rule_that_names_a_location_is_a_report_and_is_not_sent(db, tmp_path, pro, team):

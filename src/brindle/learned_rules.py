@@ -607,14 +607,25 @@ def _reads_as_guidance(text: str) -> bool:
     return not _REPORT_MARKS.search(text)
 
 
-def _summary(title: str, rule_text: str) -> str:
-    """The group's title and rule as a summary of at most SUMMARY_CHARS: the rule is cut to the room the
-    title leaves, at a sentence or word, so a long first sentence can't crowd out the rule."""
-    head = mask(_one_line(f"Rule for next time: {title}. "))
-    room = SUMMARY_CHARS - len(head)
-    if room <= 0:
-        return _cut(head, SUMMARY_CHARS)
-    return head + _cut(mask(_one_line(rule_text)), room)
+def _copies(rule_text: str, finding: str) -> bool:
+    """Whether a group's rule quotes a finding's own words (normalised), which makes it the report itself."""
+    rule, words = _norm(rule_text), _norm(finding)
+    return len(rule) >= 20 and rule in words
+
+
+def _summary(title: str, rule_text: str) -> str | None:
+    """``Rule for next time: <title>. <rule>`` within SUMMARY_CHARS. The title is capped, and the rule is
+    filled in whole words into the room left, so a long first sentence can't push it out. None when no
+    word of the rule fits."""
+    head = mask(_one_line(f"Rule for next time: {_cut(_one_line(title), TITLE_CHARS)}.")) + " "
+    words, used = [], len(head)
+    for word in mask(_one_line(rule_text)).split():
+        step = len(word) + (1 if words else 0)
+        if used + step > SUMMARY_CHARS:
+            break
+        words.append(word)
+        used += step
+    return head + " ".join(words) if words else None
 
 
 def _cut(text: str, limit: int) -> str:
@@ -778,6 +789,7 @@ def refresh_later(repo_root: str) -> None:
 
 FINDINGS_PER_CALL = 50
 SUMMARY_CHARS = 500
+TITLE_CHARS = 120
 INDEX_TEXT = 4000
 
 
@@ -925,6 +937,9 @@ class Team:
             grouped[f.id] = None if own is None else (
                 worded.get(as_saved(own.title), set()) | worded.get(as_saved(rule.title), set())
                 | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id})
+        texts: dict[str, list[str]] = {}       # each group's findings' own words, to refuse a rule that quotes them
+        for f, rule, _matched in filed:
+            texts.setdefault(rule.key, []).append(f.text)
         sent = 0
         for start in range(0, len(filed), FINDINGS_PER_CALL):
             batch = filed[start:start + FINDINGS_PER_CALL]
@@ -937,11 +952,13 @@ class Team:
                     sources = grouped[f.id]
                     if f.id not in shareable or sources is None or not sources <= shareable:
                         continue
-                    if not rule.rule or not _reads_as_guidance(rule.title) or not _reads_as_guidance(rule.rule):
+                    guided = bool(rule.rule) and _reads_as_guidance(rule.title) and _reads_as_guidance(rule.rule)
+                    quoted = any(_copies(rule.rule, text) for text in texts.get(rule.key, []))
+                    summary = _summary(rule.title, rule.rule) if guided and not quoted else None
+                    if summary is None:
                         continue
                     rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
-                                 "summary": _summary(rule.title, rule.rule),
-                                 "seen_at": int(time.time())})
+                                 "summary": summary, "seen_at": int(time.time())})
                 if not rows:
                     continue
                 if not self.linked():
