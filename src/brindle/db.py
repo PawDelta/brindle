@@ -3801,8 +3801,6 @@ class DB:
         self._migrate_related_search()
 
     def _migrate_related_search(self) -> None:
-        if self._has_schema_object("inbox_related_revision"):
-            return
         # Document writers replace the chunks and FTS rows in the same transaction
         # as the document row. Track only the fields that can change search results.
         columns = {
@@ -3817,21 +3815,37 @@ class DB:
             "plan_shares": "plan_id owner",
             "session_prs": "root_id branch url",
         }
+        definitions = {}
+        for table, names in columns.items():
+            fields = names.split()
+            changed = " OR ".join(
+                "((OLD.status='done') IS NOT (NEW.status='done'))" if name == "status"
+                else f"OLD.{name} IS NOT NEW.{name}" for name in fields)
+            for op, event, guard in (
+                ("insert", "INSERT", ""), ("delete", "DELETE", ""),
+                ("update", f"UPDATE OF {', '.join(fields)}", f"WHEN {changed}"),
+            ):
+                name = f"inbox_related_{table}_{op}"
+                definitions[name] = (f"CREATE TRIGGER {name} AFTER {event} ON {table} "
+                                     f"{guard} BEGIN UPDATE inbox_related_revision SET revision=revision+1; END")
+        installed = dict(self.conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name GLOB 'inbox_related_*'"))
+        if installed == definitions and self._has_schema_object("inbox_related_revision"):
+            return
         with self.tx() as c:
             c.execute("CREATE TABLE IF NOT EXISTS inbox_related_revision (revision INTEGER NOT NULL)")
             c.execute("INSERT INTO inbox_related_revision SELECT 0 "
                       "WHERE NOT EXISTS (SELECT 1 FROM inbox_related_revision)")
-            for table, names in columns.items():
-                fields = names.split()
-                changed = " OR ".join(
-                    "((OLD.status='done') IS NOT (NEW.status='done'))" if name == "status"
-                    else f"OLD.{name} IS NOT NEW.{name}" for name in fields)
-                for op, event, guard in (
-                    ("insert", "INSERT", ""), ("delete", "DELETE", ""),
-                    ("update", f"UPDATE OF {', '.join(fields)}", f"WHEN {changed}"),
-                ):
-                    c.execute(f"CREATE TRIGGER IF NOT EXISTS inbox_related_{table}_{op} AFTER {event} ON {table} "
-                              f"{guard} BEGIN UPDATE inbox_related_revision SET revision=revision+1; END")
+            for name, sql in installed.items():
+                if definitions.get(name) != sql:
+                    quoted = name.replace('"', '""')
+                    c.execute(f'DROP TRIGGER "{quoted}"')
+            for name, sql in definitions.items():
+                if installed.get(name) != sql:
+                    c.execute(sql)
+            # A migration could have rebuilt a source table and dropped its
+            # triggers. A cache from before the repair cannot cover those writes.
+            c.execute("UPDATE inbox_related_revision SET revision=revision+1")
 
     def _migrate_visual_grants(self) -> None:
         def has_scope() -> bool:

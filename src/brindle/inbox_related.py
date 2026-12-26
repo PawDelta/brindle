@@ -38,6 +38,7 @@ class RelatedResult:
     title: str
     snippet: str
     target: RelatedTarget
+    requires_claude_identity: bool = False
 
 
 @dataclass(frozen=True)
@@ -383,6 +384,8 @@ def _local_result(db: DB, repo: str, person: str | None, claude_identity: str | 
     if (not rows or not _identity_allows(result.kind, rows[0], identities, claude_identity, person)
             or _version(result.kind, rows[0]) != match.version):
         return None
+    if rows[0]["root_id"] in identities:
+        result = replace(result, requires_claude_identity=True)
     if result.kind == "plan" and (shared_id := rows[0]["shared_id"]):
         if excluded == ("plan", shared_id):
             return None

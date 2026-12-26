@@ -455,6 +455,8 @@ def _an_unused_org_route_checks_the_personal_signin(w, brindle_login, monkeypatc
 
 
 def _cloud_signin_resumes_only_after_the_fingerprint_changes(w, brindle_login, monkeypatch):
+    from brindle import provider_homes
+
     brindle_login["in"] = True
     w.route = "bedrock"
     w.agent("c1")
@@ -462,6 +464,9 @@ def _cloud_signin_resumes_only_after_the_fingerprint_changes(w, brindle_login, m
     signin_pause.run(w.db)
     assert w.status("c1") == "paused"
     w.claude = AWS_OK
+    home = provider_homes.source("claude")
+    home.mkdir(exist_ok=True)
+    (home / ".claude.json").write_text('{"numStartups": 21}')
     signin_pause.run(w.db)
     assert w.status("c1") == "paused" and w.claude_probes == 1
     w.fp = "fp2"

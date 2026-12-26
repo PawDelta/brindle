@@ -604,11 +604,12 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
     """Enrich visible questions within the search engine's per-Inbox budget."""
     from brindle.pro import auth, license
 
-    enriched = visible
     deadline = inbox_related.inbox_deadline()
-    repo_keys: dict[str, str] = {}
+    repo_keys: dict[str, str | None] = {}
+    found: dict[int, list[inbox_related.RelatedResult]] = {}
     shared: set[str] = set()
     used_shared: set[str] = set()
+    used_claude = False
     claude_identity = None
     for index, item in enumerate(visible):
         if time.monotonic() >= deadline:
@@ -643,28 +644,40 @@ def _related_items(db: DB, visible: list[InboxItemDTO], me: str | None, *,
             if repo not in repo_keys:
                 root = Path(repo).resolve()
                 entries = status_cache.config_entries(root, read=False)
-                repo_keys[repo] = knowledge.repo_key_from_config(root, entries or "")
+                if entries is None:
+                    origin = status_cache.local_origin(root)
+                    entries = None if origin is None else f"remote.origin.url\n{origin}"
+                repo_keys[repo] = None if entries is None else knowledge.repo_key_from_config(root, entries)
+            if repo_keys[repo] is None:
+                continue
             results = inbox_related.related(db, question, repo_root=repo, repo_key=repo_keys[repo], person=me,
                                             source=source, deadline=deadline, claude_identity=claude_identity,
                                             readable_shared_plans=shared)
             if results is not None:
                 used_shared.update(str(r.target.id) for r in results if r.target.kind == "shared_plan")
-                if enriched is visible:
-                    enriched = visible.copy()
-                enriched[index] = item.model_copy(update={
-                    "related": [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in results],
-                })
+                used_claude |= any(r.requires_claude_identity for r in results)
+                found[index] = results
         except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
             log.debug("Could not enrich an Inbox item with related results", exc_info=True)
-    if enriched is not visible:
-        try:
-            if ((claude_identity and claude_identity != signin_pause.verified_claude_identity())
-                    or (used_shared and me and signin is not None
-                        and not used_shared <= _readable_shared_plans(db, me, signin, org))
-                    or signin != auth.signin_generation_or_none()):
-                return visible
-        except Exception:  # noqa: BLE001 - an unavailable access check must not disclose results
+    if not found:
+        return visible
+    try:
+        claude_ok = not used_claude or claude_identity == signin_pause.verified_claude_identity()
+        still_shared = _readable_shared_plans(db, me, signin, org) if used_shared and me and signin is not None else set()
+        if signin != auth.signin_generation_or_none():
             return visible
+    except Exception:  # noqa: BLE001 - an unavailable access check must not disclose results
+        return visible
+    enriched = visible.copy()
+    for index, results in found.items():
+        readable = [r for r in results if (claude_ok or not r.requires_claude_identity)
+                    and (r.target.kind != "shared_plan" or str(r.target.id) in still_shared)]
+        if readable or not results:
+            try:
+                related = [InboxRelatedDTO.model_validate(result, from_attributes=True) for result in readable]
+                enriched[index] = visible[index].model_copy(update={"related": related})
+            except Exception:  # noqa: BLE001 - optional search results cannot break an Inbox read
+                log.debug("Could not render an Inbox item's related results", exc_info=True)
     return enriched
 
 

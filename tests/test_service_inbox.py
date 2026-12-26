@@ -2,12 +2,13 @@
 
 import json
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from brindle import (bus, company_identity, company_login, identity_lock, inbox_related, inbox_team, kb,
-                     provider_homes, providers, signin_pause, status_cache, visuals, workspaces)
+                     provider_homes, providers, signin_pause, visuals, workspaces)
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import auth, review_queue, status as org_status
 from brindle.service import inbox
@@ -24,7 +25,22 @@ def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     question = "Does runbook.md cover certificate rotation?"
     monkeypatch.setattr(inbox, "_my_sub", lambda: owner)
     monkeypatch.setattr(inbox_related, "_BUDGET", 1)
-    source = kb.add_source(db, repo, "folder", repo)
+    dotgit = tmp_path / ".git"
+    gitdir = dotgit
+    if kind == "question":
+        dotgit.mkdir()
+        worktree_gitdir = dotgit
+    else:
+        gitdir = tmp_path / "common.git"
+        worktree_gitdir = gitdir / "worktrees" / "linked"
+        worktree_gitdir.mkdir(parents=True)
+        (worktree_gitdir / "commondir").write_text("../..\n")
+        dotgit.write_text(f"gitdir: {worktree_gitdir}\n")
+    (worktree_gitdir / "HEAD").write_text("ref: refs/heads/main\n")
+    git_config = gitdir / "config"
+    config_text = '[remote "origin"]\n\turl = https://example.com/team/project.git\n'
+    git_config.write_text(config_text)
+    source = kb.add_source(db, "example.com/team/project", "folder", repo)
     kb.sync(db, source)
     if kind == "question":
         db.add_workspace(Workspace("ws", repo, "Project", "main", "main", None, repo, None, "root", 1))
@@ -57,9 +73,10 @@ def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     assert result["target"]["repo"] == repo
     assert result["target"]["section"] == "Runbook > Certificates"
     assert result["snippet"] == "Certificate rotation uses the issuer."
-    with patch.object(status_cache, "config_entries", side_effect=OSError("checkout unavailable")):
-        incomplete, = read()
-        assert "related" not in incomplete.to_json()
+    git_config.write_text(config_text + '[include]\n\tpath = elsewhere.config\n')
+    incomplete, = read()
+    assert "related" not in incomplete.to_json()
+    git_config.write_text(config_text)
 
     document = kb.document
 
@@ -91,6 +108,11 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
     db.update_autopilot("root", state="blocked", question="Where is Certificate Rotation?")
     rows = [{"id": "ws", "branch": "main", "agents": [{"id": "root", "status": "idle"}]}]
     if access == "session":
+        claude_home = provider_homes.source("claude")
+        claude_home.mkdir(exist_ok=True)
+        global_config = claude_home / ".claude.json"
+        account = {"accountUuid": "original-user", "organizationUuid": org}
+        global_config.write_text(json.dumps({"oauthAccount": account}))
         monkeypatch.setattr(company_identity, "_cache", {})
         monkeypatch.setattr(company_login, "which", lambda exe: exe)
         monkeypatch.setattr(company_login, "run_cmd", lambda *a, **kw: (
@@ -113,8 +135,6 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
                 c.execute("UPDATE plans SET library_doc_id='doc_rotation' WHERE id='plan'")
         target = ("shared_plan", "doc_rotation")
         if access == "queue":
-            from types import SimpleNamespace
-
             monkeypatch.setattr(review_queue, "_seen", {})
             monkeypatch.setattr(review_queue, "_verified", {})
             reply = {"requests": [{"doc_id": target[1], "title": "Certificate Rotation"}]}
@@ -139,10 +159,33 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
         with monkeypatch.context() as m:
             m.setattr(company_identity, "claude_identity", lambda *a: pytest.fail("Inbox must not probe Claude"))
             assert read() == [target]
+            later = time.monotonic() + company_identity.CACHE_SECONDS + 1
+            m.setattr(signin_pause, "time", SimpleNamespace(monotonic=lambda: later))
+            global_config.write_text(json.dumps({"oauthAccount": account, "numStartups": 21}))
+            assert read() == [target]
+            source = kb.add_source(db, repo, "folder", repo)
+            (tmp_path / "runbook.md").write_text("# Runbook\n\nCertificate rotation uses the issuer.\n")
+            kb.sync(db, source)
+            doc_id = db.conn.execute("SELECT id FROM kb_docs WHERE external_id='runbook.md'").fetchone()[0]
+            document = kb.document
+
+            def switch_while_opening(*args, **kwargs):
+                global_config.write_text(json.dumps({"oauthAccount": {**account, "accountUuid": "new-user"}}))
+                return document(*args, **kwargs)
+
+            with patch.object(kb, "document", side_effect=switch_while_opening):
+                assert read() == [("document", doc_id)]
+            assert read() == [("document", doc_id)]
+            (tmp_path / "runbook.md").unlink()
+            global_config.write_text(json.dumps({"oauthAccount": account}))
             providers.invalidate_signed_in("claude")
             assert read() == []
     else:
         assert read() == [target]
+        if access == "shared_plan":
+            with db.tx() as c:
+                c.execute("INSERT INTO plan_unshares (doc_id, owner, created_at) VALUES (?, ?, 2)", (target[1], owner))
+            assert read() == [("local_plan", "plan")]
         if access == "queue":
             # Keep the same account, but replace its sign-in and the associated access proof.
             auth._write_marker()

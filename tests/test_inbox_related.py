@@ -94,6 +94,13 @@ def test_explicit_references_precede_repo_text_matches(db, repo, tmp_path):
     assert revised.target.revision == 2
     assert "snapshots" in revised.snippet
     assert session.target == results[1].target
+    with db.tx() as c:
+        c.execute("DROP TRIGGER inbox_related_plans_update")
+        c.execute("UPDATE plans SET rev=3, markdown='Rollback Checklist starts with backups' WHERE id='plan'")
+    repaired, session = inbox_related.related(db, query, **options)
+    assert repaired.target.revision == 3
+    assert "backups" in repaired.snippet
+    assert session.target == results[1].target
 
 
 def test_cached_plan_is_filtered_after_access_is_revoked(db, repo, tmp_path, monkeypatch):

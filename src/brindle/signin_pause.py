@@ -59,8 +59,8 @@ ROUTED = CLOUD_ROUTES + ("gateway",)   # routes whose env, not the person's sign
 NO_IDENTITY = "paused at sign-out; resume it yourself once you've checked the account"
 
 _last = 0.0
-_cloud: dict[str, tuple[tuple, "Check", bool]] = {}  # route -> (fingerprint, answer, freshly probed)
-_verified_claude: tuple[float, str, str | None, object, tuple] | None = None
+_cloud: dict[str, tuple[tuple, "Check", tuple | None]] = {}  # route -> (fingerprint, answer, access stamp)
+_verified_claude: tuple[float | None, str, str | None, object, tuple] | None = None
 
 
 def reset() -> None:
@@ -230,33 +230,43 @@ def check(provider: str, cache: bool = False) -> tuple[Check, bool] | None:
         if default_home:
             _verified_claude = None
         return None
-    stamp = _claude_stamp(org_id, claude, signin) if default_home or route in CLOUD_ROUTES else None
+    cloud = company_identity._fingerprint(route) if route in CLOUD_ROUTES else None
+    stamp = _claude_stamp(org_id, claude, signin, cloud) if default_home else None
     key = hit = None
-    if route in CLOUD_ROUTES:
-        key = (org_id, route, stamp if stamp is not None else company_identity._fingerprint(route))
+    if cloud is not None:
+        key = (org_id, route, cloud)
         hit = _cloud.get(route)
-    if hit and hit[0] == key and (cache or hit[2]):
+    if hit and hit[0] == key:
         res = hit[1]
-        verified = hit[2]
+        verified = stamp is not None and hit[2] == stamp
     else:
         probe = company_identity._probe_ran.set(False)
         try:
             res = _from(company_identity.claude_identity(org_id, claude, cache))
-            verified = not cache or (key is None and company_identity._probe_ran.get())
+            verified = not cache or company_identity._probe_ran.get() is True
         finally:
             company_identity._probe_ran.reset(probe)
+        if verified and stamp is not None:
+            live_cloud = company_identity._fingerprint(route) if cloud is not None else None
+            verified = stamp == _claude_stamp(org_id, claude, auth.signin_generation_or_none(), live_cloud)
         if key is not None:
             if res.kind == "undetermined":
                 _cloud.pop(route, None)
             else:
-                _cloud[route] = (key, res, not cache)
+                _cloud[route] = (key, res, stamp if verified else None)
     if default_home and verified:
         # Cache-enabled checks can publish when they actually ran the login
         # probe. An older CLI answer may predate the files we just inspected.
         observation = None
+        account = stamp[0] if stamp is not None else None
         if (res.kind == "ok" and res.ident and res.ident != "claude org none" and stamp is not None
-                and stamp == _claude_stamp(org_id, claude, auth.signin_generation_or_none())):
-            observation = (time.monotonic(), res.ident, org_id, claude, stamp)
+                and (account is None or company_identity.matches(f"org:{account[1]}", res.ident))):
+            # A stable OAuth account can carry a prior CLI proof across idle
+            # periods. Without an account ID, the CLI proof must stay recent.
+            expires = time.monotonic() + company_identity.CACHE_SECONDS
+            if account and account[0]:
+                expires = None
+            observation = (expires, res.ident, org_id, claude, stamp)
         _verified_claude = observation
     elif (default_home and (observed := _verified_claude)
           and (res.kind != "ok" or not company_identity.matches(observed[1], res.ident))):
@@ -264,31 +274,40 @@ def check(provider: str, cache: bool = False) -> tuple[Check, bool] | None:
     return res, enforce
 
 
-def _claude_stamp(org_id: str | None, claude, signin: str | None) -> tuple | None:
-    from brindle import cloud_credential, provider_homes, providers
+def _claude_stamp(org_id: str | None, claude, signin: str | None, cloud: str | None) -> tuple | None:
+    from brindle import cloud_credential, provider_homes, providers, subscription_usage
     from brindle.pro import team_policy
 
     if signin is None:
         return None
     home = provider_homes.home("claude")
-    own = provider_homes.source("claude")
-    # A pending login can switch the effective home. Inspect both homes without
-    # resolving launch_env, which can ask Claude to confirm the login.
-    files = [config.user_config_path(), providers._invalidation_file(),
-             providers._invalidation_file("claude"), own / ".credentials.json",
-             Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json",
-             home / ".claude.json", home / ".credentials.json",
-             own / "settings.json", home / "settings.json", *providers.managed_settings_paths(),
-             home / provider_homes.LOGIN_STARTED, home / provider_homes.SIGNED_IN, home / provider_homes.SIGNED_OUT]
+    files = [config.user_config_path(), providers._invalidation_file(), providers._invalidation_file("claude"),
+             *providers.managed_settings_paths()]
+    account = None
+    if cloud is None:
+        # A pending login can switch the effective home. Resolving launch_env
+        # during that switch would ask Claude to confirm it.
+        started, signed_in, signed_out = (home / marker for marker in (
+            provider_homes.LOGIN_STARTED, provider_homes.SIGNED_IN, provider_homes.SIGNED_OUT))
+        if started.exists() or signed_out.exists():
+            return None
+        isolated = signed_in.exists()
+        credentials = home if isolated else provider_homes.source("claude")
+        global_dir = home if isolated else Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home())
+        files += [started, signed_in, signed_out, credentials / ".credentials.json", credentials / "settings.json"]
+        override = any(os.environ.get(name) for name in (
+            "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"))
+        public_identity = subscription_usage.identity_from_config(global_dir / ".claude.json")
+        if public_identity and not override:
+            account = tuple(json.loads(public_identity))
     if org_id is not None:
         files.append(team_policy.cache_path(org_id))
     route = claude.route if claude is not None else None
     if route == "bedrock" and getattr(claude, "federated", False):
         files.append(cloud_credential.aws_cache_path(org_id))
-    cloud = company_identity._fingerprint(route) if route in CLOUD_ROUTES else None
     env = sorted((k, v) for k, v in os.environ.items()
                  if k.startswith(("CLAUDE_", "ANTHROPIC_", "AWS_", "AZURE_", "GOOGLE_", "CLOUDSDK_")))
-    return signin, tuple(company_identity._stat_files(files)), cloud, hashlib.sha256(repr(env).encode()).digest()
+    return account, signin, tuple(company_identity._stat_files(files)), cloud, hashlib.sha256(repr(env).encode()).digest()
 
 
 def verified_claude_identity() -> str | None:
@@ -301,9 +320,12 @@ def verified_claude_identity() -> str | None:
     observed = _verified_claude
     if observed is None:
         return None
-    at, ident, org_id, claude, stamp = observed
-    if time.monotonic() - at < company_identity.CACHE_SECONDS and stamp == _claude_stamp(
-            org_id, claude, auth.signin_generation_or_none()) and _verified_claude is observed:
+    expires, ident, org_id, claude, stamp = observed
+    if expires is not None and time.monotonic() >= expires:
+        return None
+    route = claude.route if claude is not None else None
+    cloud = company_identity._fingerprint(route) if route in CLOUD_ROUTES else None
+    if stamp == _claude_stamp(org_id, claude, auth.signin_generation_or_none(), cloud) and _verified_claude is observed:
         return ident
     return None
 
