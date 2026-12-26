@@ -1926,6 +1926,9 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
                 "reviewers": [*others, {"sub": "u_f", "required": True}], **swap}))
             second.append(app.put(f"/v1/plans/{pid}/reviewers/u_c", json={"required": False}))
             second.append(app.delete(f"/v1/plans/{pid}/reviewers/u_b"))
+            # The Share panel's own routes.
+            second.append(app.put(f"/v1/plans/{pid}/people/u_c/sign-off", json={"must": False}))
+            second.append(app.delete(f"/v1/plans/{pid}/people/u_b"))
             lib.sign_offs.append({"sub": "u_c", "rev": lib.rev, "at": 7.0})
             return put_replacement(form, headers)
 
@@ -1934,7 +1937,7 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
         overtaken = app.post(f"/v1/plans/{pid}/reviewers", json={
             "reviewers": [*others, {"sub": "u_a", "required": True}], **swap})
         backend.routes[f"PUT {DESIGN}/permissions/u_a"] = put_replacement
-        assert [r.status_code for r in second] == [409, 409, 409]
+        assert [r.status_code for r in second] == [409] * 5
         assert overtaken.status_code == 409
         assert write_calls()[before_writes:] == [f"PUT {DESIGN}/permissions/u_a"]
         assert "u_c" in [r["sub"] for r in lib.reviewers]
