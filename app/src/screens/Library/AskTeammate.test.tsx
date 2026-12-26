@@ -58,6 +58,7 @@ it("keeps the panel action available and disables recipients until their offers 
   fireEvent.click(screen.getByRole("button", { name: "Ask a teammate" }));
   const picker = within(screen.getByRole("group", { name: "Ask a teammate to take it" }));
   const radio = await picker.findByRole<HTMLInputElement>("radio", { name: "Wei Chen" });
+  expect(screen.getByRole("group", { name: "Ask a teammate to take it" }).contains(document.activeElement)).toBe(true);
   expect(picker.getByRole<HTMLInputElement>("radio", { name: /Jon Park/ }).disabled).toBe(true);
   const row = radio.closest("label")!;
   expect(row.querySelector('[data-avatar="person"]')).toBeTruthy();
@@ -70,6 +71,7 @@ it("keeps the panel action available and disables recipients until their offers 
   fireEvent.click(screen.getByRole("button", { name: "Ask a teammate" }));
   expect((await screen.findByRole<HTMLInputElement>("radio", { name: /Wei Chen/ })).disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Ask a teammate" }));
   listUnavailable = false;
   offers = [offer("jon", "Jon Park")];
   await act(async () => listener?.({ kind: "chat.changed", payload: { org: "team", what: "request" } }));

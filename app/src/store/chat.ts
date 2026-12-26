@@ -840,7 +840,7 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
   // A bootstrap ahead of the cache couldn't yet tell whether the unseen events counted as unread.
-  if (e.what === "plan" && e.conv && !state.convs[e.conv]?.behind) return state;
+  if (e.what === "plan" && e.conv && state.convs[e.conv] && !state.convs[e.conv].behind) return state;
   if (e.what === "here") {
     if (!state.org || !e.conv || e.seq === undefined || e.at === undefined) return state;
     return { ...state, here: [...state.here, { conv: e.conv, seq: e.seq, root: e.root, reply: e.reply, at: e.at }].slice(-50) };

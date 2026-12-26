@@ -34,17 +34,17 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function library({ items = SPLIT, features = ["plan_parts"], parts = {} }: { items?: PlanPartDTO[]; features?: string[]; parts?: Partial<PlanPartsDTO> | null } = {}) {
+function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVersion = "1.2", canBuild = false }: { items?: PlanPartDTO[]; features?: string[]; parts?: Partial<PlanPartsDTO> | null; apiVersion?: string; canBuild?: boolean } = {}) {
   const server = { items };
   const block = (): PlanOwnershipDTO => ({
-    author: SAM, owner: SAM, can: {},
+    author: SAM, owner: SAM, can: { build: canBuild },
     build: { by: SAM, at: 5, rev: 4, state: "building", total: 3, merged: 0 },
     ...(parts && { parts: { rev: 4, items: server.items, can: { build: true }, ...parts } }),
   } as PlanOwnershipDTO);
   const state = { on: true, org: "acme", me: { sub: "me" }, conversations: [channel] };
   const client = new FakeDaemon({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } }).client();
   const meta = client.meta.bind(client);
-  vi.spyOn(client, "meta").mockImplementation(async () => ({ ...await meta(), api_version: "1.1" }));
+  vi.spyOn(client, "meta").mockImplementation(async () => ({ ...await meta(), api_version: apiVersion }));
   vi.spyOn(client, "account").mockResolvedValue({ signed_in: true, subject: "me", org_id: "acme" } as Awaited<ReturnType<DaemonClient["account"]>>);
   vi.spyOn(client, "docs").mockImplementation(async () => ({ docs: [{ ...plan }] }));
   vi.spyOn(client, "doc").mockImplementation(async (): Promise<AnalysisDocDetail> => ({
@@ -61,6 +61,7 @@ function library({ items = SPLIT, features = ["plan_parts"], parts = {} }: { ite
     for (const { id, holder } of server.items) if (ids ? ids.includes(id) : !holder) change(id, { holder: ME, since: 30, state: "queued", can: { put_back: true } });
     return { ownership: block() };
   });
+  const buildFromBoard = vi.spyOn(client, "buildFromBoard").mockResolvedValue({ ownership: block() });
   const putBackParts = vi.spyOn(client, "putBackParts").mockImplementation(async (_doc, [id], stop) => {
     if (!stop) throw new DaemonError("task_running", "running", 409);
     return change(id, { holder: null, since: null, state: "free", can: { take: true } });
@@ -68,7 +69,7 @@ function library({ items = SPLIT, features = ["plan_parts"], parts = {} }: { ite
   const offerParts = vi.spyOn(client, "offerParts").mockImplementation(async (_doc, [id]) => change(id, { state: "queued" }));
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state });
-  return { client, store, change, takeParts, putBackParts, offerParts };
+  return { client, store, change, takeParts, putBackParts, offerParts, buildFromBoard };
 }
 
 const found = (find: () => ParentNode, selector: string) => waitFor(() => {
@@ -181,11 +182,21 @@ it.each(both)("on the %s, shows who has each part and what it waits on, and Take
   expect(actions("page")).toEqual(["put-back", "ask-teammate"]);
   expect([row("schema").dataset.holder, row("index").dataset.holder, row("page").dataset.holder]).toEqual(["sam", undefined, "me"]);
   expect(row("index").querySelector<HTMLElement>("[data-waits-on]")!.dataset).toMatchObject({ waitsOn: "schema", waitsHolder: "sam" });
+  expect(row("index").querySelector('[data-action="take-part"]')?.getAttribute("aria-describedby")).toBe("part-title-index");
 
   press("index", "take-part");
   await waitFor(() => expect(row("index").dataset.holder).toBe("me"));
   expect(got.takeParts).toHaveBeenCalledWith(DOC, 4, ["index"]);
   expect(actions("index")).toEqual(["put-back"]);
+});
+
+it("keeps the whole-plan Build action when the engine predates part routes", async () => {
+  const got = library({ apiVersion: "1.1", canBuild: true });
+  await places.panel(got);
+  fireEvent.click(await found(() => screen.getByTestId("plans-panel"), '[data-action="build"]'));
+  await waitFor(() => expect(got.buildFromBoard).toHaveBeenCalled());
+  expect(got.takeParts).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("plan-parts")?.querySelector("[data-action]")).toBeNull();
 });
 
 it("says who has a part when another person took it first, beside the list as it now is", async () => {

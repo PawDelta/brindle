@@ -32,6 +32,7 @@ export interface AskTeammateProps {
   /* One part of the plan, held by this person, in place of the whole plan: `offer` sends the request, and
      says itself (in the part's row) why one was refused. `running`: its worker stops for it. */
   part?: { id: string; running?: boolean; offer(conv: string, to: string): Promise<void> };
+  partTitleId?: string;
 }
 
 const none = () => () => undefined;
@@ -59,7 +60,7 @@ export function AskTeammate(props: AskTeammateProps): ReactElement {
   return <AskForm key={JSON.stringify([props.account, props.docId, props.conversation, props.part?.id])} {...props} />;
 }
 
-function AskForm({ client, docId, title, convs, account, conversation, panel, onShare, part }: AskTeammateProps): ReactElement | null {
+function AskForm({ client, docId, title, convs, account, conversation, panel, onShare, part, partTitleId }: AskTeammateProps): ReactElement | null {
   const store = useStore();
   const partId = part?.id;
   const offerKind = part ? "part" : "plan";
@@ -68,6 +69,18 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
   const reread = useAppState((s) => s.chat.reread);
   const { org, sub: me, gen } = account;
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const form = useRef<HTMLDivElement>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open) {
+      wasOpen.current = true;
+      form.current?.querySelector<HTMLElement>("select, input:not(:disabled), textarea")?.focus();
+    } else if (wasOpen.current) {
+      wasOpen.current = false;
+      trigger.current?.focus();
+    }
+  }, [open]);
   const recipientGroup = useId();
   const [conv, setConv] = useState(conversation ?? "");
   const [members, setMembers] = useState<ChatMemberDTO[] | "loading" | null>(null);
@@ -173,7 +186,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
       return name.trim().split(/\s+/)[0] || "a teammate";
     });
     return <>
-      <button type="button" data-action="ask-teammate" className={part ? partLink : panel ? button : `${button} px-2 py-0.5 text-xs`}
+      <button ref={trigger} type="button" aria-describedby={partTitleId} data-action="ask-teammate" className={part ? partLink : panel ? button : `${button} px-2 py-0.5 text-xs`}
         onClick={() => setOpen(true)}>{panel ? "Ask a teammate" : "Ask a teammate…"}</button>
       {names.length > 0 && <span className="order-last mt-0.5 basis-full text-xs text-ink-3" role="status">Asked {new Intl.ListFormat("en").format(names)}</span>}
     </>;
@@ -244,7 +257,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
     }
   };
   return (
-    <div role="group" aria-label="Ask a teammate to take it" className={`grid basis-full gap-2 text-xs${panel
+    <div ref={form} role="group" aria-label="Ask a teammate to take it" className={`grid basis-full gap-2 text-xs${panel
       ? " mt-2 rounded-md bg-[color-mix(in_srgb,var(--here)_50%,var(--canvas-2))] p-3" : ""}`} data-field="ask-teammate-form">
       {panel && <h3 className="text-sm font-semibold text-ink">Ask a teammate to take it</h3>}
       {!conversation && <select aria-label="Conversation to ask in" className={field} value={conv} disabled={state === "sending"} onChange={(e) => {
