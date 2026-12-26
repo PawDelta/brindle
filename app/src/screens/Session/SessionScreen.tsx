@@ -17,6 +17,7 @@ import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, QueuedChatMessageDTO } from "../../api/schema";
 import { seenKey } from "../Inbox/items";
 import { LoadingButton } from "../../components/LoadingButton";
+import { SessionUsage } from "../../components/SessionHeader/SessionUsage";
 import { TokenSavingSwitch } from "../../components/SessionHeader/TokenSavingSwitch";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
@@ -75,6 +76,8 @@ export interface SessionScreenProps {
   onHome?(): void;
   /* A finished practice run's Start your own: New session, adding a project that way. */
   onStartOwn?(add: "open" | "clone"): void;
+  /* To Account › Usage: where the header's usage reading goes. */
+  onUsage?(): void;
 }
 
 
@@ -116,7 +119,7 @@ function PrivateNote({ link }: { link: "linked" | "none" | null }) {
 const supervisorPlaceholder = (link: "linked" | "none" | null) =>
   link === "none" ? "Message this session" : "Message your supervisor · what you write here is an instruction";
 
-export function SessionScreen({ client, root, repo, launched, refresh, store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
+export function SessionScreen({ client, root, repo, launched, refresh, store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn, onUsage }: SessionScreenProps) {
   const workspaces = useAppState((s) => s.workspaces);
   const inbox = useAppState((s) => s.inbox);
   const alive = useAppState((s) => s.alive);
@@ -394,6 +397,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         onOpen={onOpen}
         closeSession={starting ? undefined : closeSession}
         onChat={showChanges ? closeSheet : undefined}
+        onUsage={onUsage}
         practice={practice && (
           <PracticeActions
             client={client}
@@ -526,8 +530,10 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 }
 
 /* The selected agent's status and controls. */
-function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw, inChannel = false }: {
+function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, onUsage, visuals, practice, hidePause = false, name, raw, inChannel = false }: {
   client: DaemonClient;
+  /* To Account › Usage, from the usage reading. */
+  onUsage?(): void;
   /* A channel links its repository. */
   inChannel?: boolean;
   /* What the drawn view's header calls the agent shown ("developer"). */
@@ -596,6 +602,7 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
         </button>
       )}
       {practice}
+      <SessionUsage repo={repo} agent={node?.agent} onOpen={onUsage} />
       <TokenSavingSwitch
         client={client}
         root={root}

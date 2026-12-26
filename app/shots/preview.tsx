@@ -167,6 +167,10 @@ const SCENES: Record<string, Route> = {
   terminal: { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "sidebar-foot-calm": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "sidebar-foot-busy": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
+  "sidebar-foot-limit": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
+  "sidebar-foot-two": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
+  "sidebar-foot-unavailable": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
+  "sidebar-foot-paused": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "sidebar-resize": { screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "session-review": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "review" } },
   "session-review-diff": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "review" } },
@@ -296,12 +300,25 @@ if (scene === "session" || scene === "new") {
 }
 if (scene === "new-conflict") daemon.data.sessions[0].name = "Desktop polish";
 if (scene === "session-failed") failSession(daemon.data.sessions);
+/* The foot and the session header's usage reading: calm (Claude's week at 41%), busy (its 5-hour window at
+   98%), limit (Claude refusing work until that window resets), two (Antigravity at its limit beside it),
+   unavailable (the usage read fails) and paused (calm, notifications paused). */
 if (scene.startsWith("sidebar-foot-")) {
-  const busy = scene === "sidebar-foot-busy";
-  daemon.data.usage = usageScenario(busy ? "several" : "normal");
+  const state = scene.slice("sidebar-foot-".length);
+  const calm = state === "calm" || state === "paused";
+  daemon.data.usage = usageScenario(calm ? "normal" : "several");
   const claude = daemon.data.usage.providers.find((p) => p.provider === "claude")!;
-  claude.windows.find((w) => w.minutes === 10080)!.used = busy ? 88 : 41;
-  daemon.data.providers = freshProviders({ claude: { path: "/bin/claude", version: "2" } });
+  claude.windows.find((w) => w.minutes === 10080)!.used = calm ? 41 : 88;
+  if (state === "limit") Object.assign(claude, { limited: true, limited_until: claude.windows.find((w) => w.minutes === 300)!.resets_at });
+  daemon.data.providers = freshProviders({ claude: { path: "/bin/claude", version: "2" }, ...(state === "two" && { antigravity: { path: "/bin/agy", version: "1" } }) });
+  if (state === "unavailable") {
+    const served = daemon.fetch;
+    daemon.fetch = (input, init) => (new URL(String(input)).pathname.endsWith("/usage") ? Promise.resolve(new Response("{}", { status: 500 })) : served(input, init));
+  }
+  if (state === "paused") {
+    Object.assign(daemon.data, teamChatScene());
+    daemon.data.chat.state.me = { ...daemon.data.chat.state.me, pause_until: Date.now() / 1000 + 3600 };
+  }
 }
 if (scene === "plan-versions") {
   // Others must approve it, so each step is its own press (a draft has no gate): asked for
