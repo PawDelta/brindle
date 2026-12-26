@@ -1364,14 +1364,21 @@ def test_a_held_inbox_read_delays_no_later_event_and_queues_one_more_pass(monkey
     assert len(polls) == 2
 
 
-def test_an_account_change_during_a_held_inbox_read_publishes_nothing_for_the_old_account(monkeypatch):
+@pytest.mark.parametrize("retire", [
+    # The daemon stops while an account switch is still waiting the read out.
+    pytest.param("shutdown", marks=pytest.mark.variant("a cancelled switch must not abandon the old link")),
+    pytest.param("off", marks=pytest.mark.variant("chat switched off leaves the link running")),
+])
+def test_a_held_inbox_read_publishes_nothing_once_its_account_or_chat_is_gone(monkeypatch, retire):
     from brindle import bus, inbox_team
     from brindle.pro import review_queue
 
     started, release = threading.Event(), threading.Event()
+    calls: list[bool] = []
 
     class Library:
         def call(self, *_, **__):
+            calls.append(True)
             started.set()
             release.wait(5)
             return 200, {"items": [{"kind": "mention", "id": "n1"}]}
@@ -1385,13 +1392,27 @@ def test_an_account_change_during_a_held_inbox_read_publishes_nothing_for_the_ol
     async def scenario() -> None:
         await link.on_person_event({"seq": 1, "t": "inbox"})
         await asyncio.to_thread(started.wait)
-        stop = asyncio.create_task(link.stop())     # what ``AccountLink`` does before it forgets the account
-        await asyncio.to_thread(lambda: None)
+        if retire == "off":
+            await link.on_person_event({"seq": 2, "t": "inbox"})     # queued: discarded with the switch-off
+            await link.switched_off("chat_off")
+            release.set()
+            await asyncio.wait(link._inbox_reads.values())
+            await link.stop()
+            return
+        monitor = AccountLink()
+        monitor.link, monitor._identity = link, (ORG, "usr_old")
+        monitor._task = asyncio.create_task(monitor._switch(None))
+        for _ in range(2):                          # the switch starts the old link's stop
+            await asyncio.to_thread(lambda: None)
+        stop = asyncio.create_task(monitor.stop())  # cancels the switch
+        for _ in range(2):
+            await asyncio.to_thread(lambda: None)
         assert not stop.done()                      # the read is waited out, not left running unowned
         release.set()
         await stop
 
     asyncio.run(scenario())
+    assert calls == [True]
     assert not bus.tail(db, kinds=("inbox.changed",))
     assert "usr_old" not in inbox_team._seen
 
