@@ -28,7 +28,9 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
     plan_docs.edit(db, pid, 2, "s1", 0, "Second", "Third")
     # The kept copy follows an edit, which makes no page of its own, and the restore below.
     assert "Third." in visuals.kept_page(db, pid).read_text(encoding="utf-8")
+    copied = visuals.kept_page(db, pid).stat().st_ino        # each write replaces the file
     thread = plan_docs.comment(db, pid, 3, {"kind": "section", "section": "s1"}, "Keep this comment.")
+    assert visuals.kept_page(db, pid).stat().st_ino == copied    # a comment changes no text, so nothing is written
     earlier = [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)]
 
     with TestClient(build_app(TOKEN), headers=AUTH) as client:

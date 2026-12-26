@@ -882,27 +882,32 @@ def refresh_stale_kept(db: DB) -> None:
 def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     """Copy the visual's current content to the kept store. ``refresh``: only
     if it is still kept, so an Unkeep meanwhile stands, and its repo's folder is
-    still there, so a project the person deleted or moved isn't made again."""
+    still there, so a project the person deleted or moved isn't made again. One
+    that already matches is left as it is: a comment on a plan changes no text."""
     # Read and copy under the same writer lock as answers, revisions and
     # Unkeep, so the page and row always describe the same saved state.
     with db.tx() as c:
         v = get(db, visual_id)
         _unlocked(v["root_id"])
-        had = c.execute("SELECT repo FROM kept_visuals WHERE id=?", (v["id"],)).fetchone()
+        had = c.execute("SELECT repo, title, rev, answer FROM kept_visuals WHERE id=?", (v["id"],)).fetchone()
         if refresh and (had is None or not Path(had["repo"]).is_dir()):
             return v
         # A plan can move to another repo; its kept copy stays where its row says.
         repo = had["repo"] if had else v["repo_root"]
         html = _current_page(db, v)
+        answer = json.dumps(v["answer"]) if v["answer"] else None
+        path = kept_path(repo, v["id"])
+        if (refresh and (had["title"], had["rev"], had["answer"]) == (v["title"], v["rev"], answer)
+                and path.is_file() and path.read_bytes() == html.encode("utf-8")):
+            return v
         # Everything the kept copy stores, scanned again before anything is written.
         # The session's name is resolved once, scanned, and that same value stored.
         name = _session_name(db, v["root_id"])
         _refuse_secrets([("the page", html), ("the title", v["title"]),
                          ("the answer's note", (v["answer"] or {}).get("note")), ("the session's name", name)])
         _private_dir(kept_root(repo).parent)
-        _write_atomic(kept_path(repo, v["id"]), html.encode("utf-8"))
+        _write_atomic(path, html.encode("utf-8"))
         now = time.time()
-        answer = json.dumps(v["answer"]) if v["answer"] else None
         c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
                   " kept_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
                   " rev=excluded.rev, answer=excluded.answer",
