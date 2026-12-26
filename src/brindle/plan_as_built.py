@@ -389,8 +389,8 @@ def _compare_message(p: dict, row: dict, differences: list[dict]) -> str:
     ]
     if differences:
         lines.append("Already reported. Use the same id for the same difference. One you leave out stays as it "
-                     "was, and you say it still holds. An accepted one can't take new text: a new finding goes "
-                     "under a new id.")
+                     "was, and you say it still holds. Report a fixed one only if it differs again. An accepted one "
+                     "can't take new text: a new finding goes under a new id.")
         lines += [f"- {d['id']} ({d['state']}): the plan says: {d['plan_says']} The code does: {d['code_does']}"
                   for d in differences]
     return "\n".join(lines)
@@ -417,8 +417,9 @@ def report(db: DB, caller: Agent | None, plan_id: str, version: Any, commit: Any
     * ``open``: its text is replaced;
     * ``to_fix``: ``fixed: true`` makes it ``fixed``, otherwise its text is replaced and it is
       ``open`` again, ``choice`` and ``note`` kept;
-    * ``accepted`` or ``fixed``: the same text changes nothing. Other text is a new finding: a
-      ``fixed`` one is ``open`` again; an ``accepted`` one is refused (``already_accepted``),
+    * ``fixed``: ``fixed: true`` changes nothing; otherwise it differs again and is ``open``,
+      even in the same words;
+    * ``accepted``: the same text changes nothing. Other text is refused (``already_accepted``),
       because the person accepted what they read, and is reported under a new id.
 
     An id left out is untouched. The turn passes to the person (``review``) once no ``to_fix`` is
@@ -461,12 +462,13 @@ def report(db: DB, caller: Agent | None, plan_id: str, version: Any, commit: Any
             old = have.get(found["id"])
             if old is None and fixed:
                 raise ServiceError("invalid", f"{found['id']} is new, so it can't be fixed already.", 400)
-            if old is not None and old["state"] in (ACCEPTED, FIXED):
+            if old is not None and old["state"] == FIXED and fixed:
+                continue
+            if old is not None and old["state"] == ACCEPTED:
                 if (old["plan_says"], old["code_does"]) == (found["plan_says"], found["code_does"]):
                     continue
-                if old["state"] == ACCEPTED:
-                    raise ServiceError("already_accepted", f"The person accepted {found['id']} as they read it. Report "
-                                       "what you found now under a new id.", 409)
+                raise ServiceError("already_accepted", f"The person accepted {found['id']} as they read it. Report "
+                                   "what you found now under a new id.", 409)
             if old is not None and old["state"] == TO_FIX and fixed:
                 new = {**old, "state": FIXED}
             else:
