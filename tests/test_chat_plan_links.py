@@ -18,10 +18,18 @@ TOKEN = "dsl_" + "A" * 43
 
 
 def test_plan_events_refresh_once_without_unread(db, monkeypatch):
-    link = signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
-    page = {"events": [{"t": "plan", "doc": "doc_1", "seq": seq} for seq in (1, 2)]}
-    assert link._apply(db, CONV, link._epoch_of(CONV), page) == 2
-    assert link._apply(db, CONV, link._epoch_of(CONV), page) == 0
+    api = LibraryApi(convs={CONV: []})
+    link = signed_in(monkeypatch, api)
+    api.log[CONV] = [{"t": "plan", "doc": "doc_1", "seq": seq} for seq in (1, 2)]
+
+    async def catch_up():
+        notice = {"org": ORG, "conv": CONV, "seq": 2}
+        await link.on_thin_event(notice)
+        await link._catching[CONV]
+        await link.on_thin_event(notice)
+        await asyncio.gather(*link._tasks)
+
+    asyncio.run(catch_up())
     changes = [e["payload"] for e in bus.tail(db, kinds=("chat.changed",))
                if e["payload"]["what"] in ("plan", "here", "message")]
     assert changes == [{"org": ORG, "what": "plan", "conv": CONV, "doc": "doc_1"}]
