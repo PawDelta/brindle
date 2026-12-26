@@ -255,6 +255,21 @@ describe("retention_windows", () => {
 });
 
 describe("the chat slice", () => {
+  it("a read answer from before a refresh does not pass its count off as the refreshed direct conversation's", () => {
+    let s: AppState = initialState;
+    const dispatch = (a: Action) => (s = reduce(s, a));
+    dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "live", me: { sub: "usr_me", handle: "me" },
+      conversations: [{ conv: "d_jon", type: "dm", head: 10, read_seq: 9, unread: true, unread_messages: 1, version: 1 }] } });
+    // The read of 10 is on its way when Jon writes again, and the rows are read again before it answers.
+    dispatch({ type: "chat_conv", conv: "d_jon", row: { ...s.chat.convs.d_jon, head: 11, unread_messages: 2 } });
+    const before = s.chat.reread;
+    dispatch({ type: "chat_read", conv: "d_jon", read_seq: 10, mentions: 0, head: 10, unread: false, unread_messages: 0 });
+    // Its 0 was counted up to 10: of 11 it says nothing, so the count is unknown and is asked for again.
+    expect(s.chat.convs.d_jon).toMatchObject({ read_seq: 10, unread: true });
+    expect(s.chat.convs.d_jon.unread_messages).toBeUndefined();
+    expect(s.chat.reread).toBe(before + 1);
+  });
+
   it("c1 a message arriving by event lands in the open channel once, and an answer for a window since left or moved from is dropped", async () => {
     const daemon = daemonWithChat();
     const client = daemon.client();

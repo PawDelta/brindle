@@ -63,6 +63,7 @@ export interface ChatConvDTO {
   slack_channel?: { id: string; name?: string | null } | null;   // b2: the linked Slack channel
   version?: number | null;                   // the version a change names (if_version), once known
   unread?: boolean;
+  unread_messages?: number | null;           // by someone else, past read_seq; a minimum while `behind`
   behind?: boolean;
   company?: boolean;                         // the organization's company channel: everyone is in it
 }
@@ -455,7 +456,7 @@ export type ChatAction =
   | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
-  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean }
+  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean; unread_messages?: number | null }
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
@@ -486,17 +487,24 @@ export function chatConvs(state: ChatState): ChatConvDTO[] {
   return state.order.map((c) => state.convs[c]).filter((r): r is ChatConvDTO => r !== undefined);
 }
 
-/* A conversation's unread mark in the sidebar (c2, UC-60 and UC-61): `mention` with a count for a mention
-   of the person or an unread direct message, `unread` (a bold name) for any other unread message, `none`
-   when it is read. A muted conversation shows only a mention. */
+/* A conversation's unread mark in the sidebar (c2, UC-60 and UC-61). Two states need the person and carry
+   a count: `mention` (the mentions of them) and `direct` (a direct conversation's unread messages by
+   someone else, as the daemon counts them: `unread_messages`). `unread` (a bold name) is any other unread
+   message, `none` when it is read. A muted conversation shows only a mention. While the daemon is still
+   catching up on a direct conversation (`behind`) its count is a minimum: with nothing counted yet it is
+   `direct` with no number (count 0), since what is new there is still for the person. A direct conversation
+   whose count is not known (an older daemon), or is a settled 0 (only the person's own messages and edits
+   are past the marker), is `unread` like any other. */
 export interface ConvMark {
-  state: "mention" | "unread" | "none";
+  state: "mention" | "direct" | "unread" | "none";
   count: number;
 }
 
 export function convMark(row: ChatConvDTO): ConvMark {
   const unread = row.unread ?? (row.head ?? 0) > (row.read_seq ?? 0);
   const mentions = row.mentions ?? 0;
+  const direct = row.type === "dm" && unread && !row.muted ? row.unread_messages : undefined;
+  if (direct != null && (direct > 0 || row.behind)) return { state: "direct", count: Math.max(direct, mentions) };
   if (mentions > 0) return { state: "mention", count: mentions };
   if (!unread || row.muted) return { state: "none", count: 0 };
   return { state: "unread", count: 0 };
@@ -817,10 +825,19 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       }
       const row = state.convs[action.conv];
       if (!row) return state;
+      const head = row.head ?? 0;
+      // The answer saw every event this row has. If the row has moved on since (a refresh came in first), a
+      // newer head wins.
+      const covers = (action.head ?? 0) >= head;
+      // Read to the head, nothing is left to count; short of it, what the daemon counted past the new marker.
+      // A count from before the row's newest events says nothing of them: it is dropped, and the rows are
+      // read again for the daemon's own.
+      const stale = action.read_seq < head && !covers && row.unread_messages != null;
       const convs = { ...state.convs, [action.conv]: { ...row, read_seq: action.read_seq, mentions: action.mentions,
-        // Only the daemon knows if the tail consists entirely of plan notices. A newer head wins.
-        unread: (row.head ?? 0) > action.read_seq && !(action.unread === false && (action.head ?? 0) >= (row.head ?? 0)) } };
-      return { ...state, convs };
+        // Only the daemon knows if the tail consists entirely of plan notices.
+        unread: head > action.read_seq && !(action.unread === false && covers),
+        unread_messages: action.read_seq >= head ? 0 : covers ? action.unread_messages : undefined } };
+      return { ...state, convs, reread: stale ? state.reread + 1 : state.reread };
     }
     case "chat_me":
       return { ...state, me: action.me };
