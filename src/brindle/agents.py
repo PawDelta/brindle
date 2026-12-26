@@ -7216,7 +7216,12 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
         except (OSError, tmux.TmuxError) as exc:
             raise CloseUnconfirmed(f"Could not confirm the pane for agent {agent.id}: {exc}") from exc
     if is_alive(agent, panes) and owns_pane(db, agent):
-        _stop(db, agent)
+        from brindle import procs
+
+        try:
+            _stop(db, agent)
+        except procs.Unlisted as exc:
+            raise CloseUnconfirmed(f"Could not confirm that agent {agent.id} exited: {exc}") from exc
         db.set_status(agent.id, "done" if agent.result is not None else "paused")
     else:
         from brindle import procs
