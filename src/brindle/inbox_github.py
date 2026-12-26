@@ -30,11 +30,14 @@ KIND = "github_review"
 GH_SECONDS = 20.0
 # Direct requests only (not a team's), in the repositories open here: one page of the newest 100.
 SEARCH = "is:pr is:open draft:false archived:false user-review-requested:@me sort:updated-desc"
+# A pull request's review requests, newest page first; %s: ", before: <cursor>" for an earlier one.
+TIMELINE = """timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 100%s) {
+  pageInfo { hasPreviousPage startCursor }
+  nodes { ... on ReviewRequestedEvent { id createdAt actor { login } requestedReviewer { ... on User { login } } } } }"""
 QUERY = """query { viewer { login } search(type: ISSUE, first: 100, query: %s) {
   pageInfo { hasNextPage }
-  nodes { ... on PullRequest { id url title isDraft state repository { nameWithOwner }
-    timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 100) { nodes { ... on ReviewRequestedEvent {
-      id createdAt actor { login } requestedReviewer { ... on User { login } } } } } } } } }"""
+  nodes { ... on PullRequest { id url title isDraft state repository { nameWithOwner } """ + TIMELINE % "" + "} } } }"
+EARLIER_PAGES = 10    # how far back through the timelines one read looks, one query per page for all of them
 _GITHUB_ORIGIN = re.compile(r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?:ssh\.)?github\.com(?::\d+)?/|(?:[^@/]+@)?github\.com:)"
                             r"([^/]+/[^/]+?)(?:\.git)?/?", re.IGNORECASE)
 
@@ -58,44 +61,89 @@ def parse(body: dict) -> Reading | None:
         for pr in body["data"]["search"]["nodes"]:
             if not pr or pr["isDraft"] or pr["state"] != "OPEN":
                 continue
-            asked = [e for e in pr["timelineItems"]["nodes"]
-                     if e and ((e.get("requestedReviewer") or {}).get("login") or "").casefold() == login.casefold()]
-            event = asked[-1] if asked else {}
-            at = event.get("createdAt")
-            rows.append({
-                # The request's own id, so a dismissal hides this request and not a later one.
-                "request_id": event.get("id") or pr["id"], "url": pr["url"], "title": pr["title"],
-                "repository": pr["repository"]["nameWithOwner"],
-                "asked_by": (event.get("actor") or {}).get("login"),
-                "asked_at": int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()) if at else None,
-            })
+            row = {"url": pr["url"], "title": pr["title"], "repository": pr["repository"]["nameWithOwner"]}
+            events = pr["timelineItems"]["nodes"]
+            if event := _request(events, login):
+                row.update(_asked(event))
+            else:
+                # Not known to be any request seen before: an identity that the next one asked of anyone changes.
+                newest = events[-1]["id"] if events else None
+                row.update(request_id=f"{pr['id']}:{newest}" if newest else pr["id"], asked_by=None, asked_at=None)
+                if cursor := _cursor(pr["timelineItems"]):
+                    row["earlier"] = (pr["id"], cursor)
+            rows.append(row)
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
     return Reading(login, rows, partial=bool(body.get("errors") or more))
 
 
-def read_github(repos: list[str]) -> Reading | None:
-    """Ask GitHub about ``repos``; None when it couldn't be asked or didn't answer (offline, signed out)."""
-    query = QUERY % json.dumps(" ".join([SEARCH, *(f"repo:{name}" for name in repos)]))
+def _request(events: list, login: str) -> dict | None:
+    """The newest of ``events`` that asks ``login``."""
+    return next((e for e in reversed(events) if e and
+                 ((e.get("requestedReviewer") or {}).get("login") or "").casefold() == login.casefold()), None)
+
+
+def _asked(event: dict) -> dict:
+    """A row's part that comes from the request itself. Its id, so a dismissal hides it and not a later one."""
+    return {"request_id": event["id"], "asked_by": (event.get("actor") or {}).get("login"),
+            "asked_at": int(datetime.fromisoformat(event["createdAt"].replace("Z", "+00:00")).timestamp())}
+
+
+def _cursor(timeline: dict) -> str | None:
+    """Where the page before ``timeline``'s starts, when there is one."""
+    page = timeline.get("pageInfo") or {}
+    return page.get("startCursor") if page.get("hasPreviousPage") else None
+
+
+def _ask(query: str) -> dict | None:
+    """GitHub's answer to ``query``; None when it couldn't be asked or didn't answer."""
     try:
         airgap.guard(f"{github_connect.API}/graphql", "GitHub review requests")
         if github_connect.connected():
-            # Never gh's in its place: that could be another account.
-            body = github_connect.graphql(query)
-        else:
-            exe = shutil.which("gh")
-            if exe is None:
-                return None
-            # gh's stored sign-in, the one local_account names, not a token from this process's environment.
-            env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-            out = spawn.read([exe, "api", "graphql", "--hostname", "github.com", "-f", f"query={query}"],
-                             env=env, timeout=GH_SECONDS)
-            body = json.loads(out.stdout)    # gh exits 1 on a partial answer and still prints it
+            return github_connect.graphql(query)    # never gh's in its place: that could be another account
+        exe = shutil.which("gh")
+        if exe is None:
+            return None
+        # gh's stored sign-in, the one local_account names, not a token from this process's environment.
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+        out = spawn.read([exe, "api", "graphql", "--hostname", "github.com", "-f", f"query={query}"],
+                         env=env, timeout=GH_SECONDS)
+        return json.loads(out.stdout)    # gh exits 1 on a partial answer and still prints it
     except (airgap.AirGapError, github_connect.ConnectError, OSError, subprocess.SubprocessError, spawn.Busy,
             ValueError):
         log.debug("brindle: couldn't read GitHub review requests", exc_info=True)
         return None
-    return parse(body) if body else None
+
+
+def read_github(repos: list[str], *, ask: Callable[[str], dict | None] = _ask) -> Reading | None:
+    """Ask GitHub about ``repos``; None when it couldn't be asked or didn't answer (offline, signed out)."""
+    body = ask(QUERY % json.dumps(" ".join([SEARCH, *(f"repo:{name}" for name in repos)])))
+    reading = parse(body) if body else None
+    if reading is None:
+        return None
+    # A request further back than the first page: look back for it, for every such pull request at once.
+    for _ in range(EARLIER_PAGES):
+        pending = [row for row in reading.rows if "earlier" in row]
+        if not pending:
+            break
+        body = ask("query { %s }" % " ".join(
+            f"p{i}: node(id: {json.dumps(pr)}) {{ ... on PullRequest {{ {TIMELINE % f', before: {json.dumps(before)}'} }} }}"
+            for i, (pr, before) in enumerate(row["earlier"] for row in pending)))
+        try:
+            data = body["data"]
+            for i, row in enumerate(pending):
+                pr, _before = row.pop("earlier")
+                if not (timeline := (data[f"p{i}"] or {}).get("timelineItems")):
+                    continue
+                if event := _request(timeline["nodes"], reading.login):
+                    row.update(_asked(event))
+                elif cursor := _cursor(timeline):
+                    row["earlier"] = (pr, cursor)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None     # a failed read: the last rows stay as they are
+    for row in reading.rows:
+        row.pop("earlier", None)
+    return reading
 
 
 def local_account() -> str | None:
@@ -157,9 +205,9 @@ def refresh(db: DB, *, reader: Callable[[list[str]], Reading | None] = read_gith
             if (state.get("account") or "").casefold() == reading.login.casefold() else {}
         rows = still_open(reading.rows)
         for r in rows:
-            # The request's event is further back than the timeline read: it is still the one known.
+            # Its request wasn't found: what was known of who and when stays, its identity doesn't.
             if r["asked_at"] is None and (before := known.get(r["url"])):
-                r.update({k: before[k] for k in ("request_id", "asked_by", "asked_at")})
+                r.update({k: before[k] for k in ("asked_by", "asked_at")})
         if reading.partial:
             seen = {r["url"] for r in rows}
             rows += [r for url, r in known.items() if url not in seen]

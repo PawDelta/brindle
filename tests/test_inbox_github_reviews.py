@@ -89,13 +89,22 @@ def test_an_answer_for_another_account_than_the_computers_is_not_kept(db, signed
     assert rows(db) == []
 
 
-def test_a_request_beyond_the_timeline_read_keeps_its_identity(db, signed_in):
+@pytest.mark.parametrize("event, shown", [
+    ("E1", []),
+    pytest.param("E2", ["E2"], marks=pytest.mark.variant("asked again, then buried: not the dismissed request")),
+])
+def test_a_request_buried_in_the_timeline_is_looked_back_for(db, signed_in, event, shown):
     inbox_github.refresh(db, reader=lambda _: answer(request("E1")))
     inbox.dismiss_item(db, rows(db)[0].to_json())
-    buried = request("E1")
-    buried["timelineItems"]["nodes"] = []
-    inbox_github.refresh(db, reader=lambda _: answer(buried))
-    assert rows(db) == []
+    newer = request(event)
+    others = request("E3")["timelineItems"]["nodes"]
+    others[0]["requestedReviewer"] = {"login": "bo"}
+    newer["timelineItems"], earlier = ({"pageInfo": {"hasPreviousPage": True, "startCursor": "c1"}, "nodes": others},
+                                       newer["timelineItems"])
+    bodies = [{"data": {"viewer": {"login": "me"}, "search": {"nodes": [newer]}}},
+              {"data": {"p0": {"timelineItems": earlier}}}]
+    inbox_github.refresh(db, reader=lambda repos: inbox_github.read_github(repos, ask=lambda _: bodies.pop(0)))
+    assert [i.request_id for i in rows(db)] == shown
 
 
 def test_another_account_never_sees_the_earlier_rows(db, signed_in):
