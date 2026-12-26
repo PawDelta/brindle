@@ -173,9 +173,9 @@ def _load(db: DB) -> dict:
 
 
 def _visible(state: dict, account: str | None) -> list[dict]:
-    """The kept rows, unless the computer is now signed in as someone else."""
+    """The kept rows are visible only to their signed-in owner."""
     owner = state.get("account")
-    if account and owner and account.casefold() != owner.casefold():
+    if not account or not owner or account.casefold() != owner.casefold():
         return []
     return state.get("rows", [])
 

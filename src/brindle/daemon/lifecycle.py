@@ -1550,6 +1550,13 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
+    github_due: float | None = clock()
+    github: asyncio.Task | None = None      # its own task too: a slow GitHub never holds up shared plans
+
+    def github_finished(_task: asyncio.Task) -> None:
+        nonlocal github_due
+        github_due = clock() + SHARED_DOCS_EVERY
+
     media: asyncio.Task | None = None
     release_link: asyncio.Task | None = None
     refreshing_folders: asyncio.Task | None = None
@@ -1596,6 +1603,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= shared_due and (sharing is None or sharing.done()):
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
+        if github_due is not None and clock() >= github_due:
+            github_due = None    # the completion callback starts the next interval
+            github = asyncio.create_task(asyncio.to_thread(_refresh_github_reviews))
+            github.add_done_callback(github_finished)
         # Wall time advances across Mac suspension even if the watch clock does not.
         wall_now = time.time()
         if wall_now >= media_due or wall_now < media_due - media_interval:
@@ -1622,6 +1633,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
               and (updating is None or updating.done())
               and (media is None or media.done())
               and (release_link is None or release_link.done())
+              and (github is None or github.done())
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(sweep_timing.run, "idle_exit_check", _agents_running)):
             server.should_exit = True
@@ -1861,7 +1873,6 @@ def _sync_shared_docs() -> None:
     except Exception:  # noqa: BLE001 - a sync must never stop the watch
         log.debug("brindle: couldn't sync shared plans", exc_info=True)
     _poll_review_queue()
-    _refresh_github_reviews()
 
 
 @sweep_timing.timed("github_reviews")
