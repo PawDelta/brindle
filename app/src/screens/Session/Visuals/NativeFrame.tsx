@@ -309,6 +309,6 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
   anchorNow.current = zoomAnchor;
   useEffect(() => { zoomed.current?.(zoom, anchorNow.current); }, [zoom]);
   return <div ref={host} className="min-h-0 flex-1" data-testid="visual-frame" aria-label={title}>
-    {error && <p role="alert" className="p-s3 text-sm text-sap">Couldn't show this visual: {error}</p>}
+    {error && <p role="alert" className="p-s3 text-sm text-fail">Couldn't show this visual: {error}</p>}
   </div>;
 }

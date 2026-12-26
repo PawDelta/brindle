@@ -12,7 +12,7 @@ export const LOCKUP = `${MARK.trim()}<span class="logo-word">brindle</span>`;
 export default function Logo({ className = "", onHome, mark = false }: { className?: string; onHome?: () => void; mark?: boolean }) {
   const html = mark ? MARK.trim() : LOCKUP;
   if (onHome) {
-    return <button type="button" className={`logo rounded-md outline-none focus-visible:ring-2 focus-visible:ring-branch ${className}`.trim()} aria-label="Home" onClick={onHome} dangerouslySetInnerHTML={{ __html: html }} />;
+    return <button type="button" className={`logo rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ink ${className}`.trim()} aria-label="Home" onClick={onHome} dangerouslySetInnerHTML={{ __html: html }} />;
   }
   return <span className={`logo ${className}`.trim()} role="img" aria-label="brindle" dangerouslySetInnerHTML={{ __html: html }} />;
 }

@@ -55,6 +55,9 @@ KEYCHAIN_READ_TTL = 30.0  # seconds before another process's changes become visi
 # later, polling must not ask again. `security` exits with the status's low byte:
 # errSecAuthFailed (denied) and errSecUserCanceled. Other failures raised no
 # dialog, and keep failing or recover on their own.
+# A background or periodic call must never open a prompt: before it gets a
+# fallback, check that every process the fallback runs (a credential helper and
+# its keychain backend) is noninteractive, else keep it out of background calls.
 KEYCHAIN_DIALOG_EXITS = frozenset({51, 128})
 KEYCHAIN_REFUSED_FILE = "keychain-refused"
 KEYCHAIN_UNBLOCK = "Unlock the keychain, then run `brindle keys unblock` before trying again."
@@ -121,6 +124,25 @@ def listed_reads() -> Iterator[None]:
         yield
     finally:
         _listed_reads.reset(token)
+
+
+_prompts: contextvars.ContextVar[bool] = contextvars.ContextVar("keystore_prompts", default=True)
+
+
+@contextlib.contextmanager
+def no_prompts() -> Iterator[None]:
+    """For background and periodic reads, which must never raise a prompt: within this block
+    callers answer from what's on disk (prompts_allowed) instead of reading a stored model key
+    or running model version discovery, which lists a CLI's models."""
+    token = _prompts.set(False)
+    try:
+        yield
+    finally:
+        _prompts.reset(token)
+
+
+def prompts_allowed() -> bool:
+    return _prompts.get()
 
 
 def _listing() -> _KeychainRead:

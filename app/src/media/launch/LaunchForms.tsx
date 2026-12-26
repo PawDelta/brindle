@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { DateTimeFields } from "../composer/TimePicker";
 import { LinkGlyph } from "../icons";
 import { main, PlatformMark, quiet, segment, SEGMENTS, type MarkKind } from "../parts";
 import { PLATFORM_NAMES } from "../types";
@@ -132,13 +133,15 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
       <Field label="Name">
         <input className={FIELD} value={fields.name} onChange={(e) => set({ name: e.target.value })} placeholder="Winter Blend" />
       </Field>
-      <Field label="Launch day">
-        <input type="datetime-local" className={FIELD} value={fields.launchAt ? localInput(fields.launchAt) : ""} onChange={(e) => changeDay(e.target.value)} />
-      </Field>
+      <div className="mt-s2">
+        <span className="mb-1 block text-[13px] text-ink-2">Launch day</span>
+        <DateTimeFields dateLabel="Launch day" timeLabel="Launch time" fieldClass={FIELD}
+          value={fields.launchAt ? localInput(fields.launchAt) : ""} onChange={changeDay} />
+      </div>
       {moved && preview && <MoveSummary preview={preview} />}
       <Field label="What it's about">
         <textarea className={`${FIELD} h-[76px] resize-none`} value={fields.about} onChange={(e) => set({ about: e.target.value })}
-          placeholder="A few lines Media writes from." />
+          placeholder="A few lines Encore writes from." />
       </Field>
       <div className="mt-s2">
         <span className="mb-1 block text-[13px] text-ink-2">Launch-day posts wait</span>
@@ -155,8 +158,9 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
           </div>
         )}
         {fields.hold === "time" && (
-          <input type="datetime-local" aria-label="Wait until" className={`${FIELD} mt-2`} value={fields.holdUntil ? localInput(fields.holdUntil) : ""}
-            onChange={(e) => e.target.value && set({ holdUntil: fromInput(e.target.value) })} />
+          <DateTimeFields dateLabel="Wait until date" timeLabel="Wait until time" className="mt-2" fieldClass={FIELD}
+            value={fields.holdUntil ? localInput(fields.holdUntil) : ""}
+            onChange={(value) => { if (value) set({ holdUntil: fromInput(value) }); }} />
         )}
       </div>
       <div className="mt-s2">

@@ -1016,11 +1016,13 @@ def _fallback_reviewer(cfg: RepoConfig, reviewer: Agent,
     from brindle.profiles import existing_profiles
 
     review_pin = existing_profiles([cfg.review_profile], repo_root)
-    if review_pin:
-        return cfg.review_profile, f"using {cfg.review_profile} (pinned by review_profile)"
-    if db is not None and ws is not None and "reviewer" in cfg.agent_models and not cfg.reviewer_models_inherited:
+    has_rule = cfg.routing_rules and cfg.routing_rules.get("reviewer")
+    has_pool = "reviewer" in cfg.agent_models and not cfg.reviewer_models_inherited
+    if db is not None and ws is not None and (has_rule or (has_pool and not review_pin)):
         name, why = agents._review_choice(db, ws, None, cfg, parent_id=worker.parent_id if worker else None)
         return name, why or f"using {name} from this task size's reviewer pool"
+    if review_pin:
+        return cfg.review_profile, f"using {cfg.review_profile} (pinned by review_profile)"
     default = next(iter(existing_profiles([cfg.reviewer, *cfg.reviewer_fallbacks], repo_root)),
                    "review.claude-sonnet.high")
     if default != "review.claude-sonnet.high" or _repo_pins_reviewer(repo_root):
@@ -1219,29 +1221,17 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
                               sha: str) -> tuple[list[str], str]:
     """Runnable replacements for a dead reviewer, preferring a different
     model. Also return the reasons other candidates could not run."""
-    from brindle import cascade, review_scope
-    from brindle.profiles import existing_profiles, load_profile
-    from brindle import session_switch
+    from brindle import cascade, review_scope, routing_rules, session_switch
 
     taken = {a.profile for a in db.list_agents(ws.id) if a.mode == "review" and a.id != reviewer.id
              and a.review_sha == sha and a.result is None and agents.alive_or_starting(a)}
-    locked = bool(cfg.routing_locked.get("reviewer"))
-    own = (cfg.review_profile, cfg.reviewer, *cfg.reviewer_fallbacks)
-    extra = () if locked else (*cascade.REVIEWERS, reviewer.profile)
-    pool = [canonical(n) for n in (*own, *extra) if n]
     worker = agents.workspace_worker(db, ws)
-    if not existing_profiles([cfg.review_profile], ws.repo_root) and (
-            "reviewer" in cfg.agent_models and not cfg.reviewer_models_inherited):
-        size = review_scope.review_size(worker, db, ws.repo_root, ws, cfg)
-        configured = review_scope.model_order(cfg, size)
-        if configured is not None:
-            pool = configured
-            locked = size in cfg.agent_models["reviewer"] or bool(cfg.routing_locked.get(size))
     pin = session_switch.routing_pin(db, reviewer.parent_id or (worker.id if worker else None))
-    pool = cascade.on_provider(existing_profiles(pool, ws.repo_root), ws.repo_root, pin)
-    if pin and not pool:
+    candidates = agents._reviewer_pool(db, ws, cfg, worker, extra=reviewer.profile,
+                                       parent_id=reviewer.parent_id, provider=pin)
+    if pin and not candidates.names:
         return [], f"no replacement reviewer on pinned provider {pin}"
-    pool, same_model = review_scope.writer_model_last(pool, worker, ws.repo_root,
+    pool, same_model = review_scope.writer_model_last(candidates.names, worker, ws.repo_root,
                                                       db=db, workspace=ws,
                                                       parent_id=worker.parent_id if worker else None)
 
@@ -1250,21 +1240,18 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
 
     def why_not(name: str) -> str | None:
         try:
-            p = load_profile(name, ws.repo_root)
-        except KeyError as exc:
-            return str(exc)
-        if p.provider in cfg.exclude_providers:
-            return f"{p.provider} is excluded from routing, skipped {name}"
-        try:
             agents._reviewer_can_run(name, ws, cfg)
         except agents.AgentError as exc:
             return str(exc)
         return None
 
-    found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, pinned=locked)
-    order = sorted(found.order, key=lambda n: (n in dead_model, n in same_model, n in taken))
+    found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, pinned=candidates.locked)
+    order = sorted(found.order, key=lambda n: (n in same_model, n in taken))
+    if cfg.routing_rules is not False:
+        order = routing_rules.apply_rule("reviewer", cfg.routing_rules.get("reviewer", {}), order, pins=candidates.pins)
+    order.sort(key=dead_model.__contains__)
     reasons = [why for _, why in found.skipped]
-    if order and order[0] in same_model:
+    if order and all(n in same_model for n in order):
         reasons.append("using the writer's model because no different reviewer model can run")
     return order, "; ".join(reasons)
 

@@ -77,7 +77,8 @@ class FakeTransport:
 
     def request(self, method, url, form, headers):
         assert url.startswith(self.base), url
-        key = f"{method} {url[len(self.base):]}"
+        # A listing asks for archived docs too (archived=1): the same route, as on the real server.
+        key = re.sub(r"(?<=[?&])archived=1&|[?&]archived=1$", "", f"{method} {url[len(self.base):]}")
         with self.lock:
             self.calls.append((key, dict(form or {}), dict(headers)))
         r = self.routes[key]

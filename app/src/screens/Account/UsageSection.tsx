@@ -3,22 +3,17 @@
    its percent used and the clock time it resets, including one-model caps,
    and a note when the allowance is nearly used up. A provider that
    refused work says when it is available again; one that reports nothing
-   says why. A card's left edge turns warm at 97%, red at 100% or on a
-   limit, green when a window resets within the hour; nothing moves. The
+   says why. The meter and usage percentage show when a limit is near. The
    numbers are the store's (store/usage.tsx, GET /usage). */
 
 import { forwardRef } from "react";
 import type { ProviderUsage, UsageWindow } from "../../api/client";
-import { alert, card, h2, mono } from "../../components/ui";
+import { notice, card, h2, mono } from "../../components/ui";
 import { useUsage } from "../../store/usage";
-import { ago, hint, level, noneText, nowSeconds, providerCli, providerName, resetLine, resets, soon, clock, stateOf, windowLabel, type UsageState } from "./usage";
+import { ago, hint, level, noneText, nowSeconds, providerCli, providerName, resetLine, resets, soon, clock, stateOf, windowLabel } from "./usage";
 
-/* The card's left edge, per state. */
-const EDGE: Record<UsageState, string> = { none: "", ok: "", warn: "before:bg-sap", stop: "before:bg-fail", limit: "before:bg-fail", soon: "before:bg-pass" };
-const BAR: Record<ReturnType<typeof level>, string> = { ok: "bg-ink-3", warn: "bg-sap", stop: "bg-fail" };
-const PCT: Record<ReturnType<typeof level>, string> = { ok: "text-ink", warn: "text-sap", stop: "text-fail" };
-/* The provider's mark, in the palette's own colours. */
-const DOT: Record<string, string> = { claude: "bg-sap", codex: "bg-ink-2", antigravity: "bg-branch", native: "bg-pass" };
+const BAR: Record<ReturnType<typeof level>, string> = { ok: "bg-ink-3", warn: "bg-ink", stop: "bg-fail" };
+const PCT: Record<ReturnType<typeof level>, string> = { ok: "text-ink", warn: "font-semibold text-ink", stop: "text-fail" };
 
 function Meter({ w, now }: { w: UsageWindow; now: number }) {
   const l = level(w.used);
@@ -44,13 +39,13 @@ function ProviderCard({ q, now }: { q: ProviderUsage; now: number }) {
   const note = q.known && !q.limited ? hint(q) : null;
   return (
     <article
-      className={`relative flex min-h-24 flex-col gap-s1 border-t border-line py-2.5 pr-3 pl-[15px] before:absolute before:top-2.5 before:bottom-2.5 before:left-0 before:w-[2px] before:rounded-[2px] before:content-[''] ${EDGE[state]}`}
+      className="flex min-h-24 flex-col gap-s1 border-t border-line py-2.5 pr-3 pl-[15px]"
       aria-label={providerName(q.provider)}
       data-provider={q.provider}
       data-state={state}
     >
       <div className="flex items-center gap-[7px] text-[13px]">
-        <i className={`inline-block size-2.5 flex-none rounded-[3px] ${DOT[q.provider] ?? "bg-ink-3"}`} aria-hidden />
+        <i className="inline-block size-2.5 flex-none rounded-[3px] bg-ink-2" aria-hidden />
         <b className="font-semibold">{providerName(q.provider)}</b>
         <span className="text-[11.5px] text-ink-3">{providerCli(q.provider)}</span>
         <span className="flex-1" />
@@ -93,7 +88,7 @@ export const UsageSection = forwardRef<HTMLElement>(function UsageSection(_props
         </span>
       </div>
       {error && !usage ? (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           Could not load the usage: {error}
         </p>
       ) : usage ? (

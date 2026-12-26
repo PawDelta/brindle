@@ -77,9 +77,9 @@ export function DocMarkdown({ plan, state, version, editorFor }: {
       <div className="flex items-center gap-2.5 border-t border-line pt-4 font-sans text-xs text-ink-3">
         <span className="text-[11px] font-medium uppercase tracking-[0.07em]">Markdown</span>
         {state === "locked" ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-branch-soft px-2 py-px font-medium text-branch" data-testid="doc-markdown-readonly"><LockIcon />{`Read-only · ${version ?? "this version"} is locked`}</span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-here-block px-2 py-px font-medium text-ink-2" data-testid="doc-markdown-readonly"><LockIcon />{`Read-only · ${version ?? "this version"} is locked`}</span>
         ) : state === "editing" ? (
-          <span className="text-[var(--group-1)]">Live · the toolbar writes the syntax for you</span>
+          <span className="text-ink-2">Live · the toolbar writes the syntax for you</span>
         ) : (
           <span>Read-only while Viewing · switch to Editing to change it</span>
         )}

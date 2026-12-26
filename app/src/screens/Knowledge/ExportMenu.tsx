@@ -316,7 +316,7 @@ function Item({ name, hint, icon, pro, disabled, running, expanded, onClick }: {
       aria-busy={running || undefined}
       title={pro ? `${name} needs brindle Pro` : undefined}
       disabled={disabled}
-      className="group flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-100 hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-branch disabled:cursor-not-allowed disabled:hover:bg-transparent aria-expanded:bg-surface-2"
+      className="group flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-100 hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ink disabled:cursor-not-allowed disabled:hover:bg-transparent aria-expanded:bg-surface-2"
       onClick={onClick}
     >
       <span className={`flex size-8 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink-2 transition-colors duration-100 group-hover:border-line-strong group-hover:text-ink group-disabled:group-hover:border-line group-disabled:group-hover:text-ink-2 ${pro ? "opacity-55" : ""}`}>{icon}</span>
@@ -326,7 +326,7 @@ function Item({ name, hint, icon, pro, disabled, running, expanded, onClick }: {
           {running ? "Working…" : hint}
         </span>
       </span>
-      {pro && <span className={`${pill} text-branch`}>Pro</span>}
+      {pro && <span className={`${pill} text-ink`}>Pro</span>}
       {expanded !== undefined && (expanded ? <ChevronDownIcon size={14} className="text-ink-3" /> : <ChevronRightIcon size={14} className="text-ink-3" />)}
     </button>
   );

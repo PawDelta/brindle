@@ -54,7 +54,7 @@ try {
     await page.getByRole("tab", { name: /^LinkedIn/ }).click();
     await shot("review-composer");
     // Scrolled to its end, the whole Ask box has a footer's height of room between it and the footer.
-    const ask = await page.getByPlaceholder("Ask Media to change it").evaluate((input) => {
+    const ask = await page.getByPlaceholder("Ask Encore to change it").evaluate((input) => {
       const form = input.closest("form");
       let box = form;
       while (box && getComputedStyle(box).overflowY !== "auto") box = box.parentElement;

@@ -79,6 +79,7 @@ def clear() -> None:
     _status_cache.clear()
     _reported.clear()
     _failed.clear()
+    _seen.clear()
     _sources.clear()
     _tracked_names.clear()
     _config_keys.clear()
@@ -674,6 +675,89 @@ def config_entries(path: Path, *, read: bool = True, deadline: float | None = No
     return snapshot[2] if snapshot is not None else None
 
 
+def local_origin(path: Path) -> str | None:
+    """Read a cold checkout's simple origin without starting Git.
+
+    An empty string means no origin. Includes and config injection that could
+    affect the answer require a listing already resolved by Git.
+    """
+    if any(name in os.environ for name in ("GIT_CONFIG", "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")):
+        return None
+    from shlex import split
+
+    # Git also exports inherited -c settings through GIT_CONFIG_PARAMETERS.
+    # Credential helpers, signing and other unrelated settings don't bear on
+    # an origin lookup.
+    injected = [arg.partition("=")[0] for arg in split(os.environ.get("GIT_CONFIG_PARAMETERS", ""))]
+    injected += [os.environ[f"GIT_CONFIG_KEY_{i}"] for i in range(int(os.environ.get("GIT_CONFIG_COUNT", "0")))]
+    if any(key.lower() in ("remote.origin.url", "extensions.worktreeconfig", "core.worktree")
+           or key.lower().startswith(("include.", "includeif.")) for key in injected):
+        return None
+    try:
+        (path / ".git").lstat()
+    except FileNotFoundError:
+        # Inbox passes the repo root. A nested or bare checkout still needs
+        # Git's discovery, so leave its origin unknown.
+        if not path.is_dir() or (path / "HEAD").exists() or any((p / ".git").exists() for p in path.parents):
+            return None
+        return ""
+    wt_gitdir = _worktree_gitdir(path)
+    common = _common_gitdir(wt_gitdir)
+    origin, worktree_config = _origin_config(common / "config")
+    if worktree_config:
+        override, _ = _origin_config(wt_gitdir / "config.worktree", missing=True)
+        if override is not None:
+            origin = override
+    if origin is not None:
+        return origin
+    # With no repo-local value, a lower-priority source may supply the URL.
+    # Check for its absence without guessing which system config Git picked.
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    glob = os.environ.get("GIT_CONFIG_GLOBAL")
+    configs = [path / glob] if glob else [xdg / "git" / "config", Path.home() / ".gitconfig"]
+    if not os.environ.get("GIT_CONFIG_NOSYSTEM"):
+        system = os.environ.get("GIT_CONFIG_SYSTEM")
+        configs += [path / system] if system else _system_configs()
+    return "" if all(_origin_config(file, missing=True)[0] is None for file in configs) else None
+
+
+def _origin_config(path: Path, *, missing: bool = False) -> tuple[str | None, bool]:
+    """The last origin URL and worktree-config setting in one simple Git config file."""
+    from configparser import Error, RawConfigParser
+
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if missing:
+            return None, False
+        raise
+    except UnicodeError:
+        raise ValueError("unreadable Git config") from None
+    if any(line.endswith("\\") for line in text.splitlines()):
+        raise ValueError("continued Git config value")
+    # Git's section names are case-insensitive, but quoted subsections are
+    # case-sensitive. Normalize the names whose ordering matters here.
+    text = re.sub(r'^\s*\[\s*(?i:remote)\s+"origin"\s*\]', '[remote.origin]', text, flags=re.M)
+    text = re.sub(r'^\s*\[\s*((?i:remote\.origin|extensions))\s*\]',
+                  lambda m: f"[{m[1].lower()}]", text, flags=re.M)
+    parser = RawConfigParser(strict=False, delimiters=("=",), allow_no_value=True, default_section="\0")
+    try:
+        parser.read_string(text)
+        worktree_config = parser.getboolean("extensions", "worktreeconfig", fallback=False)
+    except (Error, ValueError):
+        raise ValueError("unresolved Git config") from None
+    if any(re.match(r"include(?:if)?(?:\s|\.|$)", name.strip(), re.I) for name in parser.sections()):
+        raise ValueError("included Git config")
+    raw = parser.get("remote.origin", "url", fallback=None)
+    origin = None
+    if raw is not None:
+        value = re.fullmatch(r'(?:"([^"\\]*)"|([^\s"#;\\]*))\s*(?:[#;].*)?', raw)
+        if value is None:
+            raise ValueError("unresolved Git origin URL")
+        origin = value[1] if value[1] is not None else value[2]
+    return origin, worktree_config
+
+
 def remotes(path: str | Path) -> frozenset[str] | None:
     """The remotes ``git remote`` lists in the checkout at ``path``, asked of
     git once per repo and per config as git reads it there, includes and
@@ -818,11 +902,13 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
         wt_gitdir = _worktree_gitdir(path)
         common = _common_gitdir(wt_gitdir)
     except OSError:
+        _record(path, None, now)
         return git.status(path, base)
     ref = _cached_base_ref(path, base, common)
     try:
         fp = _fingerprint(path, wt_gitdir, common, ref)
     except OSError:
+        _record(path, None, now)
         return _compute_status(path, base, ref)
     key = str(path)
     hit = _status_cache.get(key)
@@ -830,10 +916,12 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     refs = _refs_key(wt_gitdir, common, ref, used)
     if hit is not None and hit.fp == fp and hit.refs == refs:
         if now - hit.checked_at < TTL:
+            _record(path, (key, fp, refs), now)
             return hit.status
         # The safety look is due: below the root, by stat, before any git.
         if hit.deep is not None and _deep_fingerprint(path, wt_gitdir, common, hit.ignored) == hit.deep:
             _status_cache[key] = hit._replace(checked_at=now)
+            _record(path, (key, fp, refs), now)
             return hit.status
     # What git is about to look at, stat'ed just before it does, so that a
     # change made while it looks shows next time. Only what the last look
@@ -841,6 +929,7 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     # has said what is ignored now, that is left out of the fingerprint too,
     # so it is what a safety look leaving out the same will find.
     entries = _deep_entries(path, wt_gitdir, common, hit.ignored if hit is not None else None)
+    _record(path, (key, fp, refs), now)     # what a failing git was asked about, for cached_status
     if hit is not None and refs[0] and refs[1] and hit.refs[:2] == refs[:2]:
         # HEAD and the base are the very commits counted before: no rev-list.
         st = _compute_status(path, base, ref, ahead_behind=(hit.status.behind, hit.status.ahead))
@@ -856,10 +945,16 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     # even when nothing changed, so re-fingerprint *after* computing: caching
     # the pre-call fingerprint would make every call look stale.
     try:
-        fp = _fingerprint(path, wt_gitdir, common, ref)
+        after = _fingerprint(path, wt_gitdir, common, ref)
     except OSError:
+        _record(path, _PENDING, now)
         return st
-    _status_cache[key] = _Entry(fp, refs, now, st, deep, upstream, ignored)
+    # A change between the count and this fingerprint would pair the count with
+    # a state it never saw: then the entry keeps the pre-count fingerprint, so the
+    # next lookup finds the state moved and counts again. (Git's own index refresh
+    # can also move it: that costs one more count, then the fingerprint settles.)
+    _status_cache[key] = _Entry(after if after == fp else fp, refs, now, st, deep, upstream, ignored)
+    _record(path, _PENDING if after != fp else (key, after, refs), now)
     return st
 
 
@@ -886,8 +981,10 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
     if not base:
         return _cached_status(path, base, now)
     path = Path(path)
+    now = time.time() if now is None else now
     failed = _failed.get(str(path))
     if failed is not None and (seen := _failure_key(path, base)) is not None and failed[:2] == seen[1:]:
+        _record(path, seen, now)
         raise git.GitError(failed[2])
     try:
         st = _cached_status(path, base, now)
@@ -897,6 +994,9 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
         if after is not None and after[2][0] and not after[2][1]:
             # HEAD reads from the files and the base names nothing there.
             _failed[after[0]] = (after[1], after[2], str(e))
+        # Refs that moved while git was failing are a change this read didn't show.
+        before = _seen.get(str(path))
+        _record(path, after if after is None or (before and before[0][2] == after[2]) else _PENDING, now)
         raise
     _failed.pop(str(path), None)
     return st
@@ -916,9 +1016,10 @@ def known(path: str | Path, base: str | None, now: float | None = None) -> tuple
     path = Path(path)
     key = str(path)
     hit, failed = _status_cache.get(key), _failed.get(key)
-    if hit is None and failed is None:
-        return None, False
     now = time.time() if now is None else now
+    if hit is None and failed is None:
+        _record(path, _PENDING, now)
+        return None, False
     try:
         wt_gitdir = _worktree_gitdir(path)
         common = _common_gitdir(wt_gitdir)
@@ -934,7 +1035,9 @@ def known(path: str | Path, base: str | None, now: float | None = None) -> tuple
     except OSError:
         fp = refs = None
     if failed is not None and fp is not None and failed[:2] == (fp, refs):
+        _record(path, (key, fp, refs), now)
         return None, True       # it failed since its last count, and would again (cached_status checks it first too)
+    _record(path, _PENDING if fp is None else (key, fp, refs), now)
     if hit is not None:
         return hit.status, fp is not None and hit.fp == fp and hit.refs == refs and now - hit.checked_at < TTL
     return None, False
@@ -955,6 +1058,50 @@ def commits(path: str | Path, base: str) -> tuple[str, str | None, str | None] |
         return None
     return (head, _resolve(private, common, f"ref: refs/heads/{base}"),
             _resolve(private, common, f"ref: refs/remotes/origin/{base}"))
+
+
+def stamp(path: str | Path, base: str, now: float | None = None) -> tuple | None:
+    """What ``cached_status`` would fingerprint for ``path`` against ``base``:
+    its git files and its top level, stat'ed, with no git run and no tree walk
+    once the base ref is cached, and whether its safety look was due at ``now``
+    (TTL since its last count): that look goes below the top level, which the
+    stamp can't see, so it is due with a change nothing else shows. None when
+    its git files can't be read."""
+    key = _failure_key(Path(path), base)
+    if key is None:
+        return None
+    now = time.time() if now is None else now
+    hit = _status_cache.get(str(Path(path)))
+    return key, hit is None or now - hit.checked_at >= TTL
+
+
+_PENDING = ()  # an unvalidated count, distinct from an unreadable checkout (None)
+_seen: dict[str, tuple | None] = {}   # path -> baseline from its last status read
+
+
+def _record(path: str | Path, key: tuple | None, now: float) -> None:
+    """Record the values the read compared and whether the safety look was due
+    at ``now``, in ``stamp``'s format. An unreadable or pending read has no key."""
+    p = str(Path(path))
+    if not key:
+        _seen[p] = key
+        return
+    hit = _status_cache.get(p)
+    _seen[p] = (key, hit is None or now - hit.checked_at >= TTL)
+
+
+def unreadable(path: str | Path) -> None:
+    """A read found no checkout at ``path``: its baseline, until it is back."""
+    _record(path, None, 0.0)
+
+
+def observed(path: str | Path) -> tuple | None:
+    """The stamp, as ``stamp`` gives it, that the last status read of ``path``
+    (``known`` or ``cached_status``) validated its entry with, at that read's own
+    time. A baseline for the next look: a git file that moved since, or a safety
+    look that came due after that read, reads as a change. None for an unreadable
+    checkout, and _PENDING when there is no validated observation."""
+    return _seen.get(str(Path(path)), _PENDING)
 
 
 def counted(path: str | Path, base: str) -> tuple[tuple[str, str | None, str | None], git.Status] | None:

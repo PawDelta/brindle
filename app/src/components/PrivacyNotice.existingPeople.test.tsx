@@ -15,7 +15,7 @@ it.each([
     enabled: false, active_ping: false, consent_required: true,
   };
   const client = new FakeDaemon({ activePing: status }).client();
-  const notice = <PrivacyNotice client={client} onOpenPolicy={() => {}} />;
+  const notice = <PrivacyNotice client={client} />;
   const first = render(notice);
   expect(await screen.findByRole("status")).toBeTruthy();
   first.unmount();
@@ -40,7 +40,7 @@ it("leaves asking about another policy version than its own to the terminal", as
     ...activePingStatus, notice_seen: true, notice_due: true, policy_version: "2099-01-01",
     enabled: false, active_ping: false, consent_required: true,
   } });
-  render(<PrivacyNotice client={daemon.client()} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={daemon.client()} />);
   await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
   expect(screen.queryByRole("status")).toBeNull();
 });

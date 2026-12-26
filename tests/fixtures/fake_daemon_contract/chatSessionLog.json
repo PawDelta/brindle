@@ -1,0 +1,86 @@
+{
+ "method": "GET",
+ "path": "/chat/sessions/{owner}/{device}/{session}/log",
+ "route": "chatSessionLog",
+ "shape": {
+  "fields": {
+   "events": {
+    "items": {
+     "fields": {
+      "content": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "masked": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "seq": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "stop_reason": {
+       "optional": true,
+       "types": [
+        "string"
+       ]
+      },
+      "ts": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "type": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "v": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "head": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "more": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "read_only": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

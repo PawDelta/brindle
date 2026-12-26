@@ -53,7 +53,7 @@ function MediaDraft({ batch, draft, client, refresh }: Connection & { batch: str
             onChange={(event) => setEdit(event.target.value)} />
         </div>
       )}
-      {error && <p role="alert" className="text-sap">{error}</p>}
+      {error && <p role="alert" className="text-fail">{error}</p>}
       <div className="iq-acts">
         {edit === null ? <>
           <button type="button" className="btn btn-primary text-xs" disabled={busy} onClick={() => void act("media-approve")}>Approve</button>

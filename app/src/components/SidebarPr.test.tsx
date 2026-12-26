@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonClient } from "../api/client";
 import type { GoalDTO } from "../api/schema";
@@ -39,7 +39,7 @@ it("renders the goal DTO's externally opened PR under its supervisor", async () 
   const line = await screen.findByTestId("session-pr");
   expect(line.textContent).toBe("PR #458 · Ready to merge");
   expect(line.closest('[data-testid="tree-session-sup1"]')).toBeTruthy();
-  fireEvent.click(line);
+  fireEvent.click(within(line).getByRole("button"));
   await waitFor(() => expect(openUrl).toHaveBeenCalledWith(goal.pr_url));
   sync.stop();
 });

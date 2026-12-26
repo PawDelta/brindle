@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import type { DaemonClient } from "../../api/client";
 import type { SessionDTO } from "../../api/schema";
 import { LoadingButton } from "../../components/LoadingButton";
-import { Dot, type DotTone } from "../../components/Sidebar";
+import { StateMark, stateAppearance } from "../../components/StateMark";
 import { CheckIcon, ChevronDownIcon } from "../../components/icons";
 import { isPaused } from "../../store/overview";
 import { useStore } from "../../store/useStore";
@@ -22,7 +22,6 @@ export type SendHow = "n" | "p";
 export const sessionLabel = (s: SessionDTO) => s.name || s.goal || "Untitled session";
 
 const said: Record<string, string> = { processing: "Working", waiting: "Waiting for you", idle: "Ready to continue", failed: "Needs attention" };
-const tones: Record<string, DotTone> = { processing: "work", waiting: "wait", idle: "idle", failed: "fail" };
 
 export function SendButton({ client, repo, project, sessions, busy, disabled, onSend, onOpen, onResume }: {
   client: DaemonClient;
@@ -106,7 +105,7 @@ export function SendButton({ client, repo, project, sessions, busy, disabled, on
           busy={busy}
           disabled={busy || disabled}
           aria-keyshortcuts="Meta+Enter"
-          className={`inline-flex h-full items-center gap-2 pl-3 pr-2.5 text-[13px] font-medium tracking-[-0.005em] hover:bg-pass/10 focus-visible:relative focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-branch disabled:cursor-not-allowed disabled:opacity-45 ${others ? "rounded-l-[3px]" : "rounded-[3px]"}`}
+          className={`inline-flex h-full items-center gap-2 pl-3 pr-2.5 text-[13px] font-medium tracking-[-0.005em] hover:bg-pass/10 focus-visible:relative focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-2 disabled:cursor-not-allowed disabled:opacity-45 ${others ? "rounded-l-[3px]" : "rounded-[3px]"}`}
         >
           Send
           <kbd className="font-sans text-[11px] font-medium tracking-[0.06em] opacity-[var(--dim)]" aria-hidden>
@@ -117,7 +116,7 @@ export function SendButton({ client, repo, project, sessions, busy, disabled, on
           <button
             ref={chevron}
             type="button"
-            className={`grid w-6 place-items-center rounded-r-[3px] border-l border-pass/26 hover:bg-pass/10 focus-visible:relative focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-branch disabled:cursor-not-allowed disabled:opacity-45 ${open ? "bg-pass/20" : ""}`}
+            className={`grid w-6 place-items-center rounded-r-[3px] border-l border-pass/26 hover:bg-pass/10 focus-visible:relative focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-2 disabled:cursor-not-allowed disabled:opacity-45 ${open ? "bg-here" : ""}`}
             aria-label="Other ways to start"
             aria-haspopup="menu"
             aria-expanded={open}
@@ -185,7 +184,7 @@ function Row({ role, checked, disabled, mark, title, detail, end, onClick }: {
       className={`flex w-full items-start gap-2.5 rounded-[var(--r)] px-2.5 py-[7px] text-left text-[13px] text-ink outline-none hover:bg-surface-2 focus-visible:bg-surface-2 disabled:opacity-45 ${checked ? "bg-surface-2" : ""}`}
       onClick={onClick}
     >
-      <span className="mt-1 flex w-3 shrink-0 justify-center text-pass" aria-hidden>
+      <span className="mt-1 flex w-3 shrink-0 justify-center text-ink" aria-hidden>
         {mark}
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
@@ -208,13 +207,14 @@ function SessionRow({ client, repo, session, onClick }: { client: DaemonClient; 
   const { passed, total } = completion(goal?.milestones);
   const paused = isPaused(session);
   const status = paused ? "Paused" : (said[session.status] ?? session.status.replaceAll("_", " "));
+  const appearance = stateAppearance(paused ? "paused" : session.status);
   return (
     <Row
       role="menuitem"
-      mark={<Dot tone={paused ? "paused" : (tones[session.status] ?? "idle")} className="mt-0.5" />}
+      mark={<StateMark mark={appearance.mark} fraction={appearance.fraction} label={appearance.mark !== "none" ? status : undefined} className="mt-0.5" />}
       title={`${paused ? "Resume" : "Open"} ${sessionLabel(session)}`}
       detail={
-        <span data-state={paused ? "paused" : session.status}>
+        <span className={appearance.wordClass} data-state={paused ? "paused" : session.status}>
           {status}
           {total > 0 && ` · ${passed} of ${total} milestones complete`}
         </span>

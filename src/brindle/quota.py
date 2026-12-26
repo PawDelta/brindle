@@ -23,11 +23,11 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from brindle import filelock, subscription_usage
@@ -89,6 +89,8 @@ class Window:
     name: str | None = None    # a cap on one model ("Fable"); None for the plan's own window
     overage: bool = False      # optional paid overage (extra_usage / credits): serves work when included is full
     held: bool = False         # a recorded limit kept on its model only (``note_success``), not a reading
+    # None inherits the snapshot's acquisition time. Stored readings retain their own event time.
+    observed_at: float | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -100,6 +102,120 @@ class Quota:
     source: str = ""
     overage_unlimited: bool = False
     overage_reset: bool = False
+
+
+@dataclass(frozen=True)
+class WindowForecast:
+    scope: str
+    used: float
+    observed_at: float
+    resets_at: float | None
+    projected_percent: float | None
+    exhausts_at: float | None
+    remaining_per_day: float | None
+    confident: bool
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class Forecast:
+    provider: str
+    model: str | None
+    state: Literal["unknown", "on_track", "shortfall", "limited"]
+    windows: list[WindowForecast]
+    governing_window: str | None
+    next_expiry: float | None
+
+
+def forecast(quota: Quota, *, model: str | None = None, now: float | None = None) -> Forecast:
+    """Forecast applicable windows of the scoped subscription reading at one instant."""
+    from brindle import provider_health
+
+    now = time.time() if now is None else now
+    q = _live(quota.provider, replace(quota), now)
+    serving, _, buffered = effective_windows(q, now=now)
+    caps = [w for w in q.windows if provider_health._window_applies(w, model)]
+    applicable = serving + caps
+    scopes = [w.name or ("overage" if w.overage else "plan") for w in applicable]
+    windows = [_project_window(w, scope if scopes.count(scope) == 1 else f"{scope} {window_short(w.minutes)}",
+                               q.updated_at, now) for w, scope in zip(applicable, scopes)]
+    binding = windows[len(serving):] if buffered else windows
+    if buffered:
+        windows[:len(serving)] = [replace(w, reason="overage_available") for w in windows[:len(serving)]]
+    short = [w for w in binding if w.exhausts_at is not None]
+    governing = None
+    expiries = [w.resets_at for w in q.windows if w.resets_at and w.resets_at > now]
+    expiries.extend(w.observed_at + CLAUDE_FRESH_SECONDS for w in windows
+                    if w.observed_at + CLAUDE_FRESH_SECONDS > now)
+    health = provider_health._windows_state(q.provider, model, now, q)
+    if q.limited_until and q.limited_until > now:
+        state = "limited"
+        expiries.append(q.limited_until)
+    elif health and health.state == provider_health.LIMITED:
+        state = "limited"
+        governing = next((w.scope for w in binding if w.used >= 100 and w.resets_at == health.until), None)
+    elif short:
+        state = "shortfall"
+        governing = min(short, key=lambda w: w.exhausts_at).scope
+    elif binding and all(w.confident for w in binding):
+        state = "on_track"
+        governing = max(binding, key=lambda w: w.projected_percent).scope
+    else:
+        state = "unknown"
+    return Forecast(q.provider, model, state, windows, governing, min(expiries, default=None))
+
+
+def account_scope(scope: str) -> bool:
+    """Whether a forecast window's ``scope`` (``forecast`` names it) is the
+    account's own window, not a cap on one model."""
+    return scope.split()[0] in ("plan", "overage")
+
+
+def _project_window(w: Window, scope: str, updated_at: float, now: float) -> WindowForecast:
+    observed = updated_at if w.observed_at is None else w.observed_at
+    reset = _number(w.resets_at)
+    minutes = _number(w.minutes)
+    measured = WindowForecast(scope, w.used, observed, reset, None, None, None, False, "unavailable")
+    if (w.held or _number(observed) is None or observed <= 0 or observed > now
+            or _number(w.used) is None or not 0 <= w.used <= 100
+            or reset is None or reset <= now or minutes is None or minutes <= 0):
+        return measured
+    if now - observed >= CLAUDE_FRESH_SECONDS:
+        return replace(measured, reason="stale")
+    duration = minutes * 60
+    start = reset - duration
+    elapsed = observed - start
+    if not 0 < elapsed < duration:
+        return measured
+    if elapsed < 15 * 60 or elapsed < duration / 10:
+        return replace(measured, reason="early")
+    scaled_usage = w.used * duration
+    projected = scaled_usage / elapsed
+    exhaustion = start + duration * 100 / projected if scaled_usage > 100 * elapsed else None
+    budget = (100 - w.used) * 86400 / (reset - observed)
+    return WindowForecast(scope, w.used, observed, reset, projected, exhaustion, budget, True, None)
+
+
+def forecast_order(order: list[str], forecasts: dict[str, Forecast], costs: dict[str, float]) -> list[str]:
+    """Reorder forecastable automatic candidates in their existing slots, after policy and pins."""
+    budgets = {}
+    for name in order:
+        f = forecasts.get(name)
+        if f and f.state == "shortfall":
+            budgets[name] = min(w.remaining_per_day for w in f.windows
+                                if w.exhausts_at is not None and w.remaining_per_day is not None
+                                and w.reason != "overage_available")
+    if not budgets:
+        return order
+    known = [n for n in order if n in budgets or (n in forecasts and forecasts[n].state == "on_track")]
+    ranked = [n for n in known if n not in budgets]
+    for budget in sorted(set(budgets.values()), reverse=True):
+        group = [n for n in budgets if budgets[n] == budget]
+        if all(n in costs for n in group):
+            group.sort(key=costs.__getitem__)
+        ranked.extend(group)
+    replacements = iter(ranked)
+    return [next(replacements) if n in known else n for n in order]
 
 
 def path() -> Path:
@@ -244,6 +360,7 @@ def _record_entry(provider: str, key: str, windows: list[Window] | None, now: fl
         ser_windows = [
             {
                 "used": w.used, "resets_at": w.resets_at, "minutes": w.minutes, "name": w.name,
+                "observed_at": w.observed_at if w.observed_at is not None else (now if read_at is None else read_at),
                 **({"overage": True} if w.overage else {}),
             }
             for w in windows if not w.held
@@ -479,7 +596,7 @@ def _apply_success(e: dict, began_at: float, model: str | None, now: float, *,
 def _from_entry(provider: str, e: dict) -> Quota:
     windows = [Window(float(w["used"]), _number(w.get("resets_at")), w.get("minutes"),
                       w.get("name") if isinstance(w.get("name"), str) else None,
-                      bool(w.get("overage")))
+                      bool(w.get("overage")), observed_at=_number(w.get("observed_at")) or 0.0)
                for w in e.get("windows", []) if isinstance(w, dict) and _number(w.get("used")) is not None]
     return Quota(provider, windows, _number(e.get("limited_until")),
                  _number(e.get("updated_at")) or 0.0, str(e.get("source") or ""),
@@ -512,7 +629,7 @@ def _live(provider: str, q: Quota, now: float) -> Quota:
                 continue
         elif now - q.updated_at > CLAUDE_FRESH_SECONDS:
             continue
-        if stale_claude:
+        if stale_claude and not w.held:
             continue
         live.append(w)
     q.windows = live
@@ -1574,6 +1691,8 @@ def _codex_rollout_state(
                 event_base = prev if prev is not None else now
                 observed[event_id] = event_base
             w_list, lim, is_cap, ov_unlim = _parse_codex_rate_limits(limits, now, event_base=event_base)
+            for w in w_list:
+                w.observed_at = event_base
             if is_cap:
                 for w in w_list:
                     if w.name and w.name not in model_caps:

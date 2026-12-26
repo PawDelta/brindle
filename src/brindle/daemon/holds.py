@@ -422,7 +422,7 @@ async def register(request: Request) -> JSONResponse:
         if not store.register(*fields, float(hold_until), keepable=False):
             return JSONResponse({"error": {"code": "conflict", "message": "resend wait unavailable"}}, 409)
         return JSONResponse({"held": True})
-    # Checked last: the awaits above are where the app may have just gone. A request
+    # Checked last: the await above is where the app may have just gone. A request
     # the supervisor answers first needs no app until it is the person's (wait).
     if supervise_until is None and not events.connected:
         return JSONResponse({"error": {"code": "no_app", "message": "no app is connected to answer"}}, 503)
@@ -432,6 +432,33 @@ async def register(request: Request) -> JSONResponse:
         return JSONResponse({"error": {"code": "conflict", "message": "already held, or too many holds"}}, 409)
     hold = HOLDS.held(fields[0], fields[1])
     return JSONResponse({"held": True, "joined": bool(hold and hold.joined)})
+
+
+async def chat_verb(request: Request) -> JSONResponse:
+    """A Team chat verb (brindle.chat_verbs) for the agent it runs under, by its processes' ancestry."""
+    from brindle import chat_verbs
+    from brindle.daemon import peer
+    from brindle.db import DB
+
+    body = await _body(request)
+    agent_id = _str(body, "agent_id") or ""
+    args = body.get("args") if isinstance(body.get("args"), dict) else {}
+    pid = request.scope.get(peer.PEER_PID)
+    if pid is None or agent_id not in await asyncio.to_thread(peer.caller_agents, pid):
+        return JSONResponse({"error": {"code": "forbidden", "message": "a verb runs only for its own agent"}}, 403)
+
+    def run() -> str:
+        db = DB()       # on the thread that uses it
+        try:
+            return chat_verbs.run(db, agent_id, request.path_params["verb"], args)
+        finally:
+            db.conn.close()
+    try:
+        return JSONResponse({"text": await asyncio.to_thread(run)})
+    except chat_verbs.VerbError as e:
+        return JSONResponse({"error": {"code": "refused", "message": str(e)}}, 409)
+    except (ValueError, TypeError) as e:
+        return JSONResponse({"error": {"code": "invalid", "message": str(e)[:300]}}, 400)
 
 
 async def wait(request: Request) -> JSONResponse:
@@ -510,6 +537,7 @@ async def app_presence(request: Request) -> JSONResponse:
 ROUTES = [
     Route(PREFIX, register, methods=["POST"]),
     Route(PREFIX + "/app", app_presence, methods=["POST"]),
+    Route(PREFIX + "/chat/{verb}", chat_verb, methods=["POST"]),
     Route(PREFIX + "/{id}/wait", wait, methods=["POST"]),
     Route(PREFIX + "/{id}/end", end, methods=["POST"]),
     Route(PREFIX + "/{id}/ack", ack, methods=["POST"]),
@@ -701,3 +729,35 @@ class Holder:
 
     def end(self) -> None:
         call(f"{PREFIX}/{self.request_id}/end", {"nonce": self.nonce}, timeout=5.0)
+
+
+class LocalHolder(Holder):
+    """A hold the daemon itself asks for, on a thread of its own (a supervisor's Team chat file): taken
+    in this process. The hold routes take one only from a process under the agent's pane (``register``),
+    which the daemon never is; that check stays for every caller from outside."""
+
+    def register(self, hold_until: float, supervise_until: float | None = None, join_key: str | None = None, *,
+                 keepable: bool = True) -> bool:
+        from brindle.daemon import events
+
+        if supervise_until is None and not events.connected:
+            return False
+        if not HOLDS.register(self.agent_id, self.request_id, self.digest, self.nonce, hold_until,
+                              supervise_until, join_key, keepable=keepable):
+            return False
+        hold = HOLDS.held(self.agent_id, self.request_id)
+        self.joined = bool(hold and hold.joined)
+        return True
+
+    def wait(self, seconds: float) -> tuple[bool, str | None]:
+        from brindle.daemon import events
+
+        hold = HOLDS.held(self.agent_id, self.request_id)
+        if (hold is not None and not hold.released and not hold.supervised(HOLDS.clock())
+                and not events.connected):
+            self.end()      # as the wait route: no app to show it in
+            return False, None
+        return asyncio.run(HOLDS.wait(self.request_id, self.nonce, seconds))
+
+    def end(self) -> None:
+        HOLDS.end(self.request_id, self.nonce)

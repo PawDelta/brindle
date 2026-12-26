@@ -1,0 +1,19 @@
+{
+ "method": "POST",
+ "path": "/chat/slack/users/link",
+ "route": "chatSlackLinkUser",
+ "shape": {
+  "fields": {
+   "url": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

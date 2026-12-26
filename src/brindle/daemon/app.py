@@ -27,6 +27,7 @@ from brindle.daemon.launch_env import ROUTES as LAUNCH_ENV_ROUTES
 from brindle.daemon.pty_view import pty_view
 from brindle.daemon.routes_active_ping import ROUTES as ACTIVE_PING_ROUTES
 from brindle.daemon.routes_actions import ROUTES as ACTIONS
+from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.daemon.routes_goal import ROUTES as GOAL_ROUTES
 from brindle.daemon.routes_jobs import ROUTES as JOB_ROUTES
 from brindle.daemon.routes_org_permissions import ROUTES as ORG_PERMISSION_ROUTES
@@ -55,6 +56,7 @@ async def meta(request: Request) -> JSONResponse:
         "airgap": airgap.enabled(),
         "pty_view": True,       # WS /v1/pty_view: the Windows app's WSL bridge
         "visuals": visuals.enabled(),   # the visuals capability: the app shows the feature only when on
+        "plan_parts": True,              # ownership/parts routes are registered by this daemon
         "model_choice_input_terms": model_choice.input_terms(),
         "chat": chat.SUPPORTED,   # the session message box: the app shows it only when on (the chat routes send and queue)
         "resuming": getattr(request.app.state, "resuming", False),
@@ -159,7 +161,8 @@ ROUTES = [Route("/v1/meta", meta), Route("/v1/engine/restart", restart_engine, m
           Route("/v1/sessions/attached", session_attached, methods=["POST"]),
           *routes_read.ROUTES, *ACTIVE_PING_ROUTES, *JOB_ROUTES,
           WebSocketRoute("/v1/events", events), WebSocketRoute("/v1/pty_view", pty_view),
-          *__import__("brindle.daemon.routes_theme", fromlist=["ROUTES"]).ROUTES, *__import__("brindle.daemon.routes_profile", fromlist=["ROUTES"]).ROUTES,*__import__("brindle.daemon.routes_media", fromlist=["ROUTES"]).ROUTES, *GOAL_ROUTES, *ACTIONS, *HOLD_ROUTES, *LAUNCH_ENV_ROUTES, *ORG_PERMISSION_ROUTES, *VISUAL_ROUTES]
+          *__import__("brindle.daemon.routes_theme", fromlist=["ROUTES"]).ROUTES, *__import__("brindle.daemon.routes_profile", fromlist=["ROUTES"]).ROUTES,*__import__("brindle.daemon.routes_media", fromlist=["ROUTES"]).ROUTES, *GOAL_ROUTES, *ACTIONS, *HOLD_ROUTES, *LAUNCH_ENV_ROUTES, *ORG_PERMISSION_ROUTES, *VISUAL_ROUTES,
+          *CHAT_ROUTES]
 
 
 class Deadlines:

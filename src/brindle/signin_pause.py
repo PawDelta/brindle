@@ -35,13 +35,16 @@ AWS account and role, GCP project, Azure subscription), never tokens.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import threading
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 
 from brindle import agents, company_identity, company_login, config, filelock, private_file
 
@@ -57,13 +60,15 @@ ROUTED = CLOUD_ROUTES + ("gateway",)   # routes whose env, not the person's sign
 NO_IDENTITY = "paused at sign-out; resume it yourself once you've checked the account"
 
 _last = 0.0
-_cloud: dict[str, tuple[tuple, "Check"]] = {}   # route -> (fingerprint, determined answer)
+_cloud: dict[str, tuple[tuple, "Check", tuple | None]] = {}  # route -> (fingerprint, answer, access stamp)
+_verified_claude: tuple[float | None, str, str | None, object, tuple] | None = None
 
 
 def reset() -> None:
-    global _last
+    global _last, _verified_claude
     _last = 0.0
     _cloud.clear()
+    _verified_claude = None
 
 
 @dataclass
@@ -214,23 +219,118 @@ def check(provider: str, cache: bool = False) -> tuple[Check, bool] | None:
         return _from(company_identity.codex_identity(cache)), False
     if provider != "claude":
         return None
+    from brindle import provider_homes
+    from brindle.pro import auth
+
+    global _verified_claude
+    default_home = "claude" not in provider_homes._agent_home.get()
+    signin = auth.signin_generation_or_none()
     org_id, claude, enforce = _claude_setup(company_identity._setup())
     route = claude.route if claude is not None else None
     if route == "gateway":
+        if default_home:
+            _verified_claude = None
         return None
-    key = None
-    if route in CLOUD_ROUTES:
-        key = (org_id, route, company_identity._fingerprint(route))
+    cloud = company_identity._fingerprint(route) if route in CLOUD_ROUTES else None
+    stamp = _claude_stamp(org_id, claude, signin, cloud) if default_home else None
+    key = hit = None
+    if cloud is not None:
+        key = (org_id, route, cloud)
         hit = _cloud.get(route)
-        if hit and hit[0] == key:
-            return hit[1], enforce
-    res = _from(company_identity.claude_identity(org_id, claude, cache))
-    if key is not None:
-        if res.kind == "undetermined":
-            _cloud.pop(route, None)
-        else:
-            _cloud[route] = (key, res)
+    # A fresh check with available access inputs needs a probe bound
+    # to those inputs. Cache-enabled callers can still use the cloud answer.
+    if hit and hit[0] == key and (cache or stamp is None or hit[2] == stamp):
+        res = hit[1]
+        verified = stamp is not None and hit[2] == stamp
+    else:
+        probe = company_identity._probe_ran.set(False)
+        try:
+            res = _from(company_identity.claude_identity(org_id, claude, cache))
+            verified = not cache or company_identity._probe_ran.get() is True
+        finally:
+            company_identity._probe_ran.reset(probe)
+        if verified and stamp is not None:
+            live_cloud = company_identity._fingerprint(route) if cloud is not None else None
+            verified = stamp == _claude_stamp(org_id, claude, auth.signin_generation_or_none(), live_cloud)
+        if key is not None:
+            if res.kind == "undetermined":
+                _cloud.pop(route, None)
+            else:
+                _cloud[route] = (key, res, stamp if verified else None)
+    if default_home and verified:
+        # Cache-enabled checks can publish when they actually ran the login
+        # probe. An older CLI answer may predate the files we just inspected.
+        observation = None
+        account = stamp[0] if stamp is not None else None
+        if (res.kind == "ok" and res.ident and res.ident != "claude org none" and stamp is not None
+                and (account is None or company_identity.matches(f"org:{account[1]}", res.ident))):
+            # A stable OAuth account can carry a prior CLI proof across idle
+            # periods. Without an account ID, the CLI proof must stay recent.
+            expires = time.monotonic() + company_identity.CACHE_SECONDS
+            if account and account[0]:
+                expires = None
+            observation = (expires, res.ident, org_id, claude, stamp)
+        _verified_claude = observation
+    elif (default_home and (observed := _verified_claude)
+          and (res.kind != "ok" or not company_identity.matches(observed[1], res.ident))):
+        _verified_claude = None
     return res, enforce
+
+
+def _claude_stamp(org_id: str | None, claude, signin: str | None, cloud: str | None) -> tuple | None:
+    from brindle import cloud_credential, provider_homes, providers, subscription_usage
+    from brindle.pro import team_policy
+
+    if signin is None:
+        return None
+    home = provider_homes.home("claude")
+    files = [config.user_config_path(), providers._invalidation_file(), providers._invalidation_file("claude"),
+             *providers.managed_settings_paths()]
+    account = None
+    if cloud is None:
+        # An unfinished login still uses the existing home. A confirmed
+        # switch changes the markers, so it invalidates the earlier proof.
+        started, signed_in, signed_out = (home / marker for marker in (
+            provider_homes.LOGIN_STARTED, provider_homes.SIGNED_IN, provider_homes.SIGNED_OUT))
+        if signed_out.exists():
+            return None
+        isolated = signed_in.exists()
+        credentials = home if isolated else provider_homes.source("claude")
+        global_dir = home if isolated else Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home())
+        files += [started, signed_in, signed_out, credentials / ".credentials.json", credentials / "settings.json"]
+        override = any(os.environ.get(name) for name in (
+            "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"))
+        public_identity = subscription_usage.identity_from_config(global_dir / ".claude.json")
+        if public_identity and not override:
+            account = tuple(json.loads(public_identity))
+    if org_id is not None:
+        files.append(team_policy.cache_path(org_id))
+    route = claude.route if claude is not None else None
+    if route == "bedrock" and getattr(claude, "federated", False):
+        files.append(cloud_credential.aws_cache_path(org_id))
+    env = sorted((k, v) for k, v in os.environ.items()
+                 if k.startswith(("CLAUDE_", "ANTHROPIC_", "AWS_", "AZURE_", "GOOGLE_", "CLOUDSDK_")))
+    return account, signin, tuple(company_identity._stat_files(files)), cloud, hashlib.sha256(repr(env).encode()).digest()
+
+
+def verified_claude_identity() -> str | None:
+    """The last verified Claude identity while its sign-in inputs still match.
+
+    A miss or an invalidated answer stays unknown without running a probe.
+    """
+    from brindle.pro import auth
+
+    observed = _verified_claude
+    if observed is None:
+        return None
+    expires, ident, org_id, claude, stamp = observed
+    if expires is not None and time.monotonic() >= expires:
+        return None
+    route = claude.route if claude is not None else None
+    cloud = company_identity._fingerprint(route) if route in CLOUD_ROUTES else None
+    if stamp == _claude_stamp(org_id, claude, auth.signin_generation_or_none(), cloud) and _verified_claude is observed:
+        return ident
+    return None
 
 
 def _claude_setup(got) -> tuple[str | None, object, bool]:
@@ -255,9 +355,36 @@ def _from(ident) -> Check:
     return Check("ok", ident=ident.ident, problem=ident.problem, line=ident.line)
 
 
+_reads: ContextVar[dict | None] = ContextVar("signin_pause_reads", default=None)
+
+
+@contextlib.contextmanager
+def reading(*, fresh: bool = False):
+    """Share the recorded identities, and whether each is the one signed in
+    now (``identity_lock``), among the agents one rendering shows: the state
+    file holds every agent ever launched, and was read for each one shown.
+    The next rendering asks again. ``fresh``: share nothing within, whatever
+    the caller holds (a check right before a write)."""
+    token = _reads.set(None if fresh else {})
+    try:
+        yield
+    finally:
+        _reads.reset(token)
+
+
+def shared(key, ask):
+    """``ask()``, or what it answered for ``key`` earlier in this ``reading``."""
+    memo = _reads.get()
+    if memo is None:
+        return ask()
+    if key not in memo:
+        memo[key] = ask()
+    return memo[key]
+
+
 def recorded_identity(agent_id: str) -> str | None:
     """The identity (an id, never a token) ``agent_id`` launched under, if recorded."""
-    got = _load()["identity"].get(agent_id)
+    got = shared("identity", lambda: _load()["identity"]).get(agent_id)
     return got if isinstance(got, str) and got else None
 
 

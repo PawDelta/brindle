@@ -6,7 +6,6 @@ import { reportFunnelStep, sendActivePingOnOpen, sendActivePingOnUse, type Activ
 import { DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
 import { Privacy } from "../screens/Settings/Privacy";
-import { PrivacyPolicy } from "../screens/Settings/PrivacyPolicy";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { activePingStatus } from "../test/fixtures";
 import { PrivacyNotice } from "./PrivacyNotice";
@@ -106,7 +105,7 @@ it("resumes the daily ping after a notice held it and hides the notice on dismis
   expect(noticeSeenAtSend).toEqual([false]);
 
   // Strict Mode replays the notice's effects, as the app's development build does.
-  render(<StrictMode><PrivacyNotice client={client} onOpenPolicy={() => {}} /></StrictMode>);
+  render(<StrictMode><PrivacyNotice client={client} /></StrictMode>);
 
   const dismiss = await screen.findByRole("button", { name: "Dismiss" });
   await advanceFrames();
@@ -127,14 +126,14 @@ it.each([
   const { client } = daemon(true, optIn ? {
     enabled: false, active_ping: false, consent_required: true, consent: null, notice_due: undefined,
   } : {});
-  await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
+  await act(async () => { render(<PrivacyNotice client={client} />); });
 
   expect(screen.queryByRole("status")).toBeNull();
 });
 
 it("shows nothing and records nothing while the ping is off", async () => {
   const { client, recorded, noticeSeenAtSend } = daemon(false, { enabled: false });
-  await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
+  await act(async () => { render(<PrivacyNotice client={client} />); });
 
   expect(screen.queryByRole("status")).toBeNull();
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
@@ -144,7 +143,7 @@ it("records the notice and consent on a fresh regional install without pinging b
   const { client, status, recorded, noticeSeenAtSend } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true, consent: null, usage_stats: false,
   });
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   const turnOn = await screen.findByRole("button", { name: "Turn on" });
   await advanceFrames();
   expect(status.consent).toBeNull();
@@ -163,7 +162,7 @@ it("keeps a pending Turn on click through a reread on return to the app", async 
   });
   let release = () => {};
   pauseCountUpdate(() => new Promise((resolve) => { release = resolve; }));
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   const turnOn = await screen.findByRole("button", { name: "Turn on" });
   await act(async () => { fireEvent.click(turnOn); });
   const requests = vi.spyOn(client, "activePing");
@@ -190,7 +189,7 @@ it.each([
   const { client, status, noticeSeenAtSend } = daemon(false, {
     enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
   }, { code, message: daemonMessage });
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   const banner = await screen.findByRole("status");
   if (optIn) {
     await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: "Turn on" })); });
@@ -212,7 +211,7 @@ it.each([
   const { client, recorded, noticeSeenAtSend } = daemon(false, {
     notice_in_terminal: true, enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
   });
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   await act(async () => {});
   await advanceFrames();
   expect(screen.queryByRole("status")).toBeNull();
@@ -221,7 +220,7 @@ it.each([
 
 it("holds the notice while the sign-in keeps changing, and shows it once the app comes forward settled", async () => {
   const { client, status } = daemon(false, { notice_held: true });
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   await act(async () => {});
   expect(screen.queryByRole("status")).toBeNull();
   // The sign-in settled on an account that never saw it.
@@ -234,7 +233,7 @@ it("saves a decline locally and in the engine without acknowledging the policy",
   const { client, status, recorded, declines } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true, notice_due: true,
   });
-  const notice = () => <PrivacyNotice client={client} onOpenPolicy={() => {}} />;
+  const notice = () => <PrivacyNotice client={client} />;
   const first = render(notice());
   const decline = await screen.findByRole("button", { name: "No thanks" });
   await advanceFrames();
@@ -260,7 +259,7 @@ it("keeps the notice hidden if the CLI switched the count off on this install", 
   const { client, recorded } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true, notice_due: false,
   });
-  await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
+  await act(async () => { render(<PrivacyNotice client={client} />); });
   expect(screen.queryByRole("status")).toBeNull();
   expect(recorded).toEqual([]);
 });
@@ -269,7 +268,7 @@ it("shows the unseen notice when the CLI turns counting on after an app decline"
   const { client, status, recorded } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true, notice_due: true,
   });
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   const decline = await screen.findByRole("button", { name: "No thanks" });
   await act(async () => { fireEvent.click(decline); });
   status.notice_due = true;
@@ -288,13 +287,13 @@ it("keeps the opt-in choice visible when a decline fails to save", async () => {
     enabled: false, active_ping: false, consent_required: true,
   });
   failDecline();
-  const first = render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  const first = render(<PrivacyNotice client={client} />);
   fireEvent.click(await screen.findByRole("button", { name: "No thanks" }));
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(screen.getByRole("button", { name: "No thanks" })).toHaveProperty("disabled", false);
   first.unmount();
 
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   expect(await screen.findByRole("button", { name: "No thanks" })).toBeTruthy();
 });
 
@@ -302,7 +301,7 @@ it("allows a later Settings opt-in after a saved decline", async () => {
   const { client, status, noticeSeenAtSend } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true,
   });
-  render(<><PrivacyNotice client={client} onOpenPolicy={() => {}} /><Privacy client={client} /></>);
+  render(<><PrivacyNotice client={client} /><Privacy client={client} /></>);
   const decline = await screen.findByRole("button", { name: "No thanks" });
   await act(async () => { fireEvent.click(decline); });
   await sendActivePingOnUse(client);
@@ -348,7 +347,7 @@ it("distinguishes a failed migration read from a failed decline write", async ()
   localStorage.setItem("brindle.privacy.declinedPolicy", privacyPolicy.version);
   const { client, failRead, declines } = daemon(false);
   failRead();
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   expect((await screen.findByRole("alert")).dataset.state).toBe("load-failed");
   expect(declines()).toBe(0);
 });
@@ -359,7 +358,7 @@ it("keeps a legacy decline and pauses app reports until the engine can migrate i
   const { client, status, declines, noticeSeenAtSend, openedWithCountOn } = daemon(true, {
     supports_legacy_decline: undefined,
   });
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   expect((await screen.findByRole("alert")).dataset.state).toBe("engine-upgrade-required");
 
   await Promise.all([
@@ -400,13 +399,13 @@ it.each([
 
 it("records the notice once nothing covers it without pinging before use", async () => {
   const { client, recorded, noticeSeenAtSend } = daemon(false);
-  const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
+  const view = render(<PrivacyNotice client={client} covered />);
   await screen.findByRole("status");
   // The first-run walkthrough lies over it: not seen yet.
   await advanceFrames();
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
 
-  view.rerender(<PrivacyNotice client={client} covered={false} onOpenPolicy={() => {}} />);
+  view.rerender(<PrivacyNotice client={client} covered={false} />);
   await advanceFrames();
   expect([recorded, noticeSeenAtSend]).toEqual([[activePingStatus.policy_version], []]);
 });
@@ -416,7 +415,7 @@ it.each(["sheet", "menu", "popover"])("restarts notice exposure after an open %s
   const bounds = new DOMRect(0, 0, 100, 100);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(bounds);
   const layout = (open: boolean) => <>
-    <PrivacyNotice client={client} onOpenPolicy={() => {}} />
+    <PrivacyNotice client={client} />
     {open && (overlay === "sheet"
       ? <Sheet fixed label="Details" title="Details" onClose={() => {}}>Details</Sheet>
       : <div role={overlay === "menu" ? "menu" : undefined} data-popover={overlay === "popover" ? "" : undefined}>Details</div>)}
@@ -438,11 +437,11 @@ it.each(["sheet", "menu", "popover"])("restarts notice exposure after an open %s
 
 it("does not acknowledge a daemon policy newer than the one bundled in the app", async () => {
   const { client, status, recorded, noticeSeenAtSend } = daemon(false);
-  const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
+  const view = render(<PrivacyNotice client={client} covered />);
   await screen.findByRole("status");
   status.policy_version = "2027-01-15";       // the engine was upgraded while the notice was read
 
-  view.rerender(<PrivacyNotice client={client} covered={false} onOpenPolicy={() => {}} />);
+  view.rerender(<PrivacyNotice client={client} covered={false} />);
   await advanceFrames();
   expect(status.notice_seen).toBe(false);
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
@@ -452,7 +451,7 @@ it("does not acknowledge a daemon policy newer than the one bundled in the app",
 it("requires a continuous exposure while the app window is visible and focused", async () => {
   const { client, status } = daemon(false);
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  render(<PrivacyNotice client={client} />);
   await screen.findByRole("status");
   await advanceFrames();
   expect(status.notice_seen).toBe(false);
@@ -501,29 +500,23 @@ it.each(["environment_opt_out", "repo_airgap"])("turns the count off while %s bl
   expect(status.active_ping).toBe(false);
 });
 
-it("shows the disclosures for the new policy alongside its notice", async () => {
-  const { client, recorded } = daemon(false);
-  render(<><PrivacyNotice client={client} onOpenPolicy={() => {}} /><PrivacyPolicy initiallyOpen /></>);
-  await screen.findByRole("status");
-  await advanceFrames();
-  await waitFor(() => expect(recorded).toEqual([privacyPolicy.version]));
+it.each([
+  ["the notice", "privacy policy", PrivacyNotice],
+  ["Settings", "Privacy policy", Privacy],
+] as const)("opens the daemon's policy page from %s, or gives its address", async (_, name, Screen) => {
+  const { client, status } = daemon(false);
+  const openUrl = vi.fn(() => Promise.resolve());
+  render(<Screen client={client} openUrl={openUrl} />);
+  const link = await screen.findByRole("link", { name });
+  await act(async () => { fireEvent.click(link); });
 
-  const facts = {
-    "Active-install count": [/once a day per install/, /mac, linux, windows or other/, /major\.minor\.patch/, /first-use steps once each/, /deletes unsent steps/, /marked as staff/, /12 months/, /separate id/, /legitimate interest/, /DO_NOT_TRACK=1/, /worktrees/],
-    "Install records": [/pseudonymous/, /keyed hash/, /ISO week/, /random token \(rev\)/, /two separate days/, /25 months/, /35 days/, /42 to 43 days/, /reapply_forgets\.py/, /individual contributions cannot be removed/],
-    "Usage counts": [/on by default after the notice/, /brindle usage-stats on/, /sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run/, /two days of use/, /deduplication marker/, /12 days/, /deletes the local counts/, /150,000 sketch writes/, /40,000 updates a day to the daily totals for rolling 7- and 30-day counts/, /Sec-Fetch-Site/, /<5/, /fewest nonzero contributors/, /numerator or denominator/],
-    "Server logs": [/IP address, path and status for 90 days/, /omit the query string and user agent/, /mask share-link tokens/, /first-use step, usage and forget/, /legitimate interest/, /duplicate forwarding headers/, /us-east-1/, /controlled the address/, /only counts/, /own networks/, /AWS WAF/, /up to three hours/],
-  };
-  for (const [heading, expected] of Object.entries(facts)) {
-    const section = screen.getByText(heading, { selector: "summary" });
-    const text = section.closest("details")?.textContent;
-    for (const fact of expected) expect(text, heading).toMatch(fact);
-  }
-  const activeInstall = screen.getByText("Active-install count", { selector: "summary" }).closest("details")!;
-  expect(activeInstall.textContent).toContain(
-    "The background service accepts requests to record the notice, turn on the active-install count or usage counts, or record consent only from the brindle desktop app. It refuses those requests when it detects a coding agent.",
-  );
-  expect(activeInstall.textContent).toMatch(/in a terminal or in the desktop app.*engine running in WSL.*WSL terminal instead/);
-  const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
-  expect(within(changes).getByText(/What changed on December 2, 2026.*after a random delay/)).toBeTruthy();
+  expect(openUrl).toHaveBeenCalledWith(status.policy_url);
+  // It opened elsewhere: the notice stays until it is seen or dismissed.
+  expect(screen.getByRole("link", { name })).toBe(link);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(privacyPolicy.version).toBe(status.policy_version);
+
+  openUrl.mockRejectedValueOnce(new Error("no browser"));
+  await act(async () => { fireEvent.click(link); });
+  expect(screen.getByRole("alert").textContent).toContain(status.policy_url);
 });

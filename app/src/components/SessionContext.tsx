@@ -5,8 +5,8 @@
    PR, and at Done its Close session closes the session and moves on. There
    is no separate PR entry, so a Done goal never sits beside a
    PR banner. Nothing here about what waits
-   on the person either: that is the Inbox's (the entry at the sidebar's
-   top, the page in the main area). */
+   on the person either: that is the Inbox's (the rail's first
+   place, the page in the main area). */
 
 import { useContext, type CSSProperties } from "react";
 import type { DaemonClient } from "../api/client";
@@ -31,15 +31,17 @@ export interface SessionContextProps {
   refresh: () => Promise<void>;
   /* Opens the session's PR page in the system browser. */
   openUrl?: OpenUrl;
-  style?: CSSProperties;
+  /* The tallest it may get, in pixels (styles.css .side-context); with less to show it is shorter. */
+  split: number;
 }
 
-export function SessionContext({ session, route, navigate, openUrl, style }: SessionContextProps) {
+export function SessionContext({ session, route, navigate, openUrl, split }: SessionContextProps) {
+  const style = { "--split": `${split}px` } as CSSProperties;
   // No engine (a plain browser tab), or nothing selected: a quiet pane, and nothing asked for.
   const client = useContext(DaemonContext);
   if (!session || !client) {
     return (
-      <section className="flex min-h-0 flex-col overflow-auto px-s1 text-xs text-ink-3" aria-label="Session context" data-testid="session-context" style={style}>
+      <section className="flex min-h-0 flex-col overflow-auto px-s1 text-xs text-ink-3" aria-label="Session context" data-testid="session-context">
         <p className="py-1">{client ? "Pick a session below to see its goal and where it stands." : "No engine to show a session from."}</p>
       </section>
     );
@@ -47,7 +49,7 @@ export function SessionContext({ session, route, navigate, openUrl, style }: Ses
   return <Context key={session.root} client={client} session={session} route={route} navigate={navigate} openUrl={openUrl} style={style} />;
 }
 
-function Context({ client, session, route, navigate, openUrl, style }: Pick<SessionContextProps, "route" | "navigate" | "openUrl" | "style"> & { client: DaemonClient; session: SessionRef }) {
+function Context({ client, session, route, navigate, openUrl, style }: Pick<SessionContextProps, "route" | "navigate" | "openUrl"> & { client: DaemonClient; session: SessionRef; style: CSSProperties }) {
   const store = useStore();
   const feed = useSessions();
   const { root, repo } = session;
@@ -116,7 +118,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
               />
             ) : (
               <>
-                <SessionGoal key={`${repo}:${root}:${row?.request}`} text={row?.request || goal?.goal || row?.goal} title={row?.name || goal?.goal || row?.goal || undefined} className={`w-full ${row?.name ? "block truncate" : "line-clamp-2 break-words"} text-left text-[13px] font-medium ${here ? "text-ink" : "text-ink/90 hover:text-ink"}`} onOpen={onOpen}>
+                <SessionGoal key={`${repo}:${root}:${row?.request}`} text={row?.request || goal?.goal || row?.goal} title={row?.name || goal?.goal || row?.goal || undefined} className={`block w-full truncate text-left text-[13px] font-medium ${here ? "text-ink" : "text-ink/90 hover:text-ink"}`} onOpen={onOpen}>
                   {heading || <span className="italic text-ink-3">No goal set</span>}
                 </SessionGoal>
                 <button type="button" className="shrink-0 text-[11px] text-ink-3 hover:text-ink" aria-label="Rename session" title="Rename session" onClick={() => setRenaming(true)}>
@@ -132,7 +134,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
         onOpenDocs={() => navigate({ screen: "knowledge", view: "docs", session: root, from: { root, repo } })}
       />
       {renameError && (
-        <p role="alert" className="shrink-0 text-[11px] text-sap">
+        <p role="alert" className="shrink-0 text-[11px] text-fail">
           {renameError}
         </p>
       )}
@@ -165,25 +167,25 @@ function ChangesRow({ client, root, store, open, onOpen }: { client: DaemonClien
       <button
         type="button"
         aria-pressed={open}
-        className="flex min-w-0 flex-1 items-baseline gap-s1 rounded-md px-s1 py-1 text-left text-[13px] hover:bg-surface-2 aria-pressed:bg-surface-2"
+        className="flex min-w-0 flex-1 items-baseline gap-s1 rounded-md px-s1 py-1 text-left text-[13px] hover:bg-surface-2 aria-pressed:bg-here aria-pressed:hover:bg-here"
         onClick={() => onOpen(!open)}
         data-testid="changes-row"
       >
         <span className="font-medium text-ink">Changes</span>
         {!diff ? (
-          <span className="text-xs text-ink-3">…</span>
+          <span className="text-xs text-ink-2">…</span>
         ) : files.length === 0 ? (
-          <span className="text-xs text-ink-3">none yet</span>
+          <span className="text-xs text-ink-2">none yet</span>
         ) : (
           <span className="truncate font-mono text-xs" data-testid="changes-count">
-            <span className="text-ink-3">
+            <span className="text-ink-2">
               {files.length} {files.length === 1 ? "file" : "files"}
             </span>{" "}
-            <span className="text-pass">+{added}</span> <span className="text-sap">−{removed}</span>
+            <span className="text-pass">+{added}</span> <span className="text-fail">−{removed}</span>
           </span>
         )}
         <span className="flex-1" />
-        <span className="text-ink-3" aria-hidden>
+        <span className="text-ink-2" aria-hidden>
           {open ? "‹" : "›"}
         </span>
       </button>

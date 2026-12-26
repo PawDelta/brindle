@@ -6,7 +6,9 @@
    there); the supervisor's menu hands the session over (POST
    /sessions/{root}/handover: a new supervisor on another branch or
    worktree, this one paused) and, for a scratch session, moves its work
-   into a real repo (POST /sessions/{root}/transfer, a job). Each opens a
+   into a real repo (POST /sessions/{root}/transfer, a job), and keeps the
+   session private from the team (privacy.tsx), a switch in the menu
+   itself. Each of the others opens a
    small card under the ⋯ saying what it does before anything goes; the
    provider's session itself is never touched. The one place these live
    now that there is no panel beside the surface. Last, whichever agent is
@@ -30,6 +32,7 @@ import { button, chip, danger, field, main, panel, quiet } from "../../component
 import { SessionsContext } from "../../store/sessions";
 import { useJob } from "../Branch/useJob";
 import { failure, type Notice } from "./notice";
+import { PrivateItem, useMenuPrivacy } from "./privacy";
 import { repoOfWorkspace } from "./tree";
 
 type Action = "close" | "kill" | "rewind" | "handover" | "transfer";
@@ -105,9 +108,11 @@ function useNarrowMenuStyle(host: RefObject<HTMLDivElement | null>, visible: boo
 }
 
 /* The session's ⋯ when no agent of it is in the snapshot (a paused or
-   failed session's root isn't): Close session alone, one click. */
-export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }) {
+   failed session's root isn't): its Private switch, and Close session,
+   one click. */
+export function SessionMenu({ client, root, inChannel = false, closeSession }: { client: DaemonClient; root: string; inChannel?: boolean; closeSession: CloseSessionItem }) {
   const [menu, setMenu] = useState(false);
+  const privacy = useMenuPrivacy(client, root, inChannel);
   const host = useRef<HTMLDivElement>(null);
   const menuStyle = useNarrowMenuStyle(host, menu);
   useEffect(() => {
@@ -124,7 +129,8 @@ export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }
         ⋯
       </button>
       {menu && (
-        <div role="menu" style={menuStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 flex min-w-32 flex-col py-1 shadow-lg`}>
+        <div role="menu" style={menuStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 flex ${privacy ? "min-w-60" : "min-w-32"} flex-col py-1 shadow-lg`}>
+          {privacy && <PrivateItem privacy={privacy} />}
           <button
             type="button"
             role="menuitem"
@@ -140,7 +146,9 @@ export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }
   );
 }
 
-export function AgentMenu({ client, agent, workspace, gone = false, root, repo, refresh, onAgent, onSession, closeSession, raw }: {
+export function AgentMenu({ client, agent, workspace, gone = false, root, repo, refresh, onAgent, onSession, closeSession, raw, inChannel = false }: {
+  /* A channel links the session's repo, so its teammates could see it: the supervisor's menu has Private. */
+  inChannel?: boolean;
   /* A drawn agent's "Show raw": its terminal pane in place of the conversation (checked while shown). */
   raw?: { shown: boolean; toggle(): void };
   client: DaemonClient;
@@ -173,6 +181,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   const follow = useRef<string | null>(null);
   const supervisor = agent.id === root;
   const pending = busy || job.busy;
+  const privacy = useMenuPrivacy(client, supervisor ? root : null, inChannel);
   const switching = supervisor && switchRoot === root;
   const popupStyle = useNarrowMenuStyle(host, Boolean((menu && !gone) || open || note));
   const closeMenu = () => (setMenu(false), setSwitchRoot(null));
@@ -250,7 +259,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
       )}
       {/* The old root can leave the feed before the switch reply reaches the app. */}
       {menu && (!gone || (switching && busy)) && (
-        <div role="menu" style={popupStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : "min-w-32"} flex-col py-1 shadow-lg`}>
+        <div role="menu" style={popupStyle} className={`${panel} absolute right-0 top-full z-10 mt-1 ${gone ? "hidden" : "flex"} ${switching ? "w-[300px]" : privacy ? "min-w-60" : "min-w-32"} flex-col py-1 shadow-lg`}>
           {raw && (
             <button
               type="button"
@@ -296,6 +305,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
                   Move to a repo…
                 </button>
               )}
+              {privacy && <PrivateItem privacy={privacy} />}
             </>
           ) : (
             <button type="button" role="menuitem" className={item} disabled={pending} onClick={start("rewind")}>
@@ -305,7 +315,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
           <button type="button" role="menuitem" className={item} disabled={pending} onClick={start("close")}>
             Close
           </button>
-          <button type="button" role="menuitem" className={`${item} text-sap`} disabled={pending} onClick={start("kill")}>
+          <button type="button" role="menuitem" className={`${item}`} disabled={pending} onClick={start("kill")}>
             Kill
           </button>
           {closeSession && (
@@ -386,7 +396,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
           )}
           {note && !open && (
             <div className="flex items-center gap-s1">
-              <span className={`flex-1 text-sm ${note.failed ? "text-sap" : "text-pass"}`}>{note.text}</span>
+              <span className={`flex-1 text-sm ${note.failed ? "text-fail" : "text-pass"}`}>{note.text}</span>
               <button type="button" className={quiet} onClick={() => setNote(null)}>
                 Dismiss
               </button>
@@ -461,7 +471,7 @@ function RewindForm({ client, agent, repo, job, onCancel, onDone }: {
         {agent.id} is stopped and its worktree goes back to how it was after turn {to || "N"}: what it did since, committed or not, is gone. A fresh worker
         starts there with a brief of turns 1–{to || "N"}.
       </span>
-      {job.job?.status === "failed" && <span className="text-xs text-sap">{job.job.error}</span>}
+      {job.job?.status === "failed" && <span className="text-xs text-fail">{job.job.error}</span>}
       <div className="flex items-center gap-1">
         <LoadingButton className={danger} busy={job.busy} disabled={to < 1 || job.busy} onClick={rewind}>
           {job.busy ? "Rewinding…" : `Rewind to turn ${to || "…"}`}
@@ -510,7 +520,7 @@ function HandoverForm({ client, root, busy, setBusy, onCancel, onDone }: {
       <span className="text-xs text-ink-2" data-testid="handover-consequence">
         <span className="mr-1 inline-flex align-middle"><BrindleAvatar small /></span>brindle takes over on {to.trim() || "that checkout"} with this session's goal, milestones, workers and queued tasks. The handoff includes your note. {root} is paused.
       </span>
-      {error && <span className="text-xs text-sap">{error.text}</span>}
+      {error && <span className="text-xs text-fail">{error.text}</span>}
       <div className="flex items-center gap-1">
         <button type="button" className={button} disabled={!to.trim() || busy} onClick={() => void handover()}>
           {busy ? "Handing over…" : "Confirm handover"}
@@ -593,10 +603,10 @@ function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
             const detail = target.current ? "current" : !target.installed ? "not installed" : !target.signed_in ? "signed out"
               : target.percent_left !== null ? `${Math.round(target.percent_left)}% left` : disabled ? "unavailable" : null;
             return (
-              <label key={target.provider} className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${checked ? "border-pass" : "border-line"} ${disabled ? "opacity-45" : ""}`}>
-                <input type="radio" name={group} checked={checked} disabled={disabled || busy} onChange={() => setSelected(target.provider)} className="size-2.5 shrink-0 appearance-none rounded-full border border-ink-3 checked:border-pass checked:bg-pass checked:shadow-[inset_0_0_0_2px_var(--surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pass" />
+              <label key={target.provider} className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${checked ? "border-line-strong bg-here" : "border-line"} ${disabled ? "opacity-45" : ""}`}>
+                <input type="radio" name={group} checked={checked} disabled={disabled || busy} onChange={() => setSelected(target.provider)} className="size-2.5 shrink-0 appearance-none rounded-full border border-ink-3 checked:border-ink-2 checked:bg-ink-2 checked:shadow-[inset_0_0_0_2px_var(--surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-2" />
                 <span className="flex-1">{name}</span>
-                {target.per_token && <span title="The supervisor or a worker uses per-token billing" className={`${chip} bg-sap-soft text-[10px] text-sap`}>per token</span>}
+                {target.per_token && <span title="The supervisor or a worker uses per-token billing" className={`${chip} bg-surface-2 text-[10px] text-ink-2`}>per token</span>}
                 {detail && <span className="text-ink-3">{detail}</span>}
               </label>
             );
@@ -609,9 +619,12 @@ function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
         </p>
       )}
       {!choices && !error && <p role="status" className="text-xs text-ink-3">Loading providers…</p>}
-      {error && <p role="alert" className="text-xs text-sap">{error.text}</p>}
+      {choices && !error && !choices.targets.some((item) => item.available && !item.current) && (
+        <p role="status" className="text-xs text-ink-3">No other provider is available for this session.</p>
+      )}
+      {error && <p role="alert" className="text-xs text-fail">{error.text}</p>}
       <div className="mt-1 flex gap-1.5">
-        <LoadingButton className={`${main} rounded-md border-pass bg-pass py-1 text-xs font-semibold text-canvas hover:bg-pass/90`} busy={busy} disabled={!selected || busy} onClick={() => void submit()}>Switch</LoadingButton>
+        <LoadingButton className={`${main} rounded-md py-1 text-xs font-semibold`} busy={busy} disabled={!selected || busy} onClick={() => void submit()}>Switch</LoadingButton>
         <button type="button" className={`${button} rounded-md py-1 text-xs text-ink-2`} disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </div>
@@ -665,7 +678,7 @@ function TransferForm({ client, root, scratch, repos, job, onCancel, onDone }: {
         This scratch session's commits, and any uncommitted work (committed first), are replayed onto a new branch {branch.trim() || named} of{" "}
         {into || "that repository"}, as a workspace there. The scratch session stays, marked as moved, and its chats are paused.
       </span>
-      {job.job?.status === "failed" && <span className="text-xs text-sap">{job.job.error}</span>}
+      {job.job?.status === "failed" && <span className="text-xs text-fail">{job.job.error}</span>}
       <div className="flex items-center gap-1">
         <button type="button" className={button} disabled={!target || job.busy} onClick={transfer}>
           {job.busy ? "Moving…" : "Move the work"}

@@ -27,7 +27,7 @@ import type { CloudOptionsDTO } from "../api/schema";
 import { plain } from "../api/wording";
 import { useJob } from "../screens/Branch/useJob";
 import { LoadingButton } from "./LoadingButton";
-import { alert, button, field, mono, quiet } from "./ui";
+import { notice, button, field, mono, quiet } from "./ui";
 
 export type Method = "sign_in" | "api_key" | "cloud";
 
@@ -353,9 +353,9 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
         )}
       </div>
       <div className="flex flex-col gap-1 text-[13px]" role="status">
-        {value.trim() && !busy && (mismatch ? <span className="text-sap">That looks like a key for {factsOfKey(seen!).maker}; this needs one for {f.maker}.</span> : provider && seen && !outcome && <span className="text-ink-2">{f.maker} key recognized.</span>)}
+        {value.trim() && !busy && (mismatch ? <span className="text-fail">That looks like a key for {factsOfKey(seen!).maker}; this needs one for {f.maker}.</span> : provider && seen && !outcome && <span className="text-ink-2">{f.maker} key recognized.</span>)}
         {shown && <KeyState outcome={shown} />}
-        <span className="text-sap">{f.billing}</span>
+        <span className="text-ink-2">{f.billing}</span>
         <span className={fine}>
           Stored in your keychain.
           {page && (
@@ -377,12 +377,12 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
         </span>
       </div>
       {error && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           Couldn't store the key: {error}
         </p>
       )}
       {refused && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           The key is stored, but it can't be used for this provider: {refused}
         </p>
       )}
@@ -519,7 +519,7 @@ function CloudSignIn({ client, provider, route, openUrl, save, label, locked = f
       {result === "waiting" && <p className={fine}>A sign-in for this login is already running: finish it in your browser.</p>}
       {result === "manual" && <p className={fine}>This login can't be started from here: sign in with your cloud's own tools, then come back.</p>}
       {failed && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           The sign-in didn't finish{job?.error ? `: ${plain(job.error)}` : "."}
         </p>
       )}
@@ -593,7 +593,7 @@ export function CloudSetup({ client, provider, name, route: wanted, repo, openUr
     setSettings(next);
   }, [route, options, connection, provider]);
 
-  if (loadError) return <p className={alert}>Couldn't read your cloud setup: {loadError}</p>;
+  if (loadError) return <p className={notice}>Couldn't read your cloud setup: {loadError}</p>;
   if (!connection || !options) return <p className={fine}>Looking at your cloud setup…</p>;
   const clouds = connection.clouds ?? [];
   if (clouds.length === 0) {
@@ -687,7 +687,7 @@ export function CloudSetup({ client, provider, name, route: wanted, repo, openUr
             />
           )}
           {saveError && (
-            <p className={alert} role="alert">
+            <p className={notice} role="alert">
               Couldn't use {CLOUD_NAME[route] ?? route}: {saveError}
             </p>
           )}
@@ -736,7 +736,7 @@ export function ReadyNote({ client, connection, onInstall, onSignIn, onSetKey, o
     );
   return (
     <div className="flex flex-wrap items-center gap-s2 text-[13px]" data-testid="provider-ready" data-action={r.action ?? ""}>
-      <span className="text-sap">{plain(r.reason ?? "Not ready to run yet.")}</span>
+      <span className="text-fail">{plain(r.reason ?? "Not ready to run yet.")}</span>
       {r.action === "install" && act("Install", onInstall)}
       {r.action === "sign_in" && act("Sign in", onSignIn)}
       {r.action === "set_key" && act("Set key", onSetKey)}

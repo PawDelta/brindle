@@ -18,7 +18,7 @@ import { useJob } from "../screens/Branch/useJob";
 import { GithubConnectCard, githubReady, useGithub } from "./GithubConnect";
 import { FolderIcon, LinkIcon } from "./icons";
 import { ProgressCard } from "./ProgressCard";
-import { alert, button, card, field, main, mono, quiet } from "./ui";
+import { notice, button, card, field, main, mono, quiet } from "./ui";
 
 export interface ProjectPickerProps {
   client: DaemonClient;
@@ -149,7 +149,7 @@ export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = fals
     <>
       {!pickFolder && <p className="text-xs text-ink-3">The folder picker is the app's; this window has none.</p>}
       {openError && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           {openError}
         </p>
       )}
@@ -376,8 +376,8 @@ function Rows({ cloneOpen, openButton, openProblems, clone }: { cloneOpen: boole
           <div className="mt-s1 flex flex-col items-start gap-s1 empty:hidden">{openProblems}</div>
         </div>
       </section>
-      <section className={`flex items-start gap-3 border-t p-s2 ${cloneOpen ? "border-branch bg-branch/5" : "border-line"}`} aria-label={cloneOpen ? undefined : "A repository URL"}>
-        <LinkIcon size={20} className={`mt-0.5 shrink-0 ${cloneOpen ? "text-branch" : "text-ink-2"}`} />
+      <section className={`flex items-start gap-3 border-t p-s2 ${cloneOpen ? "border-line bg-here-block" : "border-line"}`} aria-label={cloneOpen ? undefined : "A repository URL"}>
+        <LinkIcon size={20} className={`mt-0.5 shrink-0 ${cloneOpen ? "text-ink" : "text-ink-2"}`} />
         {clone}
       </section>
     </div>

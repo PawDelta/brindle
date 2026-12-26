@@ -626,7 +626,10 @@ def open_pr_for_head(db: DB, sha: str, cwd: str, root_id: str) -> dict[str, Any]
     """The first available exact-head PR for this session, from a background read.
 
     An empty dict means no candidate is available. None means the answer is unknown.
-    Callers check ``head_has_session_work`` before asking."""
+    Callers check ``head_has_session_work`` before asking. A reviewer started on its own
+    (``brindle review pr``) sits on the HEAD of the PR it reviews: that PR is never its session's."""
+    if (root := db.get_agent(root_id)) and root.mode == "review":
+        return {}
     key = (sha, cwd)
     with _pr_lock:
         _head_roots[key] = root_id
@@ -886,7 +889,7 @@ def _notify_head_pr_ci_failures(db: DB) -> None:
     and runs no git: a lookup is only made for a HEAD with session work."""
     for row in db.conn.execute(
             "SELECT id FROM agents WHERE parent_id IS NULL AND dismissed_at IS NULL"
-            " AND status NOT IN ('done', 'exited', 'failed', 'paused')"
+            " AND status NOT IN ('done', 'exited', 'failed', 'paused') AND mode != 'review'"
             " AND id NOT IN (SELECT root_id FROM session_prs WHERE url IS NOT NULL AND merged_at IS NULL)").fetchall():
         root = db.get_agent(row["id"])
         ws = db.get_workspace(root.workspace_id) if root else None

@@ -1,0 +1,7 @@
+{
+ "bytes": true,
+ "method": "GET",
+ "path": "/chat/files/{file}",
+ "route": "chatFileBytes",
+ "status": 200
+}

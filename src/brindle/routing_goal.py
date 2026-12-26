@@ -42,6 +42,8 @@ import math
 from dataclasses import dataclass
 from importlib import resources
 
+from brindle.profiles import reading_for_routing
+
 log = logging.getLogger(__name__)
 
 KEYS = ("cost", "speed", "first_try")
@@ -367,6 +369,7 @@ def tier_mix(db, repo_root: str) -> tuple[dict[str, float], int]:
     return {t: recent.count(t) / len(recent) for t in WEIGHTS if t in recent}, len(recent)
 
 
+@reading_for_routing(join=True)     # every job size judges the same profiles and environment
 def preview(weights: dict | None, repo_root: str, db=None) -> dict:
     """The triangle's numbers for ``repo_root``. ``aim``: the weights asked
     for (Balanced without a goal). ``roles``: each job size's first worker pick

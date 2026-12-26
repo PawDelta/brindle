@@ -463,16 +463,21 @@ def find_source(db: DB, repo_key: str, ref: str) -> str:
     return found[0]
 
 
+def match_expr(query: str) -> str:
+    """An FTS5 match for ``query``: its words, each quoted, joined with OR ("" when it has none).
+    Team chat's search on the device (``chat_cache.search``) builds its match the same way."""
+    return " OR ".join(f'"{t}"' for t in re.findall(r"\w+", query))
+
+
 def search(db: DB, repo_key: str, query: str, sources: list[str] | None = None,
            k: int = 8) -> list[dict]:
     """The best ``k`` chunks for ``query`` by full-text rank, among the
     non-quarantined chunks of ``repo_key``'s sources (only ``sources``, source
     ids, when given). Each hit has its chunk id, heading path, text, source link
     and updated date."""
-    terms = re.findall(r"\w+", query)
-    if not terms or k < 1 or sources == []:
+    match = match_expr(query)
+    if not match or k < 1 or sources == []:
         return []
-    match = " OR ".join(f'"{t}"' for t in terms)
     sql = ("SELECT c.id AS chunk_id, c.heading_path, c.text, d.url, d.title, d.updated_at, d.external_id"
            " FROM kb_fts JOIN kb_chunks c ON c.rowid = kb_fts.rowid JOIN kb_docs d ON d.id = c.doc_id"
            " JOIN kb_sources s ON s.id = d.source_id"

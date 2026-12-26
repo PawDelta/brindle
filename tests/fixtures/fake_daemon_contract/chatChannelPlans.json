@@ -1,0 +1,20 @@
+{
+ "method": "GET",
+ "path": "/chat/conversations/{conv}/plans",
+ "route": "chatChannelPlans",
+ "shape": {
+  "fields": {
+   "plans": {
+    "items": null,
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

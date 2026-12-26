@@ -25,7 +25,8 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import ExitStack, contextmanager, nullcontext
+from collections.abc import Callable
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 
 import shutil
 from dataclasses import dataclass, field
@@ -943,15 +944,22 @@ def supervisor_id(db: DB, ws: Workspace) -> str | None:
     return None
 
 
-def tell(db: DB, to_id: str, text: str, sender_id: str | None = None) -> None:
+def tell(db: DB, to_id: str, text: str, sender_id: str | None = None, *,
+         receipt: Callable[[str], None] | None = None,
+         dispatch: Callable[[], AbstractContextManager] | None = None) -> None:
     """Send ``text`` to an agent, or leave it queued for its next Stop when
-    it can't be reached right now."""
+    it can't be reached right now. ``receipt``: as ``agents.send_message``'s, for a
+    teammate's message too; the queued fallback tells it ``"sent"`` in its own write."""
     from brindle import agents, tmux
 
     try:
-        agents.send_message(db, to_id, text, sender_id=sender_id)
+        agents.send_message(db, to_id, text, sender_id=sender_id, receipt=receipt,
+                            **({"dispatch": dispatch} if dispatch is not None else {}))
+    except agents.RemoteShellDelivery:
+        return
     except (agents.AgentError, tmux.TmuxError):
-        db.enqueue(to_id, text, sender_id)
+        with agents._receipted(db, receipt, dispatch):
+            db.enqueue(to_id, text, sender_id)
 
 
 def _check_key(repo_root: str, tree: str, cmd: str) -> str:

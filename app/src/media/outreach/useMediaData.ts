@@ -1,35 +1,43 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import type { LoadFailure } from "../ScreenState";
+import { mediaSessionRevision, useMediaSessionRevision } from "../serverSignIn";
 
 function useMediaData<T>(client: DaemonClient | undefined, read: (client: DaemonClient) => Promise<T>) {
-  const active = useRef<{ client: DaemonClient; started: boolean; busy: boolean } | null>(null);
-  const [result, setResult] = useState<{ client: DaemonClient; data?: T; error?: string; busy?: boolean }>();
+  const revision = useMediaSessionRevision(client);
+  const active = useRef<{ client: DaemonClient; revision: number; started: boolean; busy: boolean } | null>(null);
+  const [result, setResult] = useState<{ client: DaemonClient; revision: number; data?: T; failure?: LoadFailure; error?: string; busy?: boolean }>();
 
   useEffect(() => {
     if (!client) return;
-    const request = { client, started: false, busy: false };
+    const request = { client, revision, started: false, busy: false };
+    const latest = () => active.current === request && !request.started && revision === mediaSessionRevision(client);
     active.current = request;
-    setResult({ client });
+    setResult({ client, revision });
     read(client).then(
-      (data) => { if (active.current === request && !request.started) setResult({ client, data }); },
-      (err) => { if (active.current === request && !request.started) setResult({ client, error: String(err) }); },
+      (data) => { if (latest()) setResult({ client, revision, data }); },
+      (error) => {
+        if (latest()) setResult({ client, revision, failure: { error }, error: String(error) });
+      },
     );
     return () => { active.current = null; };
-  }, [client, read]);
+  }, [client, read, revision]);
 
   const update = async (write: (client: DaemonClient) => Promise<T>) => {
     const request = active.current;
-    if (!request || request.client !== client || request.busy) return false;
+    if (!request || request.client !== client || request.revision !== revision || request.busy) return false;
+    const latest = () => active.current === request && revision === mediaSessionRevision(client);
+    if (!latest()) return false;
     request.started = request.busy = true;
-    setResult((current) => ({ ...current, client: request.client, busy: true, error: undefined }));
+    setResult((current) => ({ ...current, client: request.client, revision, busy: true, error: undefined }));
     try {
       const data = await write(request.client);
-      if (active.current !== request) return false;
-      setResult({ client: request.client, data });
+      if (!latest()) return false;
+      setResult({ client: request.client, revision, data });
       return true;
     } catch (err) {
-      if (active.current === request) {
-        setResult((current) => ({ ...current, client: request.client, busy: false,
+      if (latest()) {
+        setResult((current) => ({ ...current, client: request.client, revision, busy: false,
           error: err instanceof Error ? err.message : String(err) }));
       }
       return false;
@@ -38,7 +46,7 @@ function useMediaData<T>(client: DaemonClient | undefined, read: (client: Daemon
     }
   };
 
-  return { ...(result?.client === client ? result : undefined), update };
+  return { ...(result?.client === client && result?.revision === revision ? result : undefined), update };
 }
 
 const readOutreach = (client: DaemonClient) => client.mediaOutreach();

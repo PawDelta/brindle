@@ -85,7 +85,7 @@ export function ItemActions({ item, actions, onGo, onNavigate, repo, onDone, com
       </div>
       {item.kind === "login" && <CloudLoginStatus job={cloud.job} compact={compact} />}
       {note && (
-        <p className={`${compact ? "text-xs" : "text-sm"} ${note.failed ? "text-sap" : "text-pass"}`} role={note.failed ? "alert" : "status"}>
+        <p className={`${compact ? "text-xs" : "text-sm"} ${note.failed ? "text-fail" : "text-pass"}`} role={note.failed ? "alert" : "status"}>
           {note.text}
         </p>
       )}

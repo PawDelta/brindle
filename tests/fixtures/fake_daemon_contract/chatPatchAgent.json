@@ -1,0 +1,110 @@
+{
+ "method": "PATCH",
+ "path": "/chat/agents/{agent}",
+ "route": "chatPatchAgent",
+ "shape": {
+  "fields": {
+   "agent": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "callback_url": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "created_at": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "created_by": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "grants": {
+    "fields": {
+     "channels": {
+      "items": {
+       "types": [
+        "string"
+       ]
+      },
+      "optional": false,
+      "types": [
+       "array"
+      ]
+     },
+     "chat": {
+      "optional": false,
+      "types": [
+       "boolean"
+      ]
+     },
+     "learnings": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "library": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "rules": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "work_requests": {
+      "optional": false,
+      "types": [
+       "boolean"
+      ]
+     }
+    },
+    "optional": false,
+    "types": [
+     "object"
+    ]
+   },
+   "last_used_at": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "name": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "token": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "version": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

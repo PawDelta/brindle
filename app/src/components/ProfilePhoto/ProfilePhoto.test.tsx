@@ -1,13 +1,15 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
 import { MEDIA_KEY } from "../../media/enabled";
+import type { ChatStateDTO } from "../../store/chat";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
-import { connectDaemon, renderApp } from "../../test/harness";
+import { connectDaemon, inTestContext, renderApp } from "../../test/harness";
 import { cropRect } from "./crop";
 import { loadPhoto, renderPhoto, type Picked } from "./image";
+import { ProfilePhotoSheet } from "./ProfilePhotoSheet";
 
 vi.mock("../PtyTerminal", () => import("../../test/panes"));
 // jsdom decodes and draws no pictures: the file is "read" as 800x400 and the crop "drawn" as a fixed JPEG.
@@ -64,7 +66,8 @@ describe("the profile photo", () => {
     expect(dev.querySelector<HTMLImageElement>("[data-avatar=photo]")?.src).toBe(SAVED);
 
     // the same photo is Media's avatar, and Remove from there puts the initials back
-    fireEvent.click(within(dev).getByTestId("media-link"));
+    fireEvent.click(within(dev).getByTestId("product-switch"));
+    fireEvent.click(within(dev).getByTestId("product-encore"));
     const media = await screen.findByRole("complementary", { name: "Media sidebar" });
     expect(within(media).getByTestId("media-profile").querySelector<HTMLImageElement>("[data-avatar=photo]")?.src).toBe(SAVED);
     fireEvent.click(within(media).getByRole("button", { name: "Profile photo" }));
@@ -84,6 +87,77 @@ describe("the profile photo", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Change" }));
     expect(await screen.findByRole("dialog", { name: "Profile photo" })).toBeTruthy();
   });
+});
+
+it("keeps a crop through a reconnect and discards it and any pending read across account changes in both entry points", async () => {
+  for (const entry of ["sidebar", "settings"] as const) {
+    const account = { on: true, link: "live" as const, org: "org_a", me: { sub: "sam", photo: null } };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], profilePhoto: SAVED,
+      chat: { state: account, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    const { client, store, sync } = connectDaemon(daemon);
+    store.dispatch({ type: "chat_state", state: account });
+    const app = renderApp(<App store={store} client={client} refresh={sync.refresh}
+      initialRoute={entry === "settings" ? { screen: "settings", tab: "account" } : { screen: "new" }} />);
+    const trigger = entry === "settings"
+      ? within(await screen.findByTestId("profile-photo-row")).getByRole("button", { name: "Change" })
+      : await screen.findByTestId("profile-photo-button");
+    fireEvent.click(trigger);
+    const sheet = within(await screen.findByRole("dialog", { name: "Profile photo" }));
+    const pick = () => fireEvent.change(sheet.getByLabelText("Choose image"), { target: { files: [png()] } });
+    const save = () => sheet.getByRole("button", { name: "Save" });
+    const switchTo = (state: ChatStateDTO) => store.dispatch({ type: "chat_state", state });
+    pick();
+    await sheet.findByRole("slider", { name: "Zoom" });
+    await act(async () => switchTo({ ...account, link: "connecting" }));
+    await act(async () => switchTo(account));
+    expect(sheet.getByRole("slider", { name: "Zoom" })).toBeTruthy();
+
+    for (const [changed, reset] of [
+      [{ ...account, org: "org_b" }, false],
+      [{ ...account, org: "org_b", me: { sub: "lei", photo: null } }, false],
+      [{ ...account, org: "org_b", me: { sub: "lei", photo: null } }, true],
+    ] as const) {
+      let finishRead!: (p: Picked) => void;
+      vi.mocked(loadPhoto).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+      pick();
+      await act(async () => {
+        if (reset) switchTo({ ...changed, on: false });
+        switchTo(changed);
+      });
+      expect(sheet.queryByRole("slider", { name: "Zoom" })).toBeNull();
+      expect(save().hasAttribute("disabled")).toBe(true);
+      await act(async () => finishRead({ src: "data:image/png;base64,STALE", image: {} as CanvasImageSource, width: 800, height: 400 }));
+      expect(sheet.queryByRole("slider", { name: "Zoom" })).toBeNull();
+      expect(save().hasAttribute("disabled")).toBe(true);
+      fireEvent.click(save());
+      expect(daemon.savedPhotos).toEqual([]);
+      pick();
+      await sheet.findByRole("slider", { name: "Zoom" });
+    }
+    fireEvent.click(save());
+    await waitFor(() => expect(daemon.savedPhotos).toEqual([SAVED]));
+    app.unmount();
+  }
+});
+
+it("lets an existing local photo be shared explicitly and shows when delivery is pending", async () => {
+  const daemon = new FakeDaemon({ profilePhoto: SAVED });
+  const { client, store } = connectDaemon(daemon);
+  const save = client.saveProfilePhoto.bind(client);
+  vi.spyOn(client, "saveProfilePhoto").mockImplementation(async (image, account) => ({
+    ...await save(image, account), team_pending: true,
+  }));
+  store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", me: { sub: "sam", photo: null } } });
+  render(inTestContext(<ProfilePhotoSheet client={client} onClose={cleanup} />, { client, store }, { daemon: true }));
+  const sheet = await screen.findByRole("dialog", { name: "Profile photo" });
+  await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false));
+  expect(within(sheet).getByText("Your team sees this in Team chat, the Inbox and plans.")).toBeTruthy();
+  expect(daemon.savedPhotos).toEqual([]);
+
+  fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+  await within(sheet).findByRole("status");
+  expect(daemon.savedPhotos).toEqual([SAVED]);
+  expect(within(sheet).getByTestId("photo-crop").querySelector("img")?.src).toBe(SAVED);
 });
 
 it("keeps the file chosen last when an earlier one is still being read, and can't be saved meanwhile", async () => {

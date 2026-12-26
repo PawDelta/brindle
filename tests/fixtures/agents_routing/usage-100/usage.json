@@ -1,0 +1,25 @@
+{
+  "now": 1800000000,
+  "providers": {
+    "claude": {
+      "updated_at": 1800000000,
+      "windows": [
+        {
+          "minutes": 10080,
+          "used": 84,
+          "resets_at": 1800175392
+        }
+      ]
+    },
+    "codex": {
+      "updated_at": 1800000000,
+      "windows": [
+        {
+          "minutes": 10080,
+          "used": 100,
+          "resets_at": 1800241920
+        }
+      ]
+    }
+  }
+}

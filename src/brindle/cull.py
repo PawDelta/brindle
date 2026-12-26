@@ -261,6 +261,11 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
 
     done.extend(rollout.sweep(db, now))
 
+    # 1d'. Work-request sessions whose mandatory preset entry is gone (with or without a chat link).
+    from brindle.pro import session_log
+
+    done.extend(session_log.sweep_presets(db))
+
     # 1e. Cost-center approvals an admin has decided (Enterprise): raise the limit.
     from brindle.pro import cost_centers
 

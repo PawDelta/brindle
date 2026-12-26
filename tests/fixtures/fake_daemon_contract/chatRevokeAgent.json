@@ -1,0 +1,25 @@
+{
+ "method": "DELETE",
+ "path": "/chat/agents/{agent}",
+ "route": "chatRevokeAgent",
+ "shape": {
+  "fields": {
+   "requests_removed": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "revoked": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

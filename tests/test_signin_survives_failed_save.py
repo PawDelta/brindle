@@ -14,12 +14,13 @@ import threading
 import time
 import types
 import urllib.parse
+from pathlib import Path
 
 import pytest
 
 from brindle import filelock, keystore, pidctl, private_file, spawn
 from brindle.daemon import lifecycle
-from brindle.pro import auth, credentials, license, warm_token
+from brindle.pro import _files, auth, credentials, license, warm_token
 from brindle.pro.auth import AuthError, TransportError
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
 from test_pro_auth import device_backend
@@ -587,9 +588,13 @@ def test_a_failed_logout_delete_leaves_the_long_sign_in_whole(long_policy, monke
 
 def test_a_half_written_entitlement_file_goes_once_its_writer_is_dead(long_policy, monkeypatch):
     folder = entitlement_files()[0].parent
-    dead, alive = (folder / f".entitlement-{'0' * 64}.jwt.{pid}.tmp" for pid in (111, 222))
-    for path in (dead, alive):
-        path.write_text("half")
+    left = []
+    for pid in (111, 222):
+        with monkeypatch.context() as m:        # a writer that ends before it puts its file in place
+            m.setattr(os, "getpid", lambda: pid)
+            m.setattr(private_file, "replace", lambda tmp, path: left.append(Path(tmp)))
+            _files.write_private(folder / f"entitlement-{'0' * 64}.jwt", b"half")
+    dead, alive = left
     monkeypatch.setattr(pidctl, "exists", lambda pid: pid == 222)
     credentials.default_store().delete()
     assert not dead.exists() and alive.exists()

@@ -63,7 +63,7 @@ function leaves(marks: Mark[]): Leaf {
       for (const m of marks) {
         if (m.ref === undefined || m.end !== pos || refs.has(m)) continue;
         refs.add(m);
-        out.push(<sup key={`${key}.r${m.ref}`} data-ref={m.thread} className="ml-px cursor-pointer font-mono text-[9px] font-semibold text-sap">{m.ref}</sup>);
+        out.push(<sup key={`${key}.r${m.ref}`} data-ref={m.thread} className="ml-px cursor-pointer font-mono text-[9px] font-semibold text-ink">{m.ref}</sup>);
       }
     };
     for (let from = 0; from < text.length;) {
@@ -80,13 +80,13 @@ function leaves(marks: Mark[]): Leaf {
       const active = lit ?? hovered ?? del ?? anchor;
       const threads = here.flatMap((m) => ((m.kind === "anchor" || m.kind === "del") && m.thread !== undefined ? [m.thread] : []));
       const sel = here.some((m) => m.kind === "sel");
-      const glow = lit && `cursor-pointer rounded-[1px] ${lit.quiet ? "border-b" : "border-b-[1.5px]"} border-branch bg-branch-soft`;
+      const glow = lit && `cursor-pointer rounded-[1px] ${lit.quiet ? "border-b" : "border-b-[1.5px]"} border-ink-2 bg-here`;
       // Struck words stay struck while lit; the highlight is drawn over them.
       const tone = del ? (glow ? `text-fail line-through decoration-1 ${glow}` : del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
-        : sel ? "rounded-sm bg-branch/30 text-ink"
+        : sel ? "rounded-sm bg-here text-ink"
         : glow ? glow
         : anchor?.quiet ? `cursor-pointer rounded-[1px] border-b ${hovered ? "border-ink-2" : "border-ink-3"} bg-[color-mix(in_srgb,var(--ink)_9%,transparent)]`
-        : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-sap bg-sap-soft" : undefined;
+        : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-line-strong bg-here-block" : undefined;
       const Tag = del ? "del" : "span";
       insert(o);
       out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={active?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={lit ? true : undefined} data-hovered={hovered ? true : undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
@@ -365,7 +365,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout, approve
         quoted.push({ i, run: tail(i, text(i).length - text(i).trimStart().replace(/^>\s?/, "").length) });
       }
       const k = key();
-      put((leaf) => <blockquote key={k} className="border-l-2 border-sap px-3.5 py-1 font-sans text-[13.5px] leading-[1.55] text-ink-2">{inline(joined(quoted), leaf, k)}</blockquote>);
+      put((leaf) => <blockquote key={k} className="border-l-2 border-line-strong px-3.5 py-1 font-sans text-[13.5px] leading-[1.55] text-ink-2">{inline(joined(quoted), leaf, k)}</blockquote>);
       continue;
     }
     const para: { i: number; run: Run }[] = [];

@@ -1013,7 +1013,7 @@ def _resume_session(db, entry: dict, server: str | None, recovery: Recovery, env
         if root is None or root.status == "done":       # closed meanwhile (failed isn't: its pane may well be alive)
             recovery.settled(entry)
             return False
-        if db.mark(root.id, sessions.TRANSFERRED_TO):
+        if db.mark(root.id, sessions.TRANSFERRED_TO) or db.unused_launch(root.id):    # the switch sweep's to stop
             recovery.settled(entry)
             return False
         if entry.get("server") != server or not agents.same_server(root):
@@ -1216,7 +1216,7 @@ def _returning(db, entries: list[dict], server: str | None) -> set[str]:
     return {entry["id"] for entry in entries
             if entry.get("tries", 0) < RESUME_TRIES and entry.get("server") == server
             and (root := db.get_agent(entry["id"])) is not None
-            and root.status != "done" and not db.mark(root.id, sessions.TRANSFERRED_TO)
+            and root.status != "done" and not db.mark(root.id, sessions.TRANSFERRED_TO) and not db.unused_launch(root.id)
             and agents.same_server(root) and root.id not in held}
 
 
@@ -1887,17 +1887,24 @@ def _poll_review_queue() -> None:
     bus (``review_queue.changed``, ``inbox.changed``): the app re-reads its
     Inbox only when an event arrives, and it notifies for each new card, so
     without one a request waited for some unrelated event."""
-    from brindle import bus, inbox_team
+    from brindle import bus, inbox_team, inbox_waiting
     from brindle.db import DB
-    from brindle.pro import review_queue
+    from brindle.pro import auth, review_queue
 
     try:
-        changed = review_queue.poll()
+        signin = auth.signin_generation_or_none()
+        captured = review_queue.account(include_org=True)
+        if captured is None:
+            return
+        client, sub, token, org_id = captured
+        signed = (client, sub, token)
+        changed = review_queue.poll(signed=signed, signin=signin)
         db = DB()
         try:
             if changed:
                 bus.publish(db, "review_queue.changed")
-            inbox_team.poll(db)
+            team_changed = inbox_team.poll(db, signed=signed)
+            inbox_waiting.refresh(db, signed, org_id=org_id, changed=changed or team_changed)
         finally:
             db.conn.close()
     except Exception:  # noqa: BLE001 - a poll must never stop the watch
@@ -2013,6 +2020,31 @@ async def stop_live_docs(manager) -> None:
         await manager.stop()
     except Exception:  # noqa: BLE001
         log.warning("brindle: the live relay links didn't close cleanly", exc_info=True)
+
+
+def start_chat_link(state):
+    """Team chat's link to the server (pro.chat_link), beside the live docs' relay links and failing
+    soft the same way: it waits for a signed-in account, and is None if it couldn't start."""
+    from brindle.pro import chat_link
+
+    try:
+        link = chat_link.AccountLink()
+        link.start()
+    except Exception:  # noqa: BLE001 - chat between machines is never worth the daemon
+        log.warning("brindle: the Team chat link didn't start", exc_info=True)
+        return None
+    state.chat_link = link
+    return link
+
+
+async def stop_chat_link(link) -> None:
+    """Close the chat link on the way out; unsent messages wait in the outbox for the next daemon."""
+    if link is None:
+        return
+    try:
+        await link.stop()
+    except Exception:  # noqa: BLE001
+        log.warning("brindle: the Team chat link didn't close cleanly", exc_info=True)
 
 
 def _exit(sig, frame) -> None:
@@ -2147,6 +2179,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
         hook = asyncio.create_task(asyncio.to_thread(_keep_codex_hook))   # an update may have changed it
         retheme = asyncio.create_task(asyncio.to_thread(_retheme_sessions))   # so may the theme
         live = start_live_docs(activity.state)
+        chat = start_chat_link(activity.state)
         try:
             await server.serve(sockets=socks)
         finally:
@@ -2160,6 +2193,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                 resumer.cancel()
             began = time.monotonic()
             try:
+                await stop_chat_link(chat)
                 await stop_live_docs(live)
             finally:
                 live_docs_close_ms = (time.monotonic() - began) * 1000

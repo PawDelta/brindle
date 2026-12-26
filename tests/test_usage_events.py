@@ -11,7 +11,7 @@ import pytest
 from brindle import active_ping, agents, config, filelock, provider_switch, telemetry_region, usage_events
 from brindle.db import Workspace
 from test_active_ping import BASE, WAIT, _repo_config, ping, seen  # noqa: F401 - fixture
-from test_provider_switch import HOUR, NOW, _limited, _session, world  # noqa: F401 - fixture
+from test_provider_switch import HOUR, NOW, _limited, _order, _session, world  # noqa: F401 - fixture
 
 ROUTE = "/v1/active-ping"
 
@@ -77,6 +77,7 @@ def test_automatic_provider_switch_preserves_usage_surface(usage, db, repo, worl
     with active_ping.app_session_launch():
         ws = _session(db, repo)
     config.set_user("quota_switch", "auto")
+    _order(repo, "claude", "codex")
     world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
     monkeypatch.setattr(agents, "_launch", lambda *args, **kwargs: None)
     monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
@@ -821,10 +822,11 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
 
     if unknown == "doesn't answer":
         monkeypatch.setattr(active_ping, "_folder_settings", settings)
+        # Short only where the read hangs: a broken file read on a slow runner must not time out too.
+        monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
     else:
         (hung / ".brindle").mkdir(exist_ok=True)
         (hung / ".brindle" / "config.local.json").write_text('{"airgap": fal')
-    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
     _next_day(usage)
     try:
         usage.app.post(ROUTE + "/send")

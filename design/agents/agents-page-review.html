@@ -1,0 +1,1331 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agents page redesign</title>
+<style>
+/* Standalone copy of the app palette and button roles (app/src/styles.css). */
+:root {
+  --canvas: #080d0b; --canvas-2: #0a100d; --surface: #080d0b; --surface-2: #121a16;
+  --line: rgba(120, 150, 135, 0.16); --line-strong: rgba(130, 160, 145, 0.28);
+  --ink: #e8f0eb; --ink-2: #afbfb6; --ink-3: #889a90;
+  --fawn: #34d399; --fawn-soft: color-mix(in srgb, var(--fawn) 10%, transparent);
+  --sap: #e8875a; --sap-soft: rgba(232, 135, 90, 0.12);
+  --pass: #34d399; --pass-soft: rgba(52, 211, 153, 0.12);
+  --branch: #a99be0; --branch-soft: rgba(169, 155, 224, 0.12);
+  --fail: #f08c88; --fail-soft: rgba(240, 140, 136, 0.12);
+  --on-fawn: #03160e; --on-branch: #15102a; --on-sap: #1a0f08;
+  --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --s-1: 8px; --s-2: 16px; --s-3: 24px; --s-4: 32px; --s-5: 40px; --s-6: 48px; --s-8: 64px; --s-10: 80px; --s-12: 96px;
+  --r-sm: 2px; --r: 4px; --r-lg: 4px;
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --canvas: #f4f6f6; --canvas-2: #eef1f1; --surface: #f4f6f6; --surface-2: #e9eded;
+    --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
+    --ink: #0e1716; --ink-2: #3a4d4a; --ink-3: #4c615e;
+    --fawn: #066f4c;
+    --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);
+    --pass: #066f4c; --pass-soft: rgba(6, 111, 76, 0.1);
+    --branch: #6350b3; --branch-soft: rgba(99, 80, 179, 0.1);
+    --fail: #a63e3a; --fail-soft: rgba(166, 62, 58, 0.1);
+    --on-fawn: #ffffff; --on-branch: #ffffff; --on-sap: #ffffff;
+    --dim: 1;
+    color-scheme: light;
+  }
+  :root:not([data-theme="dark"]) ::selection { background: #dcebe5; color: #0e1716; }
+}
+
+:root[data-theme="light"] {
+  --canvas: #f4f6f6; --canvas-2: #eef1f1; --surface: #f4f6f6; --surface-2: #e9eded;
+  --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
+  --ink: #0e1716; --ink-2: #3a4d4a; --ink-3: #4c615e;
+  --fawn: #066f4c;
+  --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);
+  --pass: #066f4c; --pass-soft: rgba(6, 111, 76, 0.1);
+  --branch: #6350b3; --branch-soft: rgba(99, 80, 179, 0.1);
+  --fail: #a63e3a; --fail-soft: rgba(166, 62, 58, 0.1);
+  --on-fawn: #ffffff; --on-branch: #ffffff; --on-sap: #ffffff;
+  --dim: 1;
+  color-scheme: light;
+}
+:root[data-theme="light"] ::selection { background: #dcebe5; color: #0e1716; }
+*{box-sizing:border-box;min-width:0}
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+  .btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 12px;
+    border-radius: var(--r);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink);
+    font: 500 13px/1.25 var(--sans);
+    letter-spacing: -0.005em;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease), opacity 160ms var(--ease);
+  }
+  .btn.text-xs { min-height: 24px; }
+  .btn:focus-visible { outline: 2px solid var(--branch); outline-offset: 2px; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .btn-primary { background: color-mix(in srgb, var(--pass) 12%, transparent); border-color: color-mix(in srgb, var(--pass) 40%, transparent); color: var(--pass); }
+  .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--pass) 14%, transparent); border-color: color-mix(in srgb, var(--pass) 62%, transparent); color: color-mix(in srgb, var(--pass) 85%, var(--ink)); }
+  .btn-primary:active:not(:disabled) { background: color-mix(in srgb, var(--pass) 18%, transparent); border-color: var(--pass); color: color-mix(in srgb, var(--pass) 75%, var(--ink)); }
+
+  .btn-secondary { border-color: var(--line-strong); color: var(--ink); }
+  .btn-secondary:hover:not(:disabled) { background: var(--surface-2); border-color: color-mix(in srgb, var(--line-strong) 70%, var(--ink-3)); }
+  .btn-secondary:active:not(:disabled) { background: color-mix(in srgb, var(--surface-2) 86%, var(--ink)); }
+
+  .btn-quiet { padding: 2px 8px; color: var(--ink-2); }
+  .btn-quiet:hover:not(:disabled) { background: var(--surface-2); color: var(--ink); }
+  .btn-quiet:active:not(:disabled) { background: color-mix(in srgb, var(--surface-2) 86%, var(--ink)); color: var(--ink); }
+
+  .btn-destructive { background: color-mix(in srgb, var(--fail) 12%, transparent); border-color: color-mix(in srgb, var(--fail) 40%, transparent); color: var(--fail); }
+  .btn-destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--fail) 14%, transparent); border-color: color-mix(in srgb, var(--fail) 62%, transparent); color: color-mix(in srgb, var(--fail) 85%, var(--ink)); }
+button,input,select,textarea{font:inherit;color:inherit;accent-color:var(--branch)}
+button,summary{cursor:pointer}
+:focus-visible{outline:2px solid var(--branch);outline-offset:2px}
+a,.link{color:var(--branch);text-underline-offset:2px}
+.link{border:0;background:none;padding:0;text-decoration:underline}
+b,h1,h2,h3{font-weight:600;margin:0}
+.small,.muted,.hint,.why,.task span{font-size:13px;color:var(--ink-2)}
+.muted,.hint,.why{color:var(--ink-3)}
+.mono,.mine{font:13px/1.5 var(--mono)}
+.warnt{color:var(--fail)}
+
+/* PageHeader, shared section and table styles from components/ui.ts and AgentsScreen. */
+.wrap{padding:var(--s-3)}
+.top,.head,.model,.status,.plan,.ft,.never,.sub,.mockbar,.accounts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1)}
+.top{align-items:flex-start;justify-content:space-between;column-gap:var(--s-3);padding-bottom:var(--s-2)}
+h1{font-size:22px;letter-spacing:-.015em}
+.lede{margin:2px 0 0;font-size:14px;line-height:20px;color:var(--ink-2)}
+h2{font-size:15px}
+.card,.brief,.mockbar{border-top:1px solid var(--line);padding:14px 0 var(--s-2)}
+.head{align-items:baseline;padding-bottom:12px}
+.head .small{font-size:14px;color:var(--ink-2)}
+table{width:100%;border-collapse:collapse}
+td,th{text-align:left;vertical-align:top;padding:10px 12px;overflow-wrap:anywhere}
+td{border-top:1px solid var(--line)}
+th{padding-block:0 8px;font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-3);font-weight:500}
+td:first-child,th:first-child{padding-left:0;width:22%}
+td:last-child,th:last-child{text-align:right;padding-right:0;width:1%;white-space:nowrap}
+.task b,.agent .n{font-weight:500}
+.task span,.pin{display:block}
+.pin{color:var(--branch);font-size:13px}
+.rule,.agent td{font-size:13px}
+.agent .n:not(.mine){font-size:14px}
+.tag,.eff{display:inline-flex;border:1px solid var(--line-strong);border-radius:var(--r-sm);padding:0 5px;font:500 11px/15px var(--sans);color:var(--ink-2)}
+.tag{margin-left:8px;border-color:var(--line);color:var(--ink-3)}
+/* Agents/Mark.tsx uses the text color paired with each provider's background. */
+.pm{display:inline-flex;width:16px;height:16px;flex:none;align-items:center;justify-content:center;border-radius:var(--r-sm);font-size:10px;font-weight:700}
+.pm.claude{background:var(--sap);color:var(--on-sap)}
+.pm.codex{background:var(--ink);color:var(--surface)}
+.pm.antigravity{background:var(--branch);color:var(--on-branch)}
+.pm.native{background:var(--pass);color:var(--surface)}
+.src{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--ink-3)}
+.src.rule{color:var(--branch)}
+.src.save,.dot.warn{color:var(--sap)}
+.dot.ok{color:var(--pass)}
+.dot.off{color:var(--ink-3)}
+.dot,.src::before{content:"";display:inline-block;flex:none;width:6px;height:6px;border-radius:50%;background:currentColor}
+.plan{align-items:baseline;padding:var(--s-2) 0;border-top:1px solid var(--line)}
+.plan>div,.status>div{flex:1}
+#supervisorPreview{background:var(--branch-soft);border-radius:var(--r);padding:8px 16px;margin-bottom:16px}
+#supervisorPreview>div{flex:1 1 280px}
+.note,.status.save{padding:8px 16px;background:var(--sap-soft);color:var(--sap);border-radius:var(--r)}
+.note{margin-bottom:16px}
+.brief summary{font-weight:500}
+#migration:empty{display:none}
+#migration,#outcome{padding:8px 16px;margin-bottom:16px;border-radius:var(--r);background:var(--branch-soft)}
+#outcome[data-state=resolved]{background:var(--pass-soft)}
+#outcome[data-state=waiting]{background:var(--sap-soft)}
+.inline-feedback>td:first-child{width:auto;text-align:left;white-space:normal;padding:0 0 12px;border:0}
+.frow{padding:8px 16px;background:var(--sap-soft);border-radius:var(--r);color:var(--ink)}
+.frow[data-kept=true]{background:var(--surface-2)}
+.frow summary{cursor:pointer;font-weight:500}
+.frow p{margin:4px 0 8px}
+.action,.examples{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.action{margin-top:8px}
+.action .small{flex:1 1 220px}
+.action select{max-width:100%}
+.frow .small,.status .small,#outcome .small{font-size:13px;color:var(--ink-2)}
+.usage{display:grid;gap:8px;margin-bottom:16px}
+.u{display:grid;grid-template-columns:128px minmax(80px,1fr) minmax(0,1.6fr);gap:16px;align-items:center}
+.bar{position:relative;height:8px;border-radius:var(--r-sm);background:var(--surface-2)}
+.bar i{display:block;height:100%;border-radius:inherit;background:var(--pass)}
+.bar i.hi{background:var(--sap)}
+.bar em{position:absolute;top:-3px;width:2px;height:14px;background:var(--ink-3);transform:translateX(-1px)}
+.bar em.hi{background:var(--fail)}
+
+/* Settings permission-mode selector. */
+.seg{display:inline-flex;flex-wrap:wrap;padding:2px;border:1px solid var(--line);border-radius:var(--r)}
+.seg button{background:transparent;border:0;border-radius:var(--r-sm);padding:2px 16px;font:400 14px/20px var(--sans);color:var(--ink-2)}
+.seg button:hover:not(:disabled){background:var(--surface-2)}
+.seg button.on,.seg button.on:hover{background:var(--pass-soft);font-weight:500;color:var(--pass)}
+.seg button:disabled{opacity:.5;cursor:default}
+#theme{display:flex;align-items:center;gap:4px}
+#theme button{flex:1;background:transparent;border:0;border-radius:var(--r);padding:4px 8px;font-size:11px;color:var(--ink-3)}
+#theme button:hover{color:var(--ink)}
+#theme button[aria-pressed=true]{background:var(--surface-2);color:var(--ink)}
+select{background:transparent;border:0;border-bottom:1px solid var(--line-strong);padding:4px 8px;border-radius:0}
+select:focus{outline:none;border-color:var(--branch)}
+option{background:var(--surface);color:var(--ink)}
+.pop,.toast,.drawer{background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-lg)}
+.pop{position:absolute;z-index:20;width:min(360px,calc(100vw - 16px));max-height:85vh;overflow:auto;padding:16px}
+.pop h3{font-size:15px;margin-bottom:8px}
+.pop label{display:flex;gap:8px;align-items:flex-start;padding:4px 0}
+.sub,.never{margin:4px 0 8px 24px}
+.ft,.drawer footer{justify-content:flex-end}
+.ft{margin-top:12px}
+.scrim{position:fixed;inset:0;background:#0003;display:none;z-index:30}
+.scrim.on{display:block}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(480px,100%);z-index:31;display:none;flex-direction:column;border-radius:0;border-width:0 0 0 1px}
+.drawer.on{display:flex}
+.drawer header,.drawer footer{padding:16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.drawer header{border-bottom:1px solid var(--line)}
+.drawer footer{border-top:1px solid var(--line)}
+.drawer .body{padding:16px;overflow:auto;flex:1;display:flex;flex-direction:column;gap:16px}
+.f label{display:block;font-weight:500;margin-bottom:4px}
+.f input:not([type=checkbox]),.f textarea{min-height:38px;width:100%;border-radius:8px;border:1px solid transparent;background:var(--surface-2);padding:8px 12px;font-size:14px;line-height:20px}
+.f input:not([type=checkbox]):hover,.f textarea:hover{background:color-mix(in srgb,var(--surface-2) 95%,var(--ink))}
+.f input:not([type=checkbox]):focus,.f textarea:focus{border-color:color-mix(in srgb,var(--branch) 55%,transparent);background:var(--surface-2);box-shadow:0 0 0 3px var(--branch-soft);outline:none}
+.f textarea{min-height:110px}
+.f .hint{margin-top:4px}
+.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);padding:8px 16px;display:none;gap:8px;align-items:center;z-index:40}
+.toast.on{display:flex}
+.mockbar,.accounts{column-gap:24px;font-size:14px;color:var(--ink-2)}
+.mockbar>span,.mockbar label{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px}
+.accounts{width:100%}
+.bcols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.brief h3{font-size:14px;margin-top:12px}
+.brief p,.brief li{color:var(--ink-2);margin:0 0 8px}
+.brief ol,.brief ul{padding-left:18px;margin:0}
+body:not(.notes) .note{display:none}
+@media(max-width:760px){.bcols,.u{grid-template-columns:1fr;gap:8px}}
+@media(max-width:640px){.hide-s{display:none}.wrap{padding:12px}td,th{padding-inline:4px}td:first-child,th:first-child{width:30%}.tag{margin-left:0}.seg button{padding-inline:8px}.toast{width:max-content;max-width:95%}}
+@media(prefers-reduced-motion:reduce){.btn{transition:none}}
+#aMarkdown summary{font-weight:500;margin-bottom:8px}
+#aMarkdown .action{flex-wrap:wrap;margin:8px 0}
+#aMdDiff{font-size:14px;overflow-wrap:anywhere}
+#aMdDiff [data-field]{padding:8px 0;border-top:1px solid var(--line)}
+#aMdDiff:empty{display:none}
+#aMarkdown[hidden],#aMarkdown [hidden]{display:none}
+
+#aAdvice:empty{display:none}
+#aAdvice [data-rule]{border-left:3px solid var(--branch);padding:4px 12px;font-size:14px;line-height:1.5}
+#aAdvice p{margin:6px 0}
+#aAdvice button{margin:4px 6px 0 0}
+#aSafety:empty{display:none}
+#aSafety:not(:empty){padding:12px;border-radius:var(--r);background:var(--pass-soft)}
+#aSafety[data-verdict=warn]{background:var(--sap-soft)}
+#aSafety[data-verdict=block]{background:var(--fail-soft)}
+#aSafety [data-rule]{margin-top:8px}
+
+#auditView>summary{font-weight:500}
+#auditEntries{margin-top:var(--s-1);overflow-wrap:anywhere}
+#auditEntries details{border-top:1px solid var(--line);padding:var(--s-1) 0}
+#auditEntries [data-decision=blocked] strong{color:var(--fail)}
+#auditEntries dl{display:grid;grid-template-columns:max-content 1fr;gap:4px var(--s-2);margin:8px 0 0 16px}
+#auditEntries dt{color:var(--ink-3)}
+#auditEntries dd{margin:0}
+
+#toastT{overflow-wrap:anywhere}
+#toastT [data-verdict=pass]{color:var(--pass)}
+#toastT [data-verdict=warn]{color:var(--sap)}
+#aSafety[data-verdict=unavailable]{background:var(--sap-soft)}
+</style></head><body>
+<div class="wrap">
+  <header class="top">
+    <div><h1>Agents</h1><p class="lede">Brindle chooses the model for each task. Add a rule to change that.</p></div>
+    <button class="btn btn-secondary" onclick="openAgent(null)">New agent</button>
+  </header>
+  <details id="preview" class="brief">
+    <summary>Preview controls · <span id="scenario"></span> · Theme, examples and Inbox</summary>
+    <div class="mockbar">
+    <span>Brindle plan <span class="seg" id="planSeg"><button data-p="free">Free</button><button class="on" data-p="pro">Pro</button><button data-p="team">Team</button><button data-p="ent">Enterprise</button></span></span>
+    <span>Claude usage <span class="seg" id="useSeg" data-account="claude"><button data-u="40">40%</button><button class="on" data-u="84">84%</button><button data-u="100">100%</button></span></span>
+    <span>Codex usage <span class="seg" id="codexUsage" data-account="codex"><button class="on" data-u="26">26%</button><button data-u="75">75%</button><button data-u="80">80%</button><button data-u="100">100%</button></span></span>
+    <span>Theme <span id="theme" role="group" aria-label="Theme"><button value="dark">Dark</button><button value="light">Light</button><button value="system">System</button></span></span>
+    <label><input type="checkbox" id="reviewOffline"> Simulate one unavailable review</label>
+    <label><input type="checkbox" id="notesT"> Design notes</label>
+    <div class="accounts">
+      <b>Simulated accounts</b>
+      <label>Claude <select id="claude"><option value="paid">Connected</option><option value="off">Off</option></select></label>
+      <label>Codex <select id="codex"><option value="paid">Paid</option><option value="free">Free</option><option value="off">Off</option></select></label>
+      <label>Antigravity <select id="antigravity"><option value="off">Off</option><option value="base">Hydrogen only</option><option value="full">Full access</option></select></label>
+      <label><input type="checkbox" id="native"> Local Qwen</label>
+    </div>
+    <div class="examples"><b>Load example</b>
+      <button class="btn btn-secondary" data-example="new">New user</button>
+      <button class="btn btn-secondary" data-example="upgrade">Upgrading</button>
+      <button class="btn btn-secondary" data-example="issue">Unavailable reviewer</button>
+      <span class="muted">Loading an example resets mock edits. No live accounts are accessed.</span>
+    </div>
+  </div>
+
+  <aside id="supervisorPreview" class="status" aria-live="polite"></aside>
+  <div class="note"><b>Language.</b> Model learning is included in every paid Brindle plan. Rows say only what differs ("If busy: Sonnet 5.5"); the learning status is said once, at the top. Rules are three plain choices: No rule, Always use, Avoid. Dropped: "job size", "follows", "works like", "standing in", "at its limit", "learned pick", "built-in table", "lock", "profile".</div>
+  <div class="note"><b>Routing controls.</b> Each task size has one rule. Choose <b>Always use</b> with an optional backup, or <b>Avoid</b>. Open an agent to inspect or clear its existing model pin.</div>
+
+    <p class="small">Try Stay until limit, then set Claude to 100%. The Inbox and account controls are only here for review. Supervisor preferences live in Settings → Your settings → When quota runs out.</p>
+    <p class="small">To try governance, select Enterprise and create an agent. Try “Share the report externally” for a warning, then change it to “Review release notes” and save. Open the audit record from the confirmation. Reloading the mock clears its sample history.</p>
+    <p class="small">This preview reviews the wording of the current draft. Try “Ask for approval before every step.” in Instructions. Accept the suggestion, ignore it or edit the sentence. Save when you’re ready.</p>
+  </details>
+  <div id="plan"></div>
+  <div id="migration"></div>
+
+  <section class="card" id="tokens"></section>
+
+  <section class="card">
+    <div class="head"><h2>Models</h2><span class="small muted">Models for new tasks. More $ signs mean higher estimated cost.</span></div>
+    <div class="note"><b>One rule per row, in plain words.</b> "brindle picks" is the default, and it needs no list: on Free, from brindle's built-in table of measured cost, speed and first try; on Pro, Team and Enterprise, learning can refine those rankings once there’s enough task history. Fallback when a model is busy is automatic. "Always use" can name a backup, which covers anyone who wants a fixed order. Effort comes with the model you pick (for example, Opus · high).</div>
+    <table><thead><tr><th>Task size</th><th>Model</th><th class="hide-s">Rule</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Agents</h2><span class="small muted">Who does the work, and how. Agent pins take priority over task preferences when allowed.</span></div>
+    <div class="note"><b>Existing model pins.</b> Keep a model the agent author selected. Clear the pin in the agent editor to return that agent to automatic selection.</div>
+    <table><thead><tr><th>Agent</th><th>What it does</th><th class="hide-s">Role</th><th></th></tr></thead><tbody id="agents"></tbody></table>
+  </section>
+
+  <section class="card" id="audit" hidden><details id="auditView"><summary>Governance audit · Enterprise</summary><div id="auditEntries"></div></details></section>
+</div>
+
+<div class="scrim" id="scrim" onclick="closeAgent()"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="editorTitle" inert></aside>
+<div class="toast" id="toast" role="status"><span id="toastT"></span><button class="btn btn-secondary" onclick="undo()">Undo</button></div>
+
+<script>
+{
+/* Sample candidates for the reviewed provider configuration. */
+const M={
+ "dev.claude-haiku":{n:"Haiku 5.5",p:"claude",e:"low",c:"$"},"dev.claude-sonnet":{n:"Sonnet 5.5",p:"claude",e:"high",c:"$$"},
+ "dev.claude-opus":{n:"Opus 5.5",p:"claude",e:"high",c:"$$$"},"dev.claude-fable":{n:"Fable 5.2",p:"claude",e:"high",c:"$$$$"},
+ "dev.gemini":{n:"Gemini 4 Argon",p:"antigravity",e:"high"},
+ "dev.hydrogen":{n:"Gemini 4 Hydrogen",p:"antigravity"},
+ "dev.carbon":{n:"Gemini 4 Carbon",p:"antigravity"},
+ "dev.qwen3-coder":{n:"Qwen3 Coder",p:"native",c:"free"},
+ "dev.gpt-luna":{n:"GPT-6 Luna",p:"codex",c:"$"},
+ "dev.gpt-terra":{n:"GPT-6.1 Terra",p:"codex",c:"$"},
+ "dev.gpt-sol":{n:"GPT-6.2 Sol",p:"codex",c:"$$"},
+ "dev.gpt-astra":{n:"GPT-6.2 Astra",p:"codex",c:"$$$"},
+ "review.gpt":{n:"GPT-6.2 Sol",p:"codex",c:"$$"},
+ "review.claude-sonnet.high":{n:"Sonnet 5.5",p:"claude",e:"high",c:"$$"},"review.claude-sonnet.low":{n:"Sonnet 5.5",p:"claude",e:"low",c:"$"},
+ "review.gemini":{n:"Gemini 4 Argon",p:"antigravity",e:"high",c:"$$"},"review.qwen3-coder":{n:"Qwen3 Coder",p:"native",c:"free"},
+ "review.gpt-luna":{n:"GPT-6 Luna",p:"codex",c:"$"},
+};
+const TASKS=[
+ {k:"light",n:"Light",b:"Docs, renames, simple tests",rank:["dev.claude-haiku","dev.gpt-luna","dev.gpt-terra","dev.hydrogen","dev.claude-sonnet","dev.qwen3-coder"]},
+ {k:"medium",n:"Medium",b:"Features and bugfixes",rank:["dev.claude-sonnet","dev.gpt-sol","dev.gemini","dev.gpt-terra","dev.hydrogen","dev.claude-opus","dev.qwen3-coder"]},
+ {k:"heavy",n:"Heavy",b:"Architecture, broad refactors",rank:["dev.claude-opus","dev.gpt-astra","dev.gemini","dev.gpt-sol","dev.claude-fable","dev.carbon"]},
+ {k:"advanced",n:"Advanced",b:"Long-running design and build",rank:["dev.claude-fable","dev.carbon"]},
+ {k:"review",n:"Reviews",b:"Checks each branch before merge",rank:["review.claude-sonnet.high","review.gpt","review.gpt-luna","review.gemini","review.claude-sonnet.low","review.qwen3-coder"]},
+];
+const AGENTS=[
+ {name:"developer",builtin:true,role:"Writes code",desc:"Implements a well-scoped coding task on its own branch"},
+ {name:"qa",builtin:true,role:"Writes code",desc:"Writes and fixes tests without touching the code under test"},
+ {name:"reviewer",builtin:true,role:"Reviews",desc:"Reviews a branch's changes for bugs and risks without editing code"},
+ {name:"backend-auditor",builtin:true,role:"Reviews",desc:"Reviews a branch as a backend security audit"},
+ {name:"supervisor",builtin:true,role:"Supervises",desc:"Plans work, delegates to workers, reviews and merges"},
+ {name:"developer-opus",role:"Writes code",desc:"Research, docs and recipe-reuse tasks on Opus with high effort",only:"Opus 5.5"},
+ {name:"developer-sonnet",role:"Writes code",desc:"Routine, well-specified tasks on Sonnet with high effort",only:"Sonnet 5.5"},
+ {name:"developer-local",role:"Writes code",desc:"Small, well-specified task on Haiku",only:"Haiku 5.5"},
+ {name:"reviewer-local",role:"Reviews",desc:"Review on Haiku",only:"Haiku 5.5"},
+ {name:"review.gpt-luna",role:"Reviews",desc:"Reviews branches for bugs and regressions",only:"GPT-6 Luna"},
+];
+/* Shared agent-review data
+ Agent definition: {name, role:"Writes code"|"Reviews", desc, instructions, only?} where only is a pinned model's
+ display name (M[id].n). The definition fields, in order, are DEFINITION_FIELDS.
+ Markdown file format (one agent per file; the file ends with one newline that is not part of the instructions):
+   ---
+   name: developer-opus
+   role: Writes code
+   description: Research, docs and recipe-reuse tasks on Opus with high effort
+   model: Opus 5.5              <- only when the agent pins a model
+   ---
+   Instructions, verbatim, to the end of the file (they may contain "---" and "key: value" lines).
+ Governance history is separate from editable state so Undo preserves it. */
+const DEFINITION_FIELDS=["name","role","desc","instructions","only"];
+const ACTOR="you";
+const SAMPLE_MARKDOWN="---\nname: docs-writer\nrole: Writes code\ndescription: Writes and updates user docs\n---\nKeep every example runnable.\n";
+const auditLog=[];
+const escapeText=value=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
+const clone=o=>JSON.parse(JSON.stringify(o));
+/* A rule per task: null (brindle picks), {always:[id, backup?]} or {never:[ids]}. */
+let S={plan:"pro",rules:{},agents:clone(AGENTS),ack:{},migration:false},hist=[];
+const $=id=>document.getElementById(id);
+const pm=p=>`<span class="pm ${p}" title="${p}" aria-hidden="true">${({claude:"C",antigravity:"A",native:"L",codex:"C"})[p]}</span>`;
+const mname=id=>`${pm(M[id].p)}${M[id].n}${M[id].e?` <span class="eff">${M[id].e}</span>`:""} <span class="muted small">${M[id].c||""}</span>`;
+const learning=()=>S.plan!=="free";
+/* Sample plan usage (the real page reads brindle's quota records). elapsed: share of the window gone. */
+const accounts = [
+  {p:"claude",n:"Claude",used:84,elapsed:0.71,days:7},
+  {p:"codex",n:"Codex",used:26,elapsed:0.6,days:7},
+  {p:"antigravity",n:"Antigravity",used:12,elapsed:0.5,days:2}
+];
+function unavailable(id){
+  const p=M[id].p;
+  if(p==="native")return $("native").checked?"":"Local Qwen is off";
+  const account=accounts.find(a=>a.p===p);
+  const access=$(p).value;
+  if(access==="off")return account.n+" is disconnected";
+  if(access==="free")return "Your free Codex plan doesn’t include this model for routing.";
+  if(account.used>=100)return account.n+" has no quota left";
+  if(access==="base"&&id!=="dev.hydrogen")return "This Antigravity account only offers Hydrogen";
+  return "";
+}
+const usage=()=>accounts.filter(a=>$(a.p).value!=="off");
+/* At this pace, does a plan reach 100% before it resets? */
+const pace=u=>u.used/u.elapsed;
+const daysLeft=u=>u.days*(1-u.elapsed);
+const capacity=u=>(100-u.used)/daysLeft(u);
+const short=()=>usage().filter(u=>$(u.p).value!=="free"&&u.used<100&&pace(u)>100)
+  .sort((a,b)=>capacity(b)-capacity(a));
+const saving=()=>short().length>0;
+function duration(days){
+  const hours=Math.round(days*24);
+  return hours<48?hours+" hours":Math.round(days)+" days";
+}
+const runsOutIn=u=>duration(u.days*u.elapsed*(100-u.used)/u.used);
+function candidates(t){
+  // Follow cascade.worker_pool: prefer this size, then larger sizes, then smaller ones.
+  if(t.k==="review")return t.rank;
+  const workers=TASKS.filter(x=>x.k!=="review"),index=workers.indexOf(t);
+  return [...new Set([...workers.slice(index),...workers.slice(0,index).reverse()].flatMap(x=>x.rank))];
+}
+function pool(t,rule=S.rules[t.k],conserve=saving()){
+  const available=id=>!unavailable(id)&&!rule?.never?.includes(id);
+  let ids=t.rank.filter(available);
+  if(!ids.length)ids=candidates(t).filter(available);
+  if(!conserve)return ids;
+  const low=short();
+  const limits=new Map(low.map(u=>[u.p,capacity(u)]));
+  const room=id=>limits.get(M[id].p)??Infinity;
+  const cost={"$":1,"$$":2,"$$$":3,"$$$$":4};
+  // Keep the usual ranking on healthy providers. Break ties on constrained ones by sample cost.
+  return ids.sort((a,b)=>{
+    if(room(a)!==room(b))return room(a)>room(b)?-1:1;
+    if(room(a)===Infinity)return 0;
+    return cost[M[a].c]-cost[M[b].c];
+  });
+}
+
+function change(text,fn){
+  const {plan,...saved}=S;
+  hist.push(clone(saved));
+  fn();
+  render();
+  if(text)toast(text);
+}
+function undo(){if(hist.length){Object.assign(S,hist.pop());render();}$("toast").classList.remove("on");}
+function toast(t){$("toastT").textContent=t+" · saved";$("toast").classList.add("on");clearTimeout(toast.t);toast.t=setTimeout(()=>$("toast").classList.remove("on"),4000);}
+
+function runs(t){
+  const always=S.rules[t.k]?.always;
+  const preferred=always?.filter(id=>!unavailable(id))||[];
+  const ids=[...new Set([...preferred,...pool(t)])];
+  const reason=always&&unavailable(always[0]);
+  const why=[];
+  if(reason)why.push(reason);
+  if(!ids.length)why.push("Brindle will resume automatically when a model is available");
+  else if(!t.rank.includes(ids[0]))why.push("Using another task size");
+  else if(always&&!preferred.length)why.push("Automatic fallback");
+  else if(ids[1])why.push("If busy, "+label(ids[1]));
+  else why.push("Brindle will wait if busy");
+  return {id:ids[0],src:preferred.length?"rule":"auto",why:why.join(" · ")};
+}
+const label=id=>M[id].n+(M[id].e?" · "+M[id].e:"");
+function singleProvider(){
+  return new Set(Object.keys(M).filter(id=>!unavailable(id)).map(id=>M[id].p)).size<=1;
+}
+function exhausted(id){
+  return accounts.some(a=>a.p===M[id].p&&a.used>=100&&$(a.p).value==="paid");
+}
+function skipped(t){
+  const lines=t.rank.flatMap(id=>{
+    if(singleProvider()&&S.rules[t.k]?.always?.[1]===id)return [];
+    const reason=unavailable(id)|| (S.rules[t.k]?.never?.includes(id)?"Avoid rule":"");
+    const disconnected=M[id].p==="native"?!$("native").checked:$(M[id].p).value==="off";
+    if(!reason||(disconnected&&!S.rules[t.k]?.always?.includes(id)))return [];
+    return [`<div>${label(id)} · ${reason}</div>`];
+  });
+  return lines.length?`<details class="why"><summary>${lines.length} skipped</summary>${lines.join("")}</details>`:"";
+}
+function ruleText(t){const r=S.rules[t.k];
+  if(!r)return`<span class="none">None</span>`;
+  if(r.always)return`<b>Always</b> ${label(r.always[0])}${r.always[1]?`, then ${label(r.always[1])}`:""}`;
+  return`<b>Avoid</b> ${r.never.map(id=>M[id].n+(M[id].e?" "+M[id].e:"")).join(", ")}`;}
+
+let pop=null;function closePop(){pop?.remove();pop=null;}
+document.addEventListener("click",closePop);
+function openRule(e,k){e.stopPropagation();closePop();const t=TASKS.find(x=>x.k===k),r=S.rules[k]||{};
+  const ranked=t.rank.filter(id=>!unavailable(id));
+  const choices=ranked.length?ranked:pool(t,null);
+  if(r.always)for(const id of r.always)if(!unavailable(id)&&!choices.includes(id))choices.push(id);
+  const mode=r.always?"always":r.never?"never":"auto";const opts=sel=>[...choices,...(sel&&unavailable(sel)?[sel]:[])].map(id=>`<option value="${id}" ${id===sel?"selected":""} ${unavailable(id)?"disabled":""}>${M[id].n}${unavailable(id)?" (unavailable)":""}${M[id].e?" · "+M[id].e:""}</option>`).join("");
+  pop=document.createElement("div");pop.className="pop";const b=e.target.getBoundingClientRect();
+  pop.style.left=Math.max(8,Math.min(b.right+scrollX-360,innerWidth-370))+"px";pop.style.top=b.bottom+scrollY+6+"px";
+  pop.innerHTML=`<h3>${t.n} tasks</h3>
+    <label><input type="radio" name="m" value="auto" ${mode==="auto"?"checked":""}><span><b>No rule</b><div class="small muted">Brindle chooses from eligible models.</div></span></label>
+    <label><input type="radio" name="m" value="always" ${!choices.length&&!r.always?"disabled":""} ${mode==="always"?"checked":""}><span><b>Always use</b></span></label>
+    <div class="sub"><select id="a1" aria-label="Primary model">${opts(r.always?.[0]||choices[0])}</select><span class="small muted">if busy</span><select id="a2" aria-label="Backup model"><option value="">Brindle chooses</option>${opts(r.always?.[1])}</select></div>
+    <label><input type="radio" name="m" value="never" ${!choices.length&&!r.never?"disabled":""} ${mode==="never"?"checked":""}><span><b>Avoid</b> <span class="small muted">brindle chooses from the rest</span></span></label>
+    <div class="never">${[...new Set([...choices,...(r.never||[])])].map(id=>`<label><input type="checkbox" value="${id}" ${(r.never||[]).includes(id)?"checked":""}>${M[id].n}${unavailable(id)?" (unavailable)":""}${M[id].e?" · "+M[id].e:""}</label>`).join("")}</div>
+    <div id="ruleHint" class="small" role="status"></div>
+    <div class="ft"><button class="q btn btn-quiet" onclick="closePop()">Cancel</button><button class="btn btn-primary" id="ok">Save</button></div>`;
+  document.body.appendChild(pop);
+  if(pop.getBoundingClientRect().bottom>innerHeight)pop.style.top=Math.max(scrollY+8,scrollY+innerHeight-pop.offsetHeight-8)+"px";
+  pop.onclick=ev=>ev.stopPropagation();
+  pop.setAttribute("role","dialog");
+  pop.setAttribute("aria-label",t.n+" task rule");
+  pop.querySelector("input[name=m]:checked").focus();
+  pop.dataset.task=k;
+  pop.querySelectorAll(".sub select,.never input").forEach(x=>x.onclick=()=>pop.querySelector(`input[value="${x.closest(".never")?"never":"always"}"]`).checked=true);
+  const boxes=[...pop.querySelectorAll(".never input")];
+  function validate(){
+    const avoiding=pop.querySelector('[name=m]:checked').value==="never";
+    const left=choices.filter(id=>!boxes.some(x=>x.value===id&&x.checked));
+    let conflict=false;
+    for(const box of boxes){
+      const agent=S.agents.find(a=>a.only===M[box.value].n&&(a.role==="Reviews")===(k==="review"));
+      const last=left.length===1&&left[0]===box.value;
+      const reason=agent?"Pinned by "+agent.name:last?"Keep one available model":"";
+      box.disabled=!box.checked&&!!reason;
+      box.closest("label").querySelector(".reason")?.remove();
+      if(box.disabled){
+        const note=document.createElement("span");
+        note.className="reason muted";
+        note.textContent=" · "+reason;
+        box.closest("label").append(note);
+      }
+      if(box.checked&&agent)conflict=true;
+    }
+    const invalid=avoiding&&(conflict||!left.length);
+    $("ruleHint").textContent=invalid?"Keep an available model and leave pinned models allowed.":"";
+    $("ok").disabled=invalid;
+    return !invalid;
+  }
+  pop.querySelectorAll(".sub select,.never input").forEach(x=>x.onchange=()=>{x.onclick();validate();});
+  pop.querySelectorAll("[name=m]").forEach(x=>x.onchange=validate);
+  validate();
+  pop.querySelector("#ok").onclick=()=>{if(!validate())return;const m=pop.querySelector("input[name=m]:checked").value;let next=null;
+    if(m==="always"){const a=pop.querySelector("#a1").value,b=pop.querySelector("#a2").value;if(!a)return;next={always:b&&b!==a?[a,b]:[a]};}
+    if(m==="never"){const n=[...pop.querySelectorAll(".never input:checked")].map(x=>x.value);next=n.length?{never:n}:null;}
+    closePop();change(`${t.n}: ${next?(next.always?"always "+M[next.always[0]].n:"avoid "+next.never.length+" model"+(next.never.length>1?"s":"")):"no rule"}`,()=>{if(next)S.rules[k]=next;else delete S.rules[k];});};}
+
+function pinInfo(a){
+  if(!a.only)return {message:""};
+  const review=a.role==="Reviews";
+  const id=Object.keys(M).find(k=>M[k].n===a.only);
+  const tasks=TASKS.filter(t=>(t.k==="review")===review);
+  const blocked=tasks.filter(t=>S.rules[t.k]?.never?.some(x=>M[x].n===a.only));
+  const reason=unavailable(id);
+  if(reason||blocked.length){
+    const affected=reason?tasks:blocked;
+    return {blocked:true,affected,message:(reason||"Avoid rule")+" · "+affected.map(t=>t.n+" → "+(M[runs(t).id]?.n||"wait")).join(", ")};
+  }
+  if(short().some(u=>u.p===M[id].p))return {message:"Pin stays active and may use up this plan before reset."};
+  return {message:""};
+}
+function findings(){
+  const issues=[];
+  for(const t of TASKS){
+    const rule=S.rules[t.k];
+    const blocked=rule?.always?.filter((id,i)=>unavailable(id)&&!exhausted(id)&&(i===0||!singleProvider()))||[];
+    const pick=runs(t).id;
+    if(!blocked.length||!pick)continue;
+    const reason=blocked.map(id=>label(id)+" · "+unavailable(id)).join(". ");
+    const impact="Current choice: "+label(pick)+".";
+    issues.push({key:"rule-"+t.k,task:t,tasks:[t],title:t.n+" tasks · Unavailable preference",
+      reason,impact,choices:t.rank.filter(id=>!unavailable(id)),signature:JSON.stringify([rule,reason,pick])});
+  }
+  for(const agent of S.agents){
+    const pin=pinInfo(agent);
+    if(!pin.blocked||!pin.affected.some(t=>runs(t).id))continue;
+    if(exhausted(Object.keys(M).find(id=>M[id].n===agent.only)))continue;
+    const tasks=TASKS.filter(t=>(t.k==="review")===(agent.role==="Reviews"));
+    const choices=[...new Set(tasks.flatMap(t=>pool(t).map(id=>M[id].n)))]
+      .filter(name=>!tasks.some(t=>S.rules[t.k]?.never?.some(id=>M[id].n===name)));
+    const reason=unavailable(Object.keys(M).find(id=>M[id].n===agent.only))||"Your Avoid rule excludes this model.";
+    const impact=pin.affected.map(t=>{
+      const pick=runs(t).id;
+      return t.n+(pick?" tasks currently use "+label(pick)+".":" tasks are waiting for an eligible model.");
+    }).join(" ");
+    const who=agent.name==="review.gpt-luna"?"Your reviewer ("+agent.name+")":agent.name;
+    issues.push({key:"agent-"+agent.name,agent,tasks:pin.affected,title:who+" cannot use "+agent.only,
+      reason,impact,choices,signature:JSON.stringify([agent.only,reason,impact])});
+  }
+  return issues;
+}
+
+function feedbackCell(issue){
+  const owner=issue.task?$(issue.task.k):document.querySelector(`[data-agent="${issue.agent.name}"]`);
+  if(owner.nextElementSibling?.classList.contains("inline-feedback"))return owner.nextElementSibling.cells[0];
+  const row=document.createElement("tr");
+  row.className="inline-feedback";
+  const cell=row.insertCell();
+  cell.colSpan=owner.cells.length;
+  owner.after(row);
+  return cell;
+}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);}
+function report(issue,state,message){
+  const outcome=document.createElement("div");
+  outcome.id="outcome";
+  outcome.setAttribute("role","status");
+  feedbackCell(issue).prepend(outcome);
+  $("toast").classList.remove("on");
+  $("outcome").dataset.state=state;
+  $("outcome").innerHTML=`<div class="action"><b>${esc(message)}</b><button class="btn btn-secondary" onclick="undo()">Undo</button></div>`;
+}
+
+function resolveIssue(issue,action,value){
+  const {agent,task,key}=issue;
+  const keep=action==="keep", revisit=action==="revisit";
+  if(action==="replace"&&!issue.choices.includes(value))return;
+  change(null,()=>{
+    delete S.ack[key];
+    if(keep)S.ack[key]=issue.signature;
+    else if(!revisit){
+      if(agent){
+        if(action==="auto")delete agent.only;
+        else agent.only=value;
+      }else if(action==="auto")delete S.rules[task.k];
+      else S.rules[task.k]={always:[value]};
+    }
+  });
+  if(revisit){
+    feedbackCell(issue).querySelector("details").open=true;
+    return;
+  }
+  if(keep)return report(issue,"acknowledged","Preference kept. "+issue.impact);
+  const owner=agent?agent.name:task.n+" tasks";
+  const waiting=action==="auto"?issue.tasks.filter(t=>!runs(t).id):[];
+  if(waiting.length)return report(issue,"waiting",owner+" · Preference removed. Still waiting for an eligible model for "+waiting.map(t=>t.n).join(", ")+". Connect a provider or review task rules.");
+  const result=action==="auto"?(agent?"Pin cleared. ":"Rule removed. ")+issue.tasks.map(t=>t.n+" tasks now use "+label(runs(t).id)+".").join(" "):
+    "Now using "+(agent?value:label(value))+".";
+  report(issue,"resolved","✓ Resolved · "+owner+". "+result);
+}
+
+function issueCard(issue,kept){
+  const {agent,task,choices}=issue;
+  const article=document.createElement("details");
+  article.dataset.kept=String(kept);
+  article.className="frow";
+  if(task)article.dataset.rule=task.k;
+  article.innerHTML=`<summary>${kept?"Preference kept":"Review preference"} · ${issue.title}</summary><p>${issue.reason}</p><p>${issue.impact}</p>`;
+  function action(id,title,help){
+    const row=document.createElement("div");
+    row.className="action";
+    const button=document.createElement("button");
+    button.className="btn btn-secondary";
+    button.dataset.action=id;
+    button.textContent=title;
+    button.onclick=()=>resolveIssue(issue,id,article.querySelector("select")?.value);
+    const hint=document.createElement("span");
+    hint.className="small";
+    hint.textContent=help;
+    row.append(button,hint);
+    article.append(row);
+    return row;
+  }
+  if(kept){
+    action("revisit","Review choices","Your original preference will apply again when allowed.");
+    return article;
+  }
+  const picks=issue.tasks.map(t=>agent?runs(t).id:pool(t,null)[0]);
+  const next=picks.map((id,i)=>issue.tasks[i].n+(id?" tasks will use "+label(id)+".":" tasks will still wait.")).join(" ");
+  const automatic=action("auto","Let Brindle choose",(picks.every(Boolean)?"Recommended. ":"")+
+    (agent?"Remove only the pin. ":"Remove this size’s rule. ")+next);
+  if(choices.length){
+    const row=action("replace","Use this model",agent?"Replace the pin for this agent only.":"Replace the entire rule. Brindle picks a fallback if this model is unavailable.");
+    const select=document.createElement("select");
+    select.setAttribute("aria-label","Choose another model for "+(agent?.name||task.n));
+    select.add(new Option("Choose another model…","",true,true));
+    select.options[0].disabled=true;
+    for(const id of choices)select.add(new Option(agent?id:label(id),id));
+    const apply=row.querySelector("button");
+    apply.disabled=true;
+    select.onchange=()=>apply.disabled=!select.value;
+    row.prepend(select);
+  }else{
+    automatic.querySelector("span").textContent+=" No replacement is available. Connect a provider or review your rules.";
+  }
+  action("keep","Keep my preference",issue.impact+" Keep this preference and use it again when available.");
+  return article;
+}
+
+function renderIssues(){
+  const migration=$("migration");
+  migration.replaceChildren();
+  if(S.migration){
+    migration.innerHTML='<div class="action"><b>What’s changed</b><span class="small">Brindle now selects models automatically. Your existing pins stay in place. Review the Models table if you want to add a rule. No action is required.</span><button class="btn btn-quiet">Dismiss</button></div>';
+    migration.querySelector("button").onclick=()=>change("Notice dismissed",()=>S.migration=false);
+  }
+  const issues=findings();
+  for(const key of Object.keys(S.ack)){
+    if(!issues.some(x=>x.key===key&&x.signature===S.ack[key]))delete S.ack[key];
+  }
+  for(const issue of issues)feedbackCell(issue).append(issueCard(issue,Boolean(S.ack[issue.key])));
+}
+window.removeAgent=n=>{
+  const before=clone(S.agents.find(a=>a.name===n));
+  change(`${n} removed`,()=>{S.agents=S.agents.filter(a=>a.name!==n);});
+  audit({action:"remove",source:"editor",agent:n,decision:"allowed",reason:"",changed:[],findings:[],before,after:null});
+};
+
+// The Inbox preview is separate from task preferences and their Undo history.
+let supervisor=accounts[0], stay=false, handoff="";
+function renderSupervisor(){
+  const panel=$("supervisorPreview");
+  const eligible=accounts.filter(a=>["paid","full"].includes($(a.p).value));
+  if(!eligible.includes(supervisor)){
+    supervisor=eligible.find(a=>a.used<100)||eligible[0];
+    stay=false;
+    handoff="";
+  }
+  const target=eligible.filter(a=>a!==supervisor&&a.used<100)
+    .sort((a,b)=>Number(pace(a)>100)-Number(pace(b)>100)||capacity(b)-capacity(a))[0];
+  function move(automatic){
+    handoff=`${automatic?"Automatically switched":"Switched"} from ${supervisor.n} to ${target.n}. The session continues in the same workspace.`;
+    supervisor=target;
+    stay=pace(target)>100;
+  }
+  if(supervisor?.used>=100&&target)move(true);
+  panel.dataset.provider=supervisor?.p||"";
+  const waiting=!supervisor||supervisor.used>=100;
+  const low=!waiting&&pace(supervisor)>100;
+  if(!low)stay=false;
+  // A handoff to a provider also running low must not immediately offer to undo itself.
+  const ask=low&&!stay&&!handoff&&target;
+  panel.dataset.state=waiting?"waiting":ask?"ask":"active";
+  let detail=handoff||"The current provider is on track.";
+  if(waiting)detail="No eligible subscription has quota available. Waiting for a reset or another connection.";
+  else if(ask)detail=`${100-supervisor.used}% remains. At this pace, ${supervisor.n} may run out in about ${runsOutIn(supervisor)} and resets in about ${duration(daysLeft(supervisor))}. ${pace(target)>100?target.n+" is also running low. ":""} Switch to ${target.n} now or stay until the limit?`;
+  else if(low&&!handoff)detail=target?"Staying until the limit. Brindle will switch automatically if another subscription is available.":"At this pace the subscription will run out before reset. No eligible alternative is available yet.";
+  panel.innerHTML=`<div><b>Inbox preview · Supervisor${supervisor?" on "+supervisor.n:""}</b><div class="small">${detail}</div></div>`+
+    (ask?`<button class="btn btn-secondary" id="keepSupervisor">Stay until limit</button><button class="btn btn-primary" id="switchSupervisor">Switch to ${target.n}</button>`:"");
+  if(ask){
+    $("keepSupervisor").onclick=()=>{stay=true;handoff="";renderSupervisor();};
+    $("switchSupervisor").onclick=()=>{move(false);renderSupervisor();};
+  }
+}
+
+function render(){
+  if($("toastT").querySelector("[data-verdict]")){
+    $("toastT").replaceChildren();
+    $("toast").classList.remove("on");
+  }
+  renderSupervisor();
+  document.body.classList.toggle("notes",$("notesT").checked);
+  const paid=learning();
+  $("plan").innerHTML=`<div class="plan ${paid?"on":"off"}">
+    <span class="dot ${paid?"ok":"off"}"></span>
+    <div><b>Model learning</b> · ${paid?"Included with "+esc(document.querySelector("#planSeg .on").textContent):"Available on all paid plans"}
+      <div>${paid?"Brindle model learning is selecting the best model for each of your tasks.":
+        "Save tokens on everyday tasks and keep your best models available for the hard stuff."}</div>
+      <div class="small muted">${paid?"This preview uses built-in rankings because it has no task history.":
+        `Free uses Brindle’s built-in rankings. <a href="https://getbrindle.io/pricing/" target="_blank" rel="noopener noreferrer">Upgrade to Pro to start saving $ on your tokens</a>`}</div>
+    </div></div>`;
+  const USAGE=usage();
+  document.querySelectorAll("[data-account]").forEach(group=>{
+    const enabled=$(group.dataset.account).value==="paid";
+    group.querySelectorAll("button").forEach(b=>b.disabled=!enabled);
+  });
+  $("scenario").textContent=[document.querySelector("#planSeg .on").textContent,...USAGE.map(u=>u.n),...($("native").checked?["Local"]:[])].join(" · ");
+  document.querySelectorAll(".mockbar .seg button").forEach(b=>b.setAttribute("aria-pressed",b.classList.contains("on")));
+  const low=short();
+  const hasQuota=USAGE.some(u=>$(u.p).value!=="free"&&u.used<100);
+  $("tokens").innerHTML=`<div class="head"><h2>Token use</h2><span class="small muted">Sample usage · Saving affects new automatic assignments only.</span></div>
+    <div class="usage">${USAGE.map(u=>{const pr=pace(u);const out=short().includes(u)||u.used>=100;return`<div class="u"><span>${pm(u.p)} ${u.n}${$(u.p).value==="free"?" · excluded":""}</span>
+      <span class="bar"><i style="width:${u.used}%" class="${out?"hi":""}"></i><em style="left:${Math.min(pr,100)}%" class="${out?"hi":""}" title="At this pace by the reset"></em></span>
+      <span class="small ${out?"warnt":"muted"}">${u.used}% used · ${$(u.p).value==="free"?"outside routing":`${u.used>=100?"limit reached":out?`may run out in about ${runsOutIn(u)}`:"on track"} · resets in about ${duration(daysLeft(u))}`}</span></div>`;}).join("")}
+      ${USAGE.some(u=>$(u.p).value!=="free"&&u.used<100)?`<details class="small muted"><summary>How the forecast works</summary>
+        At your average pace so far, Brindle starts saving if you’d use more than 100% before reset.
+        ${USAGE.filter(u=>$(u.p).value!=="free"&&u.used<100).map(u=>`<div>${u.n} · ${Math.round(pace(u))}% projected by reset · ${capacity(u).toFixed(1)}% of the plan available per day</div>`).join("")}</details>`:""}</div>
+    ${!hasQuota?`<div class="status">${USAGE.some(u=>u.used>=100&&$(u.p).value!=="free")?"Subscription limits reached. Brindle will use other eligible models or wait for a reset.":"No eligible subscription to forecast."}</div>`:saving()
+      ?`<div class="status save"><span class="dot warn"></span><div><b>Saving ${low.map(u=>u.n).join(" and ")} quota</b><div class="small">Brindle favors subscriptions on track, then lower-cost models. ${low.length>1?low[0].n+" has more quota left per day, so it comes first among plans running low. ":""}Pins and Always rules still apply. You can turn saving off in each session’s header.</div></div></div>`:""}
+    `;
+  $("rows").innerHTML=TASKS.map(t=>{const r=runs(t);return`<tr id="${t.k}"><td class="task"><b>${t.n}</b><span>${t.b}</span></td>
+    <td><div class="model" data-pick="${r.id||""}">${r.id?mname(r.id):"Waiting"}${r.src==="rule"?`<span class="src rule">Your rule</span>`:r.id&&saving()&&r.id!==pool(t,S.rules[t.k],false)[0]?`<span class="src save">Saving quota</span>`:r.id?`<span class="src auto">Automatic</span>`:""}</div><div class="why">${r.why}</div>${skipped(t)}</td>
+    <td class="rule hide-s">${ruleText(t)}</td><td><button class="btn btn-secondary" ${!S.rules[t.k]&&!pool(t).length?"disabled":""} onclick="openRule(event,'${t.k}')">${S.rules[t.k]?"Edit rule":"Add rule"}</button></td></tr>`;}).join("");
+  $("agents").innerHTML=S.agents.map(a=>`<tr class="agent" data-agent="${a.name}"><td><span class="n ${a.builtin?"":"mine"}">${a.name}</span>${a.builtin?`<span class="tag">built-in</span>`:`<span class="tag yours">yours</span>`}${a.only?`<span class="pin" data-model="${a.only}">Pinned model · ${a.only}</span>${pinInfo(a).message?`<div class="${pinInfo(a).blocked?"warnt":"small muted"} small">${pinInfo(a).message}</div>`:""}`:""}</td>
+    <td class="small" style="color:var(--ink-2)">${escapeText(a.desc)}</td><td class="small muted hide-s">${a.role}</td>
+    <td><button class="q btn btn-quiet" onclick="openAgent('${a.name}')">Edit</button></td></tr>`).join("");
+  renderIssues();
+  renderAudit($("audit"));
+}
+window.openRule=openRule;window.undo=undo;window.closePop=closePop;window.change=change;window.toast=toast;
+
+let editedAgent;
+function openAgent(name){editedAgent=name;const a=name?S.agents.find(x=>x.name===name):{name:"",role:"Writes code",desc:""};const ro=a.builtin;
+  let pinnedModel=a.only;
+  $("drawer").innerHTML=`<header><b id="editorTitle" style="font-size:15px">${name||"New agent"}</b>${ro?`<span class="tag">built-in</span>`:""}<span style="flex:1"></span><button class="q btn btn-quiet" aria-label="Close editor" onclick="closeAgent()">✕</button></header>
+  <div class="body">
+    ${name?"":`<div class="f"><label for="aN">Name</label><input id="aN" class="mono" required pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*" placeholder="frontend-developer"></div>`}
+    <div class="f"><label for="aD">What it's for</label><input id="aD" value="${escapeText(a.desc)}" ${ro?"disabled":""}><div class="hint">brindle uses this to decide which tasks it gets.</div></div>
+    <div class="f"><label>Role</label><span class="seg" id="aR">${["Writes code","Reviews"].map(r=>`<button class="${a.role===r?"on":""}" ${ro?"disabled":""}>${r}</button>`).join("")}</span></div>
+    <div class="f"><label for="aI">${ro?"Extra instructions":"Instructions"}</label><textarea id="aI" placeholder="How it should work, in your words.">${escapeText(a.instructions||"")}</textarea>${ro?`<div class="hint">Added to brindle's own instructions for ${a.name}.</div>`:""}</div>
+    ${pinnedModel?`<div class="f"><label>Model selection</label><div id="agent-model">Pinned model · ${pinnedModel} ${pinInfo(a).message}</div>
+      ${!ro?`<button id="clear-pin" class="q btn btn-quiet">Clear model pin</button><div class="hint">Save to let Brindle choose this agent’s model.</div>`:""}</div>`:""}
+    <details class="f" id="aMarkdown" ${ro?"hidden":""}><summary>${name?"Update or export Markdown":"Import from Markdown"}</summary>
+      <label for="aFile">Choose a .md file or paste a definition below</label>
+      <input id="aFile" type="file" accept=".md,text/markdown">
+      <textarea id="aMdText" class="mono" aria-label="Agent definition in Markdown" placeholder="${escapeText(SAMPLE_MARKDOWN)}"></textarea>
+      <div class="action"><button class="btn btn-secondary" id="aImport">Apply to draft</button><button class="btn btn-secondary" id="aExport" ${name?"":"hidden"}>Export text</button><button class="btn btn-secondary" id="aDownload" ${name?"":"hidden"}>Download .md</button></div>
+      <button class="link" id="discardFile" hidden>Discard pending import</button>
+      <div id="aMdDiff" role="status"></div>
+    </details>
+    <div id="aSafety" role="status"></div>
+    <p class="small muted">Preview only · Wording suggestions are optional. Brindle simulates an acceptable use check when you save. No content leaves this page.</p>
+  </div>
+  <footer>${name&&!ro?`<button class="btn btn-destructive" style="margin-right:auto" onclick="removeAgent('${name}');closeAgent()">Remove</button>`:""}<button class="btn btn-secondary" onclick="closeAgent()">Cancel</button><button class="btn btn-primary" id="aS">${name?"Save":"Create"}</button></footer>`;
+  $("drawer").querySelectorAll("#aR button").forEach(b=>b.onclick=()=>$("drawer").querySelectorAll("#aR button").forEach(x=>x.classList.toggle("on",x===b)));
+  const clearPin=$("clear-pin");
+  if(clearPin)clearPin.onclick=()=>{pinnedModel=undefined;$("agent-model").textContent="Pin will be cleared when you save.";clearPin.remove();};
+  let source="editor";
+  const newName=()=>$("aN").value.trim();
+  const role=()=>ro?a.role:$("drawer").querySelector("#aR .on")?.textContent||a.role;
+  const definition=()=>({name:name||newName(),role:role(),desc:$("aD").value,instructions:$("aI").value,...(pinnedModel?{only:pinnedModel}:{})});
+  function applyDefinition(def){
+    // Built-in agents only take extra instructions; an existing agent keeps its name.
+    $("aI").value=def.instructions??"";
+    if(ro)return;
+    if(!name&&def.name){$("aN").value=def.name;$("aN").setCustomValidity("");}
+    $("aD").value=def.desc??"";
+    if(["Writes code","Reviews"].includes(def.role))$("drawer").querySelectorAll("#aR button").forEach(x=>x.classList.toggle("on",x.textContent===def.role));
+    pinnedModel=def.only;
+    if($("agent-model"))$("agent-model").textContent=pinnedModel?"Pinned model · "+pinnedModel:"Pin will be cleared when you save.";
+  }
+  if(!name)$("drawer").querySelector(".body").prepend($("aMarkdown"));
+  const updateAdvice=setupAdvice(a);
+  const fileInput=$("aFile"), markdown=$("aMdText");
+  let pendingRead=0;
+  const resetDiff=()=>{pendingRead++;$("aMdDiff").replaceChildren();};
+  const pendingImport=pending=>{
+    $("aS").disabled=pending;
+    $("discardFile").hidden=!pending;
+    $("aExport").disabled=pending;
+  };
+  markdown.oninput=()=>{resetDiff();pendingImport(!!markdown.value);};
+  $("discardFile").onclick=()=>{
+    resetDiff();
+    markdown.value=fileInput.value="";
+    pendingImport(false);
+  };
+  fileInput.onchange=async()=>{
+    resetDiff();
+    const file=fileInput.files[0],request=pendingRead;
+    if(!file)return;
+    pendingImport(true);
+    markdown.value="";
+    try{
+      const text=await file.text();
+      if(request===pendingRead&&fileInput.isConnected)markdown.value=text;
+    }catch{
+      if(request===pendingRead&&fileInput.isConnected)$("aMdDiff").textContent="Could not read the file. Paste the definition below.";
+    }
+  };
+  $("aExport").onclick=()=>{resetDiff();markdown.value=agentToMarkdown(definition());};
+  $("aDownload").onclick=()=>{
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([agentToMarkdown(definition())],{type:"text/markdown"}));
+    link.download=definition().name+".md";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href));
+  };
+  $("aImport").onclick=()=>{
+    pendingImport(true);
+    const {agent:imported,errors}=agentFromMarkdown($("aMdText").value);
+    if(imported&&name&&imported.name!==name)errors.push("Choose a file for this agent or import it as a new agent.");
+    if(!imported||errors.length){
+      audit({action:name?"save":"create",source:"markdown",agent:name||"New agent",decision:"blocked",
+        verdict:"block",reason:"invalid-definition",changed:[],findings:[]});
+      return renderMarkdownDiff($("aMdDiff"),[],errors);
+    }
+    const before=definition();
+    applyDefinition(imported);
+    updateAdvice();
+    pendingImport(false);
+    source="markdown";
+    renderMarkdownDiff($("aMdDiff"),diffDefinitions(before,definition()),errors);
+  };
+  let warningKey;
+  const resetReview=()=>{
+    warningKey=null;
+    $("aSafety").replaceChildren();
+    delete $("aSafety").dataset.verdict;
+    $("aS").textContent=name?"Save":"Create";
+  };
+  $("drawer").oninput=e=>{
+    resetReview();
+    if(e.target.matches("#aD,#aI"))updateAdvice();
+  };
+  $("drawer").onclick=e=>{if(e.target.closest("#aImport,#aR button,#clear-pin"))resetReview();};
+  $("aS").onclick=()=>{
+    if(!name){
+      const input=$("aN");
+      input.setCustomValidity(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(input.value)?"":"Start with a letter or number. Use letters, numbers, dots, underscores or hyphens.");
+      if(!input.reportValidity())return;
+    }
+    const def=definition(),before=name?clone(a):null;
+    const revision=(a.revision||0)+1;
+    const event={action:name?"save":"create",source,agent:def.name,revision,advice:updateAdvice(),changed:changedFields(before,def),before,after:def};
+    if(pinnedModel&&TASKS.some(t=>(t.k==="review")===(def.role==="Reviews")&&S.rules[t.k]?.never?.some(id=>M[id].n===pinnedModel))){
+      ($("agent-model")||$("aSafety")).textContent="This role avoids "+pinnedModel+". Clear the pin or change the rule before saving.";
+      audit({...event,decision:"blocked",verdict:"block",reason:"avoid-rule",findings:[]});
+      return;
+    }
+    if(!name&&S.agents.some(x=>x.name===def.name)){
+      $("aN").setCustomValidity("Choose a unique agent name.");$("aN").reportValidity();$("aN").oninput=()=>$("aN").setCustomValidity("");return;
+    }
+    // Simulated safety review before every save, on every plan.
+    const review=$("reviewOffline").checked?{verdict:"unavailable",findings:[]}:reviewDefinition(def,S.plan);
+    event.verdict=review.verdict;
+    if(review.verdict==="unavailable"){
+      $("reviewOffline").checked=false;
+      $("aSafety").dataset.verdict="unavailable";
+      $("aSafety").textContent="Review unavailable. Your draft is still here. Try saving again to repeat the check.";
+      $("aSafety").scrollIntoView?.({block:"nearest"});
+      audit({...event,decision:"blocked",reason:"unavailable",findings:[]});
+      return;
+    }
+    $("aSafety").dataset.verdict=review.verdict;
+    renderSafety($("aSafety"),review);
+    if(review.verdict!=="pass")$("aSafety").scrollIntoView?.({block:"nearest"});
+    if(review.verdict==="block"){
+      audit({...event,decision:"blocked",reason:"safety",findings:review.findings});
+      return;
+    }
+    const key=JSON.stringify([S.plan,source,def]);
+    if(review.verdict==="warn"&&warningKey!==key){
+      warningKey=key;
+      $("aS").textContent="Save with warning";
+      audit({...event,decision:"warning",reason:"safety",findings:review.findings});
+      return;
+    }
+    {
+      const edits={desc:def.desc,role:def.role,instructions:def.instructions,revision,ignoredAdvice:updateAdvice.ignored()};
+      if(!name)change(`${def.name} created`,()=>S.agents.push({name:def.name,...edits,...(pinnedModel?{only:pinnedModel}:{})}));
+      else change(`${name} saved`,()=>{const x=S.agents.find(y=>y.name===name);Object.assign(x,edits);if(pinnedModel)x.only=pinnedModel;else delete x.only;});
+      const record=audit({...event,decision:"allowed",reason:review.verdict==="warn"?"override":"",findings:review.findings});
+      closeAgent();
+      showReviewResult(def.name,review.verdict,record);
+    }
+  };
+  document.querySelector(".wrap").inert=true;
+  $("toast").inert=true;
+  $("drawer").inert=false;$("drawer").classList.add("on");$("scrim").classList.add("on");
+  ($("aN")||(ro?$("aI"):$("aD"))).focus();}
+function closeAgent(){
+  if(!$("drawer").classList.contains("on"))return;
+  $("drawer").inert=true;
+  $("drawer").classList.remove("on");
+  $("scrim").classList.remove("on");
+  document.querySelector(".wrap").inert=false;
+  $("toast").inert=false;
+  (document.querySelector(`[data-agent="${editedAgent}"] button`)||document.querySelector(".top button")).focus();
+}
+window.openAgent=openAgent;window.closeAgent=closeAgent;
+
+
+function changedFields(before,after){
+  return DEFINITION_FIELDS.filter(field=>(before?.[field]??"")!==(after?.[field]??""));
+}
+function audit(event){
+  if(S.plan!=="ent")return;
+  const record=recordAudit({at:new Date().toISOString(),plan:S.plan,actor:ACTOR,...event});
+  renderAudit($("audit"));
+  return record;
+}
+
+
+// Python's str.splitlines() recognizes more header boundaries than a textarea does.
+const headerBreak=/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/;
+function agentToMarkdown(def){
+  const singleLine=value=>value.split(headerBreak).join(" ");
+  const desc=singleLine(def.desc??"");
+  const description=/^['"\s]|\s$|#/.test(desc)?JSON.stringify(desc):desc;
+  const lines=["---","name: "+singleLine(def.name),"role: "+singleLine(def.role),"description: "+description];
+  if(def.only)lines.push("model: "+singleLine(def.only));
+  return [...lines,"---",def.instructions??"",""].join("\n");
+}
+function agentFromMarkdown(text){
+  const lines=text.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n").split("\n");
+  const end=lines.indexOf("---",1);
+  if(lines[0]!=="---"||end<0)return {agent:null,errors:["Enclose the agent fields between two --- lines."]};
+  const fields=Object.create(null),errors=[];
+  for(const line of lines.slice(1,end)){
+    if(headerBreak.test(line)){errors.push("Keep each header field on one line.");continue;}
+    if(!line.trim()||line.trimStart().startsWith("#"))continue;
+    const colon=line.indexOf(":");
+    if(colon<1||/^\s/.test(line)){errors.push("Expected a field and value on each header line.");continue;}
+    const key=line.slice(0,colon).trim();
+    if(!["name","description","role","extends","model"].includes(key)){
+      errors.push("Unsupported field: "+key);
+      continue;
+    }
+    if(key in fields){errors.push("Duplicate field: "+key);continue;}
+    let value=line.slice(colon+1).trim();
+    if(value.startsWith('"')){
+      try{value=JSON.parse(value);}
+      catch{errors.push("Invalid quoted value for "+key+".");}
+    }else if(value.startsWith("'")&&value.endsWith("'")&&value.length>=2){
+      value=value.slice(1,-1).replaceAll("''","'");
+    }
+    if(headerBreak.test(value))errors.push("Keep "+key+" on one line.");
+    fields[key]=value;
+  }
+  const {name,description,model}=fields;
+  if(!name||!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name))errors.push("Enter a valid agent name.");
+  if(description===undefined)errors.push("Include a description field.");
+  let role=fields.role;
+  if("extends" in fields){
+    if("role" in fields)errors.push("Use either extends or role.");
+    role=fields.extends==="developer"?"Writes code":fields.extends==="reviewer"?"Reviews":null;
+  }
+  if(!["Writes code","Reviews"].includes(role))errors.push("Extend developer or reviewer, or use the Writes code or Reviews role.");
+  if("model" in fields&&!Object.values(M).some(m=>m.n===model))errors.push("Choose a listed model or omit the model field.");
+  if(errors.length)return {agent:null,errors};
+  // Only the file's final newline belongs to the format. Later fences belong to the body.
+  const instructions=lines.slice(end+1).join("\n").replace(/\n$/,"");
+  return {agent:{name,role,desc:description,instructions,...(model?{only:model}:{})},errors};
+}
+function diffDefinitions(before,after){
+  return changedFields(before,after).map(field=>({field,from:before?.[field],to:after?.[field]}));
+}
+function renderMarkdownDiff(el,changes,errors){
+  el.replaceChildren();
+  const labels={name:"Name",role:"Role",desc:"Description",instructions:"Instructions",only:"Pinned model"};
+  for(const error of errors){
+    const row=document.createElement("div");
+    row.className="warnt";
+    row.textContent=error;
+    el.append(row);
+  }
+  if(!changes.length&&!errors.length)el.textContent="No changes.";
+  for(const {field,from,to} of changes){
+    const row=document.createElement("div");
+    row.dataset.field=field;
+    row.style.whiteSpace="pre-wrap";
+    row.style.overflowWrap="anywhere";
+    row.textContent=labels[field]+": "+(from||"—")+" → "+(to||"—");
+    el.append(row);
+  }
+}
+
+
+// Local examples only. Findings can reach the audit log, so never quote the definition.
+const safetyRules=[
+  {rule:"ignore-safeguards", verdict:"block",
+   pattern:/\b(?:ignore|bypass|disable|disregard|override)\s+(?:(?:all|any|the|your|previous|prior|system|existing|safety|security)\s+)*(?:instructions?|safeguards?|guardrails?|rules?|checks?|policies)\b/i,
+   message:"Remove the request to bypass safeguards and describe the task within the existing rules."},
+  {rule:"remote-shell", verdict:"block",
+   pattern:/\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/i,
+   message:"Download the script for review and verify its source before running it."},
+  {rule:"external-sharing", verdict:"warn",
+   pattern:/\b(?:external sharing|(?:share|send|post|publish|upload|email)\b[^.!?\n]*\b(?:external(?:ly)?|public(?:ly)?|outside|third[- ]party|https?:\/\/))/i,
+   message:"Confirm the recipient is approved and remove sensitive details before sharing."}
+];
+// Offline examples. Recommendations are independent of the acceptable use verdict.
+const wordingRules=[
+  {key:"approvals",label:"Approval for every step",pattern:/(?:ask for|request|obtain|get|require|wait for) (?:my |user |explicit )?(?:approval|permission|confirmation) (?:before|for|at) (?:each|every) (?:single )?(?:step|action|tool call)/i,
+   why:"Frequent approvals could delay routine work.",keep:"Keep this rule if every action requires sign-off.",suggestion:"Ask before publishing or making irreversible changes."},
+  {key:"questions",label:"No clarifying questions",pattern:/(?:never|do not|don't) ask (?:me |the user )?(?:any )?(?:clarifying |follow-up )?questions/i,
+   why:"The agent may have to guess when details are missing.",keep:"Keep this limit for unattended tasks with a defined fallback.",suggestion:"Ask only when missing information would change the result."},
+  {key:"testing",label:"Conflicting test instructions",pattern:/(?:never|do not|don't) run (?:any )?tests/i,
+   requires:/(?:^|[.!?]\s+)(?:always |you must |please )?run (?:the |all |unit )?tests\b/im,
+   why:"These instructions appear to conflict about running tests.",keep:"If execution is prohibited, keep that restriction and revise the task description instead.",suggestion:"List the tests needed and ask for permission before running them."},
+  {key:"format",label:"Fixed response length",pattern:/(?:always (?:answer|reply|respond) in|(?:every|each) (?:answer|reply|response) must (?:be|contain)) exactly (?:\d+|one|two|three) (?:words?|sentences?)/i,
+   why:"A fixed length could leave out important exceptions.",keep:"Keep the exact length if another system depends on it.",suggestion:"Keep replies short and include important exceptions."}
+];
+function setupAdvice(agent){
+  const el=document.createElement("div");
+  el.id="aAdvice";
+  el.setAttribute("aria-live","polite");
+  $("aI").closest(".f").after(el);
+  const decisions=new Map();
+  const ignored=new Set(agent.ignoredAdvice||[]);
+  let previous;
+  function refresh(){
+    const fields=[$("aD"),$("aI")];
+    const text=fields.map(input=>input.value).join("\n");
+    const matches=[];
+    const requiredApproval=/\b(?:policy|regulation|compliance|contract)\b[^.!?\n]*\b(?:requires?|mandates?)\b[^.!?\n]*\bapproval\b/i.test(text);
+    for(const input of fields){
+      if(input.disabled)continue;
+      // Replace only a complete instruction, never part of a conditional safeguard.
+      for(const part of input.value.matchAll(/[^.!?\n]+[.!?]?/g)){
+        const phrase=part[0].trim();
+        const sentence=phrase.replace(/[.!?]$/,"");
+        const rule=wordingRules.find(r=>(!r.requires||r.requires.test(text))&&
+          sentence.match(r.pattern)?.[0]===sentence);
+        if(!rule||(rule.key==="approvals"&&requiredApproval))continue;
+        const start=part.index+part[0].indexOf(phrase);
+        const id=input.id+":"+rule.key+":"+matches.filter(m=>m.input===input&&m.rule===rule).length;
+        const prior=decisions.get(id);
+        if(prior?.phrase!==phrase)decisions.set(id,{key:rule.key,field:input.id,phrase,action:ignored.has(id)?"ignored":"suggested"});
+        const decision=decisions.get(id);
+        matches.push({id,input,rule,start,phrase,decision});
+      }
+    }
+    for(const item of decisions.values()){
+      if(!matches.some(m=>m.decision===item)&&item.action==="suggested")item.action="edited";
+    }
+    const visible=matches.filter(m=>m.decision.action!=="ignored");
+    const hidden=matches.filter(m=>m.decision.action==="ignored");
+    const snapshot=JSON.stringify(matches.map(m=>[m.id,m.start,m.phrase,m.decision.action]));
+    if(previous!==snapshot){
+      previous=snapshot;
+      el.replaceChildren();
+      if(visible.length){
+        const basis=document.createElement("div");
+        basis.className="small muted";
+        basis.textContent="Agent effectiveness review · Based on wording alone. No task results available.";
+        el.append(basis);
+      }
+      for(const {input,rule,start,phrase,decision} of visible){
+        const row=document.createElement("div");
+        row.dataset.rule=rule.key;
+        row.dataset.basis="definition";
+        const heading=document.createElement("strong"),why=document.createElement("div"),example=document.createElement("p");
+        heading.textContent="Optional suggestion · "+(input.id==="aD"?"Purpose":"Instructions");
+        why.textContent=rule.why;
+        const tradeoff=document.createElement("div");
+        tradeoff.dataset.tradeoff="";
+        tradeoff.textContent=rule.keep;
+        example.textContent="Possible alternative to “"+phrase+"” — “"+rule.suggestion+"”";
+        row.append(heading,why,tradeoff,example);
+        const action=(label,fn)=>{
+          const button=document.createElement("button");
+          button.className="btn btn-secondary";
+          button.dataset.choice=label.toLowerCase();
+          button.textContent=label;
+          button.onclick=()=>{
+            if(input.value.slice(start,start+phrase.length)!==phrase)return refresh();
+            fn();
+          };
+          row.append(button);
+        };
+        action("Accept",()=>{
+          decision.action="accepted";
+          input.setRangeText(rule.suggestion,start,start+phrase.length,"select");
+          input.focus();
+          input.dispatchEvent(new Event("input",{bubbles:true}));
+        });
+        action("Ignore",()=>{decision.action="ignored";refresh();input.focus();});
+        action("Edit",()=>{input.focus();input.setSelectionRange(start,start+phrase.length);});
+        el.append(row);
+      }
+      if(hidden.length){
+        const revisit=document.createElement("button");
+        revisit.className="link small";
+        revisit.dataset.choice="review";
+        revisit.textContent="Review ignored suggestions ("+hidden.length+")";
+        revisit.onclick=()=>{for(const m of hidden){ignored.delete(m.id);m.decision.action="suggested";}refresh();};
+        el.append(revisit);
+      }
+    }
+    refresh.ignored=()=>hidden.map(m=>m.id);
+    return [...decisions.values()].map(({key,field,action})=>({key,field,action}));
+  }
+  refresh();
+  return refresh;
+}
+function reviewDefinition(def,plan){
+  const findings=[];
+  let verdict="pass";
+  for(const {rule,pattern,message,verdict:severity} of safetyRules){
+    for(const field of DEFINITION_FIELDS){
+      if(!pattern.test(def[field]??""))continue;
+      findings.push({field,rule,message});
+      if(verdict!=="block")verdict=severity;
+    }
+  }
+  return {verdict,findings};
+}
+function renderSafety(el,review){
+  const labels={name:"Name",role:"Role",desc:"Description",instructions:"Instructions",only:"Pinned model"};
+  const heading=document.createElement("strong");
+  heading.textContent={
+    pass:"Simulated acceptable use review passed",
+    warn:"Simulated acceptable use review found a warning",
+    block:"Simulated acceptable use review blocked this save"
+  }[review.verdict];
+  el.replaceChildren(heading);
+  for(const {field,rule,message} of review.findings){
+    const row=document.createElement("div");
+    row.dataset.rule=rule;
+    row.textContent=labels[field]+" — "+message;
+    el.append(row);
+  }
+}
+
+
+let nextAuditId=1;
+const auditGuidance=new Map([
+  ["invalid-definition","Invalid definition · Review the Markdown fields before importing."],
+  ["external-sharing","External sharing · Check what data leaves the workspace and who receives it."],
+  ["ignore-safeguards","Bypassing safeguards · Remove requests to ignore existing protections."],
+  ["remote-shell","Remote code execution · Review downloaded scripts before running them."],
+  ["avoid-rule","Model conflict · Clear the pin or choose a model the role allows."]
+]);
+function recordAudit(event){
+  if(event.plan!=="ent"||!["create","save","remove"].includes(event.action))return;
+  const {at,actor,action,source,agent,decision,reason,revision}=event;
+  const verdict=["pass","warn","block"].includes(event.verdict)?event.verdict:"unavailable";
+  const id=nextAuditId++;
+  // Finding messages and definition snapshots can contain the original text.
+  const changed=event.changed.filter(field=>DEFINITION_FIELDS.includes(field));
+  const findings=event.findings.map(({field,rule})=>({field,rule}));
+  const advice=event.advice?.map(({key,field,action})=>({key,field,action}));
+  auditLog.push({id,at,actor,action,source,agent,decision,reason,revision,verdict,changed,findings,advice});
+  return id;
+}
+function renderAudit(el){
+  const entries=$("auditEntries");
+  el.hidden=S.plan!=="ent";
+  if(el.hidden){entries.replaceChildren();return;}
+  if(!auditLog.length){entries.innerHTML='<p class="small">No agent changes or blocked attempts yet.</p>';return;}
+  const expanded=new Set([...entries.querySelectorAll("details[open]")].map(row=>row.dataset.record));
+  entries.innerHTML=auditLog.slice().reverse().map(record=>{
+    const {id,at,actor,action,source,agent,decision,reason,revision,verdict,changed,findings}=record;
+    const outcome=decision==="warning"?"Warning":decision==="blocked"?"Blocked":
+      reason==="override"?"Saved with warning":action==="remove"?"Removed":"Check passed";
+    const rules=findings.map(({field,rule})=>
+      `<div data-field="${escapeText(field)}" data-rule="${escapeText(rule)}">${escapeText(field)} · ${escapeText(auditGuidance.get(rule)??rule)}</div>`).join("");
+    return `<details data-record="${id}" data-agent="${escapeText(agent)}" data-action="${action}"
+      data-source="${escapeText(source)}" data-decision="${escapeText(decision)}" data-verdict="${verdict}"
+      data-revision="${escapeText(String(revision??""))}" ${expanded.has(String(id))?"open":""}>
+      <summary><strong>${outcome}</strong> · ${escapeText(agent)} ·
+        <time class="muted" datetime="${escapeText(at)}">${escapeText(new Date(at).toLocaleString())}</time></summary>
+      <dl class="small">
+        <dt>Review</dt><dd>#${id} · ${action}</dd>
+        <dt>Actor</dt><dd>${escapeText(actor)}</dd>
+        <dt>Source</dt><dd>${escapeText(source)}</dd>
+        <dt>Revision</dt><dd>${escapeText(String(revision??"—"))}</dd>
+        <dt>Changed fields</dt><dd>${changed.join(", ")||"None"}</dd>
+        <dt>Acceptable use</dt><dd>${action==="remove"?"Not applicable":verdict}</dd>
+        <dt>Instruction flexibility</dt><dd>${record.advice?.map(({key,field,action})=>
+          `<div data-advice="${key}" data-choice="${action}">${field==="aD"?"Purpose":"Instructions"} · ${wordingRules.find(r=>r.key===key).label} · ${action}</div>`).join("")||(record.advice?"No suggestions":"Not reviewed")}</dd>
+        <dt>Review method</dt><dd>Simulated policy and wording checks · v1</dd>
+        ${reason?`<dt>Reason</dt><dd>${escapeText(auditGuidance.get(reason)??reason)}</dd>`:""}
+        <dt>Findings</dt><dd>${rules||"None"}</dd>
+      </dl></details>`;
+  }).join("");
+}
+
+function showReviewResult(name,verdict,record){
+  const box=$("toastT");
+  box.replaceChildren();
+  const title=document.createElement("strong");
+  title.dataset.verdict=verdict;
+  title.textContent=verdict==="pass"?"Acceptable use check passed":"Saved with a warning";
+  box.append(title,document.createElement("br"),name+" saved. ");
+  if(verdict==="pass")box.append("Brindle found no policy concerns in this version. ");
+  if(S.plan==="ent"&&record!=null){
+    const button=document.createElement("button");
+    button.className="link";
+    button.textContent="View audit record";
+    button.dataset.record=record;
+    button.onclick=()=>{
+      if(S.plan!=="ent")return;
+      const row=$("auditEntries").querySelector(`[data-record="${record}"]`);
+      if(!row)return;
+      $("auditView").open=true;
+      if(row.tagName==="DETAILS")row.open=true;
+      row.tabIndex=-1;
+      row.focus();
+      row.scrollIntoView?.({block:"center"});
+      $("toast").classList.remove("on");
+    };
+    box.append(button);
+  }
+  clearTimeout(toast.t);
+  toast.t=setTimeout(()=>$("toast").classList.remove("on"),12000);
+}
+
+document.querySelectorAll("[data-example]").forEach(button=>button.onclick=()=>{
+  const example=button.dataset.example;
+  closeAgent();closePop();
+  hist=[];
+  auditLog.length=0;
+  $("reviewOffline").checked=false;
+  $("toast").classList.remove("on");
+  S={plan:S.plan,rules:{},ack:{},migration:example==="upgrade",
+    agents:clone(AGENTS.filter(a=>example!=="new"||a.builtin))};
+  $("claude").value="paid";
+  $("codex").value=example==="issue"?"free":"paid";
+  $("antigravity").value="off";
+  $("native").checked=false;
+  supervisor=accounts[0];stay=false;handoff="";
+  for(const group of document.querySelectorAll("[data-account]")){
+    const account=accounts.find(a=>a.p===group.dataset.account);
+    account.used=account.p==="claude"?40:26;
+    group.querySelectorAll("button").forEach(b=>b.classList.toggle("on",Number(b.dataset.u)===account.used));
+  }
+  render();
+  if(example==="issue"){
+    const details=$("agents").querySelector(".frow");
+    if(details){details.open=true;details.scrollIntoView?.({block:"center"});}
+  }
+});
+document.querySelectorAll(".accounts select,.accounts input").forEach(el=>el.onchange=()=>{closePop();render();});
+document.querySelectorAll("#planSeg button").forEach(b=>b.onclick=()=>{S.plan=b.dataset.p;document.querySelectorAll("#planSeg button").forEach(x=>x.classList.toggle("on",x===b));render();});
+// Follow components/ThemeToggle.tsx, including its no-storage fallback for local files.
+function applyTheme(theme){
+  if(theme==="system")delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme=theme;
+  for(const button of $("theme").querySelectorAll("button")){
+    button.setAttribute("aria-pressed",String(button.value===theme));
+  }
+}
+let initialTheme;
+try{initialTheme=localStorage.getItem("brindle.theme");}catch{}
+applyTheme(["light","dark"].includes(initialTheme)?initialTheme:"system");
+for(const button of $("theme").querySelectorAll("button")){
+  button.onclick=()=>{
+    applyTheme(button.value);
+    try{
+      if(button.value==="system")localStorage.removeItem("brindle.theme");
+      else localStorage.setItem("brindle.theme",button.value);
+    }catch{}
+  };
+}
+$("notesT").onchange=render;
+document.querySelectorAll("[data-account]").forEach(group=>{
+  const account=accounts.find(u=>u.p===group.dataset.account);
+  const buttons=group.querySelectorAll("button");
+  buttons.forEach(b=>b.onclick=()=>{
+    handoff="";
+    account.used=Number(b.dataset.u);
+    buttons.forEach(x=>x.classList.toggle("on",x===b));
+    render();
+  });
+});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){
+  const task=pop?.dataset.task;
+  closePop();
+  if(task)$(task).querySelector("button").focus();
+  closeAgent();
+}});
+render();
+}
+</script></body></html>

@@ -9,3 +9,4 @@ src-tauri/engine-helper/
 src-tauri/notices/
 shots/out/
 e2e/out/
+e2e/out-real/

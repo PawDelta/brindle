@@ -2,9 +2,9 @@ import { connectDaemon, inTestContext } from "../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../api/client";
-import type { GoalDTO, InboxItemDTO, SessionDTO } from "../api/schema";
+import type { GoalDTO, InboxItemDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import type { AppUpdates } from "../api/tauri";
-import type { Route } from "../routes";
+import { settingsTab, type Route } from "../routes";
 import { SessionsProvider } from "../store/sessions";
 import { UsageProvider } from "../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN, freshProviders, type DaemonData } from "../test/fakeDaemon";
@@ -14,6 +14,7 @@ import { AppUpdateProvider } from "./AppUpdateBanner";
 import { PAUSED_KEY, SPLIT_KEY, Sidebar, roleOf } from "./Sidebar";
 import { sidebarChanges } from "./SessionContext";
 import { sessionTree } from "../screens/Session/tree";
+import { DirectPeopleProvider } from "../screens/Chat/sidebarPeople";
 
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
@@ -28,54 +29,127 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: fetch?.(daemon) ?? daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
   const navigate = vi.fn();
-  render(
+  const at = (route: Route) =>
     inTestContext(<><AppUpdateProvider updates={{} as AppUpdates}>
             <SessionsProvider client={client}>
               <UsageProvider client={client}>
-                <Sidebar route={route} navigate={navigate} refresh={sync.refresh} openUrl={openUrl} />
+                <DirectPeopleProvider client={client}>
+                  <Sidebar route={route} navigate={navigate} refresh={sync.refresh} openUrl={openUrl} />
+                </DirectPeopleProvider>
               </UsageProvider>
             </SessionsProvider>
-          </AppUpdateProvider></>, { client, store }, { daemon: true, providers: true }),
-  );
-  return { daemon, sync, navigate, store };
+          </AppUpdateProvider></>, { client, store }, { daemon: true, providers: true });
+  const { rerender } = render(at(route));
+  return { daemon, sync, navigate, store, go: (route: Route) => rerender(at(route)) };
 }
 
 const agentRow = (id: string) => document.querySelector<HTMLButtonElement>(`button[data-tree-agent="${id}"]`);
 const sessionRow = (id: string) => document.querySelector<HTMLButtonElement>(`button[data-tree-session="${id}"]`);
 const list = () => screen.getByRole("navigation", { name: "Sessions" });
+const place = (name: string) => document.querySelector<HTMLElement>(`[data-place="${name}"]`)!;
 
 describe("Sidebar", () => {
-  it("uses the open session supervisor's provider even before its model is known", async () => {
-    const { sync } = mount({
-      workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: null }] }, worker],
-      usage: usageScenario("near"),
-    }, { screen: "session", root: "sup1", repo: REPO, agent: "w1" });
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.state).toBe("reading"));
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("codex");
-    sync.stop();
-    cleanup();
-
-    // A remembered context session does not choose usage outside a session route.
-    mount({
-      workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: "gpt-5" }] }],
-      usage: usageScenario("near"),
+  it("names blank direct rows and drops a roster that answers after an account switch", async () => {
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "one" },
+      conversations: [{ conv: "pair", type: "dm" }, { conv: "pending", type: "dm" }] };
+    let finish!: (response: Response) => void;
+    let started!: () => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const requested = new Promise<void>((resolve) => { started = resolve; });
+    const { daemon, store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
+      members: { pair: [{ sub: "one", name: "Self Person" }, { sub: "maya", name: "Maya Chen" }] },
+    } }, { screen: "new" }, (daemon) => (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/pending/members") && url.searchParams.get("expected_sub") === "one") {
+        started();
+        return pending;
+      }
+      return daemon.fetch(input, init);
     });
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.state).toBe("reading"));
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude");
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    fireEvent.click(place("chat"));
+    const list = screen.getByRole("list", { name: "Direct messages" });
+    const pair = await within(list).findByRole("button", { name: "Maya Chen" });
+    expect(within(pair).getByText("MC")).toBeTruthy();
+    expect(within(pair).queryByText("SP")).toBeNull();
+    await requested;
+
+    const switched = { ...state, me: { sub: "two" }, conversations: [{ conv: "pending", type: "dm" }] };
+    daemon.data.chat!.state = switched;
+    await act(async () => store.dispatch({ type: "chat_state", state: switched }));
+    await act(async () => { finish(Response.json({ members: [{ sub: "secret", name: "Private Person" }] })); });
+    expect(screen.queryByRole("button", { name: "Private Person" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Direct message" })).toBeTruthy();
   });
 
-  it("uses the neutral usage state when the session provider has no weekly reading", async () => {
-    const usage = usageScenario("near");
-    usage.providers = usage.providers.map((provider) => provider.provider === "claude"
-      ? { ...provider, windows: provider.windows.filter((window) => window.minutes !== 10080) }
-      : provider);
-    mount({
-      workspaces: [{ ...root, agents: [{ ...root.agents![0], model: "claude-opus-4-7" }] }], usage,
-    }, { screen: "session", root: "sup1", repo: REPO });
+  it("locks the row of the session kept private, and no other", async () => {
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" }, conversations: [] };
+    const { store, daemon } = mount({ workspaces: [root], sessions: [live, { ...live, id: "sup2" }], chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [],
+      sessions: { sup1: { root_id: "sup1", private: true }, sup2: { root_id: "sup2", private: false } } } });
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    expect(await within(sessionRow("sup1")!).findByTestId("session-lock")).toBeTruthy();
+    expect(within(sessionRow("sup2")!).queryByTestId("session-lock")).toBeNull();
+    // Switched off elsewhere: the daemon's word takes the lock away.
+    daemon.data.chat!.sessions!.sup1.private = false;
+    act(() => void daemon.publish("chat.changed", { payload: { org: "team", what: "session", session: "sup1" } }));
+    await waitFor(() => expect(screen.queryByTestId("session-lock")).toBeNull());
+  });
+
+  it.each([["held here before", true, 1], ["never used here", false, 0]] as const)("says where channels would be that Team chat is off: %s", async (_case, was_on, shown) => {
+    const state = { on: false, why_off: "chat_off", org: "team", was_on, conversations: [] };
+    const { store, navigate } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    const off = screen.queryAllByTestId("chat-off");
+    expect(off).toHaveLength(shown);
+    if (!shown) return;
+    fireEvent.click(place("chat"));
+    fireEvent.click(within(off[0]).getByRole("button"));
+    expect(navigate).toHaveBeenCalledWith({ screen: "settings", tab: "organization" });
+  });
+
+  it("a place's name leaves the list it opened in view until the pointer comes back", async () => {
+    mount({});
     await act(async () => {});
-    await waitFor(() => expect(screen.getByTestId("usage-warning-dot")).toBeTruthy());
-    expect(screen.getByTestId("profile-usage").dataset.state).toBe("none");
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBeUndefined();
+    const button = place("sessions");
+    const tip = () => within(button).queryByTestId("place-tip");
+    fireEvent.mouseEnter(button);
+    act(() => button.focus());
+    expect(tip()).toBeTruthy();
+    fireEvent.click(button);
+    expect(tip()).toBeNull();
+    // Tab goes on with the pointer still there: the end of one is no reason to show it for the other.
+    act(() => button.blur());
+    expect(tip()).toBeNull();
+    fireEvent.mouseLeave(button);
+    fireEvent.mouseEnter(button);
+    expect(tip()).toBeTruthy();
+    // The other way round: the pointer goes with the focus still there.
+    act(() => button.focus());
+    fireEvent.click(button);
+    fireEvent.mouseLeave(button);
+    expect(tip()).toBeNull();
+  });
+
+  it("a list open over a narrow window's page goes when its session's review opens under it", async () => {
+    vi.stubGlobal("innerWidth", 760);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const onSession: Route = { screen: "session", root: "sup1", repo: REPO };
+    const { go } = mount({ workspaces: [root] }, onSession);
+    await act(async () => {});
+    fireEvent.click(place("sessions"));
+    expect(screen.getByTestId("side-panel").dataset.peek).toBe("open");
+    go({ ...onSession, agent: "sup1", sheet: { kind: "review" } });
+    expect(screen.getByTestId("side-panel").dataset.peek).toBe("closed");
+  });
+
+  it("lists the company channel first among channels, whatever its name", async () => {
+    const state = { on: true, org: "team", me: { sub: "me" }, conversations: [
+      { conv: "c_alpha", type: "channel", name: "alpha" },
+      { conv: "c_all", type: "channel", name: "zeta", company: true },
+    ] };
+    const { store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    expect(store.getState().chat.order).toEqual(["c_all", "c_alpha"]);
   });
 
   it("running agents count includes supervisors and workers, describes the count on hover, and hides at zero", async () => {
@@ -104,12 +178,13 @@ describe("Sidebar", () => {
     const { sync, store, navigate } = mount({ account: { signed_in: true, name: "Alex Brown" }, usage: usageScenario("normal"), providers: freshProviders({ claude: { path: "/bin/claude", version: "2" } }) });
     await waitFor(() => expect(store.getState().account?.name).toBe("Alex Brown"));
     const pill = screen.getByTestId("profile-pill");
-    await waitFor(() => expect(within(pill).getByTestId("profile-usage").dataset.state).toBe("reading"));
     expect(pill.tagName).toBe("BUTTON");
     expect(pill.textContent).toContain("AB");
+    // The pill names the person; the open session's usage is in its header, not here.
+    expect(within(pill).getByTestId("profile-name").textContent).toBe("Alex Brown");
     expect(pill.querySelector("button")).toBeNull();
     expect(screen.queryByTestId("provider-problem")).toBeNull();
-    expect(screen.queryByTestId("usage-warning-dot")).toBeNull();
+    expect(within(screen.getByTestId("sidebar-foot")).queryByTestId("session-usage")).toBeNull();
     fireEvent.click(pill);
     expect(navigate).toHaveBeenLastCalledWith({ screen: "account", section: "usage", ask: expect.any(Number) });
     act(() => store.dispatch({ type: "app_update", status: { automatic: true, version: "0.6.2", available: { version: "0.6.3", notes: null }, later: true, pending: null, updated: null, last_checked: null, checking: false } }));
@@ -120,42 +195,101 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("sidebar-foot").children).toHaveLength(1));
     expect(screen.queryByTestId("provider-problem")).toBeNull();
     expect(within(screen.getByTestId("sidebar-foot-row")).getByTestId("profile-pill")).toBeTruthy();
-    expect(screen.getByTestId("usage-warning-dot")).toBeTruthy();
+  });
+  it("sidebar foot Settings gear opens General unless Team chat is on", () => {
+    const { navigate, store } = mount({});
+    const foot = screen.getByTestId("sidebar-foot");
+    const openSettings = () => {
+      fireEvent.click(within(foot).getByRole("button", { name: "Settings" }));
+      return settingsTab(navigate.mock.lastCall![0]);
+    };
+    expect(openSettings()).toBe("general");
+    act(() => store.dispatch({ type: "chat_state", state: { on: true } }));
+    expect(openSettings()).toBe("notifications");
+  });
+  it("sidebar foot shows a Paused marker beside the name while notifications are paused", () => {
+    const { store } = mount({});
+    const foot = screen.getByTestId("sidebar-foot");
+    expect(foot.querySelector("[data-paused]")).toBeNull();
+    act(() => store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: Date.now() / 1000 + 3600 } }));
+    expect(foot.querySelector("[data-paused]")).toBeTruthy();
+  });
+  it("the Paused marker clears itself when the pause ends, with nothing else re-rendering the idle app", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { store } = mount({});
+    act(() => store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: Date.now() / 1000 + 60 } }));
+    const foot = screen.getByTestId("sidebar-foot");
+    expect(foot.querySelector("[data-paused]")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(61_000); });
+    expect(foot.querySelector("[data-paused]")).toBeNull();
   });
   it.each([
-    ["processing", null, undefined, "Working", "working"],
-    ["idle", "working", undefined, "Working", "working"],
-    ["idle", "checks", undefined, "Checking", "checks"],
-    ["idle", "review", undefined, "Reviewing", "review"],
-    ["idle", "merging", undefined, "Merging", "merging"],
-    ["idle", null, undefined, "Idle", null],
-    ["paused", "review", undefined, "Paused", null],
-    ["failed", "review", undefined, "Failed", null],
-    ["paused", "review", "done", "Done", "done"],
-    ["idle", "merging", "done", "Done", "done"],
-  ])("session status word: %s / %s / %s reads as %s", async (status, stage, goal_phase, word, colour) => {
+    ["processing", null, undefined, "Working"],
+    ["idle", "working", undefined, "Working"],
+    ["idle", "checks", undefined, "Checking"],
+    ["idle", "review", undefined, "Reviewing"],
+    ["idle", "merging", undefined, "Merging"],
+    ["idle", null, undefined, undefined],
+    ["paused", "review", undefined, undefined],
+    ["failed", "review", undefined, "Failed"],
+    ["paused", "review", "done", "Done"],
+    ["idle", "merging", "done", "Done"],
+  ])("session status word: %s / %s / %s reads as %s", async (status, stage, goal_phase, word) => {
     mount({ workspaces: [{ ...root, agents: [{ ...root.agents![0], model: "claude-sonnet-4", model_display: "Claude Sonnet", status: status === "processing" ? "processing" : root.agents![0].status }] }, worker], sessions: [{ ...live, status }], goal: { ...goal, stage, goal_phase } }, { screen: "session", root: "sup1", repo: REPO });
-    await waitFor(() => expect(within(sessionRow("sup1")!).getByTestId("session-status").textContent).toBe(word));
+    const label = () => within(sessionRow("sup1")!).queryByTestId("session-status");
+    await waitFor(() => expect(label()?.textContent).toBe(word));
     const row = sessionRow("sup1")!;
-    const label = within(row).getByTestId("session-status");
-    expect(label.className).toContain(colour ? `st-${colour} stage-word` : "text-ink-3");
-    expect(label.classList.contains("stage-word")).toBe(colour !== null);
+    expect(label()?.dataset.state).toBe(word?.toLowerCase());
     const rested = status === "paused" || status === "failed";
-    const marker = rested ? row.querySelector(".side-dot")! : screen.getByRole("button", { name: "Hide sup1's agents" });
-    expect(marker.className).toContain(colour ? `st-${colour}` : "text-ink-3");
     expect(row.querySelector(".supervisor-tag")).toBeNull();
-    if (!rested) {
-      expect(within(row).getByTestId("session-model").textContent).toBe("Claude Sonnet");
-      fireEvent.click(screen.getByRole("button", { name: "Hide sup1's agents" }));
-      expect(agentRow("w1")).toBeNull();
-      expect(within(row).getByTestId("session-status").textContent).toBe(word);
-    }
+    if (!rested) expect(within(row).getByTestId("session-title").title).toContain("Claude Sonnet");
+  });
+
+  it("a session at rest on its supervisor's lapsed sign-in needs the person", async () => {
+    const failed = { ...root, agents: [{ ...root.agents![0], status: "failed", failed_why: "auth" }] };
+    mount({ workspaces: [failed], sessions: [{ ...live, status: "failed" }] }, { screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+    await waitFor(() => expect(sessionRow("sup1")?.querySelector<HTMLElement>("[data-mark]")?.dataset.mark).toBe("needs"));
+  });
+
+  // A session's mark: a person's turn, then what stopped, then what works, from any agent in it.
+  const dead = { status: "idle", alive: false };
+  const waits = { status: "waiting" };
+  const works = { status: "processing" };
+  const reported = { status: "idle", reported: true };
+  it.each<[string, { status: string; asking?: boolean }, { status: string; failed_why?: string; reported?: boolean; alive?: boolean; ws?: Partial<WorkspaceDTO> }[], string]>([
+    ["a lapsed sign-in is the person's to fix", works, [{ status: "failed", failed_why: "auth" }], "needs"],
+    ["any other failure is stopped", works, [{ status: "failed", failed_why: "model" }], "stopped"],
+    ["a prompt outranks a stopped and a working worker", works, [works, dead, waits], "needs"],
+    ["the supervisor's own question counts", { status: "idle", asking: true }, [works], "needs"],
+    ["a report nobody else reviews is the person's", works, [reported], "needs"],
+    ["so is a review the engine hands over", works, [{ ...reported, ws: { autopilot: true, review_state: "needs you: no reviewer could start" } }], "needs"],
+    ["a stopped worker outranks a working one", works, [works, dead], "stopped"],
+    ["a prompt whose process is gone is stopped", works, [{ ...waits, alive: false }], "stopped"],
+    ["checks move on by themselves", { status: "idle" }, [{ ...reported, ws: { review_state: "checks running" } }], "working"],
+    ["a finished worker is ignored once its process ends", { status: "idle" }, [{ ...reported, alive: false, ws: { review: "approved" } }], "none"],
+    ["paused, its agents are stopped with it", { status: "paused" }, [dead], "none"],
+    ["nothing to say", { status: "idle" }, [{ status: "idle" }], "none"],
+  ])("one mark for a session: %s", async (_, supervisor, workers, mark) => {
+    const { store } = mount({ workspaces: [root], sessions: [live] });
+    await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
+    act(() => {
+      store.dispatch({ type: "snapshot", workspaces: [
+        { ...root, asking: supervisor.asking ? "sup1" : null, agents: [{ ...root.agents![0], status: supervisor.status }] },
+        ...workers.map(({ alive: _alive, ws, ...agent }, i) => ({ ...worker, id: `proj/w${i}`, review_state: null, ...ws, agents: [{ ...worker.agents![0], id: `w${i}`, ...agent }] })),
+      ] });
+      store.dispatch({ type: "stream", message: { type: "liveness", agents: Object.fromEntries(workers.map((w, i) => [`w${i}`, w.alive ?? true])) } });
+    });
+    const shown = within(sessionRow("sup1")!).getByTestId("session-mark");
+    expect(shown.querySelector<HTMLElement>("[data-mark]")!.dataset.mark).toBe(mark);
+    // Never by its look alone: it says it too.
+    expect(!!within(shown).queryByRole("img")).toBe(mark !== "none");
   });
 
   it("no drift mark: a drifting session has none with or without a PR", async () => {
     const { sync } = mount({ workspaces: [root, worker], sessions: [live], goal: { ...goal, drifting: true } as typeof goal });
     const row = await screen.findByTestId("tree-session-sup1");
-    await waitFor(() => expect(row.querySelector("[data-testid='session-status']")).toBeTruthy());
+    await waitFor(() => expect(row.querySelector("[data-testid='session-title']")).toBeTruthy());
     expect(row.querySelector('[data-state="drifting"]')).toBeNull();
     expect(screen.queryByTestId("session-pr")).toBeNull();
 
@@ -168,38 +302,41 @@ describe("Sidebar", () => {
   });
 
   it.each([
-    [{ number: 391, state: "ci", done: 14, total: 18 }, "PR #391 · In CI, 14 of 18", "text-sap"],
-    [{ number: 387, state: "ready", done: 4, total: 4 }, "PR #387 · Ready to merge", "text-pass"],
-    [{ number: 389, state: "failed", done: 5, total: 6 }, "PR #389 · CI failed", "text-fail"],
-    [{ number: 391, state: "unknown", done: 0, total: 0 }, "PR #391", "text-ink-3"],
-    [undefined, null, null],
-  ])("pr line: %j reads %s", async (pr_state, text, tone) => {
+    [{ number: 391, state: "ci", done: 14, total: 18 }, "PR #391 · In CI, 14 of 18"],
+    [{ number: 387, state: "ready", done: 4, total: 4 }, "PR #387 · Ready to merge"],
+    [{ number: 389, state: "failed", done: 5, total: 6 }, "PR #389 · CI failed"],
+    [{ number: 391, state: "unknown", done: 0, total: 0 }, "PR #391"],
+    [undefined, null],
+  ])("pr line: %j reads %s", async (pr_state, text) => {
     const openUrl = vi.fn(async () => undefined);
     const url = "https://github.com/o/r/pull/391";
     const { navigate } = mount({ workspaces: [root, { ...worker, agents: [{ ...worker.agents![0], status: "done" }] }], sessions: [live], goal: { ...goal, goal_phase: "pr_open", pr_url: url, pr_state } }, undefined, undefined, openUrl);
-    await waitFor(() => expect(within(sessionRow("sup1")!).getByTestId("session-status").textContent).toBe("Idle"));
+    await waitFor(() => expect(within(sessionRow("sup1")!).queryByTestId("session-status")).toBeNull());
     if (text === null) {
       await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
       expect(screen.queryByTestId("session-pr")).toBeNull();
       return;
     }
-    fireEvent.click(screen.getByRole("button", { name: "Hide sup1's agents" }));    // folded rows show it too
     const line = await screen.findByTestId("session-pr");
     expect(line.textContent).toBe(text);
-    expect(line.className).toContain(tone!);
+    expect(line.dataset.state).toBe(pr_state?.state);
+    // Only the PR's number leaves the app; the rest of the line is the supervisor's row.
     fireEvent.click(line);
-    expect(openUrl).toHaveBeenCalledWith(url);
-    expect(navigate).not.toHaveBeenCalled();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+    fireEvent.click(within(line).getByRole("button"));
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith(url);
+    expect(navigate).toHaveBeenCalledTimes(1);
   });
 
   it.each([
-    ["processing", "done", true, "failed", 0, "fixing", "text-sap"],
-    ["idle", "processing", true, "failed", 0, "fixing", "text-sap"],
-    ["paused", "processing", true, "failed", 0, "fixing", "text-sap"],
-    ["idle", "processing", false, "failed", 0, "failed", "text-fail"],
-    ["processing", "done", true, "failed", 2, "pushing", "text-sap"],
-    ["processing", "processing", true, "ci", 2, "ci", "text-sap"],
-  ])("Fixing CI follows session activity and PR progress: %s / %s / %s / %s / %s", async (status, workerStatus, workerAlive, state, unpushed, expected, tone) => {
+    ["processing", "done", true, "failed", 0, "fixing"],
+    ["idle", "processing", true, "failed", 0, "fixing"],
+    ["paused", "processing", true, "failed", 0, "fixing"],
+    ["idle", "processing", false, "failed", 0, "failed"],
+    ["processing", "done", true, "failed", 2, "pushing"],
+    ["processing", "processing", true, "ci", 2, "ci"],
+  ])("Fixing CI follows session activity and PR progress: %s / %s / %s / %s / %s", async (status, workerStatus, workerAlive, state, unpushed, expected) => {
     const { store } = mount({
       workspaces: [{ ...root, agents: [{ ...root.agents![0], status }] }, { ...worker, agents: [{ ...worker.agents![0], status: workerStatus }] }],
       sessions: [{ ...live, status }],
@@ -207,14 +344,9 @@ describe("Sidebar", () => {
     });
     await act(async () => {});
     act(() => store.dispatch({ type: "stream", message: { type: "liveness", agents: { w1: workerAlive } } }));
-    const fold = screen.queryByRole("button", { name: "Hide sup1's agents" });
-    if (fold) fireEvent.click(fold);
     const line = await screen.findByTestId("session-pr");
     expect(line.dataset.state).toBe(expected);
-    expect(line.className).toContain(tone);
-    expect(line.querySelector("[data-pr-pulse]") !== null).toBe(expected === "fixing");
     if (expected === "fixing") {
-      expect(line.querySelector("[data-pr-pulse]")!.className).toContain("motion-safe:animate-pulse");
       expect(line.title).toContain("build");
     }
   });
@@ -224,7 +356,7 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("session-context").textContent).toContain("Refactor the cache"));
   });
 
-  it("branches workers from the root dot, folds from it, and opens the supervisor from the row", async () => {
+  it("always lists an active session's workers under it, and opens the supervisor from anywhere on its row, the mark included", async () => {
     const supervisor = { ...worker.agents![0], profile: "supervisor-sonnet", role: "supervisor", milestone: "Release page", model_display: "Claude Sonnet" };
     const { navigate } = mount({ workspaces: [root, { ...worker, agents: [supervisor, child] }] });
     await waitFor(() => expect(agentRow("c1")).toBeTruthy());
@@ -236,20 +368,15 @@ describe("Sidebar", () => {
     expect(within(agentRow("w1")!).getByTestId("agent-role").dataset).toMatchObject({ role: "supervisor", modelName: "Claude Sonnet" });
     expect(agentRow("w1")!.querySelector('[data-avatar="brindle"]')).toBeTruthy();
     expect(agentRow("w1")!.querySelector(".supervisor-tag")).toBeNull();
-    const dot = screen.getByRole("button", { name: "Hide sup1's agents" });
-    expect(dot.classList.contains("session-root-dot")).toBe(true);
-    expect(dot.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(dot);
-    expect(dot.getAttribute("aria-expanded")).toBe("false");
-    expect(agentRow("w1")).toBeNull();
-    expect(navigate).not.toHaveBeenCalled();
-    fireEvent.click(dot);
-    expect(dot.getAttribute("aria-expanded")).toBe("true");
-    expect(agentRow("c1")).toBeTruthy();
     // SessionGoal's block wrapper fills the row; its button must fill that wrapper.
     expect(sessionRow("sup1")!.classList.contains("w-full")).toBe(true);
-    fireEvent.click(sessionRow("sup1")!);
-    expect(navigate).toHaveBeenLastCalledWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+    for (const target of [within(sessionRow("sup1")!).getByTestId("session-mark"), sessionRow("sup1")!]) {
+      navigate.mockClear();
+      fireEvent.click(target);
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
+      expect(agentRow("w1")).toBeTruthy();
+      expect(agentRow("c1")).toBeTruthy();
+    }
   });
 
   it("uses the short goal summary on one line and copies the full goal", async () => {
@@ -339,19 +466,6 @@ describe("Sidebar", () => {
     expect(parentsIn([ws([agent("sup1", "interactive", ""), agent("d", "assign", "sup1"), agent("e", "assign", "sup1"), agent("r", "review", "sup1")])], "r")).toBe("sup1");
   });
 
-  it("new user sees no usage failure", async () => {
-    const { daemon } = mount({});
-    const reading = await screen.findByTestId("profile-usage");
-    await waitFor(() => expect(daemon.requests.some((r) => r.path === "/usage")).toBe(true));
-    expect(reading.textContent).not.toContain("unavailable");
-  });
-
-  it("marks the usage reading failed when the load really failed", async () => {
-    mount({}, { screen: "new" }, (daemon) => (input, init) =>
-      new URL(String(input)).pathname.endsWith("/usage") ? Promise.resolve(new Response("{}", { status: 500 })) : daemon.fetch(input, init));
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.state).toBe("failed"));
-  });
-
   it.each([
     { account: { signed_in: true, name: "Sam Rivera", email: "other@example.com" }, initials: "SR" },
     { account: { signed_in: true, name: "  ", email: "sam.rivera@example.com" }, initials: "S" },
@@ -359,7 +473,7 @@ describe("Sidebar", () => {
     { account: { signed_in: false, name: "Sam Rivera", email: "sam@example.com" }, initials: "" },
   ])("renders the account identity fallback for $account", async ({ account, initials }) => {
     const { navigate, store } = mount({ account }, { screen: "account" });
-    const button = screen.getByRole("button", { name: "Open Account › Usage" });
+    const button = screen.getByRole("button", { name: /^Open Account Usage/ });
     await waitFor(() => {
       expect(store.getState().account).toEqual(account);
       expect(button.firstElementChild!.textContent).toBe(initials);
@@ -378,7 +492,7 @@ describe("Sidebar", () => {
   it("lists every open session by repo with its agents nested in the CLI's rows, recent ones folded, and opens them", async () => {
     const { navigate, store } = mount({ workspaces: [root, { ...worker, agents: [...worker.agents!, child] }], inbox: [waiting] }, { screen: "session", root: "sup1", repo: REPO, agent: "w1" });
     expect(list().textContent).toContain("Loading");
-    expect(within(screen.getByTestId("sidebar-foot")).getByRole("button", { name: "Open Account › Usage" })).toBeTruthy();
+    expect(within(screen.getByTestId("sidebar-foot")).getByRole("button", { name: /^Open Account Usage/ })).toBeTruthy();
     await waitFor(() => expect(agentRow("w1")).toBeTruthy());
     expect(screen.getByTestId("repo-proj")).toBeTruthy();
     // The session is its supervisor, with the workers directly beneath it.
@@ -387,11 +501,11 @@ describe("Sidebar", () => {
     expect(session.contains(agentRow("w1"))).toBe(true);
     expect(agentRow("w1")!.closest("li")!.contains(agentRow("c1"))).toBe(true);
     // The rows read: a dot for the CLI's status, "id · role", the label; the branch is in the tooltip.
-    expect(agentRow("w1")!.querySelector(".side-dot")!.getAttribute("data-tone")).toBe("work");
+    expect(within(agentRow("w1")!).getByRole("img", { name: "code" })).toBeTruthy();
     for (const review_state of ["checks running", "waiting for checks", "checks waiting for room: 2 running"]) {
       act(() => store.dispatch({ type: "snapshot", workspaces: [root, { ...worker, review_state, agents: [...worker.agents!, child] }], inbox: [waiting] }));
       expect(within(agentRow("w1")!).getByTestId("agent-status").dataset.state).toBe("checks");
-      expect(agentRow("w1")!.querySelector(".side-dot")!.classList.contains("st-checks")).toBe(true);
+      expect(within(agentRow("w1")!).getByRole("img", { name: "checks" })).toBeTruthy();
     }
     expect(within(session).queryByTestId("needs-you")).toBeNull();
     expect(screen.queryByTestId("summary")).toBeNull();
@@ -466,12 +580,11 @@ describe("Sidebar", () => {
   });
 
   it("leads with one Inbox · N entry at the very top, the only thing about attention in the sidebar, which opens the Inbox page", async () => {
-    // A teammate's unread sign-off waits on no one: not counted, a dot beside the count instead.
+    // A teammate's unread sign-off shows inside the Inbox only: neither counted nor named here.
     const signoff: InboxItemDTO = { kind: "signoff_progress", reason: "1 of 2 signed off", inbox_group: "from_team", doc: "d1", item_key: "signoffs:d1", read: false };
     const { daemon, navigate } = mount({ workspaces: [root, worker], inbox: [question, waiting, permission, signoff] }, { screen: "new" });
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("3"));
-    expect(screen.getByTestId("inbox-news")).toBeTruthy();
-    const inbox = screen.getByTestId("inbox-link");
+    const inbox = screen.getByRole("button", { name: "Inbox, 3 items need you" });
     // As C2b has it: the entry right under the logo, above the session's context, the handle and the tree.
     const side = screen.getByRole("complementary", { name: "Sidebar" });
     expect(side.compareDocumentPosition(inbox) & Node.DOCUMENT_POSITION_CONTAINED_BY).toBeTruthy();
@@ -488,7 +601,7 @@ describe("Sidebar", () => {
     daemon.data.inbox = [question, { kind: "shared_with_you", reason: "Shared with you", doc: "ad_fyi", share_role: "view", read: false }];
     daemon.publish("inbox.changed", {});
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
-    expect(screen.getByTestId("inbox-news")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inbox, 1 item needs you" })).toBe(inbox);
     daemon.data.inbox.push({ kind: "shared_with_you", reason: "Shared with you", doc: "ad_feedback", share_role: "comment" });
     daemon.publish("inbox.changed", {});
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("2"));
@@ -496,10 +609,10 @@ describe("Sidebar", () => {
     daemon.data.inbox = [];
     daemon.publish("message.queued", { agent_id: "sup1" });
     await waitFor(() => expect(screen.queryByTestId("inbox-badge")).toBeNull());
-    expect(screen.queryByTestId("inbox-news")).toBeNull();
+    expect(screen.getByRole("button", { name: "Inbox" })).toBe(inbox);
   });
 
-  it("shows the session's changes in one coloured line that toggles them in the chat's place", async () => {
+  it("shows the session's change counts and toggles changes in the chat's place", async () => {
     sidebarChanges.shown = true;
     onTestFinished(() => {
       sidebarChanges.shown = false;
@@ -514,8 +627,8 @@ describe("Sidebar", () => {
     const first = mount(changed, onSession);
     const row = () => within(screen.getByTestId("session-context")).getByTestId("changes-row");
     await waitFor(() => expect(within(row()).getByTestId("changes-count").textContent).toBe("2 files +3 −1"));
-    expect(within(row()).getByText("+3").className).toContain("text-pass");
-    expect(within(row()).getByText("−1").className).toContain("text-sap");
+    expect(within(row()).getByText("+3")).toBeTruthy();
+    expect(within(row()).getByText("−1")).toBeTruthy();
     expect(row().getAttribute("aria-pressed")).toBe("false");
     // Clicking puts the changes in the chat's place, on the agent shown.
     fireEvent.click(row());
@@ -560,21 +673,29 @@ describe("Sidebar", () => {
 
     // The split: the handle drags the context's height, and the keyboard moves it; both are kept for next time.
     const handle = screen.getByTestId("split-handle");
-    expect(context().style.height).toBe("330px");
+    const split = () => screen.getByTestId("session-context").style.getPropertyValue("--split");
+    expect(split()).toBe("330px");
     fireEvent.mouseDown(handle, { clientY: 100 });
     fireEvent.mouseMove(window, { clientY: 160 });
     fireEvent.mouseUp(window);
-    expect(context().style.height).toBe("390px");
+    expect(split()).toBe("390px");
     expect(localStorage.getItem(SPLIT_KEY)).toBe("390");
     fireEvent.keyDown(handle, { key: "ArrowUp" });
-    expect(context().style.height).toBe("366px");
+    expect(split()).toBe("366px");
     expect(localStorage.getItem(SPLIT_KEY)).toBe("366");
     sync.stop();
 
     // Mounted again, the split is where it was left.
     cleanup();
     const again = mount({ workspaces: [root, worker] }, { screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
-    expect(screen.getByTestId("session-context").style.height).toBe("366px");
+    await waitFor(() => expect(split()).toBe("366px"));
+    // A context with less to show ends short of its split: the handle takes hold where it is drawn, and
+    // pulling it down never makes the split smaller.
+    context().getBoundingClientRect = () => new DOMRect(0, 0, 332, 200);
+    fireEvent.keyDown(screen.getByTestId("split-handle"), { key: "ArrowDown" });
+    expect(split()).toBe("366px");
+    fireEvent.keyDown(screen.getByTestId("split-handle"), { key: "ArrowUp" });
+    expect(split()).toBe("176px");
     again.sync.stop();
   });
 
@@ -608,8 +729,7 @@ describe("Sidebar", () => {
   it("closes a session from its row's close, shown on hover or focus: one click, nothing asked, the row just goes", async () => {
     const { daemon, navigate } = mount({ workspaces: [root, worker], goal: structuredClone(goal) }, { screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
     await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
-    // Still at work (its goal in progress, a worker busy): no "Done · Close", only the quiet ✕, a button the keyboard reaches.
-    expect(screen.queryByTestId("session-done-sup1")).toBeNull();
+    // The quiet ✕, a button the keyboard reaches.
     const close = screen.getByRole("button", { name: "Close session sup1" });
     expect(close.className).toContain("group-hover:opacity-100");
     expect(close.className).toContain("focus-visible:opacity-100");
@@ -621,23 +741,25 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("marks a session that is through with Done · Close on its row, without hovering: its goal Done, or no goal and nothing at work", async () => {
+  it("says a session is through on its row, its goal Done, or no goal and nothing at work; clicking that opens it, and only the close closes it", async () => {
     const idle: SessionDTO = { ...live, id: "sup2", goal: null };
     const resting = { ...root, id: "proj/rest", agents: [{ ...root.agents![0], id: "sup2" }] };
-    const { daemon, sync } = mount({ workspaces: [root, worker, resting], sessions: [live, idle], goal: { ...structuredClone(goal), goal_phase: "done" } });
-    await waitFor(() => expect(screen.getByTestId("session-done-sup1").textContent).toBe("Done · Close"));
-    expect(screen.getByTestId("session-done-sup2").textContent).toBe("Done · Close");
-    fireEvent.click(screen.getByTestId("session-done-sup1"));
-    expect(screen.queryByTestId("tree-session-sup1")).toBeNull();
-    await waitFor(() => expect(daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup1/close" })));
+    const { daemon, navigate, sync } = mount({ workspaces: [root, worker, resting], sessions: [live, idle], goal: { ...structuredClone(goal), goal_phase: "done" } });
+    const state = (id: string) => within(screen.getByTestId(`tree-session-${id}`)).getByTestId("session-status");
+    await waitFor(() => expect([state("sup1").dataset.state, state("sup2").dataset.state]).toEqual(["done", "done"]));
+    fireEvent.click(state("sup2"));
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ screen: "session", root: "sup2" }));
+    expect(screen.getByTestId("tree-session-sup2")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("session-close-sup2"));
+    expect(screen.queryByTestId("tree-session-sup2")).toBeNull();
+    await waitFor(() => expect(daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup2/close" })));
     sync.stop();
     cleanup();
 
-    // A paused session whose goal is Done says so too, on its row under the open Paused group.
+    // A paused session closes from its row under the open Paused group.
     localStorage.setItem(PAUSED_KEY, JSON.stringify([REPO]));
     const again = mount({ workspaces: [root, worker], goal: { ...structuredClone(goal), root_id: "sup0", goal_phase: "done" } });
-    await waitFor(() => expect(screen.getByTestId("session-done-sup0").textContent).toBe("Done · Close"));
-    fireEvent.click(screen.getByTestId("session-done-sup0"));
+    fireEvent.click(await screen.findByTestId("session-close-sup0"));
     expect(sessionRow("sup0")).toBeNull();
     await waitFor(() => expect(again.daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup0/close" })));
     again.sync.stop();

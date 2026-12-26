@@ -62,10 +62,11 @@ class FakeLearner:
 
 
 @pytest.mark.variant("stale legacy reviewer settings must leave the configured reviewer fallback reachable")
-def test_review_routing_silently_skips_unknown_configured_profiles(db, worker_ws, env):
+def test_review_routing_explains_missing_pin_and_uses_configured_fallback(db, worker_ws, env):
     cfg = RepoConfig(review_profile="retired-pin", reviewer="retired-reviewer",
                      reviewer_fallbacks=["reviewer"], review_sizing=False)
-    assert agents._review_choice(db, worker_ws, None, cfg) == ("reviewer", None)
+    name, why = agents._review_choice(db, worker_ws, None, cfg)
+    assert name == "reviewer" and "retired-pin" in (why or "")
 
 
 def test_without_a_learner_it_is_the_baseline_and_nothing_is_probed(env, db):
@@ -89,6 +90,8 @@ def test_learner_chooses_among_the_reviewers_that_can_run(env, db):
 @pytest.mark.parametrize("alternative,small,models,expected", [
     (True, False, "override", "dev.claude-sonnet"),
     (False, False, "override", "dev.claude-opus"),
+    pytest.param(True, False, "pin", "dev.claude-opus", marks=pytest.mark.variant(
+        "a runnable single reviewer pin matching the writer takes precedence over Always")),
     (True, True, None, "review.claude-sonnet.low"),
     (True, False, None, "review.claude-sonnet.high"),
     (True, False, "empty", "dev.claude-sonnet"),
@@ -104,7 +107,7 @@ def test_review_size_pool_avoids_writers_model_when_possible(env, db, tmp_path, 
     writer.profile = "dev.claude-opus"
     writer.weight = None if models == "recorded" else "heavy"
     db.add_agent(writer)
-    if models == "recorded":
+    if models in ("recorded", "pin"):
         db.add_routing_decision(ws.repo_root, task_id=None, agent_id=writer.id, weight="heavy",
                                 baseline_profile=writer.profile, profile=writer.profile, learned=False)
     settings = {"routing": {"heavy": ["dev.claude-opus", "dev.claude-sonnet"]}}
@@ -113,6 +116,9 @@ def test_review_size_pool_avoids_writers_model_when_possible(env, db, tmp_path, 
                   if models in {"override", "recorded"} else {})
         if models == "partial":
             orders["light"] = ["review.gpt.low"]
+        if models == "pin":
+            orders["heavy"] = ["dev.claude-opus"]
+            settings["routing_rules"] = {"reviewer": {"always": "dev.claude-sonnet"}}
         settings["agent_models"] = {"reviewer": orders}
     config_dir = tmp_path / ".brindle"
     config_dir.mkdir()
@@ -130,7 +136,7 @@ def test_review_size_pool_avoids_writers_model_when_possible(env, db, tmp_path, 
     chosen, why = agents._review_choice(db, ws, None, cfg)
     assert chosen == expected
     reviewer = compose("reviewer", chosen, ws.repo_root)
-    assert (reviewer.model == load_profile(writer.profile).model) is (not alternative)
+    assert (reviewer.model == load_profile(writer.profile).model) is (not alternative or models == "pin")
     if not alternative:
         assert why is not None and "model" in why
     if models is not None:

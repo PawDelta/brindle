@@ -14,8 +14,8 @@ without writing anything into the worktree:
   file OpenCode adds to its system prompt.
 - ``permission``: the profile's permission_mode and allowed_tools, in
   OpenCode's terms (see permission_config).
-- The plugin's ``tool.execute.before`` hook validates scoped read-only git
-  calls. With ``permission_policy`` on it also checks all other tools and
+- The plugin's ``tool.execute.before`` hook protects chat storage and validates
+  scoped read-only git calls. With ``permission_policy`` on it also checks other tools and
   throws on a deny (the launch sets ``BRINDLE_OPENCODE_POLICY=1``).
 
 OpenCode's events, mapped onto brindle's hooks (agents.handle_hook):
@@ -64,6 +64,7 @@ export const Brindle = async ({ client }) => {
   const key = (session, call) => JSON.stringify([session, call])
   let error = null
   let aborted = false   // the turn was cancelled: no provider error, and no evidence of a provider call
+  let limitedUntil = null   // when the usage limit in `error` lifts, in seconds, if OpenCode knows
   const send =(event, payload) => new Promise((resolve) => {
     try {
       let out = ""
@@ -81,7 +82,7 @@ export const Brindle = async ({ client }) => {
   const unasked = process.env.BRINDLE_OPENCODE_UNASKED === "1"
   const dontAsk = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}").permission?.bash?.["*"] === "deny"
   return {
-    // Bash also checks scoped read-only git commands when the policy is off.
+    // File and shell calls always check Team chat storage.
     // An approval is tied to this exact call, never installed as a wildcard.
     "tool.execute.before": async (input, output) => {
       const id = key(input.sessionID, input.callID)
@@ -89,7 +90,8 @@ export const Brindle = async ({ client }) => {
         if (approval.expires <= Date.now()) approvals.delete(cached)
       }
       approvals.delete(id)
-      if (!policy && input.tool !== "bash") return
+      if (!policy && !["bash", "read", "glob", "grep", "list", "write", "edit", "patch", "multiedit",
+                       "apply_patch"].includes(input.tool)) return
       const out = await send("opencode-pre-tool", { session_id: input.sessionID, tool: input.tool, args: output.args })
       // Nothing asks after this in an unasked launch: a check that didn't finish stops the call.
       const unchecked = new Error("brindle couldn't check this call, so it didn't run")
@@ -115,6 +117,7 @@ export const Brindle = async ({ client }) => {
       if (!mine(input.sessionID)) return
       error = null
       aborted = false
+      limitedUntil = null
       const prompt = (output.parts || []).filter((p) => p.type === "text").map((p) => p.text).join("\\n")
       await send("opencode-prompt", { session_id: input.sessionID, prompt })
     },
@@ -141,6 +144,16 @@ export const Brindle = async ({ client }) => {
       }
       if (event.type === "session.created" && p.info && p.info.parentID) {
         children.add(p.info.id)
+        return
+      }
+      // At a usage limit OpenCode holds the turn open until the limit lifts, hours or days later, and
+      // sends no error. End the turn instead, so brindle hears of the limit and can move the work.
+      if (event.type === "session.status" && ["free_tier_limit", "account_rate_limit"].includes(p.status?.action?.reason)) {
+        if (mine(p.sessionID)) {
+          error = "Usage limit reached: " + (p.status.message || "")
+          limitedUntil = p.status.next > 0 ? p.status.next / 1000 : null
+        }
+        try { await client.session.abort({ path: { id: p.sessionID } }) } catch {}   // it stays held, as before
         return
       }
       if (!mine(p.sessionID)) return
@@ -171,9 +184,10 @@ export const Brindle = async ({ client }) => {
         if (e.name === "MessageAbortedError") aborted = true
         else error = [e.name, e.data && e.data.message].filter(Boolean).join(": ") || "error"
       } else if (event.type === "session.idle") {
-        const payload = { session_id: p.sessionID, error, aborted }
+        const payload = { session_id: p.sessionID, error, aborted, limited_until: limitedUntil }
         error = null
         aborted = false
+        limitedUntil = null
         await send("opencode-stop", payload)
       }
     },
@@ -534,7 +548,7 @@ def handle_hook(db, agent_id: str, event: str, payload: dict) -> None:
         if login_pause.expired_hook(db, agent, str(payload.get("error") or "")):
             return
         antigravity.end_turn(db, agent, base, str(payload.get("error") or ""), provider="opencode",
-                             aborted=payload.get("aborted") is True)
+                             aborted=payload.get("aborted") is True, limited_until=payload.get("limited_until"))
 
 
 def pre_tool(db, agent_id: str, payload: dict) -> str:
@@ -612,7 +626,7 @@ def permission_ask(db, agent_id: str, payload: dict) -> str:
     so the app offers Allow and Deny. The plugin answers OpenCode with what this
     prints, through OpenCode's own permission API: "allow" once, "deny" as
     reject. Nothing printed leaves OpenCode's prompt to answer."""
-    from brindle import agents, permissions
+    from brindle import agents, chat_storage, permissions
     from brindle.config import load_repo_config
     from brindle.profiles import profile_rules_for
 
@@ -627,8 +641,9 @@ def permission_ask(db, agent_id: str, payload: dict) -> str:
     kind = str(payload.get("permission") or "")
     command = meta.get("command") if kind == "bash" else None
     if isinstance(command, str) and command:
-        req = permissions.Request("opencode", "bash", "Bash", cwd=ws.path, worktree=ws.path, repo_root=ws.repo_root,
-                                  command=command, agent=agent.id)
+        [req] = permissions.from_opencode({"tool": "bash", "args": meta}, ws.path, ws.repo_root, agent.id)
+        if denial := permissions.chat_storage_denial(req):
+            return json.dumps({"decision": "deny", "reason": denial.reason})
         decision = agents.codex_policy_decision(agent, ws, cfg, [req], profile_rules_for(agent.profile, ws.repo_root),
                                                 agents._session_of(db, agent))
         if decision.decision == "deny" and cfg.permission_policy != "on":
@@ -636,6 +651,8 @@ def permission_ask(db, agent_id: str, payload: dict) -> str:
             decision = permissions.Decision("ask", decision.reason)
     else:
         path = next((meta[k] for k in ("filepath", "filePath", "path") if isinstance(meta.get(k), str)), None)
+        if path and chat_storage.protected(os.path.join(ws.path, os.path.expanduser(path))):
+            return json.dumps({"decision": "deny", "reason": "Team chat storage is protected"})
         req = permissions.Request("opencode", "other", kind or "Tool", cwd=ws.path, worktree=ws.path,
                                   repo_root=ws.repo_root, path=path, agent=agent.id)
         decision = permissions.Decision("ask", "OpenCode asks for it and no brindle rule covers it")

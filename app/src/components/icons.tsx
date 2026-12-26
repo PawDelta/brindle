@@ -87,6 +87,13 @@ export const FileIcon = (p: Props) => (
 );
 
 /* The Library: a page with two lines of text, and a second page behind it. */
+export const TerminalIcon = (p: Props) => (
+  <Icon {...p}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m7 9 3 3-3 3m6 0h4" />
+  </Icon>
+);
+
 export const LibraryIcon = (p: Props) => (
   <Icon {...p}>
     <rect x="4" y="7" width="12" height="14" rx="2" />
@@ -222,5 +229,20 @@ export const GearIcon = (p: Props) => (
   <Icon {...p}>
     <circle cx="12" cy="12" r="3.2" />
     <path d="M12 2.7v2.4M12 18.9v2.4M2.7 12h2.4M18.9 12h2.4M5.4 5.4l1.7 1.7M16.9 16.9l1.7 1.7M5.4 18.6l1.7-1.7M16.9 7.1l1.7-1.7" />
+  </Icon>
+);
+
+export const BellIcon = (p: Props) => (
+  <Icon {...p}>
+    <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" />
+    <path d="M10 20.5a2 2 0 0 0 4 0" />
+  </Icon>
+);
+
+/* Notifications paused: a bell with a slash through it. */
+export const BellOffIcon = (p: Props) => (
+  <Icon {...p}>
+    <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" />
+    <path d="M10 20.5a2 2 0 0 0 4 0M3.5 3.5l17 17" />
   </Icon>
 );

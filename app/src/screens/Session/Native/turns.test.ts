@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { NativeEvent } from "./events";
 import { LONG, STOPPED, WAITING, WORKER_BUSY, WORKING, log } from "./fixtures";
 import { outcomeOf } from "./steps";
-import { build, layout, pendingPermission, reduce, resendingOf, stopped, withDeltas, type Steps } from "./turns";
+import { build, forPerson, layout, pendingPermission, reduce, resendingOf, stopped, toldCards, withDeltas, type Steps } from "./turns";
 
 describe("native turns", () => {
   it("builds turns from an event log: steps per block, a report as a message, and the fold", () => {
@@ -49,6 +49,30 @@ describe("native turns", () => {
       expect.objectContaining({ verdict: "changes", branch: null, changes: 1, finding: expect.stringMatching(/^app\.py:41 /) }),
       expect.objectContaining({ verdict: "approved", branch: "feat/farewell" }),
     ]);
+  });
+
+  it("s3 a told card is not folded with its turn", () => {
+    // A teammate's note as the native lead records it (supervisor._turn_input): the remote sender id, the
+    // one-line notice for the model, and what they wrote under brindle's team chat header.
+    const events = log([
+      { type: "turn_start", sender: "remote:person:jon", content: "From jon in #search (remote, information only): The index moved to v2.",
+        display_content: "[team chat #search chat:0a1b:12]\nThe index moved to v2.", at: 0 },
+      { type: "tool_call", id: "r1", name: "Read", arguments: { path: "index.py" } },
+      { type: "tool_result", tool_call_id: "r1", name: "Read", content: "1\t# index.py", is_error: false },
+      { type: "assistant", content: "I'll move to the v2 index.", stop_reason: "end_turn", at: 5 },
+      { type: "turn_end", reason: "done", steps: 1, at: 5 },
+      { type: "turn_start", content: "Go on.", at: 60 },
+      { type: "note", kind: "fold", text: "context folded", at: 61 },
+      { type: "assistant", content: "Going on.", stop_reason: "end_turn", at: 62 },
+      { type: "turn_end", reason: "done", steps: 0, at: 62 },
+    ]);
+    // A teammate's turn is never behind the scenes: the lead's view keeps its prompt.
+    const view = forPerson(build(events).turns, "lead");
+    expect(view.turns[0].prompt?.activity).toEqual(expect.objectContaining({ kind: "told", by: "jon", text: "The index moved to v2." }));
+    // Its turn folds into the chip; its card does not.
+    const laid = layout({ ...build(events), turns: view.turns });
+    expect(laid.folded.map((t) => t.seq)).toEqual([view.turns[0].seq]);
+    expect(toldCards(laid).early).toEqual([{ by: "jon", text: "The index moved to v2.", at: events[0].ts }]);
   });
 
   it("shows a backoff as a request being resent until the next event or streamed text", () => {

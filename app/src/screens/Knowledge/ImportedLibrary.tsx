@@ -4,7 +4,7 @@
 import { useState } from "react";
 import type { DaemonClient, KbLibraryPlan, KbSource } from "../../api/client";
 import { plain } from "../../api/wording";
-import { alert, button, main, notice, quiet } from "../../components/ui";
+import { button, main, notice, quiet } from "../../components/ui";
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
 const count = (n: number) => (n === 1 ? "1 file" : `${n} files`);
@@ -115,7 +115,7 @@ export function ImportedLibrary({ client, repo, source, disabled, onChanged }: {
         </section>
       )}
       {error && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           {error}
         </p>
       )}

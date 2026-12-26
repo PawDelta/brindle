@@ -910,8 +910,9 @@ def test_a_merge_into_the_session_tells_the_supervisor_how_far_behind_main_it_is
     pytest.param("merge", True, marks=pytest.mark.variant("A diverged session must merge upstream fixes and check the combined result")),
     ("merge", False),
     pytest.param("resume", True, marks=pytest.mark.variant("Resuming a session cut from an old branch must still sync against main")),
-    pytest.param("idle_then_merge", True, marks=pytest.mark.variant("Worker merges release already-saved sync checks"))],
-                         ids=["diverged", "linear", "resume", "idle-then-merge"])
+    pytest.param("idle_then_merge", True, marks=pytest.mark.variant("Worker merges release already-saved sync checks")),
+    ("sync_checks", True)],
+                         ids=["diverged", "linear", "resume", "idle-then-merge", "sync-checks"])
 def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, other, told, monkeypatch,
                                                                  trigger, diverged):
     # hot.py is there: a line sh and cmd.exe both run (checks run in cmd.exe on Windows, which has no `test`).
@@ -947,6 +948,9 @@ def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, 
     check_jobs = [a for to, a in told if to == "detached"]
     if diverged:
         [args] = check_jobs
+        if trigger == "sync_checks":         # the check that would fail isn't one a sync runs
+            config.set_local(sess.repo_root, "checks", ["git ls-files --error-unmatch missing.py"])
+            config.set_local(sess.repo_root, "sync_checks", ["git ls-files --error-unmatch hot.py"])
         assert session_sync.run_checks(db, *args[-3:]).startswith("The checks passed")
     else:
         assert not check_jobs

@@ -78,7 +78,7 @@ def test_an_upgrade_under_the_mcp_server_leaves_it_serving_the_version_it_starte
     # A module the server only imports lazily, not loaded yet when it starts.
     monkeypatch.delitem(sys.modules, "brindle.doctor", raising=False)
     monkeypatch.delattr(brindle, "doctor", raising=False)
-    monkeypatch.setattr(mcp_server, "_caller", lambda db: (None, SimpleNamespace(repo_root=None)))
+    monkeypatch.setattr(mcp_server, "_caller", lambda db: (None, SimpleNamespace(repo_root=str(tmp_path))))
     monkeypatch.setattr("brindle.providers.unusable", lambda provider, env: None)
     exits = []
     monkeypatch.setattr(upgrade.os, "_exit", exits.append)

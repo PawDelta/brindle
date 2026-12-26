@@ -1,8 +1,8 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DaemonError } from "../../api/client";
+import { type AccountInfo, DaemonError } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
-import { createAppStore, type AppStore } from "../../store/store";
+import { createAppStore, snapshotTicket, type AppStore } from "../../store/store";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { root } from "../../test/fixtures";
 import { inTestStore } from "../../test/harness";
@@ -137,5 +137,46 @@ describe("inbox actions", () => {
     render(inTestStore(<Probe />, store));
     act(() => out.actions!.run(plan, "approve", {}));
     await waitFor(() => expect(screen.getByTestId("note").textContent).toBe(`${refused}|`));
+  });
+
+  it("keeps a replied thread away until a newer comment, even one in the same words", async () => {
+    const item: InboxItemDTO = { kind: "shared_doc_comment", reason: "Commented", item_key: "c1", doc: "d1", thread_id: 1,
+      excerpt: "Any update?", created_at: 100, read: false };
+    const store = createAppStore();
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "u_a" } as AccountInfo });
+    const show = (change: Partial<InboxItemDTO>) => act(() => store.dispatch({
+      type: "snapshot", workspaces: [root], inbox: [{ ...item, ...change }], began: snapshotTicket(),
+    }));
+    show({});
+    const { result } = renderHook(() => useInboxActions(new FakeDaemon().client(), () => Promise.resolve()), {
+      wrapper: ({ children }) => inTestStore(children, store),
+    });
+    await act(async () => result.current.reply(item, () => Promise.resolve(), "Thanks", () => {}));
+    show({ read: true });
+    expect(result.current.hidden.size).toBe(1);
+    show({ created_at: 200 });
+    expect(result.current.hidden.size).toBe(0);
+  });
+
+  it("lets a second account send while the first account's answer is still going out", async () => {
+    const questions = ["one", "two"].map((id): InboxItemDTO => ({ kind: "question", reason: "asks", agent_id: id, workspace_id: "proj" }));
+    const store = createAppStore();
+    const signIn = (subject: string) => act(() => store.dispatch({ type: "account", account: { signed_in: true, subject } as AccountInfo }));
+    signIn("u_a");
+    act(() => snapshot(store, questions));
+    const { result } = renderHook(() => useInboxActions(new FakeDaemon().client(), () => Promise.resolve()), {
+      wrapper: ({ children }) => inTestStore(children, store),
+    });
+    let finish!: () => void;
+    act(() => result.current.reply(questions[0], () => new Promise<void>((resolve) => { finish = resolve; }), "first", () => {}));
+    const blocked = vi.fn(() => Promise.resolve());
+    act(() => result.current.reply(questions[1], blocked, "same account", () => {}));
+    expect(blocked).not.toHaveBeenCalled();
+    signIn("u_b");
+    const held = vi.fn(() => new Promise<void>(() => {}));
+    act(() => result.current.reply(questions[1], held, "second", () => {}));
+    expect(held).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(result.current.sending.map((entry) => entry.item.agent_id)).toEqual(["two"]);
   });
 });

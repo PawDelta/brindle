@@ -210,9 +210,9 @@ export function InsightsView({ data, onWentOut, failed, ...more }: {
             </div>
           )}
 
-          <section aria-label="Ideas from Media that became posts" className={`${CARD} col-span-7 p-s3 @max-[860px]:col-span-12`}>
+          <section aria-label="Ideas from Encore that became posts" className={`${CARD} col-span-7 p-s3 @max-[860px]:col-span-12`}>
             <Head aside={data.ideasJudged > 0 && `${data.ideasDidWell} of your last ${data.ideasJudged} ${data.ideasJudged === 1 ? "idea" : "ideas"} did well`}>
-              Ideas from Media that became posts
+              Ideas from Encore that became posts
             </Head>
             {ideas.length > 0
               ? <ul className="mt-1 divide-y divide-line">{ideas.map((idea) => <Idea key={idea.post.id} {...idea} />)}</ul>

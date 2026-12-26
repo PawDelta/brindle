@@ -1066,7 +1066,7 @@ def test_routing_user_view_runs_no_learner_and_no_sign_in_probe(seeded, monkeypa
 
 
 def test_routing_reads_and_clears_saved_orders_by_scope(repo, db, monkeypatch):
-    from brindle import autopilot, config
+    from brindle import autopilot, config, learning, providers
 
     medium_order = ["dev.gpt", "removed-profile"]
     config.set_user("routing", {"medium": medium_order, "heavy": ["dev.gpt"]})
@@ -1075,8 +1075,10 @@ def test_routing_reads_and_clears_saved_orders_by_scope(repo, db, monkeypatch):
     config.set_local(str(repo), "routing", {"light": ["private-profile"]})
     config.set_local(str(repo), "agent_models", {"qa": {
         "heavy": ["dev.gpt"], "light": config.DEFAULT_ROUTING["light"]}})
-    monkeypatch.setattr(autopilot, "_route_by_weight", lambda db, cfg, repo, size, *_: (
-        ("dev.gpt", True, "") if size == "advanced" else (None, False, "")))
+    monkeypatch.setattr(providers, "unusable", lambda *args: None)
+    monkeypatch.setattr(autopilot, "_unavailable", lambda *args, **kwargs: None)
+    monkeypatch.setattr(learning, "choose_why", lambda *args, **kw: (
+        ("dev.gpt", "") if kw.get("weight") == "advanced" and "dev.gpt" in kw["candidates"] else (None, None)))
 
     app = build_app(TOKEN)
     code, reply = asyncio.run(_read_request(app, "/v1/routing", AUTH, method="PUT", payload={

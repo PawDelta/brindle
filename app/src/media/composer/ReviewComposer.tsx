@@ -1,11 +1,13 @@
 import { useMemo } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { EmailDraft } from "../email/types";
+import { useCaptureMediaAction } from "../serverSignIn";
 import { button, PlatformMark } from "../parts";
 import { ReleaseTile } from "../review/cards";
 import { demoAsk } from "../review/fixtures";
 import { pendingVersions, planOf, textOf, versionKey, type ReviewAction, type ReviewDispatch, type ReviewState } from "../review/state";
 import type { ReviewStory, ReviewVersion } from "../review/types";
+import { formatTime } from "../timeFormat";
 import type { Platform } from "../types";
 import { normalizeLink } from "../calendar/compose";
 import { DEFAULT_RULES,linkFor, rulesOf, type Attached } from "./rules";
@@ -73,6 +75,7 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
   onBack: () => void;
   onNext: () => void;
 }) {
+  const captureAction = useCaptureMediaAction(client);
   const initial = useMemo(() => docOf(story, state, accounts), []); // eslint-disable-line react-hooks/exhaustive-deps
   const pending = pendingVersions(story, state);
   const done = pending.length === 0;
@@ -124,7 +127,7 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
     return <Byline story={story.title} from={from} detail={provenance} checked={notes.some((n) => n.kind === "check")} place={total > 1 ? `${index + 1} of ${total}` : ""} />;
   };
   // the engine gives no times until it has queued a post
-  const times = story.versions.map((v) => v.time).filter(Boolean);
+  const times = story.versions.map((v) => v.time).filter(Boolean).map(formatTime);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Composer
@@ -137,8 +140,10 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
         mode="approve"
         email={story.email}
         onDraftEmail={onDraftEmail && story.id === (story.group ?? story.id) ? async (doc, account) => {
+          const { acceptReply } = captureAction();
           const changes = [...edits(doc), ...plans(doc)];
           if (changes.length) await send(dispatch, changes);
+          if (!(await acceptReply())) return;
           return onDraftEmail(story, account);
         } : undefined}
         onEmailChanged={(email) => onEmailChanged?.(story, email)}
@@ -155,6 +160,7 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
         savedStatus="draft"
         onSave={done ? undefined : async (doc) => { const changes = [...edits(doc), ...plans(doc)]; if (changes.length) await send(dispatch, changes); }}
         onPrimary={done ? undefined : async (doc, email) => {
+          const { acceptReply } = captureAction();
           await send(dispatch, [
             ...edits(doc),
             ...plans(doc),
@@ -167,19 +173,21 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
                 : { type: "approve", story, version };
             }),
           ], email);
-          onNext();
+          if (await acceptReply()) onNext();
         }}
         skipLabel="Skip"
         onSkip={async () => {
+          const { acceptReply } = captureAction();
           if (story.email && (story.email.state === "awaiting_approval" || story.email.state === "embargoed") && client) {
             const skipped = await client.decideMediaEmail(story.email.id, story.email.revision, { action: "skip" });
+            if (!(await acceptReply())) return;
             onEmailChanged?.(story, skipped);
           }
           await send(dispatch, pending.map((version) => ({ type: "skip", story, version })));
-          onNext();
+          if (await acceptReply()) onNext();
         }}
         extra={story.tile ? () => <ReleaseTile tile={story.tile!} /> : undefined}
-        whenText={times.length ? `Goes out ${times.join(", ")}` : "Media picks the times"}
+        whenText={times.length ? `Goes out ${times.join(", ")}` : "Encore picks the times"}
         below={done && (
               <div className="mt-5 flex items-center gap-3 px-1">
                 <span className="flex flex-1 items-center gap-2 text-[15px] text-ink-2">

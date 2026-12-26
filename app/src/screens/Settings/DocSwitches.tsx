@@ -9,7 +9,7 @@
 import { useEffect, useState } from "react";
 import type { DaemonClient, DocPolicy, DocSwitch, DocSwitchName } from "../../api/client";
 import { plain } from "../../api/wording";
-import { alert, card, h2, notice } from "../../components/ui";
+import { card, h2, notice } from "../../components/ui";
 
 export type DocSwitchesClient = Pick<DaemonClient, "docSwitches" | "setDocSwitch" | "docPolicy">;
 
@@ -99,10 +99,10 @@ export function DocSwitches({ client }: { client: DocSwitchesClient }) {
           aria-label={about.name}
           aria-describedby={`doc-switch-${s.name}-help`}
           disabled={s.locked || !onServers || busy !== null}
-          className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${s.on ? "border-branch bg-branch" : "border-line-strong bg-surface-2"}`}
+          className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${s.on ? "border-pass bg-pass" : "border-line-strong bg-surface-2"}`}
           onClick={() => void set(s.name, !s.on)}
         >
-          <span aria-hidden className={`absolute top-0.5 size-3.5 rounded-full transition-[left] ${s.on ? "left-[18px] bg-on-branch" : "left-0.5 bg-ink-3"}`} />
+          <span aria-hidden className={`absolute top-0.5 size-3.5 rounded-full transition-[left] ${s.on ? "left-[18px] bg-canvas" : "left-0.5 bg-ink-3"}`} />
         </button>}
       </div>
     );
@@ -140,8 +140,8 @@ export function DocSwitches({ client }: { client: DocSwitchesClient }) {
                 className="flex items-start gap-s1 rounded py-s1 text-left disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={() => store.on !== l.on && void set("store", l.on)}
               >
-                <span aria-hidden className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border ${store.on === l.on ? "border-branch" : "border-line-strong"}`}>
-                  {store.on === l.on && <span className="size-2 rounded-full bg-branch" />}
+                <span aria-hidden className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border ${store.on === l.on ? "border-pass" : "border-line-strong"}`}>
+                  {store.on === l.on && <span className="size-2 rounded-full bg-pass" />}
                 </span>
                 <span>
                   <span className="block text-sm">On {l.label === "This Mac" ? "this Mac" : l.label}</span>
@@ -166,13 +166,13 @@ export function DocSwitches({ client }: { client: DocSwitchesClient }) {
       </div>
       {hasLocked && <p className="flex items-center gap-1.5 px-s2 text-xs text-ink-3"><PolicyLock />Set by your organization. Ask an organization owner or admin to change these.</p>}
       {move && move.left > 0 && (
-        <div role="alert" className={alert}>
+        <div role="alert" className={notice}>
           {move.left} {move.left === 1 ? "plan wasn't" : "plans weren't"} moved yet.{" "}
           <button type="button" className="underline disabled:opacity-50" disabled={store?.locked || busy !== null} onClick={() => void set("store", move.on)}>Retry</button>
         </div>
       )}
       {error && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           {error}
         </p>
       )}

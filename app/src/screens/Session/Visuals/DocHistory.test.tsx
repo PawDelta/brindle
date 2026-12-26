@@ -123,6 +123,16 @@ it("discards out-of-order revision responses and responses for a document that w
   expect(onCompare.mock.calls.filter(([value]) => value)).toHaveLength(1);
 });
 
+it("an update to match the code is one line, though it is recorded as a verdict too", async () => {
+  const updated: DocHistoryEntry[] = [
+    { id: "verdict:4", kind: "sign_off", actor: "person", at: 8, rev: 4, version: null },
+    { id: "as_built:4", kind: "sign_off", actor: "person", at: 8, rev: 4, version: 2 },
+  ];
+  render(<DocumentHistory client={{ planHistory: async () => ({ events: updated }), planRevisionChanges: async (_, rev) => comparison(rev) }} planId="doc" latest={4} />);
+  await settle();
+  expect(screen.getByTestId("doc-history").querySelectorAll("li")).toHaveLength(1);
+});
+
 it("lists the plan changing hands, and an admin's reason on the release the Library last recorded", async () => {
   // plan_ownership's lines: built from the board, passed to Jon, back here, released twice (the second by an admin).
   const owned: DocHistoryEntry[] = [

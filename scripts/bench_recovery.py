@@ -351,7 +351,7 @@ def run_once(args, checkout: Path, fake: Path, n: int) -> float:
             held = subprocess.run(["lsof", "-t", "+D", str(home)], capture_output=True, text=True).stdout.split()
             for pid in {int(p) for p in held} - {os.getpid()}:
                 try:
-                    os.kill(pid, signal.SIGTERM)
+                    os.kill(pid, signal.SIGTERM)  # posix-only: this bench needs tmux and lsof
                 except ProcessLookupError:
                     pass    # gone meanwhile
             shutil.rmtree(home, ignore_errors=True)

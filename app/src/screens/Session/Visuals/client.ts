@@ -7,7 +7,9 @@ export type VisualsClient = Pick<DaemonClient, "visuals" | "answerVisual" | "dis
 
 /* A planning doc's reads and the person's verdict (brindle/plans.py). */
 export type PlansClient = Pick<DaemonClient, "plan" | "decidePlan"> & Partial<Pick<DaemonClient, "withdrawPlanApproval"
-  | "askPlanApproval" | "withdrawPlanAsk" | "approvePlanVersion" | "buildPlanVersion" | "startPlanDraft" | "discardPlanDraft" | "planVersion">>;
+  | "askPlanApproval" | "withdrawPlanAsk" | "approvePlanVersion" | "buildPlanVersion" | "startPlanDraft" | "discardPlanDraft" | "planVersion">> & Partial<PlanAsBuiltClient>;
+/* Comparing the plan with the code and updating it to as-built (brindle/plan_as_built.py). */
+export type PlanAsBuiltClient = Pick<DaemonClient, "comparePlan" | "choosePlanDifferences" | "updatePlanAsBuilt" | "planAsBuiltChanges" | "approvePlanAsBuilt">;
 /* What the person writes on the design doc (brindle/plan_docs.py): comments and replies,
    suggestions and their answers, direct edits, and their pick on a decision. */
 export type PlanDocClient = Pick<DaemonClient, "commentPlan" | "replyPlan" | "resolvePlanThread" | "suggestPlan" | "acceptPlanSuggestion" | "rejectPlanSuggestion" | "editPlan" | "confirmPlan"> & Partial<Pick<DaemonClient, "planHistory" | "planRevisionChanges" | "restorePlan" | "addPlanAnswer" | "changePlanAnswer">>;

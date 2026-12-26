@@ -1,0 +1,31 @@
+{
+ "method": "POST",
+ "path": "/chat/conversations/{conv}/ask-teammate",
+ "route": "chatAskTeammate",
+ "shape": {
+  "fields": {
+   "client_id": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "conv": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "state": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 202
+}

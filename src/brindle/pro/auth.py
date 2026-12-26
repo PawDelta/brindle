@@ -612,11 +612,14 @@ def poll_device_token(client: Client, auth: DeviceAuthorization, *,
     ``expired_token``. Returns the token set. Within :func:`login`, stops
     (code ``restarted``) once its watch says a newer sign-in replaced it."""
     sleep, clock = sleep or time.sleep, clock or time.time
+    # Consume login's watch before polling can raise. Later standalone flows must not inherit it.
+    watch = _polling_for.get()
+    _polling_for.set(None)
     interval = auth.interval
     deadline = clock() + auth.expires_in
     while True:
         sleep(interval)
-        _check(_polling_for.get())
+        _check(watch)
         if clock() > deadline:
             raise AuthError("the login code expired; run login again", code="expired_token")
         try:
@@ -980,7 +983,6 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
              f"and enter the code: {auth.user_code}")
         _polling_for.set(watch)      # each login sets its own before it polls
         creds = poll_device_token(client, auth, sleep=sleep, clock=clock)
-        _polling_for.set(None)
     creds["base_url"] = client.base
     # This sign-in's own id: refreshes and org switches keep it, a new sign-in gets another
     # (brindle.pro.team_seat switches only the sign-in it decided for).
@@ -1813,7 +1815,9 @@ def observe_unauthorized(observe: Callable[[], None] | None):
 
 
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
-           *, now: float | None = None, headers: dict | None = None) -> tuple[int, dict]:
+           *, now: float | None = None, headers: dict | None = None,
+           expect: Callable[[dict], bool] | None = None,
+           wanted: Callable[[], bool] | None = None) -> tuple[int, dict]:
     """Call a Bearer endpoint (with extra ``headers``), refreshing the access
     token first if it is about to expire and once more if the backend answers 401.
     With a warm sign-in for ``store`` (the daemon's), its in-memory token is used:
@@ -1821,36 +1825,50 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
     again only with a newer token of the same sign-in already at hand (else a
     renewal is started). It fails closed (``record_changed``) rather than send for
     another sign-in or backend than the one ``store`` (a pinned view) and ``client``
-    were made for."""
+    were made for. ``expect``: on the store's own record (every one it reads, also after a
+    renewal), ``expect(record)`` must hold or nothing is sent (``record_changed``): the caller's
+    way to send only for the sign-in it was made for when the store is read from disk here.
+    ``wanted``: asked right before each send, after any wait for a token; nothing is sent
+    (``not_wanted``) once it says no."""
     from brindle.pro import credentials
+
+    def send(token: str | None) -> tuple[int, dict]:
+        if wanted is not None and not wanted():
+            raise AuthError("the request is no longer wanted", code="not_wanted")
+        return client.call(method, path, form, token=token, headers=headers)
+
+    def checked(record: dict) -> dict:
+        if expect is not None and not expect(record):
+            raise AuthError("the stored sign-in changed", code="record_changed")
+        return record
 
     observe = _unauthorized.get()
     warm = _warm_for(store) if now is None else None
     if warm is not None:
         token, generation = warm.grant(client, getattr(store, "generation", None))
-        status, body = client.call(method, path, form, token=token, headers=headers)
+        status, body = send(token)
         if status == 401:
             if observe is not None:
                 observe()
             newer = warm.refused(client, token, generation)
             if newer is not None:
-                status, body = client.call(method, path, form, token=newer, headers=headers)
+                status, body = send(newer)
         return status, body
     t = time.time() if now is None else now
-    cur = credentials.request_load(store) or {}
+    cur = checked(credentials.request_load(store) or {})
     if not cur.get("refresh_token"):
         raise AuthError("not logged in to brindle Pro (run `brindle account login`)",
                         code="not_logged_in")
     if float(cur.get("access_expires_at") or 0) <= t + ACCESS_SLACK:
         refresh(client, store, cur, now=now)
-        cur = credentials.request_load(store) or {}
-    status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
+        cur = checked(credentials.request_load(store) or {})
+    status, body = send(cur.get("access_token"))
     if status == 401:
         if observe is not None:
             observe()
         refresh(client, store, cur, now=now, force=True)
-        cur = credentials.request_load(store) or {}
-        status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
+        cur = checked(credentials.request_load(store) or {})
+        status, body = send(cur.get("access_token"))
     return status, body
 
 

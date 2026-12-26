@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import { useCaptureMediaAction } from "../serverSignIn";
 import type { EmailDraft } from "../email/types";
 import type { TodayData } from "../types";
 import { ReviewHead } from "./chrome";
@@ -65,6 +66,7 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
   const [review, commit] = useReview();
   const request = useRef<AbortController | null>(null);
   const saving = useRef(false);
+  const captureAction = useCaptureMediaAction(client);
   useEffect(() => {
     const active = new AbortController();
     request.current = active;
@@ -91,6 +93,9 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
     }
     const active = request.current;
     if (!active || saving.current) { failed?.(); return; }
+    const { canWrite, acceptReply } = captureAction();
+    const keepReply = async () => !active.signal.aborted && await acceptReply() && !active.signal.aborted;
+    if (active.signal.aborted || !canWrite()) { failed?.(); return; }
     saving.current = true;
     setBusy(true);
     setError(undefined);
@@ -108,16 +113,17 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
           if (id === undefined) throw new Error("This draft is no longer in the review.");
           let result: ReviewDecisionResult | undefined;
           for (const write of writes) {
+            if (active.signal.aborted) return;
             const revision = batch.revisions.get(id);
             if (revision === undefined) throw new Error("This draft is no longer in the review.");
             result = await client.decideMediaReviewDraft(id, { ...write, revision });
             changed = true;
-            if (active.signal.aborted) return;
+            if (!(await keepReply())) return;
             batch.revisions.set(id, result.revision);
           }
           if (result?.state === "you_send" && action.type === "reply") {
-            setBatch((current) => current && {
-              ...current, data: { ...current.data, replies: current.data.replies.map((reply) => reply.id === id
+            setBatch((previous) => previous && {
+              ...previous, data: { ...previous.data, replies: previous.data.replies.map((reply) => reply.id === id
                 ? { ...reply, draft: undefined, copy: review.replyTexts[id] ?? reply.draft } : reply) },
             });
           }
@@ -126,6 +132,7 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
           else commit(action);
         }
         if (email) {
+          if (active.signal.aborted) return;
           const writes = storyDecisions.map((action) => {
             const [id, [write]] = decisions(action);
             const revision = id === undefined ? undefined : batch.revisions.get(id);
@@ -134,7 +141,7 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
           });
           const result = await client.decideMediaReviewStory(writes, { id: email.id, revision: email.revision });
           changed = true;
-          if (active.signal.aborted) return;
+          if (!(await keepReply())) return;
           result.versions.forEach((version, index) => {
             batch.revisions.set(version.draftId, version.revision);
             const action = storyDecisions[index];
@@ -144,14 +151,18 @@ export function EngineReview({ client, open, today, onClose, onChanged, onAccoun
         }
         done?.();
       } catch (failure) {
-        if (!active.signal.aborted) setError(failure instanceof Error ? failure.message : "Couldn’t save this decision.");
-        failed?.();
+        if (await keepReply()) {
+          setError(failure instanceof Error ? failure.message : "Couldn’t save this decision.");
+          failed?.();
+        }
       } finally {
+        const current = !active.signal.aborted && (canWrite() || await keepReply());
         if (!active.signal.aborted) {
           saving.current = false;
           setBusy(false);
-          if (changed) onChanged();
+          if (changed && current) onChanged();
         }
+        if (!current) failed?.();
       }
     })();
   };

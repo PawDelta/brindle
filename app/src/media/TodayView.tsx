@@ -27,11 +27,11 @@ function IssueRow({ issue, pending, failed, onAction }: {
 }) {
   const drafting = issue.kind === "drafting";
   const message = drafting
-    ? pending ? "Media is trying to draft your posts again."
-      : failed ? "Media couldn't start another draft pass." : "Media couldn't finish drafting your posts."
+    ? pending ? "Encore is trying to draft your posts again."
+      : failed ? "Encore couldn't start another draft pass." : "Encore couldn't finish drafting your posts."
     : issue.kind === "account"
       ? `${issue.handle} ${issue.disconnected ? "was disconnected from" : "needs to sign in again on"} ${PLATFORM_NAMES[issue.platform]}.`
-      : issue.uncertain ? `Media couldn't confirm whether “${issue.title}” was posted.` : `“${issue.title}” was held before publishing.`;
+      : issue.uncertain ? `Encore couldn't confirm whether “${issue.title}” was posted.` : `“${issue.title}” was held before publishing.`;
   const action = drafting ? "Try again" : issue.kind === "account" ? "Reconnect" : "Open";
   return (
     <li className={ROW} data-issue={issue.kind}>
@@ -230,7 +230,7 @@ export function TodayView({ data, onReview, onOpen, onResults, focus, visit, rep
             </div>
             {data.posts.length === 0 && !data.issues?.length
               ? <p data-empty role={data.drafting ? "status" : undefined} className={EMPTY}>
-                  {data.drafting ? "Media is working on your first drafts…" : "No posts waiting for you. New drafts show up here when your sources have something new."}
+                  {data.drafting ? "Encore is working on your first drafts…" : "No posts waiting for you. New drafts show up here when your sources have something new."}
                 </p>
               : <ul className={`${CARD} space-y-0.5 p-2`}>
                   {data.issues?.map((issue) => (

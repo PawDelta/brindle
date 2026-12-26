@@ -38,9 +38,9 @@ it("keeps the light cursor visible while typing in Claude's prompt", async () =>
   const terminal = terminals.at(-1)!;
   await act(() => new Promise<void>(resolve => terminal.write("", resolve)));
   expect(terminal.buffer.active.getLine(0)!.translateToString(true)).toBe("h");
-  const colours = (terminal as unknown as { _core: { _themeService: { colors: { cursor: { css: string }; cursorAccent: { css: string } } } } })._core._themeService.colors;
+  const colours = (terminal as unknown as { _core: { _themeService: { colors: { background: { css: string }; cursor: { css: string }; cursorAccent: { css: string } } } } })._core._themeService.colors;
   expect(colours.cursor.css).toBe("#06744f");
-  expect(colours.cursorAccent.css).toBe("#ffffff");
+  expect(colours.cursorAccent.css).toBe(colours.background.css);
 });
 
 it("selects text on an opaque light ground the dark ink reads on, in light mode", () => {

@@ -27,7 +27,7 @@ import { calendarFixture } from "../src/media/calendar/fixtures";
 import { usageScenario, type UsageScenario } from "../src/test/usage";
 import { BRINDLE_HOME, ORGS, README_BASE, README_DIFF, README_FILE, data } from "../shots/fixtures";
 import "./demo.css";
-import { DEMO_MEDIA_WORKSPACE, demoMediaReview, seedDemoEmail } from "./mediaEmail";
+import { demoMediaReview, seedDemoEmail } from "./mediaEmail";
 import { seedDemoLaunches } from "./mediaLaunches";
 import { RECORDING, mergedSession, mergedWorkers, recordingUsage, startRecording } from "./recording";
 
@@ -220,7 +220,7 @@ function Demo() {
   };
   return (
     <>
-      <App key={key} store={store} client={client} refresh={sync.refresh} mediaWorkspaceName={DEMO_MEDIA_WORKSPACE}
+      <App key={key} store={store} client={client} refresh={sync.refresh}
         openUrl={(url) => (window.open(url, "_blank", "noopener"), Promise.resolve())} />
       <div className="fixed bottom-s2 left-[23.5rem] z-10 flex items-center gap-s1 rounded-md border border-line bg-surface px-s2 py-1 text-xs text-ink shadow-lg" data-testid="demo-switcher">
         <span className="font-semibold">Demo</span>

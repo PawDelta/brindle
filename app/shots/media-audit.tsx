@@ -5,7 +5,7 @@
      &launchOffer=1   (show Media's launch offer on Today) */
 
 import { createRoot } from "react-dom/client";
-import { DEMO_MEDIA_WORKSPACE, demoMediaReview, seedDemoEmail } from "../demo/mediaEmail";
+import { demoMediaReview, seedDemoEmail } from "../demo/mediaEmail";
 import { seedDemoLaunches } from "../demo/mediaLaunches";
 import App from "../src/App";
 import { PtyViewsProvider } from "../src/api/ptyView";
@@ -99,7 +99,7 @@ const sync = startSync({ client, store, connect: daemon.connect });
 createRoot(document.getElementById("root")!).render(
   <PtyViewsProvider value={daemon.ptyViews()}>
     <App store={store} client={client} refresh={sync.refresh} initialRoute={route}
-      mediaWorkspaceName={mode === "full" ? DEMO_MEDIA_WORKSPACE : undefined} pickFolder={() => Promise.resolve("/home/sam/Notes")} />
+      pickFolder={() => Promise.resolve("/home/sam/Notes")} />
   </PtyViewsProvider>,
 );
 void sync.idle().then(() => requestAnimationFrame(() => { document.documentElement.dataset.ready = "1"; }));

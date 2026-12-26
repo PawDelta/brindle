@@ -98,7 +98,7 @@ try {
     await shot("tweak");
     await open("review");
     await page.getByRole("tab", { name: /^Bluesky/ }).click();
-    const ask = page.getByRole("textbox", { name: "Ask Media to change it" });
+    const ask = page.getByRole("textbox", { name: "Ask Encore to change it" });
     await ask.fill("Make it friendlier and mention the open day");
     await ask.press("Enter");
     await page.getByRole("button", { name: "Keep" }).waitFor();

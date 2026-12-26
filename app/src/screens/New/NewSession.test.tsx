@@ -18,7 +18,7 @@ function setup(daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj"
   render(
     inTestContext(<><NewSession client={client} onOpen={onOpen} onSignIn={onSignIn} /></>, { client, store }, { daemon: true, sessions: true }),
   );
-  return { daemon, onOpen, onSignIn, stop: () => sync.stop() };
+  return { daemon, store, onOpen, onSignIn, stop: () => sync.stop() };
 }
 
 const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST" && !r.path.startsWith("/active-ping/"));
@@ -210,23 +210,30 @@ describe("NewSession", () => {
     expect(started).toEqual(instead === "fail" ? [undefined, "codex", undefined] : [undefined, instead === "switch" ? "codex" : instead]);
   });
 
-  it("starts a session from the composer past a running one, and opens it", async () => {
-    const { daemon, onOpen } = setup();
+  it.each(["off", "unavailable", "live"] as const)("starts a session from the composer past a running one, and opens it (Team chat: %s)", async (link) => {
+    const chatOn = link === "live";
+    const { daemon, store, onOpen } = setup();
     const prompt = await screen.findByLabelText("What should brindle work on?");
+    // As App's useChatSync would, once Team chat is on for the signed-in account.
+    if (link !== "off") act(() => store.dispatch({ type: "chat_state", state: { on: true, link, org: "o_team", me: { sub: "u_me", notify: "all" }, conversations: [] } }));
     fireEvent.change(prompt, { target: { value: "Add a cache" } });
-    // Branch, CLI and session name wait behind Options.
+    // Branch and session name wait behind Options; so does privacy, only with Team chat on.
     fireEvent.click(screen.getByRole("button", { name: /Options/ }));
     expect(screen.queryByLabelText("Autopilot")).toBeNull();
+    if (chatOn) {
+      fireEvent.click(screen.getByRole("checkbox", { name: /private/i }));
+      // The server turns out to have no Team chat: the box goes, the choice made is still sent.
+      act(() => store.dispatch({ type: "chat_state", state: { on: true, link: "unavailable", org: "o_team" } }));
+    }
+    expect(screen.queryByRole("checkbox", { name: /private/i })).toBeNull();
     fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "feat/cache" } });
     await startButton();
     // sup1 is running here: the chevron's other way pauses it and starts here, in this checkout, whatever Branch says.
     fireEvent.click(screen.getByRole("button", { name: "Other ways to start" }));
     fireEvent.click(within(screen.getByRole("menu")).getAllByRole("menuitemradio", { checked: false })[0]);
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("new1", REPO));
-    expect(posts(daemon).map((r) => r.body)).toEqual([
-      { repo: REPO, autopilot: true, prompt: "Add a cache" },
-      { repo: REPO, autopilot: true, prompt: "Add a cache", choice: "p", session_id: "sup1" },
-    ]);
+    const fields = { repo: REPO, autopilot: true, ...(chatOn ? { chat_private: true } : {}), prompt: "Add a cache" };
+    expect(posts(daemon).map((r) => r.body)).toEqual([fields, { ...fields, choice: "p", session_id: "sup1" }]);
     expect(daemon.data.sessions.find((s) => s.id === "sup1")?.status).toBe("paused");
     expect(daemon.data.sessions.find((s) => s.id === "new1")?.workspace_id).toBe("proj");
   });

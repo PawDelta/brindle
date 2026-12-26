@@ -1,0 +1,55 @@
+{
+ "method": "DELETE",
+ "path": "/chat/conversations/{conv}/messages/{seq}",
+ "route": "chatDelete",
+ "shape": {
+  "fields": {
+   "at": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "client_id": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "code": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "conv": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "root": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "state": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "text": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 202
+}

@@ -96,6 +96,7 @@ const type = (value: string, network = "X") => fireEvent.change(words(network), 
 const leave = (network = "X") => fireEvent.blur(words(network));
 const drafts = () => within(screen.getByRole("list", { name: "Saved drafts" })).getAllByRole("listitem");
 const count = () => within(screen.getByRole("navigation", { name: "Media" })).getByRole("button", { name: /Drafts/ }).textContent;
+const saved = () => waitFor(() => expect(document.querySelector("[data-save-state=idle]")).toBeTruthy());
 
 it("keeps a draft as it is written and schedules it, across remounts, and takes it off the calendar", async () => {
   render(<Shell />);
@@ -105,7 +106,7 @@ it("keeps a draft as it is written and schedules it, across remounts, and takes 
   fireEvent.click(screen.getByRole("button", { name: "Write a post" }));
   type("Ten things we learned. And a second sentence.");
   leave();
-  await screen.findByText(/^Saved/);
+  await saved();
   // writing on keeps the same draft rather than adding another
   type("Ten things we learned. And more.");
   leave();
@@ -150,8 +151,7 @@ it("keeps the words in the editor when the engine cannot take them, and saves th
 
   daemon.mediaFailWrites = false;
   leave();
-  await screen.findByText(/^Saved/);
-  expect(document.querySelector("[data-save-state=failed]")).toBeNull();
+  await saved();
   expect(count()).toContain("4");
 });
 
@@ -225,7 +225,7 @@ it("keeps one network's own words, named by tab, and gives them up to follow the
   fireEvent.click(screen.getByRole("button", { name: "Edit for Bluesky only" }));
   type("Only on Bluesky: 2.14.1 is out.", "Bluesky");
   leave("Bluesky");
-  await screen.findByText(/^Saved/);
+  await saved();
   fireEvent.click(screen.getByRole("tab", { name: /^X/ }));
   expect(words().value).toBe(shared);
 

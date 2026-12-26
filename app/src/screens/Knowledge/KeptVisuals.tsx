@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeptVisualDTO } from "../../api/client";
 import { plain } from "../../api/wording";
-import { alert, button, card } from "../../components/ui";
+import { notice, button, card } from "../../components/ui";
 import { formatAge } from "../../store/overview";
 import type { KeptVisualsClient } from "../Session/Visuals/client";
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
@@ -65,7 +65,7 @@ export function KeptVisuals({ client, onOpenChange }: { client: KeptVisualsClien
     <section className="flex flex-col gap-s1" aria-label="Kept docs" data-testid="kept-visuals">
       <p className="text-xs text-ink-3">Docs you kept from a session. They stay after the session is removed.</p>
       {error && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Couldn't load the kept docs: {error}</span>
           <button type="button" className={button} onClick={load}>
             Retry

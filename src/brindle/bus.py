@@ -10,6 +10,8 @@ import logging
 import math
 import statistics
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from brindle import paths
@@ -20,6 +22,7 @@ if TYPE_CHECKING:   # db.py publishes too, so no runtime import back
 log = logging.getLogger(__name__)
 RETENTION_SECONDS = 24 * 3600
 _COLUMNS = ("repo_root", "root_id", "agent_id", "workspace_id", "task_id")
+_filing_plan: ContextVar[tuple[DB, str] | None] = ContextVar("filing_plan", default=None)
 # An agent's workspace, repo and session (its topmost ancestor), in one query.
 _AGENT_CONTEXT = (
     "WITH RECURSIVE up(id, parent_id, n) AS ("
@@ -30,11 +33,29 @@ _AGENT_CONTEXT = (
     " FROM agents a LEFT JOIN workspaces w ON w.id = a.workspace_id WHERE a.id = ?")
 
 
+@contextmanager
+def defer_library_refresh(db: DB, plan_id: str):
+    """Plan readers still receive intermediate changes. The caller files the document on exit."""
+    token = _filing_plan.set((db, plan_id))
+    try:
+        yield
+    finally:
+        _filing_plan.reset(token)
+
+
 def publish(db: DB, kind: str, **fields) -> int | None:
     """Append one event and return its id, or None if it couldn't be written.
     The known id columns are stored as columns, everything else as payload."""
     try:
         cols = {k: fields.pop(k, None) for k in _COLUMNS}
+        plan_changed = kind == "visual.plan_changed" or (kind == "visual.answered" and fields.get("option") == "approved")
+        if (plan_changed or kind == "visual.published") and _filing_plan.get() == (db, fields.get("visual")):
+            fields["library_refresh_deferred"] = True
+        if plan_changed and "doc_id" not in fields and fields.get("visual"):
+            # A chat card knows the Library document, whereas plan readers know the local visual.
+            row = db.conn.execute("SELECT doc_id FROM plan_shares WHERE plan_id=?", (fields["visual"],)).fetchone()
+            if row is not None and row["doc_id"]:
+                fields["doc_id"] = row["doc_id"]
         if cols["repo_root"]:
             cols["repo_root"] = paths.native(cols["repo_root"])   # the spelling workspaces are kept in
         cur = db.conn.execute(

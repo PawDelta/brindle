@@ -14,6 +14,7 @@ from brindle import (
     agents,
     autopilot,
     company_login,
+    config,
     policy,
     preflight,
     provider_health,
@@ -515,6 +516,7 @@ def test_real_limit_error_on_corporate_unknown_usage_still_triggers_failover(
     monkeypatch.setattr(quota, "_refresh_codex_lazily", lambda: None)
 
     _session(db, repo, provider="claude")
+    config.set_user("quota_switch", "ask")
     assert provider_switch.maybe_offer(db, "root", NOW) is None
     assert quota.get("claude", now=NOW) is None
 

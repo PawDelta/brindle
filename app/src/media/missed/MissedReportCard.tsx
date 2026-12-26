@@ -41,7 +41,7 @@ function Card({ report, client, onChanged }: { report: MissedReport; client: Rep
       if (action === "draft") {
         const result = await client.draftMediaMissed(report.id);
         setDrafted(result.drafted);
-        if (!result.drafted && result.report?.canDraft) setError("Media couldn’t prepare a draft yet.");
+        if (!result.drafted && result.report?.canDraft) setError("Encore couldn’t prepare a draft yet.");
       } else if (action === "dismiss") {
         await client.dismissMediaMissed(report.id);
       } else {
@@ -50,7 +50,7 @@ function Card({ report, client, onChanged }: { report: MissedReport; client: Rep
       }
       onChanged(action);
     } catch {
-      setError(action === "interest" ? "Media couldn’t save your interest." : "Media couldn’t update this report.");
+      setError(action === "interest" ? "Encore couldn’t save your interest." : "Encore couldn’t update this report.");
     } finally {
       setBusy(null);
     }

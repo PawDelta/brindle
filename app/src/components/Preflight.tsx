@@ -14,7 +14,8 @@ import type { PreflightDTO, PreflightItem } from "../api/client";
 import { providerName } from "../store/overview";
 import { LoadingButton } from "./LoadingButton";
 import { ProviderSignIn } from "./ProviderSignIn";
-import { alert, button, card, field, main } from "./ui";
+import { StateMark, stateAppearance } from "./StateMark";
+import { button, card, field, main, notice } from "./ui";
 
 export interface PreflightProps {
   preflight: PreflightDTO;
@@ -67,7 +68,7 @@ function KeyField({ item, provider, onDone }: { item: PreflightItem; provider: s
         </button>
       </div>
       {error && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           {error}
         </p>
       )}
@@ -95,7 +96,7 @@ function Settle({ item, provider, onDone, label, repo }: { item: PreflightItem; 
       <button type="button" className={button} disabled={busy} onClick={() => void run()}>
         {label}
       </button>
-      {error && <span className="text-sm text-sap">{error}</span>}
+      {error && <span className="text-sm text-fail">{error}</span>}
     </div>
   );
 }
@@ -124,7 +125,7 @@ function ConsentBox({ item, provider, name, onDone, repo }: { item: PreflightIte
         <span className="text-sm font-medium">{item.label}</span>
       </label>
       <p className="basis-full pl-6 text-xs text-ink-3">Tick the box to confirm. brindle records your choice for {name} on this computer.</p>
-      {error && <span className="basis-full pl-6 text-sm text-sap">{error}</span>}
+      {error && <span className="basis-full pl-6 text-sm text-fail">{error}</span>}
     </>
   );
 }
@@ -177,9 +178,7 @@ export function Preflight({ preflight, onRefresh, onLaunch, launchLabel = "Start
                 <ConsentBox item={item} provider={provider} name={name} onDone={onRefresh} repo={repo} />
               ) : (
               <>
-              <span className={`flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${item.done ? "bg-pass text-on-branch" : "border border-line-strong text-ink-3"}`} aria-hidden>
-                {item.done ? "✓" : ""}
-              </span>
+              <StateMark mark={stateAppearance(item.done ? "done" : "waiting").mark} label={item.done ? "Complete" : "Pending"} className="mx-[3px]" />
               <span className="text-xs font-medium uppercase tracking-wider text-ink-3">{KIND_LABEL[item.kind]}</span>
               <span className={`text-sm ${item.done ? "text-ink-3 line-through" : "font-medium"}`}>{item.label}</span>
               </>

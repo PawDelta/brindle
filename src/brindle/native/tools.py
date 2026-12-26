@@ -39,6 +39,9 @@ class Tool:
     description: str
     parameters: dict
     run: Callable[[dict], ToolResult]
+    # Whether the model is offered the tool right now (None: always), asked before each request: a tool
+    # that comes and goes with state outside the run, as the Team chat verbs do (chat_tools).
+    shown: Callable[[], bool] | None = None
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
@@ -55,10 +58,12 @@ class Toolbox:
         return self
 
     def specs(self) -> list[ToolSpec]:
-        return [t.spec() for t in self.tools.values()]
+        return [t.spec() for t in self.tools.values() if t.shown is None or t.shown()]
 
     def call(self, name: str, args: dict) -> ToolResult:
         tool = self.tools.get(name)
+        if tool is not None and tool.shown is not None and not tool.shown():
+            tool = None
         if tool is None:
             return ToolResult(f"unknown tool {name!r}; available: {', '.join(self.tools)}", True)
         try:
@@ -89,7 +94,7 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
     brindle.guardrails) narrow the file tools further: Write and Edit refuse
     a path outside the write scope, Read refuses one outside the read scope,
     and Glob and Grep leave such files out. Bash is not confined by either."""
-    from brindle import guardrails
+    from brindle import chat_storage, guardrails
 
     root = Path(cwd).resolve()
     # Files the model has looked at (Read, or Edit, which reads to match).
@@ -111,6 +116,8 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
         # Judged by where the file really is: Glob and Grep walk the tree
         # without resolving, and a symlink in scope must not let Grep read
         # the file outside it that the link points at.
+        if chat_storage.protected(p):
+            return False
         if not read_scope:
             return True
         real = p.resolve()
@@ -120,6 +127,8 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
 
     def writable(raw: str) -> Path:
         path = resolve(raw)
+        if chat_storage.protected(path):
+            raise PermissionError("Team chat storage is protected")
         if write_scope and not guardrails.in_scope(rel(path), write_scope):
             raise PermissionError(f"{raw} is outside your write scope ({', '.join(write_scope)})")
         return path
@@ -309,6 +318,43 @@ def lsp_tools(lsp: LSP) -> list[Tool]:
                           {"type": "object", "properties": properties, "required": required},
                           lambda args, op=operation: ToolResult(lsp.run(op, args))))
     return tools
+
+
+# -- Team chat (card s2; docs/design/team-chat/spec.md, 5.10) ------------------
+
+
+def chat_tools(root_id: str) -> list[Tool]:
+    """The Team chat verbs (brindle.chat_verbs) for session lead ``root_id``, added to its Toolbox
+    beside core_tools. Each is offered only while chat_verbs.verbs offers it (the session offered: chat on,
+    not private, its repository linked to a channel the person is in; or a work request's lead, its
+    request's verbs only), asked again before every request; the daemon checks each call too."""
+    from brindle import chat_verbs
+
+    def shown(verb: str) -> Callable[[], bool]:
+        def check() -> bool:
+            from brindle.db import DB
+
+            db = DB()
+            try:
+                return verb in chat_verbs.verbs(db, root_id)
+            except Exception:  # noqa: BLE001 - what can't be told is "not offered"
+                return False
+            finally:
+                db.conn.close()
+        return check
+
+    def runner(verb: str) -> Callable[[dict], ToolResult]:
+        def run(args: dict) -> ToolResult:
+            from brindle.service.errors import ServiceError
+
+            try:
+                return ToolResult(getattr(chat_verbs, verb)({**args, chat_verbs.CALLER: root_id}))
+            except (chat_verbs.VerbError, ServiceError) as e:
+                return ToolResult(str(e), True)
+        return run
+
+    return [Tool(verb, chat_verbs.DESCRIPTIONS[verb], chat_verbs.schema(verb), runner(verb), shown(verb))
+            for verb in chat_verbs.VERBS]
 
 
 def _near_miss(text: str, old: str) -> str | None:

@@ -91,6 +91,7 @@ Paid features (hosted learning, per-worktree services, team policies):
 `brindle account` shows what you have and how to get the rest.""")
 agent_app = typer.Typer(no_args_is_help=True, help="Manage agents.")
 app.add_typer(agent_app, name="agent")
+app.add_typer(agent_app, name="agents", hidden=True)
 app.add_typer(repo_cmds.app, name="repo")
 app.add_typer(keys_cmds.app, name="keys")
 app.add_typer(media_cli.app, name="media")
@@ -2867,7 +2868,8 @@ app.add_typer(docs_app, name="docs")
 
 
 plans_app = typer.Typer(no_args_is_help=True,
-                        help="Plans written by your sessions' supervisors: find, build, archive, withdraw an approval request.")
+                        help="Plans written by your sessions' supervisors: find, build, compare with the code, "
+                             "archive, withdraw an approval request.")
 app.add_typer(plans_app, name="plans")
 
 # -- plans: finding (list, show) ---------------------------------------------------------
@@ -2964,8 +2966,53 @@ def plans_status(plan_id: str) -> None:
         typer.echo(f"{plan_id}  {progress['plan_phase']}")
         for card in progress["tasks"]:
             typer.echo(f"  {card['id']}  {card['state']}  {card['title']}")
+        _echo_comparison(db, p)
     except ServiceError as exc:
         _fail(str(exc))
+
+
+def _echo_comparison(db: DB, p: dict) -> None:
+    """Where the plan's comparison with the code stands, if it has one."""
+    from brindle import plans
+
+    at = plans.comparison_standing(db, p)
+    if at is None:
+        return
+    who = {"person": "you", "session": "the plan's session"}.get(at["turn_of"], "nobody")
+    typer.echo(f"Compared with the code (version {at['version']}): {at['state']}")
+    typer.echo(f"  turn: {who}")
+    typer.echo(f"  undecided differences: {at['undecided']}")
+    typer.echo(f"  next: {at['next']}")
+
+
+# -- plans: compare with the code --------------------------------------------------------
+
+
+@plans_app.command("compare")
+def plans_compare(plan_id: str = typer.Argument(..., metavar="PLAN_ID")) -> None:
+    """Compare a plan's latest approved version with the code. Approves nothing; needs brindle's daemon."""
+    from brindle import plans, visuals
+    from brindle.service.errors import ServiceError
+
+    if why := _run_by_an_agent():
+        _fail(f"brindle: {why}, and brindle plans compare is for the person. Supervisors use compare_plan_with_code.")
+    _docs_arm()    # "airgap": true applies before anything is sent
+    db = DB()
+    try:
+        p = plans.get(db, plan_id, check_kept_owner=True)
+        visuals._unlocked(p["root_id"])
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("not_approved", "This plan has no approved version yet.", 409)
+        at = plans.comparison_standing(db, p)
+        # A comparison under way is only shown: starting again would drop what it holds.
+        if at is None or at["turn_of"] is None or at["state"] == "comparing":
+            turn = at["turn"] if at and at["version"] == latest["version"] else 0
+            _daemon_person_post(f"/v1/plans/{p['id']}/versions/{latest['version']}/compare", {"turn": turn},
+                                f"check `brindle plans status {plan_id}` before trying again")
+        _echo_comparison(db, p)
+    except ServiceError as e:
+        _fail(e.message)
 
 
 # -- plans: build ------------------------------------------------------------------------
@@ -3071,18 +3118,44 @@ def _docs_scope(spec: str) -> tuple[str, str]:
 
 
 @docs_app.command("list")
-def docs_list() -> None:
-    """List the documents in your library."""
-    from brindle.pro import analysis_docs
+def docs_list(archived: bool = typer.Option(False, "--archived", help="List only the documents you archived.")) -> None:
+    """List the documents in your library, without the ones you archived."""
+    from brindle.daemon.routes_read import _archive_listing
+    from brindle.pro import analysis_docs, local_library
 
     _docs_arm()
     try:
         sub = analysis_docs.require_entitlement().sub
     except RuntimeError as e:
         _fail(f"library: {e}")
-    resp = _docs_call("GET", f"/analysis-docs?scope_kind=user&scope_id={sub}")
-    for d in resp.get("docs") or []:
+    resp = _docs_call("GET", f"/analysis-docs?scope_kind=user&scope_id={sub}&archived=1")
+    docs = local_library.with_archives(resp.get("docs") or [])
+    on_server = {d.get("doc_id") for d in docs}
+    copies = {r["doc_id"]: r.get("server_id") for r in local_library.records()}
+    kept_only = [d for d in local_library.listed() if copies.get(d["doc_id"]) not in on_server]
+    for d in _archive_listing(DB(), [*docs, *kept_only], archived):
         typer.echo(f"{d.get('doc_id')}  v{d.get('version', 1)}  {d.get('title', '')}")
+
+
+def _docs_set_archived(doc_id: str, archived: bool) -> None:
+    from brindle.daemon.routes_actions import set_doc_archived
+
+    _docs_arm()
+    _run(set_doc_archived, DB(), doc_id, archived)
+
+
+@docs_app.command("archive")
+def docs_archive(doc_id: str = typer.Argument(..., help="Document id.")) -> None:
+    """Archive a document: it leaves your library listing. Others still see it."""
+    _docs_set_archived(doc_id, True)
+    typer.echo(f"Archived {doc_id}")
+
+
+@docs_app.command("unarchive")
+def docs_unarchive(doc_id: str = typer.Argument(..., help="Document id.")) -> None:
+    """Restore an archived document to your library listing."""
+    _docs_set_archived(doc_id, False)
+    typer.echo(f"Restored {doc_id}")
 
 
 @docs_app.command("show")
@@ -3732,6 +3805,33 @@ def rm(
 
 
 # -- agents -----------------------------------------------------------------
+
+
+@agent_app.command("doctor")
+def agent_doctor(as_json: bool = typer.Option(False, "--json", help="Print the findings as JSON.")) -> None:
+    """Check which model preferences cannot be used in this repository."""
+    from contextlib import closing
+
+    from brindle import doctor as doctor_mod
+
+    repo = _run(git.main_repo_root, os.getcwd())
+    db = DB()
+    with closing(db.conn):
+        findings = doctor_mod.agent_findings(db, repo)
+    if as_json:
+        typer.echo(findings.model_dump_json())
+        return
+    if not findings.findings:
+        typer.echo("No routing preferences need attention.")
+    for finding in findings.findings:
+        subject = finding.agent or ", ".join(finding.sizes)
+        kept = " (preference kept)" if finding.acknowledged else ""
+        typer.echo(f"{subject}: {finding.model}{kept}\n  {finding.reason}")
+        for size, fallback in finding.fallback.items():
+            typer.echo(f"  {size}: {fallback or 'waiting for an eligible model'}")
+        typer.echo("  Let Brindle choose · Keep my preference")
+        if finding.alternatives:
+            typer.echo(f"  Choose another model: {', '.join(finding.alternatives)}")
 
 
 @agent_app.command("profiles")

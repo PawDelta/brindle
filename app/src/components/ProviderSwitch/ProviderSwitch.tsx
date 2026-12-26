@@ -37,6 +37,8 @@ export interface ProviderSwitchOffer {
   /* Workers paused on the same limit, waiting on the person (engine brindle.handover), each as the
      engine words it: its replacement and whether that bills per token. */
   workers?: string[];
+  /* The providers Switch goes to (a notice: back to) that bill per token: brindle never moves to one without asking. */
+  billed?: string[];
 }
 
 export interface ProviderSwitchCardProps {
@@ -57,6 +59,8 @@ export const PROVIDER_SWITCH_KINDS =["provider_switch", "provider_switch_back"];
 /* A card for several sessions goes on "· <n> sessions: <id>, <id>", then
    "· <n> workers: <id>" for the workers paused on the same limit. */
 const MEMBERS = /^\d+ (sessions|workers?): (.+)$/;
+/* Before them, "· billed per token: <provider>" names those Switch goes to that are, "+"-joined. */
+const BILLED = "billed per token: ";
 
 /* The offer an Inbox item carries, from its existing fields. */
 export function offerOf(item: InboxItemDTO): ProviderSwitchOffer {
@@ -82,6 +86,7 @@ export function offerOf(item: InboxItemDTO): ProviderSwitchOffer {
     fromProvider: from ?? "",
     toProvider: to ?? "",
     limitedUntil: null,
+    billed: parts.find((p) => p.startsWith(BILLED))?.slice(BILLED.length).split("+") ?? [],
   };
 }
 
@@ -92,16 +97,20 @@ export function switchLine(offer: ProviderSwitchOffer, variant: "offer" | "notic
   /* Sessions on one limit may go to different providers: name every one (each session's own is listed below). */
   const targets = offerTargets(offer);
   const each = targets.includes(" and ") ? ", each to its own" : "";
+  /* A switch comes from about 97% used, so neither line says the quota is gone. */
+  const from = providerLabel(offer.fromProvider);
   if (variant === "notice") {
-    const backAt = offer.resetAt ? `, back at ${offer.resetAt}` : offer.limitedUntil === null ? "" : `, back at ${new Date(offer.limitedUntil * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase()}`;
-    return `Switched${them} to ${targets}${each} · ${providerLabel(offer.fromProvider)} was out of quota${backAt}`;
+    const at = offer.resetAt ?? (offer.limitedUntil === null ? "" : new Date(offer.limitedUntil * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase());
+    return `Switched${them} to ${targets}${each} · ${from}’s limit ${at ? `resets at ${at}` : "has no known reset"}`;
   }
   return offer.kind === "back"
     ? `${targets} has quota again, switch${them} back`
-    : `Out of quota on ${providerLabel(offer.fromProvider)}, switch${them} to ${targets}${each}`;
+    : `${from} is at or near its limit, switch${them} to ${targets}${each}`;
 }
 
-const offerTargets = (offer: ProviderSwitchOffer) => offer.toProvider.split("+").map(providerLabel).join(" and ");
+const offerTargets = (offer: ProviderSwitchOffer) =>
+  offer.toProvider.split("+").map((p) => providerLabel(p) + cost(offer, p)).join(" and ");
+const cost = (offer: ProviderSwitchOffer, provider: string) => (offer.billed?.includes(provider) ? " (billed per token)" : "");
 
 export function ProviderSwitchCard({ offer, onAnswer, workerChoices, onWorkers, variant = "offer", showLine = true }: ProviderSwitchCardProps & { showLine?: boolean }) {
   /* One answer at a time: the first press wins, and every button waits for it. */
@@ -121,7 +130,7 @@ export function ProviderSwitchCard({ offer, onAnswer, workerChoices, onWorkers, 
   const sessions = offer.sessions ?? [];
   const workers = offer.workers ?? [];
   return (
-    <div className="flex flex-wrap items-center gap-1" data-testid="provider-switch" data-kind={offer.kind} data-variant={variant} data-sessions={Math.max(1, sessions.length)}>
+    <div className="flex flex-wrap items-center gap-1" data-testid="provider-switch" data-kind={offer.kind} data-variant={variant} data-state={variant === "notice" ? "active" : "ask"} data-billed={offer.billed?.join("+")} data-sessions={Math.max(1, sessions.length)}>
       {showLine && <span className="mr-auto text-sm">{switchLine(offer, variant)}</span>}
       {(sessions.length > 1 || workers.length > 0) && (
         /* Who one answer reaches: every session on this limit, and the workers paused on it. */
@@ -141,7 +150,7 @@ export function ProviderSwitchCard({ offer, onAnswer, workerChoices, onWorkers, 
         <input type="checkbox" checked={always} disabled={pending} onChange={(e) => setAlways(e.target.checked)} />
         Always switch automatically
       </label>}
-      <LoadingButton type="button" className={`${button} px-s1 py-0.5 text-xs`} busy={pending} onClick={() => answer(true)}>{variant === "notice" ? "Switch back now" : "Switch"}</LoadingButton>
+      <LoadingButton type="button" className={`${button} px-s1 py-0.5 text-xs`} busy={pending} onClick={() => answer(true)}>{variant === "notice" ? `Switch back now${cost(offer, offer.fromProvider)}` : "Switch"}</LoadingButton>
       <LoadingButton type="button" className={`${quiet} px-s1 py-0.5 text-xs`} busy={pending} onClick={() => answer(false)}>{variant === "notice" ? "Dismiss" : "Not now"}</LoadingButton>
     </div>
   );

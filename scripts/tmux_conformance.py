@@ -1462,6 +1462,7 @@ def _(t: Server) -> None:
         rows = t.ok("list-clients", "-F", "#{pane_id}\t#{client_activity}").split("\t")
         check(rows[0] == pane and rows[1].isdigit(), f"pane_id, client_activity: {rows}")
         check(t.ok("list-clients", "-t", f"={name}", "-F", "#{client_activity}").isdigit(), "by session")
+        check(t.ok("list-clients", "-F", "#{client_created}").isdigit(), "client_created")     # leaves out an attach
         client_name = t.ok("list-clients", "-t", pane, "-F", "#{client_name}")
         check(client_name, "client_name by pane target")
         row = t.ok("list-clients", "-t", f"={name}", "-F",

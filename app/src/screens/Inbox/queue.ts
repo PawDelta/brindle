@@ -3,36 +3,102 @@
    are one decision and so one row, and the person's triage of the day (Done,
    Later, Put back), kept in this window and its storage.
 
-   Two parts: Waiting on you (an agent or a person is stopped until the person
-   acts) and From the team (nothing is stopped). The engine says which
+   Two parts: Needs you (stopped work and other items that need action)
+   and From the team (news from the team). The engine says which
    (InboxItemDTO.inbox_group, inbox_team.group); an item from an engine that
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
-import { OWNERSHIP_KINDS, itemKey, prDecision } from "./items";
+import { OWNERSHIP_KINDS, isWaitingApproval, itemKey, prDecision } from "./items";
 
 export type Part = "wait" | "team";
 
-/* inbox_team.TEAM_KINDS: team news by default (a plan assigned to the person waits on them). */
+/* inbox_team.TEAM_KINDS: team news by default (a plan assigned to the person, or a part ready to start, waits on them). */
 const TEAM_KINDS = ["signoff_progress", "shared_doc_comment", "signed_off", "changes_requested", "org_notice", "shared_with_you", "plan_approved",
-  "plan_taken", "plan_released", "plan_moved", "plan_admin_released"];
+  "plan_compared", "plan_taken", "plan_released", "plan_moved", "plan_admin_released", "plan_as_built", "part_moved"];
 
 export function partOf(item: InboxItemDTO): Part {
+  if (isWaitingApproval(item)) return "team";
   if (item.inbox_group) return item.inbox_group === "from_team" ? "team" : "wait";
   if (item.kind === "shared_with_you" && item.share_role === "comment") return "wait";
   return TEAM_KINDS.includes(item.kind) ? "team" : "wait";
 }
 
-/* What's stopped comes first: an agent stopped on the person, then a sign-in or setup that stops work,
-   then what a teammate or brindle is waiting on. Kinds not named keep the engine's order, last. */
+const STOPPED_KINDS = [
+  "question", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "proposed_checks",
+];
+
+/* A waiting chat row can also be a request for new work. Only permissions and
+   questions from an agent hold up a session. */
+export const isStopped = (item: InboxItemDTO) => {
+  const chat = item.chat;
+  if (!chat) return STOPPED_KINDS.includes(item.kind);
+  const senderKind = chat.sender_kind ?? chat.sender?.kind;
+  return !!chat.waiting && (item.kind === "permission" ||
+    (item.kind === "chat_question" && ["agent", "own_supervisor", "supervisor"].includes(senderKind ?? "")));
+};
+
+const isPersonMessage = (item: InboxItemDTO) =>
+  item.kind !== "chat_unsent" && item.chat && (item.chat.sender_kind ?? item.chat.sender?.kind ?? "person") === "person";
+const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(item) ? 1 : 2;
+
+/* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
 const WAIT_ORDER = [
   "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan_paused", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
+  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
 ];
-const rank = (kind: string) => {
-  const at = WAIT_ORDER.indexOf(kind);
+const rank = (item: InboxItemDTO) => {
+  const at = WAIT_ORDER.indexOf(item.kind);
   return at < 0 ? WAIT_ORDER.length : at;
 };
+
+/* ---- Team chat rows (card c2; docs/design/team-chat/spec.md 5.9) ---- */
+
+/* The Inbox kinds a Team chat row has (inbox_team.CHAT_KINDS, and the daemon's own `chat_unsent`); a chat
+   permission keeps `permission`. */
+export const CHAT_KINDS = ["chat_mention", "chat_direct", "chat_thread_reply", "chat_question", "chat_answer", "chat_told", "chat_work_request",
+  "chat_rule_suggestion",
+  "chat_unsent"];
+export const isChat = (item: InboxItemDTO) => !!item.chat;
+
+/* @ mentions and direct messages live in chat only: kept in the feed and activeRows for
+   notifications and the app icon count, omitted from the Inbox page unless waiting. */
+export const isChatOnly = (item: InboxItemDTO): boolean =>
+  (item.kind === "chat_mention" || item.kind === "chat_direct") && !item.chat?.waiting;
+
+/* What the person set for Team chat: their default level (ChatMeDTO.notify), the conversations they muted,
+   and a pause (epoch seconds). */
+export interface ChatPrefs {
+  notify?: string | null;
+  muted?: ReadonlySet<string>;
+  pauseUntil?: number | null;
+}
+
+/* Notification level leaves Inbox visibility alone (spec 5.9). Waiting chat rows
+   always show. Of the other chat rows in a muted conversation, only mentions show. */
+export function chatShown(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
+  const chat = item.chat;
+  if (!chat || !prefs || chat.waiting) return true;
+  if (prefs.muted?.has(chat.conv)) return item.kind === "chat_mention";
+  return true;
+}
+
+/* Whether a chat row's level lets it notify: "nothing" never does, "mentions" (direct messages, mentions and
+   @here) leaves out replies in followed threads, and any other level notifies. */
+const levelNotifies = (item: InboxItemDTO, prefs: ChatPrefs) =>
+  prefs.notify === "nothing" ? false : prefs.notify === "mentions" ? item.kind !== "chat_thread_reply" : true;
+
+/* Whether a new row raises a system notification: a non-chat row always; a chat row that shows (in a muted
+   conversation, only a mention of the person does) and whose level lets it notify. The pause is applied by
+   watchInbox, which holds it. */
+export function chatNotifies(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
+  if (!item.chat || !prefs) return true;
+  return chatShown(item, prefs) && levelNotifies(item, prefs);
+}
+
+/* Whether notifications for chat rows are paused at `now` (ms). */
+export const chatPaused = (prefs: ChatPrefs | null | undefined, now = Date.now()) =>
+  !!prefs?.pauseUntil && prefs.pauseUntil * 1000 > now;
 
 /* One row of the queue: one item, or several that are one decision (a teammate's review requests, a
    design's comment threads, an admin's notices). `key` is the first item's itemKey, or the group's. */
@@ -43,13 +109,18 @@ export interface Row {
   items: InboxItemDTO[];
 }
 
+export const isOwnNextStep = (row: Row) => ["pr_ready", "plan_approved", "plan_compared"].includes(row.kind);
+
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
 /* The rows of one part, in order. Comment threads on one design are one row (its threads inside);
    two or more review requests from one person, or notices from the org, are one row as well. */
-export function rowsOf(items: InboxItemDTO[], part: Part): Row[] {
-  const mine = items.filter((i) => partOf(i) === part);
-  const ordered = part === "wait" ? mine.map((item, at) => ({ item, at })).sort((a, b) => rank(a.item.kind) - rank(b.item.kind) || a.at - b.at).map((x) => x.item) : mine;
+export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
+  const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
+  const ordered = part === "wait"
+    ? mine.map((item, at) => ({ item, at })).sort((a, b) =>
+      priority(a.item) - priority(b.item) || rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item)
+    : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();
   for (const item of ordered) {
@@ -71,11 +142,12 @@ export function rowsOf(items: InboxItemDTO[], part: Part): Row[] {
 
 /* A row's team keys (POST /inbox/read), and whether any of them is unread. */
 export const teamKeys = (row: Row) => row.items.map((i) => i.item_key).filter((k): k is string => !!k);
-export const unread = (row: Row) => row.items.some((i) => i.read === false);
+export const unread = (row: Row) => row.items.some((i) => !isWaitingApproval(i) && i.read === false);
 
 /* What a row shows, to tell a row the person cleared from the same row changed since (new comments, another sign-off). */
 export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>
   prDecision(i) ?? [i.item_key, i.reason, i.excerpt, i.signoff?.signed, i.detail, i.request_id,
+    ...(i.kind === "review_requested" ? [i.plan_version] : []),
     ...(i.media_stories?.flatMap((story) => story.drafts.map((draft) => [draft.id, draft.revision])) ?? [])]));
 
 /* The kinds, as tabs once the queue holds more than eight items. */
@@ -84,10 +156,10 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
   { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened"] },
-  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
+  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
-  { key: "media", label: "Media", kinds: ["media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"] },
+  { key: "media", label: "Encore", kinds: ["media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"] },
 ];
 export const TABS_FROM = 8;
 
@@ -102,7 +174,6 @@ export function ageOf(ms: number): string {
 }
 
 /* An agent's wait past thirty minutes: its age turns orange. */
-export const LONG_WAIT_MS = 30 * 60 * 1000;
 
 /* ---- The person's triage, kept for the day in this window's storage ---- */
 
@@ -227,16 +298,37 @@ export function hiddenByTriage(row: Row, now = Date.now()): boolean {
   return t.cleared[row.key] !== undefined && t.cleared[row.key] === rowSig(row);
 }
 
-export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null): Row[] {
+export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null, prefs?: ChatPrefs | null): Row[] {
   const now = Date.now();
   const { later } = triageState();
   const ready = items.filter((item) => {
     const entry = later[itemKey(item)];
     return !entry || entry.sig !== undefined || now >= entry.until;
   });
-  return rowsOf(ready, part).filter((row) => {
+  return rowsOf(ready, part, prefs).filter((row) => {
     const sig = settled?.get(row.key);
     return !hiddenByTriage(row, now) && (sig === undefined || sig !== rowSig(row));
+  });
+}
+
+/* Use the original set-aside key so a combined row can be brought back after its members change. */
+export function laterRows(items: InboxItemDTO[], prefs?: ChatPrefs | null): { row: Row; key: string; until?: number }[] {
+  const now = Date.now();
+  const { later } = triageState();
+  return [...rowsOf(items, "wait", prefs), ...rowsOf(items, "team", prefs)].flatMap((row) => {
+    const entry = later[row.key];
+    if (entry?.sig !== undefined && entry.sig === signoffSig(row)) return [{ row, key: row.key }];
+    const groups = new Map<string, { row: Row; key: string; until: number }>();
+    for (const item of row.items) {
+      const key = itemKey(item);
+      const scheduled = later[key] ?? entry;
+      if (!scheduled || scheduled.sig !== undefined || scheduled.until <= now) continue;
+      const groupKey = scheduled.rowKey ?? (later[key] ? key : row.key);
+      const group = groups.get(groupKey);
+      if (group) group.row.items.push(item);
+      else groups.set(groupKey, { row: { ...row, items: [item] }, key: groupKey, until: scheduled.until });
+    }
+    return [...groups.values()];
   });
 }
 

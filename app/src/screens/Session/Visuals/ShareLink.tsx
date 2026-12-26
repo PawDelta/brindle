@@ -42,7 +42,7 @@ export function planLinkTarget(client: Partial<PlanShareLinkClient>, planId: str
 /* Read the link when the Share menu opens, when the plan is shared, or when the person tries again
    after a busy sign-in. Only the newest answer counts: a copy or revoke the person made (`setState`)
    outdates every read still out, which saw the link before it. */
-export function useShareLink(target: ShareLinkTarget | undefined, fresh?: unknown) {
+export function useShareLink(target: ShareLinkTarget | undefined, fresh?: unknown, visible = true) {
   const key = target?.key;
   const identity = useMemo(() => ({ key }), [key]);
   const [result, setResult] = useState<{
@@ -56,11 +56,16 @@ export function useShareLink(target: ShareLinkTarget | undefined, fresh?: unknow
   const latest = useRef(target);
   latest.current = target;
   const generation = useRef(0);
+  const lastRead = useRef<number | null>(null);
   const active = useRef(identity);
   useLayoutEffect(() => { active.current = identity; }, [identity]);
+  useEffect(() => () => { generation.current++; lastRead.current = null; }, [identity]);
   useEffect(() => {
     const t = latest.current;
-    if (!t) return;
+    // The initial read determines whether sharing is available. A closed panel keeps that
+    // answer; opening it refreshes the link, as does an explicit read for this identity.
+    if (!t || (!visible && lastRead.current === reads)) return;
+    lastRead.current = reads;
     const asked = ++generation.current;
     setResult((previous) => ({
       identity, pending: true,
@@ -77,8 +82,7 @@ export function useShareLink(target: ShareLinkTarget | undefined, fresh?: unknow
         ? { reason: e.message, reading: false, network: network ?? undefined } : null;
       setResult((previous) => ({ identity, state: previous?.identity === identity ? previous.state : null, blocked, pending: false }));
     });
-    return () => { if (generation.current === asked) generation.current++; };
-  }, [identity, fresh, reads]);
+  }, [identity, fresh, reads, visible]);
   const setState = useCallback((next: DesignShareLink) => {
     if (active.current !== identity) return;
     generation.current++;

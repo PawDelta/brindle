@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
+import { FakeDaemon } from "../../test/fakeDaemon";
+import { holdMediaWrite } from "../../test/mediaSession";
 import { INITIAL_REVIEW, reviewReducer, reviewSteps, startStep } from "../review/state";
 import type { ReviewData } from "../review/types";
 import { EmailEditor } from "./EmailEditor";
@@ -154,14 +156,39 @@ it("sends one decision at a time, each for the revision the one before it left",
   expect(subject.value).toBe("Edited");
 });
 
+it.each([false, true])("finishes a queued email approval only if the Encore session survives (disconnect fails: %s)", async (disconnectFails) => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaReviewData.emails = [structuredClone(DRAFT)];
+  const path = "/v1/media/email/drafts/email-1/decision";
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
+  const client = daemon.client();
+  const onDecided = vi.fn();
+  render(<EmailEditor client={client} draft={DRAFT} backLabel="Calendar" onBack={() => {}} onDecided={onDecided} />);
+
+  const subject = screen.getByLabelText("Subject");
+  fireEvent.change(subject, { target: { value: "Edited" } });
+  fireEvent.blur(subject);
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await firstWrite;
+  await disconnectAroundReply(client);
+
+  expect(writes).toEqual(disconnectFails ? [path, path] : [path]);
+  expect(onDecided).toHaveBeenCalledTimes(disconnectFails ? 1 : 0);
+});
+
 it("keeps words typed while a decision was on its way", async () => {
   const asked: ((d: EmailDraft) => void)[] = [];
   setup(DRAFT, () => new Promise<EmailDraft>((answer) => { asked.push(answer); }));
   fireEvent.click(screen.getByRole("button", { name: "Change" }));
-  fireEvent.change(screen.getByLabelText("Send time"), { target: { value: "2026-12-20T09:00" } });
+  fireEvent.change(screen.getByLabelText("Send date"), { target: { value: "2026-12-20" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send time" }));
+  const time = within(screen.getByRole("dialog", { name: "Send time" })).getByRole("textbox");
+  fireEvent.change(time, { target: { value: "905" } });
+  fireEvent.keyDown(time, { key: "Enter" });
   await waitFor(() => expect(asked.length).toBe(1));
   fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Typed meanwhile" } });
-  await act(async () => asked[0]({ ...DRAFT, revision: 2, at: "2026-12-20T09:00:00+00:00" }));
+  await act(async () => asked[0]({ ...DRAFT, revision: 2, at: new Date("2026-12-20T09:05").toISOString() }));
   expect((screen.getByLabelText("Subject") as HTMLInputElement).value).toBe("Typed meanwhile");
 });
 

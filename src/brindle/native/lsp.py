@@ -233,7 +233,11 @@ class LSP:
         self.clients.clear()
 
     def _path(self, raw: str) -> Path:
+        from brindle import chat_storage
+
         path = (self.root / raw).resolve()
+        if chat_storage.protected(path):
+            raise PermissionError("Team chat storage is protected")
         if not path.is_relative_to(self.root):
             raise PermissionError("LSP path is outside the working directory")
         if self.read_scope:

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode, createElement, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../App";
@@ -9,6 +9,7 @@ import type { Route } from "../routes";
 import type { ShareLinkDesignClient } from "../screens/Session/Visuals/client";
 import { LibraryDesign } from "../screens/Session/Visuals/LibraryDesign";
 import { SharedLinkReader } from "../screens/Session/Visuals/SharedLinkReader";
+import { initialChat, type ChatState } from "../store/chat";
 import { createAppStore } from "../store/store";
 import { StoreContext } from "../store/useStore";
 import { FakeDaemon } from "../test/fakeDaemon";
@@ -99,10 +100,70 @@ function shell(waiting: string[], listening: Promise<void> = Promise.resolve()) 
   return { inbox: new DeepLinkInbox(source), waiting, arrive: (raw: string) => act(async () => { waiting.push(raw); nudge(); }) };
 }
 
+const SIGNED_IN: ChatState = { ...initialChat, on: true, org: "o_acme", me: { sub: "u_me" }, convs: { c_general: { conv: "c_general" } } };
+
 function Opener({ inbox, onRoute }: { inbox: DeepLinkInbox; onRoute(r: Route): void }) {
-  useDeepLinks(inbox, onRoute, () => ({ screen: "inbox" }));
+  useDeepLinks(inbox, onRoute, () => ({ screen: "inbox" }), () => SIGNED_IN);
   return null;
 }
+
+it.each<[string, string, Route[]]>([
+  ["the message it names", "brindle://chat/o_acme/c_general?seq=4", [{ screen: "chat", conv: "c_general", at: 4 }]],
+  ["a reply in its thread", "brindle://chat/o_acme/c_general?seq=2&root=7", [{ screen: "chat", conv: "c_general", thread: 7, at: 2 }]],
+  ["nothing: malformed", "brindle://chat/o_acme/c_general?seq=4&next=x", []],
+  ["nothing: a path that climbs", "brindle://chat/o_acme/../v1", []],
+  ["nothing: another account", "brindle://chat/o_other/c_general?seq=4", []],
+  ["the Inbox: a conversation not held", "brindle://chat/o_acme/c_gone?seq=4", [{ screen: "inbox" }]],
+  ["the Inbox: a name every object has", "brindle://chat/o_acme/constructor", [{ screen: "inbox" }]],
+])("a chat link pushed by a notification's click opens %s", async (_what, raw, expected) => {
+  const routes: Route[] = [];
+  const { inbox } = shell([]);
+  await act(async () => { render(createElement(Opener, { inbox, onRoute: (r: Route) => routes.push(r) })); });
+  act(() => inbox.push(raw));
+  expect(routes).toEqual(expected);
+});
+
+it.each<[string, ChatState, Route[]]>([
+  ["opens once the account is verified, the newest only", SIGNED_IN, [{ screen: "chat", conv: "c_general", at: 4 }]],
+  ["is dropped when chat turns out to be off", { ...initialChat, whyOff: "disabled" }, []],
+])("a chat link that came while chat was still connecting %s", async (_what, next, expected) => {
+  const routes: Route[] = [];
+  const { inbox } = shell([]);
+  let chat: ChatState = { ...initialChat, on: true, org: "o_acme", link: "connecting" };
+  let changed = () => {};
+  const become = (state: ChatState) => act(() => { chat = state; changed(); });
+  function Waiting() {
+    useDeepLinks(inbox, (r) => routes.push(r), () => null, () => chat, (cb) => { changed = cb; return () => {}; });
+    return null;
+  }
+  await act(async () => { render(createElement(Waiting)); });
+  act(() => { inbox.push("brindle://chat/o_acme/c_general?seq=3"); inbox.push("brindle://chat/o_acme/c_general?seq=4"); });
+  expect(routes).toEqual([]);
+  become(next);
+  become(SIGNED_IN);
+  expect(routes).toEqual(expected);
+});
+
+it("a chat link still waiting is dropped once the person goes somewhere else", async () => {
+  const connecting = { on: true, link: "connecting" as const, org: "o_acme" };
+  const daemon = new FakeDaemon({ chat: { state: connecting, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+  const { client, store, sync } = connectDaemon(daemon);
+  let arrived = () => {};
+  const queued: string[] = [];
+  const inbox = new DeepLinkInbox({ take: async () => queued.splice(0), subscribe: async (notify) => { arrived = notify; } });
+  localStorage.setItem(ONBOARDED_KEY, "1");
+  try {
+    renderApp(createElement(App, { client, store, refresh: sync.refresh, deepLinks: inbox, initialRoute: { screen: "inbox" }, openUrl: vi.fn(async () => {}) }));
+    await screen.findByRole("region", { name: "Inbox" }, { timeout: 4000 });
+    await act(async () => { queued.push("brindle://chat/o_acme/c_general"); arrived(); });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /New session/ })));
+    await act(async () => store.dispatch({ type: "chat_state", state: { ...connecting, link: "live", me: { sub: "u_me", handle: "me" },
+      conversations: [{ conv: "c_general", type: "channel", name: "general", visibility: "open", state: "active", head: 0, read_seq: 0, version: 1, links: [] }] } }));
+    expect(screen.queryByTestId("channel-view")).toBeNull();
+  } finally {
+    localStorage.removeItem(ONBOARDED_KEY);
+  }
+});
 
 it("a link waiting at start opens once, though React runs the effect twice", async () => {
   const routes: Route[] = [];
@@ -152,18 +213,22 @@ it("signs in, offers the named org, and opens the Library reader after an explic
   localStorage.setItem(ONBOARDED_KEY, "1");
   try {
     renderApp(createElement(App, { client, store, refresh: sync.refresh, deepLinks: inbox, openUrl }));
-    await screen.findByTestId("signin-gate");
+    // A whole app beside every other test file can take longer than the default wait.
+    const slow = { timeout: 4000 };
+    await screen.findByTestId("signin-gate", {}, slow);
     expect(waiting).toHaveLength(1);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" })));
-    expect(openUrl).toHaveBeenCalled();
+    // The daemon sends the sign-in URL on a later task, which `act` doesn't wait for: finishing before it
+    // would finish no sign-in.
+    await waitFor(() => expect(openUrl).toHaveBeenCalled(), slow);
     await act(async () => daemon.completeLogin());
 
-    const prompt = await screen.findByTestId("org-switch-prompt");
+    const prompt = await screen.findByTestId("org-switch-prompt", {}, slow);
     expect(daemon.orgSwitches).toEqual([]);
     expect(daemon.orgLinkAsks).toEqual([]);
     expect(daemon.requests.some(({ path }) => path === `/library/designs/${doc}/plan`)).toBe(false);
     fireEvent.click(within(prompt).getByRole("button"));
-    expect(await screen.findByText("Workers run here.")).toBeTruthy();
+    expect(await screen.findByText("Workers run here.", {}, slow)).toBeTruthy();
     expect(screen.getByTestId("shared-design-reader")).toBeTruthy();
     expect(daemon.orgSwitches).toEqual(["org_acme"]);
   } finally {

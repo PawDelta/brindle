@@ -8,7 +8,8 @@ afterEach(cleanup);
 const groupNames = () => screen.getAllByRole("region").map((r) => r.getAttribute("aria-label")).filter((n) => !n?.endsWith("details"));
 
 it("groups accounts by platform, narrows them by search and platform, and shows the picked one in the detail pane", () => {
-  render(<AccountsView accounts={ACCOUNTS} />);
+  const unordered = [...ACCOUNTS.filter((a) => a.platform !== "x"), ...ACCOUNTS.filter((a) => a.platform === "x")];
+  render(<AccountsView accounts={unordered} />);
   expect(groupNames()).toEqual([...new Set(ACCOUNTS.map((a) => a.group))]);
   // the first account is open
   expect(screen.getByRole("region", { name: `${ACCOUNTS[0].name} details` })).toBeTruthy();

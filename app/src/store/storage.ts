@@ -98,3 +98,39 @@ export function useReclaimable(client: Pick<DaemonClient, "storage">): number | 
   }, [client]);
   return value;
 }
+
+/* ---- What this machine remembers for the person (Team chat card c2; spec.md 5.7) ----
+   The last conversation open, the Plans panel, and whether the Inbox's first-use hint was dismissed.
+   Storage can be blocked: each read falls back, each write lasts this launch. */
+
+const LAST_CONV_KEY = "brindle.chat.lastConv";
+const PLANS_PANEL_KEY = "brindle.chat.plansPanel";
+const HINT_KEY = "brindle.inbox.chatHintDismissed";
+
+function readKey(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeKey(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Kept for this launch only.
+  }
+}
+
+export const lastConv = (): string | null => readKey(LAST_CONV_KEY) || null;
+export const saveLastConv = (conv: string) => writeKey(LAST_CONV_KEY, conv);
+
+export function plansPanelOpen(): boolean | undefined {
+  const saved = readKey(PLANS_PANEL_KEY);
+  return saved === "open" ? true : saved === "closed" ? false : undefined;
+}
+export const savePlansPanelOpen = (open: boolean) => writeKey(PLANS_PANEL_KEY, open ? "open" : "closed");
+
+export const chatHintDismissed = () => readKey(HINT_KEY) === "1";
+export const dismissChatHint = () => writeKey(HINT_KEY, "1");

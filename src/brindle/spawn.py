@@ -288,7 +288,11 @@ def _live() -> Deadline | None:
 
 
 def carry(fn: Callable[..., T]) -> Callable[..., T]:
-    """Run each joined pool task in its own copy of the submitting context."""
+    """Run each joined pool task in its own copy of the submitting context:
+    ``ThreadPoolExecutor`` threads don't copy the context, so a request's
+    reads fanned out to a pool would otherwise have none (its deadline
+    included; every copy shares the one Deadline, so stopping the request
+    stops them all). Do this for every task submitted."""
     context = contextvars.copy_context()
 
     def run(*args: Any, **kwargs: Any) -> T:
@@ -691,7 +695,8 @@ def left(seconds: float) -> float:
 def shell_line(command: str) -> list[str] | str:
     """What to start to run ``command``, a repo's own command line (a check,
     setup, teardown), in the platform's shell: /bin/sh, or cmd.exe on native
-    Windows. There it is one string: cmd reads the line itself, taking off the
+    Windows. Run such a line through this, never a /bin/sh list of your own.
+    On Windows it is one string: cmd reads the line itself, taking off the
     outer quotes (/s) and leaving the rest as written, where a list would have
     the command's own quotes escaped in a way cmd doesn't read.
 
@@ -804,6 +809,9 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
           **popen: Any) -> subprocess.Popen:
     """Start a process the caller looks after itself (a helper that outlives
     it, a server, a child it talks to over pipes) and return its Popen.
+
+    On Windows name a ``.cmd`` or ``.exe`` by its full path (resolve it through
+    PATHEXT first): a bare name can fail with WinError 2 (#610).
 
     Like an action it may wait for room before it starts: until the
     request's deadline (then Busy, and nothing was started), or with no
@@ -988,8 +996,9 @@ def _run_read(argv: list[str], cwd: Any, env: dict[str, str] | None, input: str 
 def _wait_read(p: subprocess.Popen, argv: list[str], input: str | bytes | None,
                timeout: float | None, dl: Deadline | None, end: float, own_end: float,
                reap: bool) -> subprocess.CompletedProcess:
-    first = True
     try:
+        if input:
+            _feed(p, input)
         while True:
             if dl is not None and dl.committed:   # another thread of the request started an action
                 dl, end = None, own_end
@@ -997,9 +1006,8 @@ def _wait_read(p: subprocess.Popen, argv: list[str], input: str | bytes | None,
             if left <= 0 or (dl is not None and dl.stopped):
                 break
             try:
-                out, err = p.communicate(input if first else None, timeout=min(POLL, left))
+                out, err = p.communicate(timeout=min(POLL, left))
             except subprocess.TimeoutExpired:
-                first = False
                 continue
             if reap:     # (the group id could in theory be reused once it is empty)
                 _end_group(p.pid, pidctl.kill_tree)
@@ -1015,6 +1023,20 @@ def _wait_read(p: subprocess.Popen, argv: list[str], input: str | bytes | None,
     if own_end <= end:
         raise subprocess.TimeoutExpired(argv, timeout or 0.0, out, err)
     raise Busy(f"{_name(argv)} was stopped: the request's deadline passed")
+
+
+def _feed(p: subprocess.Popen, input: str | bytes) -> None:
+    """Write ``input`` on a thread of its own. ``communicate`` called again after its timeout never sends
+    what the pipe had no room for, nor closes it, so a child slow to read would wait for it for good."""
+    pipe, p.stdin = p.stdin, None
+    if isinstance(input, str):
+        input.encode(pipe.encoding, pipe.errors)    # what can't be sent is refused here, not on the thread
+
+    def write() -> None:
+        with contextlib.suppress(OSError), pipe:    # the child may end without reading it all
+            pipe.write(input)
+
+    threading.Thread(target=write, name="brindle-read-input", daemon=True).start()
 
 
 # The reads running now. Each runs in its own session, beyond the reach of the

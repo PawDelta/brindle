@@ -78,9 +78,9 @@ function loroSync(doc: LoroDoc, section: string): Extension {
 /* Each writer's caret in a colour of their own, from the app's group colours. */
 const peerTheme = EditorView.theme(
   Object.fromEntries(
-    Array.from({ length: PEER_COLOURS }, (_, i) => [
-      [`.loro-cursor.loro-peer-${i}, .loro-cursor.loro-peer-${i}::before`, { backgroundColor: `var(--group-${i + 2})`, color: "var(--color-surface, #fff)" }],
-      [`.loro-selection.loro-peer-${i}`, { backgroundColor: `var(--group-${i + 2})` }],
+    PEER_COLOURS.map((colour, i) => [
+      [`.loro-cursor.loro-peer-${i}, .loro-cursor.loro-peer-${i}::before`, { backgroundColor: `var(${colour})`, color: "var(--canvas)" }],
+      [`.loro-selection.loro-peer-${i}`, { backgroundColor: `var(${colour})` }],
     ]).flat(),
   ),
 );
@@ -106,7 +106,7 @@ const pageLook = EditorView.theme({
   ".cm-md-h1": { fontSize: "20px", fontWeight: "600", color: "var(--ink)" },
   ".cm-md-h2": { fontSize: "17px", fontWeight: "600", color: "var(--ink)" },
   ".cm-md-h3": { fontFamily: "var(--font-sans, ui-sans-serif, system-ui, sans-serif)", fontSize: "14px", fontWeight: "600", color: "var(--ink)" },
-  ".cm-md-quote": { borderLeft: "2px solid var(--sap)", paddingLeft: "14px !important", fontFamily: "var(--font-sans, ui-sans-serif, system-ui, sans-serif)", fontSize: "13.5px" },
+  ".cm-md-quote": { borderLeft: "2px solid var(--line-strong)", paddingLeft: "14px !important", fontFamily: "var(--font-sans, ui-sans-serif, system-ui, sans-serif)", fontSize: "13.5px" },
   ".cm-md-li": { paddingLeft: "20px !important", textIndent: "-14px" },
   ".cm-md-pre": { fontFamily: "var(--font-mono, ui-monospace, monospace)", fontSize: "12.5px", lineHeight: "1.6", background: "var(--surface-2)", padding: "0 14px !important", color: "var(--ink)" },
   ".cm-md-code": { fontFamily: "var(--font-mono, ui-monospace, monospace)", fontSize: "11.5px", background: "var(--surface-2)", borderRadius: "2px", padding: "0 4px" },

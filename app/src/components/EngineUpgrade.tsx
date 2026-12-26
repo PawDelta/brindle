@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../api/client";
 import type { BusEvent } from "../api/events";
 import type { AppStore } from "../store/store";
-import { alert, button, mono, notice, quiet } from "./ui";
+import { button, mono, notice, quiet } from "./ui";
 
 export type UpgradeState =
   | { kind: "idle" }
@@ -80,7 +80,7 @@ export function UpgradeCard({ state, onDismiss }: { state: UpgradeState; onDismi
   return (
     <div className={`flex flex-col gap-1 rounded-md px-s2 py-s1 text-sm ${state.kind === "failed" ? alert : state.kind === "done" ? notice : "bg-canvas-2"}`} role="status" aria-label="Engine update" data-testid="upgrade-card" data-state={state.kind}>
       <div className="flex flex-wrap items-center gap-s1">
-        {running && <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-branch border-t-transparent" aria-hidden />}
+        {running && <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-work border-t-transparent" aria-hidden />}
         {state.kind === "starting" && <span>Starting the update…</span>}
         {state.kind === "running" && <span>Updating brindle…{state.stage && <span className="ml-s1 text-ink-3">{state.stage}</span>}</span>}
         {state.kind === "done" && <span>Updated. The engine restarts itself; the app reconnects to the new one in a moment.</span>}

@@ -1,11 +1,15 @@
 import { EditableText } from "../composer/EditableText";
 import { MailIcon, PenIcon } from "../icons";
+import { formatTime } from "../timeFormat";
 import type { EmailAudience, EmailBlock, EmailDraft } from "./types";
 import "./email-preview.css";
 
-export const formatEmailDate = (iso: string) => new Date(iso).toLocaleString(undefined, {
-  weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-});
+export function formatEmailDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return date.toString();
+  const day = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  return `${day}, ${formatTime(date)}`;
+}
 
 function MailInput({ label, placeholder, value, change, save, readOnly, subject = false }: {
   label: string; placeholder: string; value: string; change(text: string): void; save(): void; readOnly: boolean; subject?: boolean;
@@ -61,7 +65,7 @@ export function EmailPreview({ draft, audience, subject, preview, blocks, readOn
   saveWords(): void;
 }) {
   const stamp = draft.sentAt ?? draft.dueAt ?? draft.at;
-  const inboxTime = stamp ? new Date(stamp).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Now";
+  const inboxTime = stamp ? formatTime(new Date(stamp)) : "Now";
   const sender = draft.sender.name || "Add a sender in Accounts";
   const initial = (draft.sender.name || draft.providerName).charAt(0).toUpperCase();
   const recipient = [draft.audienceName, draft.segmentName].filter(Boolean).join(", ") || "your list";

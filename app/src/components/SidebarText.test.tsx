@@ -38,7 +38,7 @@ it.each([false, true])("keeps completed sidebar milestones visible with ticks (p
   await screen.findByTestId("goal-line");
   const rows = screen.getAllByTestId("milestone");
   expect(rows.map((row) => row.dataset.state)).toEqual(["done", "now"]);
-  expect(rows[0].querySelector(".i")?.textContent).toBe("✓");
+  expect(within(rows[0]).getByRole("img", { name: "Done" })).toBeTruthy();
   expect(screen.getByTestId("goal-count").tagName).toBe("SPAN");
 });
 
@@ -64,7 +64,7 @@ it("bounds goal headings and keeps live and paused session names on one line", a
     ));
     const heading = await screen.findByTestId("goal-line");
     const title = within(heading).getAllByRole("button")[0];
-    expect(title.classList.contains("line-clamp-2")).toBe(true);
+    expect(title.classList.contains("truncate")).toBe(true);
     expect(title.getAttribute("title")).toBe(goalText);
     const rows = await screen.findAllByTestId("session-title");
     for (const row of rows) {

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
 import json
 import os
 import re
@@ -20,11 +21,11 @@ import shutil
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import codemap, entry, pidctl, tmux
+from brindle import chat_storage, codemap, entry, pidctl, tmux
 from brindle.config import brindle_home, linked_main, worktree_root, worktrees_dir
 from brindle.profiles import Profile
 
@@ -259,6 +260,15 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
         from brindle import opencode
 
         return opencode.configured_model(cwd, effective) or upgrade(fallback)
+    if provider == "antigravity":
+        from brindle import antigravity, autopilot
+
+        if model := autopilot.effective_profile_model(profile, repo_root, env=effective):
+            return model
+        # None for a pick brindle can't name: with no --model, agy runs its own setting.
+        if picked := antigravity.picked_model():
+            return antigravity.model_id(picked)
+        return upgrade(fallback)
     if model := company_login.claude_model(None, cwd):
         return model
     model = _claude_configured_model(profile, cwd, effective)
@@ -356,7 +366,7 @@ def _codex_denied_reads(*, include_personal: bool = True) -> list[str]:
     return [*(CODEX_DENIED_READS if include_personal else ()),
             str(lifecycle.info_path()), str(brindle_home() / keystore.KEYS_SERVICE),
             str(credentials.file_store_dir()), *github_connect.store_paths(),
-            os.path.join(codex_home(), "auth.json")]
+            os.path.join(codex_home(), "auth.json"), *chat_storage.denied_paths()]
 
 
 class ClaudeTooOld(RuntimeError):
@@ -364,17 +374,15 @@ class ClaudeTooOld(RuntimeError):
 
 
 class CodexSandboxRefused(RuntimeError):
-    """The permission policy is on, but Codex would ignore brindle's sandbox
-    profile: ``problem``, a clause saying why, and ``fix``, what would change that."""
+    """Codex would ignore brindle's sandbox profile: ``problem``, a clause
+    saying why, and ``fix``, what would change that."""
 
     def __init__(self, problem: str, fix: str) -> None:
         self.problem, self.fix = problem, fix
-        super().__init__(
-            f"brindle won't start this Codex worker: permission_policy is on, but {problem}. {fix}, or turn the "
-            'permission policy off for this repo ("permission_policy": "off" in .brindle/config.local.json)')
+        super().__init__(f"brindle won't start this Codex agent: {problem}. {fix}, then try again")
 
 
-def _codex_layers(cwd: str) -> list[tuple[str, dict]] | None:
+def _codex_layers(cwd: str | None) -> list[tuple[str, dict]] | None:
     """Every Codex config layer a launch in ``cwd`` reads, highest precedence
     first, as (where, its settings): Codex's own answer (app-server
     ``config/read``, which covers its managed layers: managed_config.toml,
@@ -403,19 +411,26 @@ def _codex_layers(cwd: str) -> list[tuple[str, dict]] | None:
         return None
 
 
-def codex_sandbox_base(cwd: str) -> str:
-    """The permissions profile brindle's own builds on for a Codex worker in
-    ``cwd`` (the person's resolved ``default_permissions``, else Codex's
-    workspace sandbox). Raises CodexSandboxRefused when Codex would ignore
+def codex_sandbox_base(cwd: str | None) -> str:
+    """The permissions profile brindle's own builds on for a Codex agent in ``cwd``."""
+    return _codex_sandbox_settings(cwd)[0]
+
+
+def _codex_sandbox_settings(cwd: str | None) -> tuple[str, bool]:
+    """What a Codex agent's sandbox in ``cwd`` resolves to, from one read of its
+    config layers: (the permissions profile to build on, whether the legacy
+    settings give it network access). The profile is the person's resolved
+    ``default_permissions``, else Codex's workspace sandbox. Raises
+    CodexSandboxRefused when Codex would ignore
     brindle's profile, or run it with full access: a ``sandbox_mode`` in any
     layer (or the active profile) wins over ``default_permissions``."""
-    ignored = "so Codex would ignore the sandbox profile that stops its commands reading credential files"
+    ignored = "so Codex would ignore the sandbox profile that stops its commands reading protected files"
     layers = _codex_layers(cwd)
     if layers is None:
         raise CodexSandboxRefused(
             "Codex didn't report its config layers (`codex app-server` config/read; is Codex installed and "
             "current?), so brindle can't tell whether a sandbox_mode would make Codex ignore the sandbox profile "
-            "that stops its commands reading credential files", "Update Codex")
+            "that stops its commands reading protected files", "Update Codex")
     active = next((c["profile"] for _, c in layers if isinstance(c.get("profile"), str)), None)
     for where, cfg in layers:
         if "sandbox_mode" in cfg:
@@ -426,18 +441,24 @@ def codex_sandbox_base(cwd: str) -> str:
                 raise CodexSandboxRefused(f"{where} sets {key} in [profiles.{active}], {ignored}",
                                           f"Remove {key} from [profiles.{active}] in {where}")
     where, base = next(((w, c["default_permissions"]) for w, c in layers if "default_permissions" in c),
-                       ("", ":workspace"))
+                       ("", None))
     if base == ":danger-full-access":
         raise CodexSandboxRefused(f'{where} sets default_permissions = ":danger-full-access", {ignored}',
                                   f"Remove default_permissions from {where}")
-    return base if isinstance(base, str) else ":workspace"
+    # Codex reads sandbox_workspace_write only when no layer chose a permissions
+    # profile, and the highest layer that sets network_access decides it.
+    legacy = [] if where else [c["sandbox_workspace_write"] for _, c in layers
+                               if isinstance(c.get("sandbox_workspace_write"), dict)]
+    network = next((own["network_access"] for own in legacy if "network_access" in own), None) is True
+    return base if isinstance(base, str) else ":workspace", network
 
 
 def _codex_sandbox(ctx: LaunchContext) -> list[str]:
-    """The ``-c`` flags for a Codex agent's sandbox. With the permission
-    policy on: a permissions profile for this launch only, the person's own
-    default (else Codex's workspace sandbox) plus brindle's writable build
-    caches and credential store denies. Interactive supervisors have network
+    """The ``-c`` flags for a Codex agent's sandbox: a permissions profile for
+    this launch only, the person's own default (else Codex's workspace sandbox)
+    plus brindle's writable build caches and the chat storage denies, whatever
+    the permission policy says or if it can't be read. With the policy on, also
+    the credential store denies. Interactive supervisors then have network
     access and can use their personal CLI sign-ins; their filesystem profile
     still denies brindle's stores and Codex's auth file to the sandbox itself.
     That is no promise the supervisor can't reach them: with network on, local
@@ -445,36 +466,45 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     are reachable, and what they run is outside the sandbox. So, as for a
     Claude supervisor, the gate is brindle's permission rules (the hook;
     permissions.control_socket). Where Codex would ignore
-    that profile (codex_sandbox_base) the launch is refused if someone set the
-    policy on; if it's only on by default, this agent runs as with the policy
-    off instead and whoever watches it is told once (codex_hook.skip_policy).
-    Otherwise the writable roots the older way. Nothing in the person's
+    that profile (codex_sandbox_base) while Team chat is in use, the launch is
+    refused: nothing else would keep its commands out of chat storage. Without
+    chat, it is refused for a doc_question agent or if someone set the policy
+    on; if it's only on by default, this agent runs as with the policy off and
+    whoever watches it is told once (codex_hook.skip_policy); with the policy
+    off it takes the writable roots the older way. Nothing in the person's
     config files changes."""
     from brindle import codex_hook
 
     document = ctx.mode == "doc_question"
     roots = [] if document else _codex_writable_roots(ctx)
-    plain = ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"] if roots else []
     codex_hook.skip_policy(ctx.cwd, None)   # decided afresh each launch: the config may have changed
-    if not document and not (ctx.cwd and codex_hook.policy_on(ctx.cwd)):
-        return plain
+    policy = document or codex_hook.policy_on(ctx.cwd)
     try:
-        base = codex_sandbox_base(ctx.cwd)
+        base, own_network = _codex_sandbox_settings(ctx.cwd)
     except CodexSandboxRefused as e:
-        if document or codex_hook.policy_chosen(ctx.cwd):
+        if document or chat_storage.in_use():
             raise
-        codex_hook.skip_policy(ctx.cwd, e)
-        return plain
+        if policy and codex_hook.policy_chosen(ctx.cwd):
+            raise CodexSandboxRefused(e.problem, f'{e.fix}, or turn the permission policy off for this repo '
+                                                 '("permission_policy": "off" in .brindle/config.local.json)') from None
+        if policy:
+            codex_hook.skip_policy(ctx.cwd, e)
+        return ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"] if roots else []
     if document:
         base = ":read-only"
     supervisor = ctx.mode == "interactive"
-    denied = _codex_denied_reads(include_personal=not supervisor)
+    if policy:
+        denied = _codex_denied_reads(include_personal=not supervisor)
+        network = supervisor
+    else:
+        denied = list(chat_storage.denied_paths())
+        network = own_network   # brindle's profile would drop it otherwise
     entries = {**{root: "write" for root in roots}, **{path: "deny" for path in denied}}
     table = "{" + ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in entries.items()) + "}"
     flags = ["-c", f"default_permissions={json.dumps(CODEX_PROFILE)}",
              "-c", f"permissions.{CODEX_PROFILE}.extends={json.dumps(base)}",
              "-c", f"permissions.{CODEX_PROFILE}.filesystem={table}"]
-    if supervisor:
+    if network:
         # Network on also opens local sockets (tmux, Docker, the SSH agent):
         # brindle's permission rules, not this profile, keep the supervisor in line.
         flags += ["-c", f"permissions.{CODEX_PROFILE}.network={{enabled=true}}"]
@@ -595,8 +625,8 @@ def job_provider_sandbox_policy(
                 "run this command in the worker's native shell"
             ),
         )
-    extra_read_denies: list[str] = []
-    extra_write_denies: list[str] = []
+    extra_read_denies = list(chat_storage.denied_paths())
+    extra_write_denies = extra_read_denies.copy()
     read_only = False
     wt = os.path.realpath(worktree_path) if worktree_path else ""
     repo = os.path.realpath(repo_root) if repo_root else wt
@@ -1872,17 +1902,33 @@ def _status_command(auth: str | None = None) -> str | None:
                      "--", "_statusline"])
 
 
-def _credential_file_denies() -> list[str]:
-    """Claude Code permission rules denying its file tools the credential
-    stores brindle's hook denies shell commands (permissions.credential_paths):
-    each store itself and everything under it; ``//`` makes a path absolute."""
+def _credential_file_denies(*, interactive: bool = False) -> list[str]:
+    """Deny raw chat storage in every pane and credential stores in workers.
+    Cover each store itself and everything under it. ``//`` makes a path absolute."""
     from brindle import permissions
 
     rules = []
-    for path in permissions.credential_paths():
+    for path in chat_storage.denied_paths() if interactive else permissions.credential_paths():
         spelled = path if path.startswith("~") else _rule_path(path)
         rules += [f"{tool}({spelled}{suffix})" for tool in ("Read", "Edit") for suffix in ("", "/**")]
     return rules
+
+
+def _session_preset_on(ctx: "LaunchContext") -> bool:
+    """Whether the agent's session runs under a session preset (an accepted work request's
+    restricted session): then every tool the policy rules on goes through the hook, whatever the
+    repo's permission_policy says (agents.under_session_preset)."""
+    from brindle import agents
+    from brindle.db import DB
+
+    try:
+        db = DB()
+    except Exception:  # noqa: BLE001 - unknown: the hook sees every tool and decides there
+        return True
+    try:
+        return agents.under_session_preset(db, ctx.agent_id)
+    finally:
+        db.conn.close()
 
 
 def _pre_tool_matcher(ctx: "LaunchContext") -> str:
@@ -1897,7 +1943,7 @@ def _pre_tool_matcher(ctx: "LaunchContext") -> str:
     tools = ["Bash", "PowerShell"] if pidctl.WINDOWS else ["Bash"]
     if ctx.plan_first:
         tools += ["Edit", "Write", "NotebookEdit"]
-    if _policy_on(ctx.cwd):
+    if _policy_on(ctx.cwd) or _session_preset_on(ctx):
         tools += [t for t in permissions.CLAUDE_KINDS if t not in tools]
         tools.append(permissions.MCP_TOOL_PATTERN)
     for t in guardrails.hook_matcher(ctx.profile).split("|"):
@@ -2170,7 +2216,8 @@ class ClaudeCode(Provider):
                 "PreToolUse": [
                     {"matcher": _pre_tool_matcher(ctx),
                      **self._hook("pre-tool", ctx.agent_id, fail_closed=(
-                         start_mode in CLAUDE_UNASKED_MODES and _policy_on(ctx.cwd)), **launch)[0]},
+                         start_mode in CLAUDE_UNASKED_MODES
+                         and (_policy_on(ctx.cwd) or _session_preset_on(ctx))), **launch)[0]},
                     # Claude Code matches tool names before it can inspect their inputs.
                     # A helper with no model to check must survive a hook startup failure.
                     {"matcher": "Agent|Workflow", **self._hook("pre-tool", ctx.agent_id, **launch)[0]},
@@ -2221,6 +2268,11 @@ class ClaudeCode(Provider):
             # sign-in a real lapse needs (cloud_login.sign_in) instead.
             "gcpAuthRefresh": "",
         }
+        # Apply the same boundary to sandboxed shell commands without
+        # changing whether the person's Claude sandbox is enabled.
+        storage = chat_storage.denied_paths()
+        settings["sandbox"] = {"filesystem": {"denyRead": storage, "denyWrite": storage}}
+        denies = _credential_file_denies(interactive=ctx.mode == "interactive")
         # Use the same repo config as PR creation, including in linked worktrees.
         # An unreadable config must not prevent a Claude launch.
         with contextlib.suppress(OSError, ValueError, TypeError):
@@ -2234,7 +2286,8 @@ class ClaudeCode(Provider):
             # one. An interactive pane is a person's own chat. Nobody watches
             # this one, so a question asked there stalls the worker, and no
             # hook can answer it: its supervisor is a send_message away.
-            settings["permissions"] = {"deny": [*_credential_file_denies(), "AskUserQuestion"]}
+            denies.append("AskUserQuestion")
+        settings["permissions"] = {"deny": denies}
         mcp = {"mcpServers": {"brindle": mcp_server_spec(ctx.agent_id)}}
         p = ctx.profile
         if p.short_cache:
@@ -2736,7 +2789,12 @@ def claude_credential(*, auth: str | None = None) -> Credential:
     for name, kind in (("ANTHROPIC_AUTH_TOKEN", "token"), ("ANTHROPIC_API_KEY", "api key")):
         if os.environ.get(name):
             return Credential(kind, name, "environment")
-        if use_stored and _stored_key(name):
+        if keystore.prompts_allowed():
+            stored = use_stored and _stored_key(name)
+        else:   # unread: a stored API key counts only when the profile or the person chose one
+            stored = (use_stored and name == "ANTHROPIC_API_KEY"
+                      and "api_key" in (auth, connections.saved("claude").get("method")))
+        if stored:
             try:
                 backend = keystore.backend_name()
             except keystore.CredentialError:
@@ -2769,12 +2827,15 @@ _ENV_AUTH = {
 AGY_SETTINGS = "~/.gemini/antigravity-cli/settings.json"
 
 
-def codex_auth_path() -> str:
+def codex_auth_path(env: Mapping[str, str] | None = None) -> str:
     """Codex's auth file, ``$CODEX_HOME/auth.json`` (default ~/.codex);
     BRINDLE_CODEX_AUTH overrides it (for tests)."""
     override = os.environ.get("BRINDLE_CODEX_AUTH")
     if override:
         return os.path.expanduser(override)
+    if env is not None:
+        home = env.get("HOME") or str(Path.home())
+        return os.path.join(env.get("CODEX_HOME") or os.path.join(home, ".codex"), "auth.json")
     return os.path.join(codex_home(), "auth.json")
 
 
@@ -3054,10 +3115,13 @@ def _auth_probe(argv: list[str], env: dict[str, str] | None = None) -> tuple[int
     from brindle import spawn
 
     # A read: no room, a request deadline passed or the client gone is "can't tell", like a timeout.
+    models = argv[1:] == ["models"]
     try:
-        out = spawn.read(argv, env=env, timeout=AUTH_PROBE_LIMIT)
-    except (OSError, subprocess.TimeoutExpired, spawn.Busy):
+        out = spawn.read(argv, env=env, timeout=AUTH_PROBE_LIMIT, **({"reap": True} if models else {}))
+    except (OSError, ValueError, subprocess.TimeoutExpired, spawn.Busy):
         return None
+    if models and out.returncode == 0:
+        return 0, out.stdout or ""
     return out.returncode, (out.stdout or "") + (out.stderr or "")
 
 
@@ -3153,6 +3217,91 @@ class SingleFlight:
 _SIGN_IN_PROBES = SingleFlight()    # signed_out's, per sign-in asked about
 
 
+@dataclass(frozen=True)
+class _AgyProbe:
+    checked_at: float
+    confirmed: bool
+    reason: str | None = None
+    models: frozenset[str] = frozenset()
+
+
+_AGY_PROBES = SingleFlight()
+_AGY_CATALOG_LOCK = threading.Lock()
+_AGY_CATALOGS: dict[bytes, _AgyProbe] = {}
+
+
+def agy_account_models(env: Mapping[str, str]) -> frozenset[str]:
+    return _agy_probe(env).models
+
+
+def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
+    from brindle import antigravity, launch_health, model_availability, quota
+
+    binary = antigravity.binary()
+    if os.path.basename(binary) == binary:
+        # Resolve a bare command before passing the profile's PATH to the child.
+        binary = which_cli(binary)
+        if binary is None:
+            return _AgyProbe(0, confirmed=False)
+    identity = sorted((k, v) for k, v in env.items() if k not in launch_health._LAUNCH_ENV)
+    rev = launch_health.account_revision("antigravity", env)
+    key = hashlib.sha256(json.dumps([binary, identity, rev]).encode()).digest()
+
+    def cached_catalog() -> _AgyProbe | None:
+        previous = _AGY_CATALOGS.get(key)
+        if (previous and _last_invalidated("antigravity") < previous.checked_at
+                and 0 <= time.time() - previous.checked_at < quota.CLAUDE_USAGE_REFRESH_SECONDS):
+            return previous
+        return None
+
+    def reusable(previous: _AgyProbe) -> bool:
+        return not sign_in or (previous.confirmed and time.time() - previous.checked_at < SIGNED_IN_TTL)
+
+    def ask() -> _AgyProbe:
+        previous = cached_catalog()
+        if previous is not None and reusable(previous):
+            return previous
+        at = time.time()
+        # `models` fails with login instructions on stderr on a signed-out
+        # CLI. The probe has no terminal or stdin and never runs `agy` alone.
+        res = _auth_probe([binary, "models"], dict(env))
+        result = _AgyProbe(at, confirmed=bool(res) and res[0] == 0)
+        if result.confirmed:
+            try:
+                catalog = model_availability._parse_antigravity(res[1])
+            except (ValueError, model_availability._DiscoveryError):
+                pass
+            else:
+                result = _AgyProbe(at, confirmed=True, models=catalog.models)
+        elif res:
+            reason = None
+            text = res[1].lower()
+            if "gemini_api_key" in text and "not set" in text:
+                reason = ("Antigravity is set to the Gemini API (modelProvider \"gemini\" in "
+                          f"{AGY_SETTINGS}) but GEMINI_API_KEY isn't set: set it in the "
+                          "environment or a profile's `env`, or remove modelProvider and run "
+                          "`agy` to sign in, then try again")
+            elif "please sign in" in text or "not logged in" in text:
+                reason = ("Antigravity isn't signed in: run `agy` and sign in with your Google "
+                          "account (or set GEMINI_API_KEY with modelProvider \"gemini\" in "
+                          f"{AGY_SETTINGS}), then try again")
+            result = _AgyProbe(at, confirmed=False, reason=reason)
+        # Sign-in can need a fresher answer while routing's snapshot is still valid.
+        if previous is None:
+            with _AGY_CATALOG_LOCK:
+                if len(_AGY_CATALOGS) >= 128:
+                    _AGY_CATALOGS.pop(next(iter(_AGY_CATALOGS)))
+                _AGY_CATALOGS[key] = result
+        return result
+
+    previous = cached_catalog()
+    if previous is not None and reusable(previous):
+        return previous
+    if not probing():
+        return _AgyProbe(0, confirmed=False)
+    return _AGY_PROBES.call(key, ask)
+
+
 def _signed_out_probe(provider: str, full_env: dict[str, str], key) -> str | None:
     """signed_out's probe of ``provider``'s CLI (one per key at a time: SingleFlight)."""
     reason = None
@@ -3174,25 +3323,8 @@ def _signed_out_probe(provider: str, full_env: dict[str, str], key) -> str | Non
         if res and res[0] != 0 and "not logged in" in res[1].lower():
             reason = "Codex isn't signed in: run `codex login`, then try again"
     elif provider == "antigravity":
-        # agy has no status command; `agy models` fails before fetching anything
-        # when it isn't signed in ("Error: Please sign in to view available
-        # models. Launch the CLI without arguments to sign in."), or when
-        # settings.json selects the Gemini API but GEMINI_API_KEY isn't set.
-        from brindle import antigravity
-
-        res = _auth_probe([antigravity.binary(), "models"], full_env)
-        confirmed = bool(res) and res[0] == 0
-        if res and res[0] != 0:
-            text = res[1].lower()
-            if "gemini_api_key" in text and "not set" in text:
-                reason = ("Antigravity is set to the Gemini API (modelProvider \"gemini\" in "
-                          f"{AGY_SETTINGS}) but GEMINI_API_KEY isn't set: set it in the "
-                          "environment or a profile's `env`, or remove modelProvider and run "
-                          "`agy` to sign in, then try again")
-            elif "please sign in" in text or "not logged in" in text:
-                reason = ("Antigravity isn't signed in: run `agy` and sign in with your Google "
-                          "account (or set GEMINI_API_KEY with modelProvider \"gemini\" in "
-                          f"{AGY_SETTINGS}), then try again")
+        agy = _agy_probe(full_env, sign_in=True)
+        confirmed, reason = agy.confirmed, agy.reason
     elif provider == "opencode":
         # OpenCode has no sign-in of its own to miss: its free models need
         # none, and other providers' keys and logins are its config's.
@@ -3201,7 +3333,7 @@ def _signed_out_probe(provider: str, full_env: dict[str, str], key) -> str | Non
     else:
         return None
     if confirmed:
-        _SIGNED_IN[key] = time.time()
+        _SIGNED_IN[key] = agy.checked_at if provider == "antigravity" else time.time()
     return reason
 
 

@@ -1,0 +1,34 @@
+[
+  {
+    "request": {
+      "method": "PUT",
+      "path": "/v1/routing/rules/medium",
+      "body": {
+        "repo": "demo",
+        "rule": {
+          "always": "dev.claude-sonnet",
+          "if_busy": "dev.gpt-sol"
+        }
+      }
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "previous": null
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "GET",
+      "path": "/v1/agents/doctor?repo=demo",
+      "body": null
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "findings": []
+      }
+    }
+  }
+]

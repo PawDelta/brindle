@@ -704,21 +704,28 @@ def test_a_waiter_reuses_the_holders_failure_instead_of_rerunning(db, repo, monk
     configure(repo, check_concurrency=0)
     ws = branch(db, repo, "one")
     calls, envs = [], []
+    arrived, all_here, real_head = set(), threading.Event(), gates.head
+
+    def head(ws):       # the first thing a run asks for, once it counts as waiting
+        arrived.add(threading.get_ident())
+        if len(arrived) == 3:
+            all_here.set()
+        return real_head(ws)
 
     def failing(cmd, cwd, env, timeout, **kw):
         calls.append(cmd)
         envs.append(env)
-        time.sleep(0.3)
+        assert all_here.wait(20)
         return passing, "ok" if passing else "boom (timed out)"
 
     passing = False
     monkeypatch.setattr(autopilot, "run_check", failing)
+    monkeypatch.setattr(gates, "head", head)
     monkeypatch.setattr(config, "host_check_concurrency", lambda: 4)
     monkeypatch.setattr(gates.os, "cpu_count", lambda: 10)
     results = []
 
     def run(i):
-        time.sleep(0.05 * i)
         results.append(gates.run_checked(DB(), ws, "suite", {}, 30))
 
     in_threads(3, run)

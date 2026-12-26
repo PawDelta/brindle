@@ -71,7 +71,7 @@ it("highlights a hovered node's neighbourhood, selects on click, moves a dragged
   expect(node("p")).toBeNull();
   fireEvent.mouseEnter(node("d"));
   expect([node("d").style.opacity, node("e").style.opacity, node("x").style.opacity]).toEqual(["1", "1", "0.2"]);
-  expect(container.querySelector('[data-source="d"]')!.getAttribute("class")).toBe("text-branch");
+  expect(container.querySelector('[data-source="d"]')!.getAttribute("data-state")).toBe("highlighted");
   fireEvent.mouseLeave(node("d"));
   expect(node("x").style.opacity).toBe("1");
   // The pointer passing over another node leaves a focused node's light on.

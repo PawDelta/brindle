@@ -13,7 +13,7 @@ import { DaemonError, type DaemonClient, type PreflightDTO } from "../../api/cli
 import { plain } from "../../api/wording";
 import { PlayIcon } from "../../components/icons";
 import { Preflight } from "../../components/Preflight";
-import { alert, button } from "../../components/ui";
+import { notice, button } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
@@ -54,7 +54,7 @@ export function useDemo(client: DaemonClient, onStarted: (root: string, repo: st
   const problems = (
     <>
       {error && (
-        <p className={alert} role="alert">
+        <p className={notice} role="alert">
           The demo didn't start: {error}
         </p>
       )}

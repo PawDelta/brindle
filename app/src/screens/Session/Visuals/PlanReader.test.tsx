@@ -43,7 +43,6 @@ it("shows the signed-in person's initials from their name, and the email's first
 it.each(["shared", "author"])("keeps reviewers in Share and bounds the %s reader's named comments and header", async (reader) => {
   const name = `David ${"Longsurname".repeat(12)} Jones`;
   const decisionTitle = "Longdecision".repeat(30);
-  let listed: Promise<unknown> | undefined;
   const plan = doc(1, "Read this", { title: "Longtitle".repeat(40),
     decisions: [{ id: "long", title: decisionTitle, options: [{ id: "a", label: "Longoption".repeat(30) }], votes: { a: ["teammate:63a34f9d"] } }],
     gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["63a34f9d"], reviewers: [{ sub: "63a34f9d", required: true, status: "waiting" }] },
@@ -51,20 +50,22 @@ it.each(["shared", "author"])("keeps reviewers in Share and bounds the %s reader
   const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, signOffPlan: async () => plan, overridePlanPolicy: async () => plan, docScopes: async () => ({ scopes: [] }),
     sharedDesign: async () => ({ ...plan, me: "me", author: "63a34f9d" }), writeSharedDesign: async () => ({ ...plan, me: "me" }),
-    libraryPeople: () => (listed = Promise.resolve({ people: [{ sub: "63a34f9d", email: "david@example.test", first_name: "David", last_name: name.slice(6), name: "Dave" }] })) };
-  render(reader === "shared" ? <SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />
-    : <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const share = await screen.findByRole("button", { name: "Share" });
+    libraryPeople: async () => ({ people: [{ sub: "63a34f9d", email: "david@example.test", first_name: "David", last_name: name.slice(6), name: "Dave" }] }) };
+  // Flush the document and directory reads before inspecting the reader.
+  await act(async () => {
+    render(reader === "shared" ? <SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />
+      : <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  });
+  const share = screen.getByRole("button", { name: "Share" });
   expect(share.getAttribute("aria-label")).toBe("Share");
   expect(share.textContent).toBe("");
   expect(share.querySelector("svg")).toBeTruthy();
   expect(screen.getByTestId("plan-status").querySelector("span[style]")).toBeNull();
   expect(screen.getByTestId("plan-doc").querySelector("dt")).toBeNull();
   expect(screen.getByRole("heading", { level: 1 }).className).toContain("[overflow-wrap:anywhere]");
-  const comment = await screen.findByTestId("thread-1");
+  const comment = screen.getByTestId("thread-1");
   expect(comment.querySelector("span[style][title]")?.textContent).toBe("DJ");
   expect(within(comment).getByText(name).className).toContain("truncate");
-  await act(async () => { await listed; });          // the people read names the voter
   const decision = screen.getByRole("radiogroup", { name: decisionTitle });
   expect(decision.className).toContain("[overflow-wrap:anywhere]");
   expect(within(decision).getByTitle(name).textContent).toBe("DJ");
@@ -244,7 +245,7 @@ it("keeps an approved plan board live from recorded worker events and drops stal
   await act(async () => reads.shift()!(approved));
   expect(within(board()).getByTestId("task-schema").textContent).toContain("a_schema");
   expect(within(board()).getByTestId("task-ui").textContent).toContain("in review");
-  expect(within(board()).getByTestId("task-schema").querySelector("[data-test-state]")?.className).toContain("text-fail");
+  expect(within(board()).getByTestId("task-schema").querySelector<HTMLElement>("[data-test-state]")?.dataset.testState).toBe("failing");
   expect(screen.getByTestId("plan-board-progress").textContent).toContain("1 of 3 green");
   await act(async () => older({ ...plan, state: "approved" }));
   // The verdict's own reply is older than what the events brought: it changes nothing, and the
@@ -1276,7 +1277,8 @@ it("explains why a personal plan can't be shared, then opens Share when it has a
   expect(screen.queryByTestId("plan-review")).toBeNull();
   fireEvent.mouseDown(screen.getByTestId("plan-doc"));
   expect(panel.hidden).toBe(false);
-  await act(async () => fireEvent.click(within(await screen.findByTestId("share-link")).getByRole("button", { name: "Copy link" })));
+  const link = await screen.findByTestId("share-link");
+  await act(async () => fireEvent.click(within(link).getByRole("button", { name: "Copy link" })));
   expect(copies).toEqual([plan.id]);
   expect((within(screen.getByTestId("share-link")).getByRole("textbox") as HTMLInputElement).value).toBe(url);
   fireEvent.click(screen.getByRole("button", { name: "Close share" }));

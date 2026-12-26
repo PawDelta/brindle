@@ -74,7 +74,7 @@ it("draws Claude's faint 256-colour and truecolour greys readably on the light p
   expect(terminal.options.minimumContrastRatio).toBe(1);
   // Claude's greys and orange on the field, and faint text, which is drawn in a colour rather than at half strength.
   await send("\x1b[38;5;246mfaint\x1b[0m \x1b[38;2;153;1", "53;153mgrey\x1b[0m \x1b[38;5;174morange\x1b[0m \x1b[2mdim\x1b[22m");
-  const ground = "#ffffff";
+  const ground = terminal.options.theme!.background!;
   const drawn = drawnColours(terminal, 0);
   expect(drawn.map(d => [d.text.trim(), d.dim])).toEqual([["faint", false], ["grey", false], ["orange", false], ["dim", false]]);
   for (const { css } of drawn) expect(contrast(css, ground)).toBeGreaterThanOrEqual(4.5);

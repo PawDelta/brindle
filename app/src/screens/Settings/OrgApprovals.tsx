@@ -11,7 +11,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import type { OrgGrantPolicyDTO, OrgPermissionsDTO } from "../../api/schema";
 import { LoadingButton } from "../../components/LoadingButton";
-import { alert, button, card, field, panel, quiet } from "../../components/ui";
+import { notice, button, card, field, panel, quiet } from "../../components/ui";
 import { RuleTarget, parseRule, ruleText } from "./RuleTarget";
 
 type Choice = { id: string; label: string; detail?: string };
@@ -183,7 +183,7 @@ function OrganizationPermissions({ client }: { client: DaemonClient }) {
     setState(loaded); setStale(false);
   }, true);
   if (!state) return <section className={`${card} space-y-s2 p-s3`} aria-label="Organization permissions">
-    {error ? <><p role="alert" className={alert}>{error}</p><button className={button} disabled={busy} onClick={() => void reload()}>Load organization</button></>
+    {error ? <><p role="alert" className={notice}>{error}</p><button className={button} disabled={busy} onClick={() => void reload()}>Load organization</button></>
       : <p role="status" className="text-sm text-ink-3">Loading organization…</p>}
   </section>;
   const person = state.members.find((item) => item.sub === member);
@@ -265,7 +265,7 @@ function OrganizationPermissions({ client }: { client: DaemonClient }) {
       </div>
       {saved && <p role="status" className="text-sm text-pass">Approval limits saved.</p>}
     </form>
-    {error && <p role="alert" className={alert}>{error}</p>}
+    {error && <p role="alert" className={notice}>{error}</p>}
     <p className="text-xs text-ink-3">Organization approval limits govern which approvals members can save. Publishing generic per-tool rules for organization roles is not supported by the account API.</p>
   </section>;
 }

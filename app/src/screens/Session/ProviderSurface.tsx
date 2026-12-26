@@ -30,6 +30,7 @@ import { Preflight } from "../../components/Preflight";
 import { PtyTerminal, type TerminalView } from "../../components/PtyTerminal";
 import { useAppTheme } from "../../components/useAppTheme";
 import { button, card as cardClass, main, quiet } from "../../components/ui";
+import { StateMark } from "../../components/StateMark";
 import { providerName } from "../../store/overview";
 import { PanesReadyContext, panesReadyFor, workersReadyFor } from "../../store/panes";
 import type { Recovery } from "./useContinue";
@@ -319,15 +320,16 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
             <section className={`${cardClass} flex w-full max-w-xl flex-col gap-s2 px-s3 py-s2`} aria-label={card.kind === "starting" ? `Starting ${name}` : card.kind === "returning" ? `Bringing ${name} back` : card.kind === "disconnected" ? "Disconnected" : card.title} data-testid="state-card" data-kind={card.kind}>
               {card.kind === "starting" && (
                 <div className="flex items-center gap-s1">
-                  <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-branch border-t-transparent" aria-hidden />
-                  <h2 className="text-base font-semibold">Starting {name}…</h2>
+                  <StateMark mark="working" label="Starting" />
+                  <h2 className="text-base font-semibold text-work">Starting {name}…</h2>
                 </div>
               )}
               {card.kind === "returning" && (
                 <>
                   <div className="flex items-center gap-s1">
-                    <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-branch border-t-transparent" aria-hidden />
-                    <h2 className="text-base font-semibold">{restarting ? "Restarting…" : `Bringing ${name} back…`}</h2>
+                    <StateMark mark="working" label={restarting ? "Restarting" : "Resuming"}
+                      fraction={panes.recovery?.total ? panes.recovery.done / panes.recovery.total : undefined} />
+                    <h2 className="text-base font-semibold text-work">{restarting ? "Restarting…" : `Bringing ${name} back…`}</h2>
                   </div>
                   {panes.recovery && <p className="text-xs text-ink-3" data-testid="recovery-progress">Reopening sessions, {panes.recovery.done} of {panes.recovery.total}</p>}
                   <p className="text-sm text-ink-2">brindle is reopening your sessions. The conversation shows here in a moment; everything else already works.</p>
@@ -346,7 +348,10 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
               )}
               {(card.kind === "ended" || card.kind === "failed") && (
                 <>
-                  <h2 className={`text-base font-semibold ${card.kind === "failed" ? "text-sap" : ""}`}>{card.title}</h2>
+                  <h2 className="flex items-center gap-s1 text-base font-semibold">
+                    {card.kind === "failed" && <StateMark mark="stopped" label="Failed" />}
+                    {card.title}
+                  </h2>
                   {!agent && sessionName && <p className="truncate text-sm font-medium text-ink" data-testid="state-card-session" title={sessionName}>{sessionName}</p>}
                   {card.why && <p className="text-sm text-ink-2">{card.why}</p>}
                   {!card.why && <p className="text-sm text-ink-2">Nothing of {name} is on screen until it runs again.</p>}
@@ -375,7 +380,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
                       </button>
                     )}
                   </div>
-                  {notice && <p className={`text-sm ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
+                  {notice && <p className={`text-sm ${notice.failed ? "text-fail" : "text-ink-2"}`}>{notice.text}</p>}
                 </>
               )}
             </section>

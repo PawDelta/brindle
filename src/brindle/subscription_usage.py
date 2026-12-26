@@ -17,8 +17,13 @@ def identity() -> str | None:
     # An explicit token can belong to someone other than the config's account.
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         return None
+    return identity_from_config(Path(providers.claude_global_config()))
+
+
+def identity_from_config(path: Path) -> str | None:
+    """The public OAuth account in a known config file, without resolving the CLI home."""
     try:
-        data = json.loads(Path(providers.claude_global_config()).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     account = data.get("oauthAccount") if isinstance(data, dict) else None

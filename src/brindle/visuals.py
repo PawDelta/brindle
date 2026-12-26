@@ -334,7 +334,6 @@ def to_dto(db: DB, v: dict) -> dict:
         answer_agent_id=v["root_id"], accepts_files=provider.accepts_files,
         question=v["question"], options=v["options"],
         choices=v.get("choices"),
-        inline_html=page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8") if v.get("choices") else None,
         answered_in_chat=v["answered_in_chat_rev"] == v["rev"],
         answer={k: answer[k] for k in ("option", "note", "at", "attachments", "picks") if k in answer} if answer else None,
         kept=v["kept_at"] is not None, unread=v["read_rev"] < v["rev"], created_at=v["created_at"],
@@ -503,11 +502,12 @@ def mark_read(db: DB, visual_id: str, rev: int | None = None) -> dict:
     # Both entry points use this state: the Inbox card and the session's list.
     # Tell connected clients to refresh their Inbox after either opens the reader;
     # ``pending``: whether it still waits there (a question until answered, a
-    # revision published since), so a client can drop the card at once when not.
+    # revision published since), so a client can drop the card of ``rev`` at once when not.
     read = get(db, v["id"])
     pending = (read["answer"] is None and read["dismissed_rev"] < read["rev"]) if read["options"] or read["choices"] \
         else read["read_rev"] < read["rev"]
-    bus.publish(db, "visual.read", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], pending=pending)
+    bus.publish(db, "visual.read", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
+                visual_rev=read["rev"], pending=pending)
     return read
 
 
@@ -537,6 +537,8 @@ def _answer_attachments(db: DB, root_id: str, attachments: Any) -> tuple[list[st
         raise ServiceError("invalid", "attachments must be a list of file paths", 400)
     if not attachments:
         return [], []
+    from brindle import attachments as files
+
     receiver = db.get_agent(root_id)
     workspace = db.get_workspace(receiver.workspace_id) if receiver else None
     provider = providers.PROVIDERS.get(receiver.provider, providers.Provider()) if receiver else providers.Provider()
@@ -554,8 +556,14 @@ def _answer_attachments(db: DB, root_id: str, attachments: Any) -> tuple[list[st
             if not path.is_absolute() or ".." in path.parts:
                 raise ValueError
             path = path.resolve(strict=True)
-            if not path.is_relative_to(folder) or not path.is_file():
+            if not path.is_file():
                 raise ValueError
+            if not path.is_relative_to(folder):
+                # Attached for a session that had this before (a plan that moved): it gets its own copy.
+                if not any(path.is_relative_to(Path(w.path).resolve() / ".brindle" / "attachments")
+                           for w in db.find_workspaces(workspace.repo_root)):
+                    raise ValueError
+                path = Path(files.attach(workspace.path, provider, {"path": str(path)})["paths"][0])
         except (OSError, ValueError, RuntimeError):
             raise ServiceError("invalid", "attach a file inside the receiving agent's attachments folder", 400) from None
         names.append(path.name)
@@ -648,7 +656,7 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
             autopilot.settle_question(db, v["root_id"], occurrence)
     settle_offer_for_approval(db, v["root_id"])
     bus.publish(db, "visual.answered", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
-                rev=rev, option=option)
+                rev=rev, visual_rev=rev, option=option)
     return get(db, v["id"])
 
 
@@ -786,7 +794,8 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
             agents.send_message(db, v["root_id"], text, person=True, fold_visuals=False)
         except Exception:
             pass
-    bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev)
+    bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev,
+                visual_rev=rev)
     return get(db, v["id"])
 
 

@@ -9,6 +9,7 @@
 import { useContext, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import { LoadingButton } from "../../components/LoadingButton";
+import { StateMark, stateAppearance } from "../../components/StateMark";
 import { button, label, main, quiet } from "../../components/ui";
 import { SessionsContext } from "../../store/sessions";
 import { useStore } from "../../store/useStore";
@@ -46,28 +47,25 @@ export function usePractice(client: DaemonClient, repo: string, root: string, wo
 /* The strip over the terminal: the step under way lit, those behind it ticked. */
 export function PracticeSteps({ step, done }: { step: number; done: boolean }) {
   return (
-    <div className={`grid shrink-0 grid-cols-[210px_repeat(4,minmax(0,1fr))] border-b border-line ${done ? "bg-pass/5" : "bg-branch/4"}`} data-testid="practice-steps" data-state={done ? "done" : "running"}>
+    <div className="grid shrink-0 grid-cols-[210px_repeat(4,minmax(0,1fr))] border-b border-line" data-testid="practice-steps" data-state={done ? "done" : "running"}>
       <div className="flex flex-col justify-center gap-0.5 border-r border-line px-4 py-3">
-        <span className={`${label} !text-pass`}>{done ? "Practice run · done" : "Practice run"}</span>
+        <span className={label}>{done ? "Practice run · done" : "Practice run"}</span>
         <span className="text-xs text-ink-3">Sample repo · your projects {done ? "weren't" : "aren't"} touched</span>
       </div>
       <ol className="contents" aria-label="Practice run steps">
         {STEPS.map((s, i) => {
           const state = i < step ? "ok" : i === step ? "on" : "todo";
+          const appearance = stateAppearance(state === "ok" ? "done" : state === "on" ? (i > 1 ? "review" : "working") : "idle");
           return (
             <li
               key={s.name}
-              className={`grid grid-cols-[22px_minmax(0,1fr)] content-center gap-x-2.5 border-r border-line px-4 py-3 last:border-r-0 ${state === "on" ? "shadow-[inset_0_-2px_0_var(--branch)]" : ""}`}
+              className="grid grid-cols-[22px_minmax(0,1fr)] content-center gap-x-2.5 border-r border-line px-4 py-3 last:border-r-0"
               data-state={state}
               aria-current={state === "on" ? "step" : undefined}
             >
-              <span
-                className={`row-span-2 grid size-[22px] place-items-center rounded-full border-[1.5px] font-mono text-[10.5px] font-semibold ${
-                  state === "ok" ? "border-pass bg-pass-soft text-pass" : state === "on" ? "border-branch text-branch" : "border-line-strong text-ink-3"
-                }`}
-                aria-hidden
-              >
-                {state === "ok" ? "✓" : i + 1}
+              <span className="row-span-2 grid size-[22px] place-items-center">
+                {state === "todo" ? <span className="font-mono text-[10.5px] font-semibold text-ink-3" aria-hidden>{i + 1}</span>
+                  : <StateMark mark={appearance.mark} fraction={appearance.fraction} label={state === "ok" ? "Done" : "Working"} />}
               </span>
               <span className={`text-[13px] font-medium ${state === "todo" ? "text-ink-2" : "text-ink"}`}>{s.name}</span>
               <span className="text-[11.5px] leading-snug text-ink-3">{s.detail}</span>
@@ -111,7 +109,7 @@ export function PracticeActions({ client, done, onEnded, onStartOwn }: { client:
         End practice run
       </LoadingButton>
       {failed && (
-        <span role="alert" className="text-xs text-sap">
+        <span role="alert" className="text-xs text-fail">
           {failed}
         </span>
       )}

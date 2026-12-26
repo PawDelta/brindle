@@ -119,10 +119,13 @@ export interface SourcesData {
 }
 
 /* "paused" is Media's own: an account that has stopped sending (media/setup/PauseView). */
-export type AccountState = "connected" | "reconnect" | "not-connected" | "invited" | "paused";
+export type AccountState = "connected" | "reconnect" | "not-connected" | "unknown" | "invited" | "paused";
 
 export interface MediaAccount {
   id: string;
+  /* The Encore server's id for the network account. While Encore is connected the daemon passes the server's own
+     account list through, with this on each row. The Mac's local list has none, and then no official list either. */
+  serverId?: string | null;
   platform: Platform;
   /* LinkedIn is split in pages and profiles, the others are one group. */
   group: string;

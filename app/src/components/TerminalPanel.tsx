@@ -26,8 +26,10 @@ import type { SessionDTO, WorkspaceDTO } from "../api/schema";
 import { plain } from "../api/wording";
 import { readLastSession, type Route } from "../routes";
 import { chatContrast, chatTheme } from "../screens/Session/Chat/ChatPane";
+import { TerminalToolIcon } from "./placeIcons";
 import { PtyTerminal } from "./PtyTerminal";
 import { RECONNECTING } from "./ReconnectOverlay";
+import { FOOT_TOOL } from "./ui";
 import { useAppTheme } from "./useAppTheme";
 
 /* Where a shell opened now would start: the repo (its root and name), the
@@ -292,25 +294,34 @@ export function TerminalProvider({ client, here, children }: { client: DaemonCli
 
 export const useTerminals = () => useContext(TerminalContext);
 
-/* The status line's ">_ Terminal ⌃`": lit while the panel is open. */
-export function TerminalToggle() {
+/* The status line's ">_ Terminal ⌃`": lit while the panel is open. In the sidebar's foot (`foot`) it is one of the
+   foot's tools, an icon named "Terminal". */
+export function TerminalToggle({ foot = false }: { foot?: boolean }) {
   const terminals = useTerminals();
   if (!terminals) return null;
   const { open, toggle, here } = terminals;
+  if (foot) {
+    return (
+      <button type="button" className={`${FOOT_TOOL} ${open ? "bg-here text-ink" : ""}`} aria-pressed={open} aria-label="Terminal" disabled={!here}
+        title="Show or hide the Terminal (⌃`)" data-testid="terminal-toggle" onClick={toggle}>
+        <TerminalToolIcon className={open ? "" : "text-ink-3"} />
+      </button>
+    );
+  }
   return (
     <button
       type="button"
-      className={`ml-auto inline-flex h-5 flex-none items-center gap-1.5 rounded-md border pl-1.5 pr-[7px] text-[11.5px] disabled:opacity-50 ${open ? "border-branch bg-branch-soft text-ink" : "border-line text-ink-3 hover:border-ink-3 hover:text-ink"}`}
+      className={`ml-auto inline-flex h-5 flex-none items-center gap-1.5 rounded-md border pl-1.5 pr-[7px] text-[11.5px] disabled:opacity-50 ${open ? "border-line-strong bg-here text-ink" : "border-line text-ink-3 hover:border-ink-3 hover:text-ink"}`}
       aria-pressed={open}
       disabled={!here}
       title="Show or hide the Terminal (⌃`)"
       data-testid="terminal-toggle"
       onClick={toggle}
     >
-      <span className={`font-mono text-[10.5px] font-bold tracking-[-0.04em] ${open ? "text-branch" : ""}`} aria-hidden>
+      <span className={`font-mono text-[10.5px] font-bold tracking-[-0.04em]`} aria-hidden>
         &gt;_
       </span>
-      Terminal
+      <span>Terminal</span>
       <span className="font-mono text-[10px] opacity-[var(--dim)]" aria-hidden>
         ⌃`
       </span>
@@ -393,7 +404,7 @@ export function TerminalPanel() {
               return (
                 <div
                   key={tab.terminal}
-                  className={`flex flex-none items-stretch border-r border-shell-line ${on ? "bg-shell-bg text-shell-ink" : ""}`}
+                  className={`flex flex-none items-stretch border-r border-shell-line ${on ? "bg-here text-shell-ink" : ""}`}
                 >
                   <button
                     type="button"
@@ -403,7 +414,7 @@ export function TerminalPanel() {
                     title={tab.cwd}
                     onClick={() => select(tab.terminal)}
                   >
-                    <span className={`font-mono text-[11px] font-bold tracking-[-0.04em] ${on ? "text-shell-acc" : ""}`} aria-hidden>
+                    <span className="font-mono text-[11px] font-bold tracking-[-0.04em]" aria-hidden>
                       &gt;_
                     </span>
                     Terminal

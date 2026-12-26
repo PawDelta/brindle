@@ -138,7 +138,6 @@ export const listOf = (text: string): string[] =>
     .filter(Boolean);
 
 /* doctor's levels, as marks. */
-export const MARK: Record<string, string> = { ok: "✓", warn: "!", fail: "✗" };
 
 /* doctor.is_optional: a warning about something only some setups use. */
 export const isOptional = (c: DoctorCheck): boolean => c.level === "warn" && c.detail.includes("only needed");

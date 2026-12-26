@@ -616,6 +616,7 @@ class AgentPane:
     agent: str
     alive: bool
     launched: bool      # the launch that opened it finished (mark_launched): one cut off part way isn't set up to run
+    launch: str = ""    # the launch that opened it, as its start command names it
 
 
 @sweep_timing.timed("tmux_agent_panes")
@@ -636,7 +637,8 @@ def agent_panes() -> list[AgentPane]:
         pane, dead, tag, finished, command = line.split("\t", 4)
         named = re.match(names, command)
         if agent := named.group(1) if named else tag:   # what a pane was started as can't be written over
-            panes.append(AgentPane(pane, agent, dead.strip() == "0", bool(named and finished == named.group(2))))
+            panes.append(AgentPane(pane, agent, dead.strip() == "0", bool(named and finished == named.group(2)),
+                                   named.group(2) if named else ""))
     return panes
 
 
@@ -644,18 +646,30 @@ def gated(command: list[str]) -> tuple[list[str], str]:
     """``command`` held back until open_gate is called with the channel
     returned alongside it: a window's layout (the sidebar split beside it)
     is settled first, so the program draws once, at the size it stays.
-    tmux remembers a signal sent before the wait, so the order never hangs."""
+    The gate is a tmux channel lock, taken here and left locked: the pane's own ``wait-for -L`` blocks on
+    it, and open_gate unlocks it. A lock is state, not an event, so the order never hangs (a pane that
+    arrives after the unlock takes the lock at once), and opening the gate again is harmless; a
+    ``wait-for -S`` signal is not (a second one with no waiter cancels the first, and the pane waits
+    forever), which is why an interrupted launch can be finished by opening the gate again."""
     if isinstance(DIALECT, Psmux):
         return DIALECT.gated(command)
     channel = f"brindle-layout-{uuid.uuid4().hex}"
     wait = shlex.join([shutil.which(_bin()) or _bin(), *_base()[1:], "wait-for"])
-    return ["/bin/sh", "-c", f'{wait} "$0" 2>/dev/null && exec "$@"', channel, *command], channel
+    _tmux("wait-for", "-L", channel)
+    # The pane lets the lock go again once through, so none is left behind; a lock already let go by a
+    # second open_gate (or never taken) is no failure of the gate.
+    return ["/bin/sh", "-c", f'{{ {wait} -L "$0" && {{ {wait} -U "$0"; :; }}; }} 2>/dev/null && exec "$@"',
+            channel, *command], channel
 
 
-def open_gate(channel: str) -> None:
+def open_gate(channel: str, *, again: bool = False) -> None:
+    """Let the gated program run. ``again`` repeats an earlier call that may or may not have been made
+    (a channel already gone or unlocked is then the gate being open already, not a failure)."""
     if isinstance(DIALECT, Psmux):
         return DIALECT.open_gate(channel)
-    _tmux("wait-for", "-S", channel)
+    proc = _tmux("wait-for", "-U", channel, check=False)
+    if proc.returncode != 0 and not (again and re.search(r"not (found|locked)", proc.stderr or "")):
+        raise TmuxError(f"tmux wait-for -U: {(proc.stderr or '').strip()}")
 
 
 def discard_gated_launch(pane: str) -> bool:
@@ -1028,7 +1042,11 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     ``display-message`` per agent. Empty (not an error) when there is no
     server running, or tmux isn't installed at all. Any other failure raises
     PanesUnknown, as a hung server raises TmuxTimeout: a listing that failed
-    is no verdict on any pane."""
+    is no verdict on any pane.
+
+    psmux pane ids repeat across sessions, so use these bare ids only where
+    they are unique. Within one session, use ``tagged_panes``, and give
+    ``pane_session`` and the like a session-qualified target."""
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]
     fmt = "\t".join(["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
                      "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"])
@@ -1172,14 +1190,20 @@ def client_activity(session: str) -> float | None:
     return max(times) if times else None
 
 
-def last_input() -> float | None:
+def last_input(*, typed: bool = False) -> float | None:
     """When anyone last typed in any brindle session: the latest input of any
-    client attached to brindle's server, or None with nobody attached."""
-    proc = _tmux("list-clients", "-F", "#{client_activity}", check=False)
+    client attached to brindle's server, or None with nobody attached.
+    ``typed``: a person's input only. The app attaches its views by itself,
+    and its terminal answers a program's requests by itself, so nothing of
+    those views counts: the app says itself when the person uses it. A
+    terminal is attached by a person."""
+    proc = _tmux("list-clients", "-F", "#{client_activity}\t#{client_control_mode}\t#{session_name}", check=False)
     if proc.returncode != 0:
         return None
-    times = [float(t) for t in proc.stdout.split() if t.isdigit()]
-    if times and isinstance(DIALECT, Psmux):
+    rows = [row for row in (line.split("\t", 2) for line in proc.stdout.splitlines())
+            if len(row) == 3 and row[0].isdigit()]
+    times = [float(at) for at, control, session in rows if not (typed and DIALECT.is_app_view(control, session))]
+    if rows and not typed and isinstance(DIALECT, Psmux):
         times += DIALECT.view_typed("-a")
     return max(times) if times else None
 
@@ -1770,7 +1794,8 @@ def capture(target: str, lines: int = 200, escapes: bool = False,
 def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
           server: object = _THIS_SERVER, authorize: Callable[[], None] | None = None,
           debounce: Callable[[], None] | None = None,
-          progress: Callable[[str], None] | None = None, resume: str | None = None) -> None:
+          progress: Callable[[str], None] | None = None, resume: str | None = None,
+          before_write: Callable[[], Callable[[], None] | None] | None = None) -> None:
     """Paste ``text`` as one bracketed paste (so newlines don't submit early),
     then press Enter. ``lead``, a single line, is typed before it instead of
     pasted: agent CLIs treat pasted text as untrusted content, and typed
@@ -1778,17 +1803,39 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
     ``server`` as for capture. ``authorize`` is checked at each external write,
     after preparation: buffer loading or a preceding command may have blocked
     across an identity change. ``progress`` records completed writes durably;
-    ``resume`` skips a lead or body already verified in the same composer."""
+    ``resume`` skips a lead or body already verified in the same composer.
+    ``before_write`` runs once, before the first command that writes into the
+    pane (loading the buffer writes nothing there), and that command's
+    ``authorize`` after it, so whatever changed while it ran is seen: a failure
+    before it reached nobody. What it returns, if anything, is run when that
+    authorization then refuses the write, which never started."""
     options = {"authorize": authorize} if authorize is not None else {}
+    if before_write is not None:
+        unwritten = [True]
+
+        def first_write() -> None:
+            undo = before_write() if unwritten[0] else None
+            try:
+                if authorize is not None:
+                    authorize()
+            except BaseException:
+                if undo is not None:
+                    undo()
+                raise
+            unwritten[0] = False
+
+        writes = {"authorize": first_write}
+    else:
+        writes = options
     buf = f"brindle-{uuid.uuid4().hex[:8]}"
     try:
         if resume != "body":
             _tmux("load-buffer", *DIALECT.buffer_target(target), "-b", buf, "-", input=text, server=server, **options)
             if lead and resume != "lead":
-                _tmux("send-keys", "-t", target, "-l", lead.replace("\n", " ") + " ", server=server, **options)
+                _tmux("send-keys", "-t", target, "-l", lead.replace("\n", " ") + " ", server=server, **writes)
                 if progress is not None:
                     progress("lead")
-            _tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", target, server=server, **options)
+            _tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", target, server=server, **writes)
             if progress is not None:
                 progress("body")
     except BaseException:
@@ -1805,7 +1852,7 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
         # TUIs debounce paste events; Enter too soon gets folded into the paste.
         time.sleep(0.3)
     if submit:
-        _tmux("send-keys", "-t", target, "Enter", server=server, **options)
+        _tmux("send-keys", "-t", target, "Enter", server=server, **writes)
         if progress is not None:
             progress("submitted")
 
@@ -1987,6 +2034,10 @@ class Dialect:
         clients = _tmux("list-clients", "-F", "#{pane_id}\t#{session_name}", check=False, server=server)
         return clients.returncode == 0 and any(
             line.startswith(f"{pane}\t{VIEW_PREFIX}") for line in clients.stdout.splitlines())
+
+    def is_app_view(self, control: str, session: str) -> bool:
+        """Whether a client (its ``client_control_mode`` and ``session_name``) is one of the app's views."""
+        return session.startswith(VIEW_PREFIX)
 
 
 class Psmux(Dialect):
@@ -2827,6 +2878,9 @@ class Psmux(Dialect):
             return False
         clients = _tmux("list-clients", "-F", "#{client_control_mode}\t#{session_name}", check=False, server=server)
         return clients.returncode == 0 and f"1\t{session}" in clients.stdout.splitlines()
+
+    def is_app_view(self, control: str, session: str) -> bool:
+        return control == "1"
 
 
 def dialect_for(platform: str) -> Dialect:

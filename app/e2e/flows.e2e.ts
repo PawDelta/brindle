@@ -49,6 +49,8 @@ test("sidebar keeps its goal pinned and its lists reachable when resized", async
   await goal.getByRole("button", { name: "5 pending" }).click();
   for (const [name, width, height] of [["normal", 1440, 960], ["short", 1440, 420], ["narrow", 760, 960]] as const) {
     await page.setViewportSize({ width, height });
+    // A narrow window keeps the rail alone: pressing Sessions opens its list over the page.
+    if (name === "narrow") await sidebar.locator('[data-place="sessions"]').click();
     await milestones.evaluate((el) => { el.scrollTop = 0; });
     const lineHeight = await line.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
     expect((await box(line)).height).toBeLessThanOrEqual(2 * lineHeight + 1); // the goal title clamps to two lines
@@ -71,7 +73,8 @@ test("sidebar keeps its goal pinned and its lists reachable when resized", async
     await fullyInView(sessions.locator("button[data-row]").last());
     await fullyInView(sidebar.getByTestId("sidebar-foot"));
     await fullyInView(sidebar.getByRole("group", { name: "Sidebar foot" }));
-    expect(await sidebar.evaluate((el) => [el, ...el.querySelectorAll<HTMLElement>("*")]
+    // Opened over the page, the list lies outside the rail on purpose: there, only its own content must fit.
+    expect(await (name === "narrow" ? sidebar.getByTestId("side-panel") : sidebar).evaluate((el) => [el, ...el.querySelectorAll<HTMLElement>("*")]
       .filter((node) => node.clientWidth > 0 && getComputedStyle(node).overflowX !== "hidden")
       .filter((node) => node.scrollWidth > node.clientWidth + 1)
       .map((node) => node.className))).toEqual([]);
@@ -79,22 +82,25 @@ test("sidebar keeps its goal pinned and its lists reachable when resized", async
   }
 });
 
-test("sidebar foot pill stays compact in calm and busy states", async ({ page }, testInfo) => {
+test("sidebar foot pill stays compact, and the header reads the session's usage, in calm and busy states", async ({ page }, testInfo) => {
   for (const state of ["calm", "busy"]) {
     await open(page, `sidebar-foot-${state}`);
     const foot = page.getByTestId("sidebar-foot");
     const pill = foot.getByTestId("profile-pill");
+    const usage = page.getByTestId("session-bar").getByTestId("session-usage");
     const busy = state === "busy";
-    await expect(pill).toContainText(busy ? "88%" : "41%");
+    await expect(pill.getByTestId("profile-name")).toBeVisible();
+    await expect(foot.getByTestId("session-usage")).toHaveCount(0);
+    await expect(usage.getByTestId("usage-meter").locator("span")).toHaveAttribute("style", new RegExp(`width: ${busy ? 98 : 41}%`));
+    await expect(usage).toHaveAttribute("data-tone", busy ? "warn" : "ok");
     await expect(foot.getByTestId("provider-problem")).toHaveCount(0);
-    await expect(pill.getByTestId("usage-warning-dot")).toHaveCount(busy ? 1 : 0);
     await expect(foot.getByTestId("app-update-pill")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`sidebar-foot-${state}.png`) });
     // The pill and strip shrink inside even a sidebar narrower than the app's usual rail.
     await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = "190px"; });
     expect(await foot.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = ""; });
-    await pill.getByTestId("profile-usage").click();      // the avatar beside it opens the photo's sheet
+    await usage.click();
     await expect(page.getByRole("tab", { name: "Usage", exact: true })).toHaveAttribute("aria-selected", "true");
   }
 });
@@ -113,7 +119,7 @@ test("sidebar: a deep worker tree stays inside the list, and a tall split leaves
   const deepest = sessions.locator('[data-tree-agent="deep11"]');
   await expect(deepest).toBeVisible();
   expect(await sessions.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  expect((await deepest.boundingBox())!.width).toBeGreaterThan(120);
+  expect((await deepest.boundingBox())!.width).toBeGreaterThan(100); // room for a name and a state: one more step right would leave 92
 
   const handle = (await page.getByTestId("split-handle").boundingBox())!;
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 4);
@@ -253,4 +259,17 @@ test("a plan's versions: a draft is asked for approval, approved and built, and 
   await expect(paused).toHaveCount(0);
   await expect(shown).toHaveAttribute("data-state", "building");
   await expect(shown).toHaveAttribute("data-version", "1");
+});
+
+test("a long Docs list stays inside the window and scrolls to its last doc", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.goto("/shots/visuals.html?theme=dark");
+  await page.getByTestId("visuals-button").click();
+  const panel = page.getByTestId("visuals-panel");
+  await panel.locator('[data-testid^="visual-row-"]').first().evaluate((row) => { for (let n = 0; n < 40; n++) row.after(row.cloneNode(true)); });
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  await panel.hover();
+  await page.mouse.wheel(0, 5000);
+  await expect(panel.locator('[data-testid^="visual-row-"]').last()).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: testInfo.outputPath("long-docs-list.png") });
 });

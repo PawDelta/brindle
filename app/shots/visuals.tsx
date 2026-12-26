@@ -1,6 +1,6 @@
 /* Dev-only entry for the visualizer screenshots (shots/visuals-shots.mjs): the app over the fake
-   daemon on the "session" scene, with a session that has visuals. The fake daemon has no visuals
-   routes, so the client's visuals/export methods are answered here from an in-memory list.
+   daemon on the "session" scene, with a session that has visuals. The client serves this scene's
+   visual rows, choice page, and export replies from fixtures here.
    ?theme=light|dark */
 
 import { createRoot } from "react-dom/client";
@@ -26,6 +26,8 @@ const free = params.get("free") === "1";
 const notEntitled = () => Promise.reject(new DaemonError("not_entitled", "brindle Pro is needed for this.", 402));
 
 const now = Date.now() / 1000;
+const inlineVisual = { id: "v_inline", rev: 1 };
+let inlinePage: string | undefined;
 let rows: VisualDTO[] = [
   { id: "v_8f2c", session: "sup-42", title: "Release flow: tag first or gate on CI", by: "supervisor", kind: "visual", rev: 2, question: "Which flow should 0.6.3 use?", options: [{ id: "A", label: "A · Tag first", detail: "Tag, then let CI build" }, { id: "B", label: "B · Gate on CI", detail: "Build, then tag" }], answer: null, kept: false, unread: true, created_at: now - 240 },
   { id: "v_31aa", session: "sup-42", title: "Cloud workers for Pro", by: "supervisor", kind: "plan", rev: 3, answer: null, kept: false, unread: false, created_at: now - 3600, answer_agent_id: "sup-42", accepts_files: true },
@@ -57,8 +59,8 @@ if (params.get("inline") === "1") {
   </style>`;
   const fields = groups.map((g, i) => `<fieldset data-choice="${g.id}"><legend>${g.question}</legend>${g.options.map(([id, label, detail], j) =>
     `<button data-option="${id}"${i === 0 && j === 0 ? ' id="mine"' : ""}><strong>${label}</strong>${i === 0 && j === 0 ? "<em>my pick</em>" : ""}<small>${detail}</small></button>`).join("")}</fieldset>`).join("");
-  rows = [{ id: "v_inline", session: "sup-42", title: "Three calls before 0.6.3", by: "supervisor", kind: "visual", rev: 1, answer: null, kept: false, unread: true, created_at: now - 60,
-    inline_html: `${style}<main><h1>Three calls before 0.6.3</h1><p>Pick one in each group, then send.</p>${fields}</main>`,
+  inlinePage = `${style}<main><h1>Three calls before 0.6.3</h1><p>Pick one in each group, then send.</p>${fields}</main>`;
+  rows = [{ ...inlineVisual, session: "sup-42", title: "Three calls before 0.6.3", by: "supervisor", kind: "visual", answer: null, kept: false, unread: true, created_at: now - 60,
     choices: groups.map((g) => ({ id: g.id, question: g.question, options: g.options.map(([id, label, detail]) => ({ id, label, detail })) })) }, ...rows];
 }
 
@@ -66,9 +68,9 @@ if (params.get("inline") === "1") {
 // shown as v_inline, its choice groups read from the page as the engine reads them.
 const supplied = (window as { __brindleInlinePage?: string }).__brindleInlinePage;
 if (supplied) {
+  inlinePage = supplied;
   const parsed = new DOMParser().parseFromString(supplied, "text/html");
-  rows = [{ id: "v_inline", session: "sup-42", title: parsed.title || "Visual", by: "supervisor", kind: "visual", rev: 1, answer: null, kept: false, unread: true, created_at: now - 60,
-    inline_html: supplied,
+  rows = [{ ...inlineVisual, session: "sup-42", title: parsed.title || "Visual", by: "supervisor", kind: "visual", answer: null, kept: false, unread: true, created_at: now - 60,
     choices: Array.from(parsed.querySelectorAll("fieldset[data-choice]")).map((field) => ({
       id: field.getAttribute("data-choice")!, question: field.querySelector("legend")?.textContent ?? "",
       options: Array.from(field.querySelectorAll("button[data-option]")).map((button) => ({ id: button.getAttribute("data-option")!, label: button.textContent ?? "" })),
@@ -273,6 +275,10 @@ Object.assign(client, {
   editPlan: async (_id: string, _rev: number, change: PlanChange) => changed(change, "edit"),
   confirmPlan: async (_id: string, _rev: number, decision: string, option: string) => (plan = { ...plan, decisions: plan.decisions.map((d) => (d.id === decision ? { ...d, confirmed: option, votes: { [option]: ["person"] } } : d)) }),
   visuals: async () => rows,
+  visualPage: async (id: string, rev: number) => {
+    if (id === inlineVisual.id && rev === inlineVisual.rev && inlinePage !== undefined) return inlinePage;
+    throw new DaemonError("not_found", "No such fixture page.", 404);
+  },
   markVisualRead: async (id: string) => {
     rows = rows.map((v) => (v.id === id ? { ...v, unread: false } : v));
     return {};

@@ -25,8 +25,11 @@ pub const EVENT: &str = "deep-link";
 /// The only scheme passed on.
 const SCHEME: &str = "brindle";
 const DOC_PREFIX: &str = "brindle://doc/";
+const MEDIA_CONNECT_PREFIX: &str = "brindle://media/connect?";
 /// The longest link kept: a plan link is well under it.
 const MAX_LEN: usize = 512;
+// Allow a 2048-character percent-encoded code and Bluesky's issuer hash prefix.
+const MAX_MEDIA_CONNECT_LEN: usize = 6400;
 /// The most links kept until the page takes them: older ones go first.
 const MAX_WAITING: usize = 8;
 
@@ -56,7 +59,8 @@ impl DeepLinks {
         let mut waiting = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut kept = 0;
         for url in urls {
-            if url.len() <= MAX_LEN && url.split_once("://").is_some_and(|(scheme, _)| scheme == SCHEME) {
+            let max_len = if url.starts_with(MEDIA_CONNECT_PREFIX) { MAX_MEDIA_CONNECT_LEN } else { MAX_LEN };
+            if url.len() <= max_len && url.split_once("://").is_some_and(|(scheme, _)| scheme == SCHEME) {
                 // Preserve the invalid-link screen while refusing the malformed target.
                 let url = match url.strip_prefix(DOC_PREFIX) {
                     Some(path) if !valid_doc_path(path) => DOC_PREFIX.to_owned(),
@@ -359,6 +363,17 @@ mod tests {
         assert_eq!(links.take(), [plan]);
         assert!(links.take().is_empty());
         assert!(!links.keep(["javascript:alert(1)".to_string()]));
+    }
+
+    #[test]
+    fn a_media_callback_can_carry_a_percent_encoded_network_code() {
+        let links = DeepLinks::default();
+        let state = "s".repeat(128);
+        let issuer = "a".repeat(64);
+        let code = "%2F".repeat(2048);
+        let callback = format!("{MEDIA_CONNECT_PREFIX}state={state}&code={issuer}~{code}");
+        assert!(links.keep([callback.clone()]));
+        assert_eq!(links.take(), [callback]);
     }
 
     #[test]

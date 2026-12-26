@@ -10,6 +10,7 @@ import pytest
 
 from brindle import plans
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon import library_listings
 from brindle.db import Agent, Workspace
 from brindle.pro import analysis_docs, auth, local_library, shared_docs
 
@@ -28,7 +29,7 @@ class Library:
         self.down: Exception | None = None
         self.lookup_status = 200
 
-    def __call__(self, method, path, body=None, *, client=None, store=None):
+    def __call__(self, method, path, body=None, *, client=None, store=None, expect=None):
         if self.down is not None:
             raise self.down
         self.calls.append((method, path.split("?")[0]))
@@ -67,8 +68,11 @@ def library(monkeypatch):
         return fake.account
 
     monkeypatch.setattr(analysis_docs, "_call", fake)
-    monkeypatch.setattr(analysis_docs, "_session", lambda client=None, store=None: (None, None))
+    # One signed-in session, as the daemon pins it for a Library listing (library_listings._ListingIdentity).
+    signed_in = SimpleNamespace(base="https://library.test"), SimpleNamespace(load=lambda: {})
+    monkeypatch.setattr(analysis_docs, "_session", lambda client=None, store=None: signed_in)
     monkeypatch.setattr(analysis_docs, "require_entitlement", entitlement)
+    monkeypatch.setattr(library_listings._ListingIdentity, "owns", lambda self, record: fake.account is not None)
     monkeypatch.setattr(shared_docs, "library_location", lambda client=None, store=None: local_library.SERVER)
     return fake
 
@@ -133,6 +137,24 @@ def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, libr
     assert list(library.docs) == [saved]
     assert library.docs[saved]["scopes"] == [{"kind": "group", "id": "t_1"}]
     assert shared_docs.link(db, pid)["doc_id"] == doc_of(db, pid) == saved
+
+
+def test_late_listing_success_keeps_the_newer_fallback(library):
+    from brindle.service.errors import ServiceError
+
+    def listing(fetch):
+        return library_listings._kept_listing(SimpleNamespace(query_params={}), ("user", ()), fetch)
+
+    def delayed():
+        # B starts and completes while A is still waiting for its response.
+        assert listing(lambda: ["B"]) == ["B"]
+        return ["A"]
+
+    def unavailable():
+        raise ServiceError("unavailable", "offline", 503)
+
+    assert listing(delayed) == ["A"]
+    assert listing(unavailable) == ["B"]
 
 
 def test_the_library_list_shows_a_saved_open_plan_once_as_its_draft(db, session, library):

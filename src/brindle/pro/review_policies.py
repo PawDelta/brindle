@@ -267,7 +267,7 @@ def _admin_post(db: DB, plan_id: str, rev: Any, tail: str, build, done: str, cli
     from brindle.pro import shared_docs as sd
 
     p = plan_docs._plan(db, plan_id)
-    sd._review_open(p)
+    sd._review_open(db, p)
     plan_docs._on_screen(p, rev)
     body = build()
     client, store = ad._session(client, store)

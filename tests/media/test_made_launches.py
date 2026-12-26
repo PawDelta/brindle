@@ -822,12 +822,17 @@ def test_launch_requests_that_ask_the_model_get_the_model_time_on_the_server(api
     asked = []
 
     class Server:
+        revision = "connected"
+
         def request(self, method, path, query, body, content_type, output, *, model_backed=False):
             asked.append((method, path, model_backed))
             output.write(b"{}")
             output.seek(0)
             return 200, "application/json"
 
+    marker = routes_media_support.settings.server_session_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    routes_media_support.private_file.write_text(marker, Server.revision)
     monkeypatch.setattr(routes_media_support.MediaServerClient, "connected", staticmethod(Server))
     response = api("POST", path, params={"_media_source": "server-if-connected"}, json={"sentence": "Out Thursday."})
     assert response.status_code == 200

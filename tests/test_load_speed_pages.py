@@ -24,7 +24,7 @@ SCOPES = [{"kind": "user", "id": "u1", "name": "Me"}, {"kind": "group", "id": "t
 def _docs(monkeypatch, api):
     monkeypatch.setattr(actions, "docs_scopes", lambda repo=None: SCOPES)
     monkeypatch.setattr(actions, "docs_api", lambda m, p, b=None, **kw: api(kw.get("scope")))
-    return [d for got in actions.docs_everywhere("/analysis-docs", "/r", {}) for d in got["docs"]]
+    return [d for _, got in actions.docs_everywhere("/analysis-docs", "/r", {}) for d in got["docs"]]
 
 
 def _folders(monkeypatch, api):

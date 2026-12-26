@@ -15,6 +15,7 @@ import type { AgentDTO, GoalDTO, InboxItemDTO, SessionDTO } from "../../api/sche
 import type { SheetRef } from "../../routes";
 import { BASE_URL, PANE_DEAD_LINE, TOKEN, flush, FakeDaemon, FakeSocket, type DaemonData, type Pane } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, root, windowOf, windowed, worker } from "../../test/fixtures";
+import { appThemeSheet, token } from "../../test/themes";
 import { NO_SHELL, NO_WINDOW } from "./ProviderSurface";
 import { SessionScreen } from "./SessionScreen";
 import { agentIds, sessionTree, sessionWork } from "./tree";
@@ -218,7 +219,7 @@ function Harness({ client, root, repo, refresh, store, agents, onOpen }: {
   const [picked, setPicked] = useState<{ agent: string; sheet: SheetRef | null }>({ agent: root, sheet: null });
   return (
     <>
-      {sidebarChanges.shown && <SessionContext session={{ root, repo }} route={{ screen: "session", root, repo }} navigate={() => {}} refresh={refresh} />}
+      {sidebarChanges.shown && <SessionContext session={{ root, repo }} route={{ screen: "session", root, repo }} navigate={() => {}} refresh={refresh} split={330} />}
       <div data-testid="tree">
         {agents.map((id) => (
           <button key={id} type="button" data-agent={id} onClick={() => setPicked({ agent: id, sheet: null })}>
@@ -246,7 +247,7 @@ function mount(terminals: Record<string, Pane>, data: Partial<DaemonData> = {}, 
     inTestContext(wrap(<Harness client={client} root={sessionRoot} repo={repo} refresh={sync.refresh} store={store} agents={agents} onOpen={(r, repo) => opened.push([r, repo])} />), { client, store }, { daemon: true, sessions: true, views: views === undefined ? daemon.ptyViews() : views }),
   );
   const term = () => fake.Xterm.all.at(-1)!;
-  return { daemon, sync, term, opened };
+  return { daemon, sync, term, opened, store };
 }
 
 /* The app's sidebar beside the session, on that session's route. */
@@ -269,6 +270,17 @@ const surface = () => screen.getByTestId("provider-surface");
 const title = () => screen.getByTestId("surface-title").textContent;
 
 describe("SessionScreen", () => {
+  it("says the conversation is private in a repository a channel links, on a server with @brindle", async () => {
+    const chat = { state: { on: true, org: "o_acme", link: "live" as const, me: { sub: "u_me" }, features: ["brindle"], conversations: [] },
+      messages: {}, threads: {}, pending: [], members: {}, people: [] };
+    const { store } = mount({}, { chat });
+    await screen.findByTestId("chat-area");
+    expect(screen.queryByTestId("session-private")).toBeNull();
+    act(() => store.dispatch({ type: "chat_state", state: chat.state }));
+    act(() => store.dispatch({ type: "chat_state", state: { ...chat.state,
+      conversations: [{ conv: "c_general", type: "channel", name: "general", links: [{ address: "github.com/acme/proj", repo_root: REPO }] }] } }));
+    expect(await screen.findByTestId("session-private")).toBeTruthy();  });
+
   it("labels the session header with the agent role and model display", async () => {
     const reviewer = {
       ...worker.agents![0],
@@ -518,14 +530,15 @@ describe("SessionScreen", () => {
   });
 
   it.each(["reader", "inline iframe"])("keeps Escape from the PTY when closing a visual from the %s", async (origin) => {
-    const { daemon, term } = mount({ sup1: live });
+    const { daemon, term } = mount({ sup1: live }, {}, daemon => (input, init) =>
+      String(input).endsWith("/visuals/v_escape/r/1") ? Promise.resolve(new Response("<p>Release choices</p>"))
+        : daemon.fetch(input, init));
     await waitFor(() => expect(term().written).toBe(drawnLive));
     const [view] = daemon.viewers("sup1");
     daemon.visualRows.push({
       id: "v_escape", session: "sup1", title: "Release choices", by: "supervisor", kind: "visual",
       rev: 1, answer: null, kept: false, unread: true, created_at: 1,
       ...(origin === "inline iframe" ? {
-        inline_html: "<p>Release choices</p>",
         choices: [{ id: "release", question: "When?", options: [{ id: "today", label: "Today" }] }],
       } : {}),
     });
@@ -670,9 +683,24 @@ describe("SessionScreen", () => {
     const shot = (n: string) => new File([new Uint8Array([137, 80, 78, 71])], n, { type: "image/png" });
     const types = ["Files"];
     const area = screen.getByTestId("terminal-surface");
+    const lit = () => within(box).getByTestId("chat-composer").hasAttribute("data-dropping");
+    // The screen-reader announcement lives in a region mounted before any drag: it gains the drop word on enter and loses it on leave.
+    const announcer = within(box).getByTestId("chat-drop-live");
+    const announced = () => announcer.textContent !== "";
+    expect(announced()).toBe(false);
+    fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
+    expect(lit()).toBe(true);
+    expect(announced()).toBe(true);
+    // The draft has text, so the placeholder is hidden: the prompt shows in the box's status line instead.
+    expect(within(box).getByTestId("chat-drop-prompt").hasAttribute("data-dropping")).toBe(true);
+    fireEvent.dragLeave(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
+    expect(lit()).toBe(false);
+    expect(announced()).toBe(false);
     fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
     fireEvent.drop(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
     await waitFor(() => expect(within(box).getAllByTestId("attachment-chip")).toHaveLength(1));
+    expect(lit()).toBe(false);
+    expect(announced()).toBe(false);
     expect(draft.value).toBe("Look at this");
     fireEvent.paste(draft, { clipboardData: { getData: () => "", files: [shot("b.png")] } });
     await waitFor(() => expect(within(box).getAllByTestId("attachment-chip")).toHaveLength(2));
@@ -1010,18 +1038,18 @@ describe("SessionScreen", () => {
     expect(within(screen.getByTestId("native-header")).queryByRole("button", { name: "Pause" })).toBeNull();
     expect(sessionRowOf("sup1")).not.toBeNull();
     // Its row, still in the live group, says paused as the header does.
-    expect(screen.getByRole("button", { name: /sup1's agents/ }).dataset.state).toBe("paused");
+    expect(screen.getByTestId("session-mark").dataset.state).toBe("paused");
   });
 
   it("shows a paused session as a card that names it, and continues it from the bar: the engine's preflight first when it asks", async () => {
     const paused: SessionDTO = { ...session, id: "sup0", status: "paused", goal: "Refactor the cache" };
     const goal: GoalDTO = { root_id: "sup0", enabled: false, goal: "Refactor the cache", state: "paused", progress: 0, milestones: [{ id: 1, position: 1, title: "Read it", status: "passed" }, { id: 2, position: 2, title: "Write it", status: "pending" }] };
     const { daemon } = mount({}, { sessions: [session, paused], goal, preflight: { claude: [{ id: "trust", kind: "trust", label: "Trust the folder /home/u/proj", detail: "Claude Code asks once per folder.", done: false }] } }, undefined, "sup0");
-    // The card says "isn't running" until the sessions list reports the pause; wait for that state, not a delay.
-    await waitFor(() => expect(screen.getByTestId("session-status").textContent).toContain("paused"));
+    // The card says "isn't running" until the sessions list reports the pause, which can be after the status
+    // line says it: wait for the card itself.
+    await waitFor(() => expect(screen.getByTestId("state-card").textContent).toContain("is paused"));
     const card = screen.getByTestId("state-card");
     expect(card.dataset.kind).toBe("ended");
-    expect(card.textContent).toContain("is paused");
     expect(fake.Xterm.all).toHaveLength(0);
     expect(screen.getByTestId("session-status").textContent).toContain("paused");
     expect(screen.getByTestId("session-bar").textContent).not.toContain("Refactor the cache"); // the goal is the sidebar's
@@ -1090,15 +1118,25 @@ describe("SessionScreen", () => {
 
 /* The app's pane view: a real tmux client on a pty, opened through PtyViews (the shell's in the app). */
 describe("SessionScreen, the pty view", () => {
-  it("draws the live pane on the app theme's ground, light palette in light, switching live, dark as before", async () => {
-    document.documentElement.dataset.theme = "light";
-    const { term } = mount({ sup1: live, w1: live });
-    await waitFor(() => expect(surface().dataset.card).toBe("live"));
-    expect(term().options.theme?.background).toBe("#ffffff");
-    expect(screen.getByTestId("terminal-surface").style.background).toBe("rgb(255, 255, 255)");
-    act(() => { document.documentElement.dataset.theme = "dark"; });
-    await waitFor(() => expect(term().options.theme?.background).not.toBe("#ffffff"));
-    expect(screen.getByTestId("terminal-surface").style.background).toBe("");
+  it("draws the live pane on the app canvas and follows a theme switch", async () => {
+    const sheet = appThemeSheet();
+    try {
+      document.documentElement.dataset.theme = "light";
+      const { term } = mount({ sup1: live, w1: live });
+      await waitFor(() => expect(surface().dataset.card).toBe("live"));
+      const canvas = document.createElement("div");
+      canvas.style.background = token("--canvas");
+      const terminalSurface = screen.getByTestId("terminal-surface");
+      const terminal = term();
+      expect(terminal.options.theme?.background).toBe(token("--canvas"));
+      expect(terminalSurface.style.background).toBe(canvas.style.background);
+      act(() => { document.documentElement.dataset.theme = "dark"; });
+      await waitFor(() => expect(terminal.options.theme?.background).toBe(token("--canvas")));
+      expect(term()).toBe(terminal);
+      expect(terminalSurface.style.background).toBe("");
+    } finally {
+      sheet.remove();
+    }
   });
 
   it("replaces a missing pane at launch and follows recovery without applying an old pane check", async () => {

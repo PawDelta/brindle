@@ -21,9 +21,10 @@ from brindle.daemon import lifecycle, routes_actions, routes_read
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Task
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, license, local_library, shared_docs, shared_reader
+from brindle.pro import auth, credentials, license, local_library, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from conftest import sh
+from pro_fixtures import BASE, signing_key, token  # noqa: F401 - fixtures
 from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - who is a fixture
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
 from test_services import fake_docker  # noqa: F401 - a fixture
@@ -92,6 +93,7 @@ def built_here(db, boss, split=SCHEMA) -> str:
 
 
 def test_kept_plan_other_account_refused(db, session, monkeypatch):
+    from brindle.daemon.routes_visuals import plan_share
     from brindle.pro import doc_questions
 
     boss, _ = session
@@ -144,6 +146,11 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
         assert all(response.json()["error"]["code"] == "not_found" for response in replies.values())
         assert db.conn.execute("SELECT status FROM plan_threads WHERE id=?", (thread_id,)).fetchone()[0] == "open"
         assert app.get("/v1/kept-visuals").json() == []
+        scope = {"kind": "group", "id": "core"}
+        for body in ({"scope": scope, "access": "comment", "only_if_exists": True}, {"scope": scope}):
+            with pytest.raises(ServiceError) as denied:
+                plan_share(db, {"id": pid}, body)
+            assert denied.value.code == "not_found"
         with pytest.raises(ServiceError) as refused:
             doc_questions.ask_plan(db, pid, thread_id)
         assert refused.value.code == "not_found"
@@ -224,8 +231,15 @@ def test_kept_plan_owner_migration_after_agent_removal(db, session, monkeypatch,
         db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner) VALUES (?,?)", (pid, account.sub))
     _shared(db, pid, {"rev": 1, "reviewers": []})
     db.delete_agent(boss.id)
+    # Databases from before plans.owner also predate the Inbox search triggers.
+    trigger_names = "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'inbox_related_*'"
+    triggers = {row[0] for row in db.conn.execute(trigger_names)}
+    for name in triggers:
+        db.conn.execute(f'DROP TRIGGER "{name}"')
+    db.conn.execute("DROP TABLE inbox_related_revision")
     db.conn.execute("ALTER TABLE plans DROP COLUMN owner")
     upgraded = DB(db.path)
+    assert {row[0] for row in upgraded.conn.execute(trigger_names)} == triggers
     upgraded.conn.close()
     db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
 
@@ -347,7 +361,7 @@ def library(monkeypatch):
     release or assign of a build is refused 409 ``task_running`` while the last progress it took
     shows a worker working or in review, and 409 ``shipped`` once it shows every worker merged or
     cancelled and one merged."""
-    calls, progress = [], {}
+    calls, progress, held = [], {}, ["build"]
     assigned = ownership("assign")      # dated after the claim it follows here (the fixture's comes before it)
     assigned = {**assigned, "owner": {**assigned["owner"], "since": 1796000500},
                 "assigned": {**assigned["assigned"], "at": 1796000500}}
@@ -360,7 +374,9 @@ def library(monkeypatch):
         calls.append((method, tail, body if not keys else {**(body or {}), **keys}))     # as it goes on the wire
         view = {"rev": 1, "reviewers": [], "policy_reviewers": [], "decisions": [
             {"id": d["id"], "confirmed": None} for d in DECISIONS]}
-        if tail in ("design", "votes"):
+        if tail == "design":        # with the ownership as the last action left it
+            return 200, {**view, "ownership": replies[held[-1]]}
+        if tail == "votes":
             return 200, view
         if tail == "sign-offs":
             return 200, {**view, "sign_offs": [{"sub": "me", "rev": 1, "at": 5.0}]}
@@ -377,6 +393,11 @@ def library(monkeypatch):
                 and all(s in ("merged", "cancelled") for s in states)):     # the progress shipped the build
             reply = json.loads((FIXTURES / f"{tail}.shipped.json").read_text())
             return reply["status"], reply["body"]
+        if tail == "build":     # the claim is of the revision asked for, and later answers show it
+            for reply in replies.values():
+                if reply.get("build"):
+                    reply["build"] = {**reply["build"], "rev": body["rev"]}
+        held.append(tail)
         return 200, {"ownership": replies[tail]}
 
     monkeypatch.setattr(ad, "_call", call)
@@ -402,6 +423,7 @@ def test_release_owner_switch_cannot_stop_retained_worker(db, session, library, 
 
 
 @pytest.mark.variant("retained builds still check local work and send progress and handover details")
+@pytest.mark.slow("three real worktrees, two merges and real pushes per row: ~1.7s alone, over 10s on the loaded check run")
 @pytest.mark.parametrize("action", ["release", "assign", "draft_claim", "retain_ref"])
 def test_board_can_give_up_a_retained_build(db, session, library, checkout, action):
     boss, _ = session
@@ -467,6 +489,152 @@ def test_admin_release_persists_on_retained_build_without_an_inbox(db, session, 
     assert taken_events(db, pid) == 1
 
 
+@pytest.mark.parametrize("ours,refused", [      # the revision this copy builds; the claim held is of 3
+    pytest.param(4, False, marks=pytest.mark.variant(
+        "the claim held is of an earlier version (this Build never reached the Library): its last report is still "
+        "corrected, or every release is refused once the workers are stopped")),
+    pytest.param(4, True, marks=pytest.mark.variant(
+        "that report names a worker the earlier version lacks, so the Library refuses it: the smaller one must follow")),
+    pytest.param(2, False, marks=pytest.mark.variant(
+        "the claim is of a newer version, built from another copy: giving that up from here would record this "
+        "copy's merged workers as done on it"))])
+def test_a_release_under_another_versions_claim(db, session, library, checkout, monkeypatch, ours, refused):
+    boss, _ = session
+    pid = built_here(db, boss)
+    worker = launch(db, pid, "schema", checkout)
+    assert plan_progress.publish_progress(db, pid)
+    library.clear()
+    with db.tx() as c:
+        c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=?", (ours, pid))
+    if ours == 2:
+        with pytest.raises(ServiceError) as e:
+            po.release(db, "doc", stop_workers=True, push=False)
+        assert e.value.code == po.BUILT_ELSEWHERE and library == []
+        assert db.get_workspace(worker.id) and plans.get(db, pid)["state"] == "approved"
+        # That other copy is on this machine, and older: the board's Release is of it.
+        with db.tx() as c:
+            for table, key, change in (("plans", "id", {"created_at": 1}), ("plan_shares", "plan_id", {}),
+                                       ("plan_versions", "plan_id", {"library_rev": 3})):
+                copy = {**dict(c.execute(f"SELECT * FROM {table} WHERE {key}=?", (pid,)).fetchone()), **change,
+                        key: "v_other"}
+                c.execute(f"INSERT INTO {table} ({','.join(copy)}) VALUES ({','.join('?' * len(copy))})",
+                          tuple(copy.values()))
+        assert po._local(db, "doc") == "v_other"
+        return
+    replay = ad._call
+
+    def refused_once(method, path, body=None, **kw):
+        if method == "GET":
+            return replay(method, path, body, **kw)
+        monkeypatch.setattr(ad, "_call", replay)
+        return 422, {"error": "invalid_request"}
+    if refused:
+        monkeypatch.setattr(ad, "_call", refused_once)
+    po.release(db, "doc", stop_workers=True, push=False)
+    assert [call[:2] for call in library] == [("GET", "design"), ("PUT", "progress"), ("POST", "release")]
+
+
+@pytest.mark.parametrize("action,answer,code", [
+    pytest.param("release", 3, po.BUILT_ELSEWHERE, marks=pytest.mark.variant(
+        "only the Library knows another copy builds a newer version: judged by the stored claim, the worker was "
+        "stopped and the release then refused")),
+    pytest.param("assign", 3, po.BUILT_ELSEWHERE, marks=pytest.mark.variant("an assignment gives the build up too")),
+    pytest.param("release", "claimed again", po.CONFLICT, marks=pytest.mark.variant(
+        "released and built again on another computer at the same version: only the claim's time differs")),
+    pytest.param("release", "in review", po.NOT_APPROVED, marks=pytest.mark.variant(
+        "a newer version waits for approval: the server refuses the release whoever builds")),
+    pytest.param("release", "released", po.CONFLICT, marks=pytest.mark.variant(
+        "an admin released the build meanwhile: there is no claim left to compare versions with")),
+    pytest.param("release", None, "upstream", marks=pytest.mark.variant(
+        "the answer names no build: whose it is now is unknown, so nothing is stopped for it"))])
+def test_a_build_moved_since_the_last_sync_stops_no_worker(db, session, library, checkout, monkeypatch, action,
+                                                           answer, code):
+    boss, _ = session
+    pid = built_here(db, boss)
+    worker = launch(db, pid, "schema", checkout)
+    db.conn.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=?", (pid,))
+    db.conn.execute("UPDATE plan_shares SET review=json_set(review, '$.build.rev', 2) WHERE plan_id=?", (pid,))
+    library.clear()
+    replay = ad._call
+
+    def moved(method, path, body=None, **kw):
+        if not path.endswith("/design"):
+            return replay(method, path, body, **kw)
+        if answer is None:
+            return 200, {}
+        if answer == "released":
+            return 200, {"ownership": ownership("admin-release")}
+        block = mine(ownership("build"))
+        if answer == "claimed again":
+            return 200, {"ownership": {**block, "build": {**block["build"], "rev": 2, "at": block["build"]["at"] + 60}}}
+        if answer == "in review":
+            return 200, {"ownership": {**block, "build": {**block["build"], "rev": 2},
+                                       "can": {**block["can"], "release": False}}}
+        return 200, {"ownership": {**block, "build": {**block["build"], "rev": answer}}}
+
+    monkeypatch.setattr(ad, "_call", moved)
+    with pytest.raises(ServiceError) as e:
+        if action == "release":
+            po.release(db, "doc", stop_workers=True, push=False)
+        else:
+            po.assign(db, "doc", "u_priya", stop_workers=True, push=False)
+    assert e.value.code == code and library == []
+    assert db.get_workspace(worker.id) and [w["state"] for w in po._work(db, plans._row(db, pid))] == ["working"]
+
+
+@pytest.mark.variant("the last report went out under the stored claim, so the Library went on showing the worker "
+                     "running and refused the release; the lines run either way, only the claim sent differs")
+def test_a_release_reports_under_the_claim_just_read(db, session, library, checkout, monkeypatch):
+    """This copy's Build of the next version landed with its reply lost: the stopped worker's last report must go
+    out under that claim, or the Library still holds one that shows it running and refuses the release."""
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    db.conn.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=?", (pid,))
+    db.conn.execute("UPDATE plan_shares SET review=json_set(review, '$.build.rev', 1) WHERE plan_id=?", (pid,))
+    library.clear()
+    replay, block = ad._call, mine(ownership("build"))
+    block["build"] = {**block["build"], "rev": 2, "at": block["build"]["at"] + 60}
+    monkeypatch.setattr(ad, "_call", lambda method, path, body=None, **kw: (
+        (200, {"ownership": block}) if path.endswith("/design") else replay(method, path, body, **kw)))
+    po.release(db, "doc", stop_workers=True, push=False)
+    assert [body["claim"] for _, tail, body in library if tail == "progress"] == [block["build"]["at"]]
+
+
+def test_an_admins_release_is_not_taken_for_an_earlier_press(db, session, library, checkout, monkeypatch):
+    """An earlier press stopped one worker and never landed; an admin released the plan and another worker
+    started: answering success would leave that one running."""
+    boss, _ = session
+    pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
+    launch(db, pid, "a", checkout)
+    replay = ad._call
+
+    def unavailable(method, path, body=None, **kw):
+        return replay(method, path, body, **kw) if path.endswith("/design") else (503, {})
+    monkeypatch.setattr(ad, "_call", unavailable)
+    with pytest.raises(ServiceError):
+        po.release(db, "doc", stop_workers=True, push=False)
+    running = launch(db, pid, "b", checkout)
+    monkeypatch.setattr(ad, "_call", lambda method, path, body=None, **kw: (
+        (200, {"ownership": ownership("admin-release")}) if path.endswith("/design") else replay(method, path, body, **kw)))
+    with pytest.raises(ServiceError) as e:
+        po.release(db, "doc", stop_workers=True, push=False)
+    assert e.value.code == po.CONFLICT and db.get_workspace(running.id)
+
+
+def test_a_release_that_already_landed_still_stops_a_worker_started_since(db, session, library, checkout, monkeypatch):
+    """Its reply was lost and a worker started: the press again stops it, and the Library answers as a repeat."""
+    boss, _ = session
+    pid = built_here(db, boss)
+    worker = launch(db, pid, "schema", checkout)
+    replay, landed = ad._call, ownership("release")
+    landed["last_release"]["by"] = {"id": "me", "name": "Me"}
+    monkeypatch.setattr(ad, "_call", lambda method, path, body=None, **kw: (
+        (200, {"ownership": landed}) if path.endswith("/design") else replay(method, path, body, **kw)))
+    po.release(db, "doc", stop_workers=True, push=False)
+    assert db.get_workspace(worker.id) is None and plans.get(db, pid)["state"] == po.TAKEN
+
+
 @pytest.mark.variant("returning a taken plan has its own inbox write to the removed session")
 def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, library):
     boss, _ = session
@@ -481,7 +649,7 @@ def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, libra
     assert any(event["kind"] == po.RETURNED for event in plan_docs.timeline(db, pid)["events"])
 
 
-def test_author_deletes_kept_plan(db, session, monkeypatch):
+def test_author_deletes_kept_plan(db, session, monkeypatch, token):
     boss, _ = session
     account = [None]
     identity = "claude org Acme (org-1)"
@@ -490,8 +658,7 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (
         signin_pause.Check("ok", ident=signed_in_as[0]), False))
     signin_pause._save({"identity": {boss.id: identity}})
-    monkeypatch.setattr(local_library, "entitlement", lambda store=None: SimpleNamespace(sub="author", org_id=None))
-    monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: local_library.entitlement())
+    credentials.default_store().save({"base_url": BASE, "entitlement": token(sub="author", features=["analysis_docs"])})
 
     visual_offers.person_spoke(db, boss, "Show me the sketch.", typed=True)
     sketch = visuals.publish(db, boss, "Sketch", "<p>Sketch</p>", asked="Show me the sketch")["id"]
@@ -955,7 +1122,7 @@ def test_a_release_whose_stop_fails_leaves_a_later_cancel_reading_as_one(db, ses
     monkeypatch.setattr(po, "_stop", fails)
     with pytest.raises(ServiceError):
         po.release(db, "doc", stop_workers=True)
-    assert [c[1] for c in library] == []
+    assert [c[1] for c in library] == ["design"]       # read, and nothing sent
     db.update_task("t_schema", state="cancelled")      # the person cancels it instead: no hand-over
     assert [w["state"] for w in plans._board(db, plans._row(db, pid))] == ["cancelled"]
 
@@ -1135,7 +1302,7 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
     boss, _ = session
     pid = built_here(db, boss)
     ws = launch(db, pid, "schema", checkout)
-    replay, real_server, asked = ad._call, po._server, []
+    replay, real_server, asked, died = ad._call, po._server, [], []
     accepted = crash in ("accepted", "retained and accepted")
     retained = crash.startswith("retained")
     holds = ownership("release") if accepted else mine(ownership("build"))   # the server's block after
@@ -1143,11 +1310,12 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
     def design_holds(method, path, body=None, **kw):
         if path.endswith("/design"):
             asked.append(path)
-            return 200, {"rev": 1, "ownership": holds}
+            return 200, {"rev": 1, "ownership": holds if died else mine(ownership("build"))}
         return replay(method, path, body, **kw)
     monkeypatch.setattr(ad, "_call", design_holds)
 
     def dies(*a, **kw):             # brindle ends here: no error handling of its own runs
+        died.append(True)
         if accepted:
             real_server(*a, **kw)   # the server took the release; its answer never came back
         raise Crash
@@ -1156,6 +1324,7 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
     before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
     with pytest.raises(Crash):
         po.release(db, "doc", stop_workers=True)
+    asked.clear()                   # the read before the stop
     if retained:
         db.delete_agent(boss.id)
     # What the crash left: the stopped task handed on (queued), nothing told, the release recorded unfinished.

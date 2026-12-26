@@ -1,0 +1,19 @@
+{
+  "request": "wr_0123456789abcdef0123456789abcdef",
+  "kind": "work",
+  "state": "submitted",
+  "from": {"kind": "person", "sub": "user_jon", "device": ""},
+  "to": {"sub": "user_sam"},
+  "conv": "0123456789abcdef0123456789abcdef",
+  "seq": 9,
+  "title": "Add a retry to the billing exporter",
+  "text": "Retry up to 3 times when the search index is briefly unavailable.",
+  "about": {"plan": "adoc_0123456789abcdef01234567"},
+  "allow": {"write_files": false},
+  "created_at": 1798000000,
+  "waited": 0,
+  "open_question": false,
+  "exchange": [],
+  "version": 1,
+  "via": "brindle"
+}

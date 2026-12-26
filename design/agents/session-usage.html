@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brindle · Session · Token saving</title>
+<style>
+/* Standalone copy of the app palette and type stacks (app/src/styles.css). */
+:root {
+  --canvas: #080d0b; --canvas-2: #0a100d; --surface: #080d0b; --surface-2: #121a16;
+  --line: rgba(120, 150, 135, 0.16); --line-strong: rgba(130, 160, 145, 0.28);
+  --ink: #e8f0eb; --ink-2: #afbfb6; --ink-3: #889a90;
+  --fawn: #34d399; --fawn-soft: color-mix(in srgb, var(--fawn) 10%, transparent);
+  --sap: #e8875a; --sap-soft: rgba(232, 135, 90, 0.12);
+  --pass: #34d399; --pass-soft: rgba(52, 211, 153, 0.12);
+  --branch: #a99be0; --branch-soft: rgba(169, 155, 224, 0.12);
+  --fail: #f08c88; --fail-soft: rgba(240, 140, 136, 0.12);
+  --on-fawn: #03160e; --on-branch: #15102a; --on-sap: #1a0f08;
+  --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --s-1: 8px; --s-2: 16px; --s-3: 24px; --s-4: 32px; --s-5: 40px; --s-6: 48px; --s-8: 64px; --s-10: 80px; --s-12: 96px;
+  --r-sm: 2px; --r: 4px; --r-lg: 4px;
+  --shell:#070b09;--thread-in:#d7af87;color-scheme: dark;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --canvas: #f4f6f6; --canvas-2: #eef1f1; --surface: #f4f6f6; --surface-2: #e9eded;
+    --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
+    --ink: #0e1716; --ink-2: #3a4d4a; --ink-3: #4c615e;
+    --fawn: #066f4c;
+    --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);
+    --pass: #066f4c; --pass-soft: rgba(6, 111, 76, 0.1);
+    --branch: #6350b3; --branch-soft: rgba(99, 80, 179, 0.1);
+    --fail: #a63e3a; --fail-soft: rgba(166, 62, 58, 0.1);
+    --on-fawn: #ffffff; --on-branch: #ffffff; --on-sap: #ffffff;
+    --dim: 1;
+    --shell:#fff;--thread-in:#86572a;color-scheme: light;
+  }
+  :root:not([data-theme="dark"]) ::selection { background: #dcebe5; color: #0e1716; }
+}
+
+:root[data-theme="light"] {
+  --canvas: #f4f6f6; --canvas-2: #eef1f1; --surface: #f4f6f6; --surface-2: #e9eded;
+  --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
+  --ink: #0e1716; --ink-2: #3a4d4a; --ink-3: #4c615e;
+  --fawn: #066f4c;
+  --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);
+  --pass: #066f4c; --pass-soft: rgba(6, 111, 76, 0.1);
+  --branch: #6350b3; --branch-soft: rgba(99, 80, 179, 0.1);
+  --fail: #a63e3a; --fail-soft: rgba(166, 62, 58, 0.1);
+  --on-fawn: #ffffff; --on-branch: #ffffff; --on-sap: #ffffff;
+  --dim: 1;
+  --shell:#fff;--thread-in:#86572a;color-scheme: light;
+}
+:root[data-theme="light"] ::selection { background: #dcebe5; color: #0e1716; }
+
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--ink);font:14px/1.5 var(--sans);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main{width:min(100%,400px);padding:20px 0 28px;margin:auto}
+header,.legend,.hint{margin-inline:24px}
+header,.tools,.foot,.pill,.names,.name,.terminal,.legend,.legend span,.session,.line,.title{display:flex;align-items:center}
+header,.title,.line{justify-content:space-between}
+h1{font-size:22px;font-weight:600;letter-spacing:-.015em;margin:0}
+h2{font-size:15px;font-weight:600;margin:0}
+button,select{color:inherit;font:inherit;cursor:pointer;background:none;border:none;padding:0}
+select{font-size:12px;color:var(--ink-2);border-bottom:1px solid var(--line-strong);padding:3px}
+option{background:var(--surface)}
+button:focus-visible,select:focus-visible{outline:2px solid var(--branch);outline-offset:2px}
+.hint{font-size:13px;color:var(--ink-2);margin-block:4px 18px}
+.rail{width:352px;margin:0 auto}
+.context,.foot{background:var(--canvas-2);border-right:1px solid var(--line)}
+.context{padding:10px 12px 12px;font-size:13px;border-top:1px solid var(--line)}
+.title{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:600;color:var(--ink-3);padding:6px 8px 4px;margin-bottom:7px}
+.count{color:var(--pass);background:var(--pass-soft);font:bold 11px/18px var(--mono);padding:0 6px;border-radius:20px}
+.session{gap:7px;padding:5px 8px 5px 6px;font:500 13px/1.35 var(--sans)}
+.session .dot{width:12px;height:12px}
+.session.active{background:var(--branch-soft);border-radius:4px}
+.session small{margin-left:auto;font:400 11px/1.5 var(--sans);color:var(--ink-3)}
+.paused{color:var(--ink-3);font-size:11.5px;margin:6px 0 8px 14px}
+.foot{padding:0 12px 12px}
+.tools{width:100%;border-top:1px solid var(--line);padding:8px 8px 0;gap:4px;height:49px;white-space:nowrap}
+.pill{gap:8px;border-radius:999px;border:1px solid var(--line);padding:2px 12px 2px 2px;position:relative}
+.pill:hover,.pill[aria-expanded=true]{background:var(--surface-2);border-color:var(--line-strong)}
+.initials{display:grid;place-items:center;width:28px;height:28px;color:var(--pass);background:var(--pass-soft);border-radius:50%;border:1px solid color-mix(in srgb,var(--pass) 35%,transparent);font:400 10px/1.5 var(--mono)}
+.names{gap:8px;font:400 11.5px/1.5 var(--mono);color:var(--ink-3)}
+.name{gap:4px}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;flex:none;background:var(--tone,var(--ink-3))}
+.ok{--tone:var(--pass)}.warn{--tone:var(--sap)}.limit{--tone:var(--fail)}.active{--tone:var(--branch)}
+.spacer{flex:1}
+.library,.terminal{height:20px;flex:none;border:1px solid var(--line-strong);border-radius:4px;color:var(--ink-3)}
+.library{width:26px;display:grid;place-items:center}
+.terminal{font:400 11.5px/1.5 var(--sans);gap:6px;padding:0 7px 0 6px}
+.terminal b{font:700 10.5px/1.5 var(--mono);letter-spacing:-.04em}
+kbd{font:400 10px/1.5 var(--mono);opacity:.8}
+.subtitle{font-size:12px;color:var(--ink-3);margin:20px 0 7px}
+.legend{flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--ink-2);margin-top:18px}
+.legend span{gap:5px}
+.example{position:relative}
+.tip{font:12px/1.6 var(--sans);text-align:left;position:absolute;left:0;bottom:calc(100% + 6px);background:var(--surface);color:var(--ink);border:1px solid var(--line-strong);padding:8px 12px;border-radius:4px;z-index:2;display:none;box-shadow:0 3px 12px #0002;pointer-events:none}
+.pill[aria-expanded=false]:is(:hover,:focus-visible) .tip{display:block}
+.detail{padding:12px 16px;background:var(--surface);border-bottom:1px solid var(--line)}
+.close{font-size:12px;color:var(--branch)}
+.stats{margin-top:12px;font-size:13px}
+.line span{display:inline-flex;align-items:center;gap:6px}
+.meter{height:5px;border-radius:2px;background:var(--surface-2);margin:5px 0}
+.meter i{display:block;background:var(--tone);height:100%;border-radius:inherit}
+.stats small{font-size:12px;color:var(--ink-2)}
+@media(max-width:351px){.rail{max-width:100%}.tools{padding-inline:0}.foot{padding-inline:6px}.terminal kbd{display:none}.pill{padding-right:6px}.subtitle{margin-left:8px}}
+
+[hidden]{display:none!important}
+body{height:100dvh;min-height:440px;display:flex;flex-direction:column}
+main{display:grid;grid-template-columns:352px minmax(0,1fr);flex:1;min-height:0;width:100%;margin:0;padding:0}
+aside{display:flex;flex-direction:column;gap:10px;background:var(--canvas-2);border-right:1px solid var(--line);padding:14px 12px 0;min-height:0}
+.brand,.logo,.inbox,.toolbar,.preview,.prompt,.status,.page-actions{display:flex;align-items:center;gap:8px}
+.brand{padding:0 6px 4px}
+.logo{font-weight:600;font-size:17px;letter-spacing:-.02em;line-height:24px}
+.logo-mark{width:1.98em;height:1.375em}
+.lm-in{stroke:var(--thread-in)}.lm-top{stroke:var(--sap)}.lm-mid{stroke:var(--branch)}.lm-bot{stroke:var(--pass)}
+.new,.btn{border:1px solid var(--line-strong);border-radius:5px;font:500 12px/20px var(--sans);padding:3px 10px}
+.new{font-size:11.5px;color:var(--ink-2);background:var(--pass-soft);border-color:color-mix(in srgb,var(--pass) 26%,transparent);padding:2px 8px}
+.inbox{padding:7px 12px 13px;border-bottom:1px solid var(--line);font-size:13px;font-weight:500}
+nav{overflow:auto;flex:1;min-height:0}
+.repo{font:500 12px/1.5 var(--sans);color:var(--ink-2);margin:0 8px 7px}
+.session{width:100%;text-align:left;border-radius:4px;min-height:30px}
+.session:hover,.btn:hover{background:var(--surface-2)}
+.session[aria-current=true]{background:var(--branch-soft)}
+.tree{margin:0 0 10px 12px}
+.tree .session{padding-left:19px;position:relative;font-size:12px;font-weight:400}
+.tree .session:before,.tree .session:after{content:"";position:absolute;top:0;bottom:0;left:0;border-left:1px solid var(--line-strong)}
+.tree .session:after{top:15px;bottom:auto;width:13px;border-top:1px solid var(--line-strong)}
+.tree .session:last-child:before{bottom:50%}
+.tree .dot{width:7px;height:7px}
+.foot{padding-inline:0;border:0}
+.detail{position:absolute;bottom:calc(100% + 6px);width:100%;border:1px solid var(--line-strong);border-radius:8px;box-shadow:0 6px 24px #0002;z-index:4}
+.detail .legend{margin-inline:0}
+.tip{white-space:normal;width:min(302px,calc(100vw - 46px))}
+.stage{display:flex;flex-direction:column;min-width:0;min-height:0}
+.toolbar{padding:6px 16px;min-height:46px;flex-wrap:wrap;gap:8px 14px;border-bottom:1px solid var(--line);margin:0;justify-content:flex-start;position:relative}
+.agentName{font-size:14px;font-weight:600}
+code,.mono{font-family:var(--mono)}
+.status,code{font-size:12px;color:var(--ink-3)}
+.page-actions{margin-left:auto;flex-wrap:wrap}
+#saving{display:inline-flex;align-items:center;gap:7px;font-weight:500;background:var(--sap-soft);color:var(--sap);border-color:transparent}
+#saving[aria-checked=false]{color:var(--ink-2);background:var(--surface-2);border-color:var(--line-strong)}
+#saving:hover{border-color:currentColor}
+#saving i{width:24px;height:14px;border-radius:8px;background:currentColor;padding:2px}
+#saving i:before{content:"";display:block;width:10px;height:10px;border-radius:50%;background:var(--canvas)}
+#saving[aria-checked=true] i:before{transform:translateX(10px)}
+.more{letter-spacing:2px;color:var(--ink-2);padding:4px}
+.shell{margin:16px;flex:1;display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--shell);border-radius:10px;padding:18px 22px;border:1px solid var(--line-strong);font:13px/1.65 var(--mono);overflow:auto;overflow-wrap:anywhere}
+.history{flex:1}
+.history p{margin:0 0 17px;max-width:82ch}
+.history .request{background:var(--surface-2);padding:9px 12px;margin:12px 0 18px;max-width:none;border-radius:3px}
+.history .result{color:var(--ink-2);border-left:1px solid var(--line-strong);margin:0 0 16px 5px;padding-left:16px;font-size:12px}
+.green{color:var(--pass)}.purple{color:var(--branch)}.dim{color:var(--ink-3)}
+.prompt{border-block:1px solid var(--line-strong);padding:11px 0;font-size:15px}
+.prompt input{flex:1;width:0;font:13px/1.6 var(--mono);color:var(--ink);outline:none;border:none;background:none}
+.prompt input::placeholder{color:var(--ink-3)}
+.prompt:focus-within{border-color:var(--branch)}
+.shellfoot{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-3);padding-top:9px}
+.preview{border-top:1px solid var(--line);padding:7px 16px;background:var(--canvas-2);color:var(--ink-2);font-size:12px;gap:7px 14px;flex-wrap:wrap}
+.preview strong{font-weight:600;color:var(--ink)}
+.preview label{white-space:nowrap}.preview select{color:var(--ink)}
+.preview button{font-weight:500;color:var(--branch)}
+#result{font-size:12px;line-height:1.5;color:var(--ink-2);margin:10px 0}
+@media(max-width:1120px){.toolbar code{display:none}}
+@media(max-width:900px){main{grid-template-columns:306px minmax(0,1fr)}.tools{padding-inline:0}.terminal kbd{display:none}.toolbar{gap:6px}.shell{margin:10px;padding:14px}.page-actions{margin-left:0}.toolbar .status{margin-left:auto}}
+@media(max-width:740px){main{display:flex;flex-direction:column}aside{padding:0 10px;gap:0;border-bottom:1px solid var(--line);border-right:none;flex:none}aside .brand,.inbox,.title,.repo,.paused,nav>.other{display:none}.tree,nav{display:flex;gap:4px;margin:0}.tree .session:before,.tree .session:after,.tree small,nav>.session small,.library,.terminal{display:none}.tree .session,.session{font-size:12px;padding:4px;width:auto}.tools{height:38px;border:0;padding:0}.foot{padding:0 0 6px}.detail,.tip{top:100%;bottom:auto;width:min(320px,94vw)}.stage{flex:1}.preview{gap:5px 10px;padding:5px 10px}.preview .instructions{display:none}.shell{font-size:12px}.toolbar{padding:6px 10px}.toolbar .status{font-size:11px}.page-actions{gap:5px}.btn{padding:2px 7px}}
+</style></head>
+<body><main>
+<aside aria-label="Sidebar">
+<div class="brand"><span class="logo"><svg class="logo-mark" xmlns="http://www.w3.org/2000/svg" viewBox="1.2 5.6 29.6 20.8" width="32" height="22" aria-hidden="true"><g fill="none" stroke-width="3" stroke-linecap="round"><path class="lm-mid" stroke="#a99be0" d="M9 16 H23"/><path class="lm-top" stroke="#e8875a" d="M8 16 C11 16 11.5 7.5 16 7.5 C20.5 7.5 21 16 24 16"/><path class="lm-bot" stroke="#34d399" d="M8 16 C11 16 11.5 24.5 16 24.5 C20.5 24.5 21 16 24 16"/><path class="lm-in" stroke="#d7af87" stroke-width="4.8" d="M3.8 16 H9"/><path class="lm-bot" stroke="#34d399" stroke-width="4.8" d="M23 16 H28.2"/></g></svg>brindle</span><span class="spacer"></span><span class="new">＋ New session</span></div>
+<div class="inbox"><svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" fill="none"><path d="M3 13l4-9h10l4 9v7H3zM3 13h5l2 3h4l2-3h5"/></svg>Inbox<span class="spacer"></span><span class="dim">empty</span></div>
+<div class="title">Sessions <span class="count">● 2</span></div>
+<nav aria-label="Session views">
+<div class="repo">brindle</div>
+<button class="session active" data-view="supervisor" aria-current="true"><i class="dot"></i>Agents page redesign <small id="sideModel">Opus 5.5</small></button>
+<div class="tree">
+<button class="session ok" data-view="developer"><i class="dot"></i>developer <small id="workerModel">Gemini</small></button>
+<button class="session" data-view="reviewer"><i class="dot"></i>reviewer <small id="reviewModel">Sonnet 5.5</small></button>
+</div>
+<button class="session other ok" data-view="downloads"><i class="dot"></i>Desktop downloads <small id="otherModel">Opus 5.5</small></button>
+<div class="paused">▸　Paused · 3</div>
+</nav>
+<div id="examples"></div>
+</aside>
+<section class="stage" aria-label="Session">
+<header class="toolbar">
+<span class="agentName" id="agent"></span><code id="identity"></code><span class="status"><i class="dot ok"></i><span id="status">Ready</span></span>
+<div class="page-actions">
+<button class="btn" id="saving" role="switch" aria-label="Token saving for this session" aria-checked="true"><i aria-hidden="true"></i><span id="mode"></span></button>
+<button class="btn" id="pause">Pause</button><span class="more" aria-hidden="true">•••</span>
+</div></header>
+<div class="shell" id="shell"><div class="history" id="history"></div>
+<div id="result" role="status"></div>
+<form class="prompt" id="prompt"><span class="purple">❯</span><input id="command" autocomplete="off" aria-label="Simulate a terminal request" placeholder="Describe your next task"></form>
+<div class="shellfoot"><span id="branch"></span><span class="spacer"></span><span>↵ Enter to submit</span></div>
+</div>
+</section></main>
+<footer class="preview"><strong>Preview</strong><span class="instructions">Sample sessions only. No tasks or messages are sent.</span><span class="spacer"></span>
+<label>Providers <select id="providers"><option>Claude + Agy</option><option>Codex + Agy</option><option>Claude + Codex</option></select></label>
+<label>Theme <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+<button id="simulate">Simulate next task</button><button id="cycle">Simulate quota reset</button><button id="reset">Reset preview</button></footer>
+<script>
+const labels={ok:"On track",warn:"Running low",limit:"Limit reached"};
+const claude={name:"Claude",used:84,state:"warn",reset:"Thu 9:00 AM",out:"Wed 3:00 PM"};
+const agy={name:"Antigravity",used:26,state:"ok",reset:"Tomorrow 9:00 AM"};
+const codex={name:"Codex",used:42,state:"ok",reset:"Tue 3:23 PM"};
+const pairs=[[claude,agy],[codex,{...agy,used:100,state:"limit"}],[claude,codex]];
+const short=p=>p.name==="Antigravity"?"Agy":p.name;
+const dot='<i class="dot" aria-hidden="true"></i>';
+const bar=(pair,i)=>`<section class="example">
+${i?'<div class="subtitle">'+(i===1?"Codex and Antigravity":"Claude and Codex")+'</div>':""}
+<div class="foot"><div class="tools">
+<button class="pill" aria-expanded="false" aria-controls="usage${i}" aria-label="Open Account Usage. ${pair.map(p=>p.name+" "+labels[p.state]+", "+p.used+"% used").join(". ")}">
+<span class="initials">DL</span>
+<span class="names">${pair.map(p=>'<span class="name '+p.state+'">'+dot+short(p)+'</span>').join("")}</span>
+<span class="tip" aria-hidden="true">${pair.map(p=>'<b>'+p.name+'</b> · '+p.used+'% used · '+labels[p.state]+'<br>'+(p.out?'May run out '+p.out+' · ':'')+'Resets '+p.reset).join("<br>")}</span>
+</button>
+<span class="spacer"></span>
+<span class="library" title="Library"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="12" height="14" rx="2"/><path d="M8 3.5h10a2 2 0 0 1 2 2V17 M7.5 12h5 M7.5 16h5"/></svg></span>
+<span class="terminal"><b>&gt;_</b> Terminal <kbd>⌃&#96;</kbd></span></div></div>
+<div id="usage${i}" class="detail" hidden>
+<div class="line"><h2>Account › Usage</h2><button class="close">Close</button></div>
+${pair.map(p=>`<div class="stats ${p.state}"><div class="line"><span>${dot}${p.name}</span>${p.used}% used</div><div class="meter"><i style="width:${p.used}%"></i></div><small>${p.out?"May run out "+p.out:labels[p.state]} · Resets ${p.reset}</small></div>`).join("")}
+</div></section>`;
+
+const $=id=>document.getElementById(id);
+const sessions={
+ supervisor:{id:"24d4cee7",branch:"brindle/session-15",request:"Review the Agents page and simplify the setup for new users.",answer:"I’ll check the agent editor and the model selection rules.",work:"Checked the agent editor and routing rules",detail:"The editor now shows model selection only for pinned agents. The safety check and optional wording suggestions are separate."},
+ developer:{id:"a5dd454e",branch:"design/agent-markdown",request:"Check how Markdown imports handle existing agent names.",answer:"I’ll verify that an import preserves the original name.",work:"Ran the Markdown import checks",detail:"The draft keeps dots, underscores and capitalization. Duplicate names are caught before saving."},
+ reviewer:{id:"93b219aa",branch:"design/agent-review",request:"Review the changes to the agent editor.",answer:"I’ll check what happens when a review is unavailable.",work:"Inspected the save and validation paths",detail:"An unavailable check keeps the draft open. The existing definition stays active."},
+ downloads:{id:"ce6f1632",branch:"desktop/downloads",request:"Make the desktop download match the visitor’s operating system.",answer:"I’ll check how the download page chooses a platform.",work:"Reviewed desktop download options",detail:"The main link now reflects the detected platform. Other installers remain available."}
+};
+let view="supervisor",pair,disabledSessions,paused,history,drafts;
+const root=()=>view==="downloads"?"downloads":"supervisor";
+const worker=()=>view==="developer"||view==="reviewer";
+const mode=()=>disabledSessions.has(root())?"off":"on";
+const low=()=>pair.some(p=>p.state==="warn");
+const model=p=>p.name==="Claude"?"Opus 5.5":p.name==="Codex"?"GPT-6.2 Sol":"Gemini 4";
+function renderMode(){
+ const on=mode()==="on";
+ $("saving").hidden=!low();
+ $("saving").setAttribute("aria-checked",String(on));
+ $("mode").textContent=on?"Token saving on":"Token saving off";
+ $("saving").title="Use token saving for new assignments in this session. Running workers keep their model.";
+}
+function usage(active){
+ const pill=document.querySelector(".pill");
+ pill.setAttribute("aria-expanded",String(active));$("usage0").hidden=!active;
+ if(active){document.querySelector(".close").focus();}
+}
+function sidebar(){
+ $("examples").innerHTML=bar(pair,0);
+ const pill=document.querySelector(".pill");
+ pill.onclick=()=>usage($("usage0").hidden);
+ document.querySelector(".close").onclick=()=>{usage(false);pill.focus();};
+ $("sideModel").textContent=$("otherModel").textContent=model(pair[0]);
+ $("workerModel").textContent=model(pair.find(p=>p.state==="ok")||pair[0]);
+ $("reviewModel").textContent=pair[0]===claude?"Sonnet 5.5":"GPT-6.2 Sol";
+}
+function switchTo(next){
+ if(view)drafts[view]=$("command").value;
+ view=next;usage(false);renderMode();
+ const s=sessions[view];
+ document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-current",String(b.dataset.view===view)));
+ $("agent").textContent=(worker()?view:"brindle")+" · "+(view==="developer"?$("workerModel").textContent:view==="reviewer"?$("reviewModel").textContent:model(pair[0]));
+ $("identity").textContent=s.id;
+ $("branch").textContent="brindle  /  "+s.branch;
+ $("history").innerHTML='<div class="dim">'+(worker()?view:"Supervisor")+' · '+s.branch+'</div><p class="request">❯ '+s.request+'</p><p><span class="green">●</span> '+s.answer+'</p><div class="result"><span class="green">✓</span> '+s.work+'</div><p><span class="green">●</span> '+s.detail+'</p>';
+ for(const entry of history[view])appendEntry(entry);
+ $("result").textContent="";
+ $("command").value=drafts[view]||"";
+ $("command").placeholder=worker()?"Message this worker":"Describe your next task";
+ $("simulate").textContent=worker()?"Simulate follow-up":"Simulate next task";
+ renderPause();
+}
+function appendEntry(entry){
+ const line=document.createElement("p");line.className="request";line.textContent="❯ "+entry.request;
+ const result=document.createElement("p");result.textContent=entry.outcome;result.dataset.routing=entry.routing;
+ $("history").append(line,result);
+}
+function submit(request){
+ if(paused[view]||!request)return;
+ const current=mode();
+ const routing=worker()?"existing":low()&&current==="on"?"saving":"normal";
+ const outcome=worker()?"Follow-up delivered to the existing worker. Its model stays the same.":routing==="saving"?"New assignment · Token saving applied.":"New assignment · Normal model selection applied.";
+ const entry={request,outcome,routing};
+ history[view].push(entry);appendEntry(entry);
+ $("command").value="";$("result").textContent="";
+
+ renderMode();$("shell").scrollTop=$("shell").scrollHeight;
+}
+function renderPause(){
+ const off=!!paused[view];
+ $("status").textContent=off?"Paused":"Ready";
+ $("pause").textContent=off?"Continue":"Pause";
+ $("command").disabled=$("simulate").disabled=off;
+ document.querySelector(".status i").className="dot "+(off?"":"ok");
+}
+function reset(){
+ pair=pairs[$("providers").selectedIndex];disabledSessions=new Set();$("cycle").hidden=!low();$("cycle").textContent="Simulate quota reset";paused={};drafts={};
+ history=Object.fromEntries(Object.keys(sessions).map(key=>[key,[]]));
+ view=null;sidebar();switchTo("supervisor");
+}
+$("pause").onclick=()=>{paused[view]=!paused[view];renderPause();};
+$("saving").onclick=()=>{
+ if(!low())return;
+ if(disabledSessions.has(root()))disabledSessions.delete(root());
+ else disabledSessions.add(root());
+ renderMode();
+ $("result").textContent=(mode()==="on"?"Saving quota for new assignments in this session.":"Using normal model selection in this session until you turn saving on or the quota resets.")+(worker()?" This worker keeps its current model.":"");
+};
+$("cycle").onclick=()=>{
+ const resetNow=low();
+ disabledSessions.clear();
+ pair=resetNow?pair.map(p=>p.state==="warn"?{...p,state:"ok",used:2,out:null,reset:"Next Thursday"}:p):pairs[$("providers").selectedIndex];
+ sidebar();renderMode();
+ $("cycle").textContent=resetNow?"Simulate low quota":"Simulate quota reset";
+ $("result").textContent=resetNow?"Quota reset. Both subscriptions are on track.":"Quota is running low again. Token saving is on.";
+};
+document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>switchTo(b.dataset.view));
+$("prompt").onsubmit=e=>{e.preventDefault();submit($("command").value.trim());};
+$("simulate").onclick=()=>submit($("command").value.trim()||(worker()?"Summarize the results.":"Check the latest changes and run the tests."));
+$("providers").onchange=reset;
+$("reset").onclick=()=>{$("providers").selectedIndex=0;reset();};
+$("theme").onchange=e=>{
+ if(e.target.value==="system")delete document.documentElement.dataset.theme;
+ else document.documentElement.dataset.theme=e.target.value;
+};
+document.addEventListener("click",e=>{
+
+ if(!e.target.closest(".example"))usage(false);
+});
+document.addEventListener("keydown",e=>{
+ if(e.key!=="Escape")return;
+ if(!$("usage0").hidden){usage(false);document.querySelector(".pill").focus();}
+});
+reset();
+</script></body></html>

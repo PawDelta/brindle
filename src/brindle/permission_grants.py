@@ -167,7 +167,8 @@ NETWORK = "network/fetch"
 DEPLOY = "deploy/trigger"
 PACKAGES = "packages/install"
 ORG_GROUPINGS = {**FAMILY_LABELS, UNCHECKED: "unchecked commands", NETWORK: "network fetches",
-                 DEPLOY: "deploys, releases and workflow runs", PACKAGES: "package installs"}
+                 DEPLOY: "deploys, releases and workflow runs", PACKAGES: "package installs",
+                 permissions.ATTACH_FILE: "files a supervisor attaches in Team chat"}
 # program -> the words that make one of its commands a deploy or a workflow
 # trigger, wherever they come in it (aws cloudformation deploy, gcloud run
 # deploy); gh's by its first two words (DEPLOY_GH).
@@ -1074,6 +1075,8 @@ def _in_grouping(group: str, req: Request, rules: list[Rule], checks: list[str] 
                 or any(_installer(op) for op in _readings(req)))
     if group == DEPLOY:
         return any(_deploys(op) for op in _readings(req))
+    if group == permissions.ATTACH_FILE:
+        return req.kind == "other" and req.tool.startswith(permissions.ATTACH_FILE + ":")
     return False
 
 

@@ -6,6 +6,7 @@ import { BLEND_PICTURE } from "../art";
 import { ACCOUNTS } from "../fixtures";
 import { MediaScreen } from "../MediaScreen";
 import { FakeDaemon } from "../../test/fakeDaemon";
+import { holdMediaWrite } from "../../test/mediaSession";
 import { HELD, REPLIES, STORIES } from "./fixtures";
 import { FIXTURE_REVIEW, INITIAL_REVIEW, isOver, shorten, useReview } from "./state";
 import { RepliesStep } from "./steps";
@@ -22,7 +23,7 @@ const heading = () => {
   return h.querySelector("[data-story]")?.getAttribute("data-story") ?? h.textContent;
 };
 
-it("opens the engine draft from Today and approves the revision returned by Save", async () => {
+it.each([false, true])("opens the engine draft and approves the revision returned by Save (failed disconnect during save: %s)", async (disconnectFails) => {
   const daemon = new FakeDaemon({});
   daemon.mediaOn = true;
   daemon.mediaToday.posts = [{ id: "engine-draft", title: "CSV export", body: "CSV export is available.", kind: "text", slots: [{ platform: "x", time: "" }] }];
@@ -35,6 +36,7 @@ it("opens the engine draft from Today and approves the revision returned by Save
   daemon.mediaReviewData.omissions = [
     { id: "omitted", storyId: "engine-story", title: "Export release", platform: "tiktok", reason: "TikTok needs a video." },
   ];
+  const held = disconnectFails ? holdMediaWrite(daemon, "/v1/media/review/drafts/engine-draft/decision", true) : undefined;
   const client = daemon.client();
   const decide = vi.spyOn(client, "decideMediaReviewDraft");
   render(<MediaScreen enabled client={client} view="today" />);
@@ -53,10 +55,33 @@ it("opens the engine draft from Today and approves the revision returned by Save
   expect(screen.getAllByText("@fernhillcoffee", { exact: false }).length).toBeGreaterThan(0);
   fireEvent.change(box, { target: { value: "CSV export supports headers." } });
   click(null, "Approve");
+  if (held) {
+    await held.firstWrite;
+    await held.disconnectAroundReply(client);
+  }
 
   await waitFor(() => expect(decide).toHaveBeenCalledWith("engine-draft", { action: "approve", revision: 4 }));
   expect(decide).toHaveBeenCalledWith("engine-draft", { action: "edit", text: "CSV export supports headers.", revision: 3 });
   expect((await client.mediaReview()).stories).toHaveLength(0);
+});
+
+it.each([false, true])("finishes skipping the story after skipping its email only if the session survives (disconnect fails: %s)", async (disconnectFails) => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  seedDemoEmail(daemon);
+  daemon.mediaReviewData = demoMediaReview();
+  const story = daemon.mediaReviewData.stories[0];
+  const path = `/v1/media/email/drafts/${story.email!.id}/decision`;
+  const { firstWrite, writes, disconnectAroundReply } = holdMediaWrite(daemon, path, disconnectFails);
+  const client = daemon.client();
+  render(<MediaScreen enabled client={client} view="today" />);
+  fireEvent.click(await screen.findByRole("button", { name: /Review/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
+  await firstWrite;
+  await disconnectAroundReply(client);
+
+  if (disconnectFails) expect((await client.mediaReview()).stories.some(({ id }) => id === story.id)).toBe(false);
+  else expect(writes).toEqual([path]);
 });
 
 it("saves a changed link with its scheme, and drops the story's title from a link to another page", async () => {
@@ -341,7 +366,8 @@ it("keeps each network's picture to its own version, and a time chosen in Change
 
   click(null, "Change");
   fireEvent.change(screen.getByLabelText("X date"), { target: { value: "2026-12-18" } });
-  fireEvent.change(screen.getByLabelText("X time"), { target: { value: "17:30" } });
+  click(null, "X time");
+  fireEvent.change(within(screen.getByRole("dialog", { name: "X time" })).getByRole("textbox"), { target: { value: "17:30" } });
   click(null, "Approve");
 
   await waitFor(() => expect(daemon.mediaReviewTimes.has("x-draft")).toBe(true));
@@ -369,7 +395,10 @@ it("keeps what Change decided: leaving and opening the review again shows the ti
   await screen.findByRole("textbox", { name: "Post text for X" });
   click(null, "Change");
   fireEvent.change(screen.getByLabelText("X date"), { target: { value: "2026-12-18" } });
-  fireEvent.change(screen.getByLabelText("X time"), { target: { value: "17:30" } });
+  click(null, "X time");
+  const entry = within(screen.getByRole("dialog", { name: "X time" })).getByRole("textbox");
+  fireEvent.change(entry, { target: { value: "17:30" } });
+  fireEvent.keyDown(entry, { key: "Enter" });
   fireEvent.change(screen.getByLabelText("X account"), { target: { value: "x-second" } });
   // closing Change keeps it, without approving anything
   click(null, "Change");
@@ -382,12 +411,16 @@ it("keeps what Change decided: leaving and opening the review again shows the ti
   await screen.findByRole("textbox", { name: "Post text for X" });
   click(null, "Change");
   expect((screen.getByLabelText("X date") as HTMLInputElement).value).toBe("2026-12-18");
-  expect((screen.getByLabelText("X time") as HTMLInputElement).value).toBe("17:30");
   expect((screen.getByLabelText("X account") as HTMLSelectElement).value).toBe("x-second");
+  click(null, "X time");
+  const reopened = within(screen.getByRole("dialog", { name: "X time" })).getByRole("textbox") as HTMLInputElement;
+  const expected = new Date("2026-12-18T17:30");
+  expect(reopened.value).toBe(expected.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+  fireEvent.keyDown(reopened, { key: "Escape" });
 
   click(null, "Approve");
   await waitFor(() => expect(daemon.mediaReviewTimes.has("x-draft")).toBe(true));
-  expect(new Date(daemon.mediaReviewTimes.get("x-draft")!).getTime()).toBe(new Date("2026-12-18T17:30").getTime());
+  expect(new Date(daemon.mediaReviewTimes.get("x-draft")!).getTime()).toBe(expected.getTime());
 });
 
 it("a network switched off in Change is skipped without its words being sent, so the others can be approved", async () => {
@@ -459,7 +492,7 @@ it("opens a story with a tab per platform, fitted to each, and approving it move
   expect(document.querySelector("[data-avatar=account]")!.textContent).toBe(ACCOUNTS[0].name[0]);
   // with the picture it was drafted with, and Ask Media to change it under it
   expect(document.querySelector("[data-media-item=image]")).not.toBeNull();
-  expect(screen.getByRole("textbox", { name: "Ask Media to change it" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Ask Encore to change it" })).toBeTruthy();
   expect(within(screen.getByRole("group", { name: "Suggestions" })).getAllByRole("button")).toHaveLength(3);
   // the link the words end with is drawn as its card, not left in the words
   expect(document.querySelector("[data-link-card]")).not.toBeNull();

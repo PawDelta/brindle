@@ -105,7 +105,7 @@ export function ReviewSheet({ client, root, readiness, state, onClose, openUrl =
   const subtitle = diff ? (
     <>
       <span>
-        {files.length} {files.length === 1 ? "file" : "files"} · <span className="text-pass">+{added}</span> <span className="text-sap">−{removed}</span>
+        {files.length} {files.length === 1 ? "file" : "files"} · <span className="text-pass">+{added}</span> <span className="text-fail">−{removed}</span>
       </span>
       <span className={`${mono} min-w-0 break-all`}>· {diff.branch} → {diff.base}</span>
       {step === "diff" && (
@@ -123,9 +123,9 @@ export function ReviewSheet({ client, root, readiness, state, onClose, openUrl =
   return (
     <Sheet label="Review & open PR" title={title} subtitle={subtitle} onClose={onClose} wide={step === "diff"} fixed={fixed} testId="review-sheet" footer={step === "pr" ? undefined : <DiffFooter onOpen={() => setStep("pr")} />}>
       {opened && (
-        <p className="flex flex-wrap items-center gap-s1 rounded-md bg-pass-soft px-s2 py-s1 text-sm text-ink" data-testid="pr-opened">
+        <p className="flex flex-wrap items-center gap-s1 rounded-md bg-here-block px-s2 py-s1 text-sm text-ink" data-testid="pr-opened">
           <span className="font-medium text-pass">✓ The PR is open.</span>
-          <a className="min-w-0 break-all text-pass underline" href={opened.url} onClick={(e) => (e.preventDefault(), void openUrl(opened.url))}>
+          <a className="min-w-0 break-all text-ink underline" href={opened.url} onClick={(e) => (e.preventDefault(), void openUrl(opened.url))}>
             {opened.url}
           </a>
           {opened.unpushed > 0 ? (
@@ -143,7 +143,7 @@ export function ReviewSheet({ client, root, readiness, state, onClose, openUrl =
         </p>
       )}
       {push.job?.status === "failed" && (
-        <p className="text-sm text-sap" role="alert">
+        <p className="text-sm text-fail" role="alert">
           {push.job.error}
         </p>
       )}
@@ -266,14 +266,14 @@ function PrStep({ client, root, diff, openUrl, onClose }: { client: DaemonClient
         open as a draft
       </label>
       {job.job?.status === "failed" && (
-        <p className="text-sm text-sap" role="alert">
+        <p className="text-sm text-fail" role="alert">
           {job.job.error}
         </p>
       )}
       {url && (
-        <p className="flex flex-wrap items-center gap-s1 rounded-md bg-pass-soft px-s2 py-s1 text-sm" data-testid="pr-opened">
+        <p className="flex flex-wrap items-center gap-s1 rounded-md bg-here-block px-s2 py-s1 text-sm" data-testid="pr-opened">
           <span className="font-medium text-pass">✓ Opened.</span>
-          <a className="text-pass underline" href={url} onClick={(e) => (e.preventDefault(), void openUrl(url))}>
+          <a className="text-ink underline" href={url} onClick={(e) => (e.preventDefault(), void openUrl(url))}>
             {url}
           </a>
         </p>

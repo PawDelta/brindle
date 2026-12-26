@@ -4,7 +4,6 @@
 
 import type { Plan, PlanAnchor, PlanChange, SharedDesign } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
-import { libraryChanged } from "../../../store/libraryReader";
 import type { ShareLinkDesignClient, SharedDesignClient } from "./client";
 import type { PlanReaderClient } from "./readerClient";
 import type { SharePeopleTarget } from "./SharePanel";
@@ -21,6 +20,8 @@ export interface DocSource<P extends Plan = Plan> {
   history?: HistoryClient;
   restore?(rev: number, from: number): Promise<P>;
   people?: SharePeopleTarget;
+  /* Consume the first scope share when its review gate opens, even if the panel has closed. */
+  takeFirstScopeSync?(): Promise<boolean> | undefined;
   read(): Promise<P>;
   comment(rev: number, anchor: PlanAnchor, text: string, question: boolean, submissionId?: string): Promise<P>;
   requestChanges?(rev: number, anchor: PlanAnchor, text: string, submissionId?: string): Promise<P>;
@@ -36,15 +37,30 @@ export interface DocSource<P extends Plan = Plan> {
     remove(rev: number, answer: string): Promise<P>;
   };
   /* Reviewing someone else's design: this person's own sign-off. */
-  signOff?(rev: number, version?: number): Promise<P>;
+  signOff?(rev: number, version?: number, submissionId?: string): Promise<P>;
   /* Whether a failed read means this person can no longer open the doc, so it leaves the screen. */
   lost?(e: unknown): boolean;
 }
 
+/* The daemon can acknowledge a write before it can supply a fresh design. */
+export function planAfterWrite(plan: Plan, result: Plan, viewer?: string | null): Plan | null {
+  if (result.id !== plan.id || (viewer && "me" in result && result.me !== viewer)) return null;
+  if (result.rev !== undefined) return result;
+  return viewer && "me" in result && result.me === viewer && Array.isArray(result.outbox)
+    ? { ...plan, outbox: result.outbox }
+    : null;
+}
+
 export function planSource(client: PlanReaderClient, id: string): DocSource {
+  let firstScopeSync: Promise<boolean> | undefined;
   return {
     id,
     repliesReach: true,
+    takeFirstScopeSync: () => {
+      const pending = firstScopeSync;
+      firstScopeSync = undefined;
+      return pending;
+    },
     people: client.libraryPeople && client.planAccess && client.invitePlanPerson && client.setPlanPersonAccess && client.setPlanPersonSignOff
       && client.removePlanPerson && client.removePlanScope ? {
       members: () => client.libraryPeople!(),
@@ -58,10 +74,10 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
       signOff: (sub, must) => client.setPlanPersonSignOff!(id, sub, must),
       revoke: (sub) => client.removePlanPerson!(id, sub),
       revokeScope: (scope) => client.removePlanScope!(id, scope),
-      shareScope: client.sharePlan && (async (scope, access, onlyIfExists) => {
-        const plan = await client.sharePlan!(id, scope, undefined, access, onlyIfExists);
-        libraryChanged();
-        return plan;
+      shareScope: client.sharePlan && ((scope, access, onlyIfExists, includeAccess) => {
+        const request = client.sharePlan!(id, scope, undefined, access, onlyIfExists, includeAccess);
+        firstScopeSync = includeAccess ? request.then(reply => !!reply.gate && "access" in reply, () => false) : undefined;
+        return request;
       }),
       stopAll: client.unsharePlan && (() => client.unsharePlan!(id)),
       invites: client.planInvites && (() => client.planInvites!(id)),
@@ -90,6 +106,13 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
 /* Refused outright, signed out, or the org's key revoked: the Library won't show it any more. */
 const accessGone = (e: unknown) => e instanceof DaemonError && ([401, 402, 403, 404].includes(e.status) || e.code === "key_unavailable");
 
+export function sharedPlanUnavailable(error: unknown): string | null {
+  if (!(error instanceof DaemonError)) return null;
+  if (error.status === 403 && error.code !== "not_entitled") return "This plan isn't shared with you.";
+  if (error.status === 404) return "This plan isn't shared with you, or it was deleted.";
+  return null;
+}
+
 /* A design opened from its share link (lib/deeplink.ts): read through the link, as the web page reads it,
    and read only. Its id is the daemon's (a hash of the token, never the token). */
 export function linkSource(client: ShareLinkDesignClient, token: string, id: string): DocSource<SharedDesign> {
@@ -106,7 +129,9 @@ export function linkSource(client: ShareLinkDesignClient, token: string, id: str
   };
 }
 
-export function sharedSource(client: SharedDesignClient, id: string, repo?: string,
+type SharedSourceClient = Omit<SharedDesignClient, "libraryPeople"> & Partial<Pick<SharedDesignClient, "libraryPeople">>;
+
+export function sharedSource(client: SharedSourceClient, id: string, repo?: string,
                              sending?: (item: Delivery | null) => void): DocSource<SharedDesign> {
   const send = async (tail: string, body: Record<string, unknown>, submissionId?: string) => {
     const payload = repo ? { ...body, repo } : body;
@@ -124,9 +149,9 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
   return {
     id,
     replyQuestions: true,
-    people: client.designAccess && client.inviteDesignPerson && client.setDesignPersonAccess && client.setDesignPersonSignOff
+    people: client.libraryPeople && client.designAccess && client.inviteDesignPerson && client.setDesignPersonAccess && client.setDesignPersonSignOff
       && client.removeDesignPerson && client.removeDesignScope ? {
-      members: () => client.libraryPeople(repo),
+      members: () => client.libraryPeople!(repo),
       access: () => client.designAccess!(id, repo),
       invite: (sub, access, signOff) => client.inviteDesignPerson!(id, sub, access, signOff, repo),
       change: (sub, access) => client.setDesignPersonAccess!(id, sub, access, repo),
@@ -152,7 +177,7 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
       edit: (rev, answer, text) => send(`answers/${encodeURIComponent(answer)}`, { rev, text }),
       remove: (rev, answer) => send(`answers/${encodeURIComponent(answer)}`, { rev, remove: true }),
     },
-    signOff: (rev, version) => send("sign-offs", { rev, ...(version === undefined ? {} : { version }) }),
+    signOff: (rev, version, submissionId) => send("sign-offs", { rev, ...(version === undefined ? {} : { version }) }, submissionId),
     lost: accessGone,
   };
 }

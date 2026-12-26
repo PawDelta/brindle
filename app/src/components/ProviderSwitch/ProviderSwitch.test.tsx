@@ -71,7 +71,7 @@ describe("ProviderSwitchCard", () => {
       </>;
     }
     render(<Notice />);
-    expect(screen.getByText("Switched to Codex · Claude was out of quota, back at 9:00am")).toBeTruthy();
+    expect(screen.getByText("Switched to Codex · Claude’s limit resets at 9:00am")).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Switch back now" })));
     expect(screen.getByLabelText("Current provider").textContent).toBe("claude");
@@ -111,7 +111,9 @@ describe("ProviderSwitchCard", () => {
       { daemon: true, sessions: true, providers: true }));
     const first = settings();
     const select = await screen.findByRole("combobox", { name: "When quota runs out" });
-    await waitFor(() => expect((select as HTMLSelectElement).value).toBe("auto"));
+    // The select shows "auto" while it loads, so wait until the loaded value enables it.
+    await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
+    expect((select as HTMLSelectElement).value).toBe("auto");
     expect(within(select).getByRole("option", { selected: true }).textContent).toBe("Switch automatically");
     fireEvent.change(select, { target: { value: "ask" } });
     await waitFor(() => expect(quotaSwitch).toBe("ask"));
@@ -147,6 +149,13 @@ describe("ProviderSwitchCard", () => {
     await finish();
     const notice = offerOf(item("provider_switch_back", "notice: claude → codex · 03:00 · 2 sessions: x, y"));
     expect([notice.fromProvider, notice.toProvider, notice.resetAt, notice.sessions]).toEqual(["claude", "codex", "03:00", ["x", "y"]]);
+  });
+
+  it("marks only the target that bills per token, on an offer and on a notice's way back", () => {
+    setup(item("provider_switch", "claude → codex+opencode · billed per token: opencode · 2 sessions: a → codex, b → opencode"));
+    expect(screen.getByTestId("provider-switch").dataset.billed).toBe("opencode");
+    const notice = offerOf(item("provider_switch_back", "notice: opencode → claude · 03:00 · billed per token: opencode"));
+    expect([notice.toProvider, notice.resetAt, notice.billed]).toEqual(["claude", "03:00", ["opencode"]]);
   });
 
   it("Not now declines, and the switch-back offer names the provider with quota again", async () => {

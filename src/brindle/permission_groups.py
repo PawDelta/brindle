@@ -56,6 +56,14 @@ PRESET_OVERRIDES: dict[str, dict[str, str]] = {
                    "git/readonly": "allow", "git/commit": "allow"},
     "standard": {"shell/readonly": "allow", "git/readonly": "allow"},
     "secure": {},
+    # The restricted session preset (permissions.SESSION_PRESETS, spec.md 5.12), over "ask": reads,
+    # commands that only read and local git run (git/commit's merge, fetch and pull are on the
+    # preset's never list, settled first), and what that list names is denied here too, for what
+    # a rule's pattern misses.
+    "restricted": {"files/read": "deny", "files/write-outside": "deny", "shell/readonly": "allow",
+                   "shell/install": "deny", "git/readonly": "allow", "git/commit": "allow", "git/push-feature": "deny",
+                   "git/push-protected": "deny", "network/fetch": "deny", "network/search": "deny",
+                   "mcp/other": "deny"},
 }
 
 # Programs that build, lint or test a project (the presets' everyday commands, and no
@@ -93,6 +101,7 @@ def table(baseline: str, overrides: dict[str, str] | None = None) -> dict[str, d
 
 
 def preset_groups(name: str) -> dict[str, dict]:
+    """A preset's capability groups: one of permissions.PRESETS, or a session preset (SESSION_PRESETS)."""
     return table(permissions.preset_unmatched(name), PRESET_OVERRIDES.get(name))
 
 

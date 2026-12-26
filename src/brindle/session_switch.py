@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import TypedDict
 
 from brindle.db import DB, PERSON_SENDER, Agent, Workspace
+from brindle.profiles import reading_for_routing
 
 
 class Target(TypedDict):
@@ -70,6 +71,24 @@ LAUNCH_BILLING = "provider-switch-launch-billing"
 HANDOVER_OWNER = "provider-switch-handover-owner"
 ABANDONED_STAGE = "provider-switch-abandoned-stage"
 RESUME_MEMBERS = "provider-switch-resume-members"
+
+
+def leaving(db: DB, root_id: str) -> bool:
+    """Whether a provider switch, quota or manual, is replacing this
+    supervisor now: chat is queued for whoever it leaves, not typed to it. A
+    manual claim counts only while its switch runs, which holds the lock: one
+    whose process died before the pause leaves the supervisor at work."""
+    from brindle import provider_switch
+
+    if db.quota_switching(root_id):
+        return True
+    if db.conn.execute("SELECT 1 FROM session_switches WHERE root_id=? AND state='switching'", (root_id,)).fetchone() is None:
+        return False
+    try:
+        with provider_switch.switch_lock(db, root_id, wait=False):
+            return False
+    except BlockingIOError:
+        return True
 
 
 def _pause_tree(db: DB, root: Agent) -> None:
@@ -138,11 +157,12 @@ def _paid_workers(db: DB, root_id: str, provider: str) -> set[str] | None:
     return paid
 
 
+# Its own read, never a caller's: the claim computes this again to see what changed since the preview.
+@reading_for_routing()
 def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
              selected: str | None = None, recovery: bool = False) -> list[tuple[Target, set[str], ApprovedBilling]]:
     from brindle import (
-        agents, autopilot, cloud_login, pane_auth, preflight, provider_health, provider_homes, provider_switch,
-        providers, quota,
+        agents, cloud_login, pane_auth, preflight, provider_homes, provider_switch, providers, quota,
     )
 
     cfg, gate, allowed = provider_switch.target_policy(ws.repo_root)
@@ -165,8 +185,7 @@ def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
         agent = root if current else replace(root, id="", profile=profile.name, agent=None,
                                              provider=provider, config_home=home)
         with provider_homes.using(provider, home), agents.reading_launch_environment():
-            model = gate.access.launch_model(
-                provider, autopilot.effective_profile_model(profile, ws.repo_root) or None)
+            model = provider_switch.target_model(profile, ws, gate)
             if not provider_switch.target_model_allowed(profile, model, ws.repo_root, cfg, gate):
                 continue
             env, org_key, denied = agents.launch_identity(agent, ws, profile, gate.managed)
@@ -180,7 +199,7 @@ def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
             per_token = _per_token(provider, profile, ws, billing_env, org_key)
             q = None if per_token else quota.get(provider, now=now, **route)
             window = quota.fullest(q, now=now) if q else None
-            health = provider_health.limit(provider, model, now=now, **route)
+            health = provider_switch._switch_health(provider, model, now=now, **route)
         installed = not any(not isinstance(item, preflight.Item) or item.kind == "off"
                             or item.id == f"{provider}.install" for item in blockers)
         signed_in = installed and not key_problem and not any(item.kind in ("signin", "key") for item in blockers)
@@ -244,6 +263,7 @@ def targets(db: DB, root_id: str, now: float) -> list[Target]:
     if claim := _resume_claim(db, root_id):
         return [_recovery_choice(db, claim, now)[0]]
     check_ready_to_resume(db, root_id)
+    check_may_move(db, root_id)
     root, ws = provider_switch.switch_source(db, root_id, allow_paused=True)
     return [target for target, _, _ in _targets(db, root, ws, now)]
 
@@ -569,9 +589,28 @@ def check_ready_to_resume(db: DB, root_id: str) -> None:
         raise agents.AgentError(f"Session {root_id} moved its work to session {destination}.")
 
 
+def stays(db: DB, root_id: str) -> bool:
+    """Whether the session was started from an accepted work request: its permission limits and the owner's
+    Stop are held by the session they were given to, so its work never moves to another supervisor, nor
+    another session's to it. Its limits are set before it launches, the request's mark just after."""
+    from brindle import agents
+    from brindle.pro import session_log
+
+    return db.mark(root_id, session_log.REQUEST_MARK) is not None or agents.under_session_preset(db, root_id)
+
+
+def check_may_move(db: DB, root_id: str) -> None:
+    from brindle import agents
+
+    if stays(db, root_id):
+        raise agents.AgentError("This session works on a request accepted in Team chat, so it stays with the "
+                                "supervisor its permission limits were set for. It can't switch provider or be handed over.")
+
+
 def check_transfer_source(db: DB, old_id: str, *, staging: bool = False, successor: str | None = None):
     from brindle import agents, sessions
 
+    check_may_move(db, old_id)
     check_incoming_claim(db, old_id)
     ap = db.get_autopilot(old_id)
     if db.mark(old_id, sessions.TRANSFERRED_TO) or (ap and sessions.handed_away(ap)):
@@ -637,6 +676,8 @@ def check_transfer_target(db: DB, old_id: str, new: Agent) -> None:
     from brindle import agents, identity_lock, provider_switch
 
     claim = check_transfer_source(db, old_id, successor=new.id)
+    if stays(db, new.id):
+        raise agents.AgentError(f"{new.id} works on a request accepted in Team chat and takes no other session's work")
     if claim:
         _ensure_source_owner(claim)
     outgoing = db.conn.execute("SELECT 1 FROM session_switches WHERE root_id=? UNION ALL "
@@ -766,7 +807,8 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
         source = (root.provider, root.profile, root.config_home, ws)
         if (live.provider, live.profile, live.config_home, live_ws) != source:
             raise agents.AgentError("the session changed while checking the target provider")
-        with db.tx() as c:
+        # A message being typed to the source goes in first, as at a quota switch's claim.
+        with agents.delivery_lock(root_id), db.tx() as c:
             if row is not None:
                 _release_untransferred(db, row, now)
             check_transfer_source(db, root_id)
@@ -799,6 +841,7 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                 c.execute("DELETE FROM session_switches WHERE root_id=? AND new_root_id IS NULL "
                           "AND source_owner IS NULL", (root_id,))
                 c.execute("UPDATE session_switches SET state='failed' WHERE root_id=? AND state='switching'", (root_id,))
+            provider_switch.release_held(db, root_id)   # it may not have been paused yet
             raise
         return _complete(db, live.id, new)
 

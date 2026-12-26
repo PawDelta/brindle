@@ -15,7 +15,7 @@ import unicodedata
 from pathlib import Path
 from typing import Callable
 
-from brindle import git, permissions, providers, safe_dir
+from brindle import chat_storage, git, permissions, providers, safe_dir
 from brindle.service.errors import ServiceError
 
 MAX_BYTES = 10 * 1024 * 1024
@@ -84,6 +84,8 @@ def _path_key(path: str | Path) -> str:
 
 
 def _denied(path: Path, worktree: Path) -> bool:
+    if chat_storage.protected(path):
+        return True
     key = _path_key(path)
     if any(fnmatch.fnmatchcase(key, _path_key(os.path.expanduser(rule.match)))
            for rule in permissions.CREDENTIAL_DENIES if rule.kind == "read"):
@@ -194,7 +196,7 @@ def attach(worktree: str, provider: providers.Provider, body: dict,
                 source = Path(os.path.abspath(os.path.expanduser(body["path"])))
                 rewritten = _system_path(source)
                 if _denied(source, root) or _denied(rewritten, root):
-                    raise ServiceError("forbidden", f"{name} is a credential file and cannot be attached.", 403)
+                    raise ServiceError("forbidden", f"{name} is protected and cannot be attached.", 403)
                 data = _read_file(rewritten, name)
             else:
                 data = decode_clipboard(name, body["data_base64"])

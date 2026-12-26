@@ -1,15 +1,17 @@
-/* The merged sidebar (design/options-v2/M3b-multi's layout, with
-   design/options-v3/C2b-inbox-only's one entry for what needs a person):
-   brindle's whole layer in one column beside the provider's session. From
-   the top: the logo (and New session); "Inbox · N", the one place anything
-   about attention shows in the sidebar (the Inbox page, in the main area,
-   is where it is read and answered); the selected session's context
-   (SessionContext: its goal with milestones, progress and checks, and the
-   one lifecycle that carries its PR step); a handle that drags the split between them (kept in
-   localStorage); then "Sessions": every open session grouped by repo, each
-   row its short goal, model and status word, a root dot that folds its
-   workers, and a close ("✕", on hover or focus; "Done · Close", always
-   there, once its goal is Done or, with no goal, all in it is at rest)
+/* The sidebar: brindle's whole layer beside the provider's session, as a
+   rail of places, the panel of the one picked, and a foot under both.
+   In the rail, the logo; Inbox, the one place anything about attention
+   shows in the sidebar (the Inbox page, in the main area, is where it is
+   read and answered); Chat and Sessions, which show their list in the
+   panel and leave the page as it is; and the Library. In Chat's panel, its
+   channels and direct messages. In Sessions', New session; the selected
+   session's context (SessionContext: its goal with milestones, progress
+   and checks, and the one lifecycle that carries its PR step); a handle
+   that drags the split between them (kept in localStorage); then every
+   open session grouped by repo, each
+   row its short goal and status word ("Done" once its goal is, or, with no
+   goal, all in it is at rest; its model is in the tooltip), one mark for the whole
+   session, its workers always listed under it, and a close ("✕", on hover or focus)
    that closes the session in one click, nothing asked, the row just
    going; its workers connected by tree lines in compact rows (the mockup's dot vocabulary
    for the CLI's statuses: branch at work, sap waiting, pass done, quiet
@@ -20,21 +22,28 @@
    session stays listed under it). Clicking a session opens its
    provider session on the supervisor; clicking an agent opens the session
    on that agent. Keys, as in the CLI: ↑ ↓ (or j k) move, Enter opens, ⌘1-9
-   jump to a session, ⌘N starts one, ⌘L opens the Library. At the foot, the profile pill combines
-   initials and usage and opens Account › Usage; the Library button and the terminal switch sit
-   beside it. Open, the Library takes this column for its own navigation (LibraryRail), as
-   Settings does (SettingsRail), each with "← Sessions". Updates live in the Inbox and Settings › About. There is no right-hand panel: this is
-   where brindle's layer lives. The site's surfaces, purple (branch) only
-   as the accent (styles.css .side-*). */
+   jump to a session, ⌘N starts one, ⌘L opens the Library. At the foot, one quiet row: the profile pill
+   (photo or initials, and the person's name) opens Account › Usage, a "Paused" tag shows while notifications
+   are paused, and the terminal switch and Settings sit at its far end. The open session's plan usage is in
+   the session's header (SessionHeader/SessionUsage), not here. Open, the Library takes the panel for its own navigation (LibraryRail), as
+   Settings does (SettingsRail), each with "← Sessions". A narrow window has no panel: a place opens
+   its list over the page. Updates live in the Inbox and Settings › About. There is no right-hand panel: this is
+   where brindle's layer lives. The sidebar uses the app's selected-row tint
+   and ink focus ring (styles.css .side-*). */
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
-import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
-import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
-import { GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
+import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
+import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
+import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
+import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
+import { FOOT_TOOL, TIP } from "./ui";
+import { usageRoute } from "./SessionHeader/SessionUsage";
 import { useMediaEnabled } from "../media/enabled";
+import { useDismiss } from "../media/useDismiss";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
 import { useLibraryDocs } from "./useLibraryDocs";
@@ -42,27 +51,34 @@ import { useLibraryChanges } from "../store/libraryReader";
 import { docQueue, stageCounts } from "../screens/Library/libraryStages";
 import { ProfilePhotoSheet } from "./ProfilePhoto";
 import { AccountAvatar, SettingsRail } from "./SettingsRail";
-import { pruneShown, seenKey } from "../screens/Inbox/items";
+import { pruneAside, pruneShown, seenKey } from "../screens/Inbox/items";
 import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
+import { useSessionPrivacy } from "../screens/Session/privacy";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
-import { subscribeInboxAttention, teamNews, waitingCount } from "../store/appUpdates";
-import { cliStatus, formatAge, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
-import { planWindows, providerName, WARN } from "../screens/Account/usage";
+import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
+import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
+import { cliStatus, formatAge, isFinished, isPastWorker, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
 import { useSessions } from "../store/sessions";
-import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
+import { chatDraftKey, convMark } from "../store/chat";
+import { chatListed, chatServed } from "../store/chatAccount";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
+import { PersonAvatar } from "./PersonAvatar";
+import { ProductSwitch } from "./ProductSwitch";
 import { Preflight } from "./Preflight";
+import { NewMessage } from "../screens/Chat/NewMessage";
+import { convTitle, useDirectPeople } from "../screens/Chat/sidebarPeople";
+import { OutsideRow, OutsideSessions } from "../screens/Chat/OutsideSessions";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
 export interface SidebarProps {
   onBackFromSettings?(): void;
-  /* The foot's Library button and ⌘L: opens the Library, or from it, goes back (the app's own;
+  /* The rail's Library button and ⌘L: opens the Library, or from it, goes back (the app's own;
      without one the button opens the Library and goes back as "← Sessions" does). */
   onToggleLibrary?(): void;
   /* What the open Library holds, for its navigation's counts. */
@@ -75,36 +91,9 @@ export interface SidebarProps {
   openUrl?: OpenUrl;
 }
 
-/* The reset day only matters once the weekly window is close to full. */
-const RESET_SHOWN_FROM = 80;
-
-const mostUsed = (readings: WeeklyReading[]) =>
-  readings.reduce<WeeklyReading | undefined>((highest, reading) => !highest || reading.used > highest.used ? reading : highest, undefined);
-
-/* Each click is its own request, so a second one with Account open scrolls back to Usage. */
-let usageAsks = 0;
-/* No reading is not a fault: a new user has none yet, and the first load may still be out.
-   Only a failed load says "unavailable"; otherwise a neutral "Usage" opens the same page. */
-function UsageReading({ reading, warning, failed, checking }: { reading?: WeeklyReading; warning: boolean; failed: boolean; checking: boolean }) {
-  return (
-    <span
-      className={`min-w-0 truncate font-mono text-[11.5px] ${warning ? "text-sap" : "text-ink-3"}`}
-      data-testid="profile-usage"
-      data-provider={reading?.provider}
-      data-state={reading ? "reading" : checking ? "checking" : failed ? "failed" : "none"}
-    >
-      {reading ? (
-        <>
-          <span>{providerName(reading.provider)}</span>
-          {" "}{Math.round(reading.used)}%
-          {reading.resetsAt != null && reading.used >= RESET_SHOWN_FROM && <> · {new Date(reading.resetsAt * 1000).toLocaleDateString("en-US", { weekday: "short" })}</>}
-        </>
-      ) : checking ? "Checking usage…" : failed ? "Usage unavailable" : "Usage"}
-    </span>
-  );
-}
-
-function AccountButton({ route, navigate, reading, warning, failed, checking }: Pick<SidebarProps, "route" | "navigate"> & { reading?: WeeklyReading; warning: boolean; failed: boolean; checking: boolean }) {
+/* The foot's identity: the person's photo or initials and their name in one thin-edged pill, which opens
+   Account. Under the rail alone (a narrow window) it is the avatar, the name in its tooltip. */
+function AccountPill({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const client = useContext(DaemonContext);
   const store = useStore();
   const connection = useAppState((s) => s.connection);
@@ -122,51 +111,114 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
     }
     return () => { current = false; };
   }, [client, connection, store]);
-  const name = account?.signed_in ? account.name?.trim() : "";
-  const email = account?.signed_in ? account.email?.trim() : "";
+  // Nothing is said until the account is read: "Sign in" must not flash at someone who is signed in.
+  const name = !account ? "" : account.signed_in ? account.name?.trim() || account.email?.trim() || "Signed in" : "Sign in";
   const [editing, setEditing] = useState(false);
   // The avatar is its own button laid over the pill's (a button can't hold one): it opens the photo's
-  // sheet, the rest of the pill goes on to Usage.
+  // sheet, the rest goes on to Account › Usage.
   return (
     <>
-      <button
-        type="button"
-        aria-label="Open Account › Usage"
-        data-testid="profile-pill"
-        data-walkthrough="profile"
-        aria-current={settingsTab(route) ? "page" : undefined}
-        title={account?.signed_in ? name || email || "Signed in" : "Sign in"}
-        className="relative flex min-w-0 items-center gap-2 rounded-full border border-line py-0.5 pl-0.5 pr-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-branch"
-        onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}
-      >
-        <AccountAvatar />
-        {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-6 top-0 size-1.5 rounded-full bg-sap ring-2 ring-canvas-2" />}
-        <UsageReading reading={reading} warning={warning} failed={failed} checking={checking} />
-      </button>
-      <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-[3px] top-1/2 size-7 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-branch" onClick={() => setEditing(true)} />
+      <span className="relative flex min-w-0">
+        <button
+          type="button"
+          aria-label={name ? `Open Account Usage, ${name}` : "Open Account Usage"}
+          data-testid="profile-pill"
+          data-walkthrough="profile"
+          aria-current={settingsTab(route) ? "page" : undefined}
+          title={name || undefined}
+          className="flex h-8 min-w-0 items-center gap-2 rounded-full border border-line p-[3px] text-ink-2 hover:border-line-strong hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink @[200px]/foot:pr-3"
+          onClick={() => navigate(usageRoute())}
+        >
+          <AccountAvatar small />
+          {name && <span className="hidden min-w-0 truncate text-[12.5px] @[200px]/foot:block" data-testid="profile-name">{name}</span>}
+        </button>
+        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 size-6 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
+      </span>
       {editing && client && <ProfilePhotoSheet client={client} onClose={() => setEditing(false)} />}
     </>
   );
 }
 
-/* The foot's Library button (icon only): beside the terminal
-   switch on every screen, a dot while designs wait on the person, and on (green) while the
-   Library is open. Pressed again, or ⌘L, it goes back to where the person was. */
-function LibraryButton({ open, waiting, onToggle }: { open: boolean; waiting: number; onToggle(): void }) {
-  const needs = waiting > 0 ? `${waiting} need${waiting === 1 ? "s" : ""} you` : null;
+/* The foot's "Paused" tag, after the pill, only while notifications are paused (`pause_until` in the future). */
+function PauseMarker() {
+  const pausedUntil = useAppState((s) => s.chat.me?.pause_until ?? null);
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    if (!pausedUntil) return;
+    const left = pausedUntil * 1000 - Date.now();
+    if (left <= 0) return;
+    // Nothing else re-renders an idle app at expiry, so the marker would stay: re-render then.
+    const id = setTimeout(() => rerender((n) => n + 1), left + 50);
+    return () => clearTimeout(id);
+  }, [pausedUntil]);
+  if (!pausedUntil || pausedUntil * 1000 <= Date.now()) return null;
   return (
-    <button
-      type="button"
-      className={`relative inline-flex h-5 w-[26px] flex-none items-center justify-center rounded-md border ${open ? "border-pass/45 bg-pass-soft text-pass" : "border-line text-ink-3 hover:border-ink-3 hover:text-ink"}`}
-      aria-label={needs ? `Library, ${needs}` : "Library"}
-      aria-pressed={open}
-      title={`Library${needs ? ` · ${needs}` : ""} (⌘L)`}
-      data-testid="library-button"
-      onClick={onToggle}
-    >
-      <LibraryIcon size={14} />
-      {needs && <span className="absolute right-0.5 top-0.5 size-[7px] rounded-full bg-branch ring-2 ring-canvas-2" data-testid="library-dot" aria-hidden />}
+    <span className="inline-flex h-[22px] flex-none items-center gap-1 text-[11.5px] text-ink-3 @[200px]/foot:ml-1.5" data-paused role="img" title="Notifications are paused. Turn this off in Settings." aria-label="Notifications are paused">
+      <PausedBellIcon size={14} />
+      <span className="hidden @[200px]/foot:inline">Paused</span>
+    </span>
+  );
+}
+
+/* The rail's places. Inbox and Library open their pages; Chat and Sessions show their list in the
+   panel and leave the page as it is. */
+type Place = "inbox" | "chat" | "sessions" | "library";
+type List = "chat" | "sessions";
+
+/* The window's width under which the lists leave the page's side; styles.css folds `.side-panel` at the same one. */
+const LISTS_FOLD = 860;
+
+/* The place a route belongs to; null for Settings (none is on), undefined for a page that is no place's
+   (a design, a link), which leaves the rail as it was. */
+function placeOf(route: Route): Place | null | undefined {
+  if (inProfileRail(route)) return null;
+  if (inLibrary(route)) return "library";
+  switch (route.screen) {
+    case "inbox": return "inbox";
+    case "chat": case "channels": case "chat-request": return "chat";
+    case "session": case "new": return "sessions";
+    default: return undefined;
+  }
+}
+
+/* A count at a place's top right; the exact one is in the place's name. */
+const capped = (n: number) => (n > 99 ? "99+" : String(n));
+
+/* One place in the rail: its icon, and its name in a tooltip beside it. The tooltip comes with the pointer or the
+   keyboard's focus, and a press sends it off the list that opens there: only a new arrival brings it back. */
+function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark, onClick, ...rest }: { place: Place; label: string; icon: ReactNode; on: boolean; unread?: boolean; says?: string; keys?: string; mark?: ReactNode } & Omit<ComponentProps<"button">, "type" | "onMouseEnter" | "onMouseLeave" | "onFocus" | "onBlur">) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const pressed = () => { setHovered(false); setFocused(false); };
+  return (
+    <button type="button" className="place" data-place={place} data-on={on || undefined} data-unread={unread || undefined} aria-label={says ? `${label}, ${says}` : label} {...rest}
+      onClick={(e) => { pressed(); onClick?.(e); }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
+      onFocus={(e) => setFocused(e.currentTarget.matches(":focus-visible"))} onBlur={() => setFocused(false)}>
+      <span className="place-icon">{icon}</span>
+      {mark}
+      {/* The button's name already says it to a screen reader. */}
+      {(hovered || focused) && <span className={`${TIP} left-full top-1/2 ml-2 -translate-y-1/2 py-1`} data-testid="place-tip" aria-hidden>{label}{says && ` · ${says}`}{keys && ` (${keys})`}</span>}
     </button>
+  );
+}
+
+/* Team chat's place, while it has one: what its rows' marks add up to. */
+function useChatPlace(): { shown: boolean; mentions: number; unread: boolean } {
+  const shown = useAppState((s) => chatListed(s.chat));
+  const order = useAppState((s) => s.chat.order);
+  const convs = useAppState((s) => s.chat.convs);
+  const marks = shown ? order.flatMap((c) => (convs[c] && convs[c].type !== "session" ? [convMark(convs[c])] : [])) : [];
+  return { shown, mentions: marks.reduce((n, m) => n + m.count, 0), unread: marks.some((m) => m.state !== "none") };
+}
+
+/* The Library's place: a dot while designs wait on the person. Pressed again, or ⌘L, it goes back to
+   where the person was. */
+function LibraryPlace({ open, on, waiting, onToggle }: { open: boolean; on: boolean; waiting: number; onToggle(): void }) {
+  const needs = waiting > 0 ? `${waiting} need${waiting === 1 ? "s" : ""} you` : undefined;
+  return (
+    <PlaceButton place="library" label="Library" icon={<LibraryPlaceIcon />} on={on} says={needs} aria-pressed={open}
+      keys="⌘L" data-testid="library-button" onClick={onToggle}
+      mark={needs && <span className="place-dot bg-sap" data-testid="library-dot" aria-hidden />} />
   );
 }
 
@@ -180,24 +232,22 @@ function useInboxAttention<T>(select: (state: AppState) => T): T {
    so the column narrows to the mark, the Inbox and Settings, and at its foot
    the terminal switch and the profile. The full sidebar comes back with the
    first project or practice run. */
-const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch";
+const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
+
+const needYou = (n: number) => `${n} ${n === 1 ? "item needs" : "items need"} you`;
 
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  const total = useInboxAttention(waitingCount);
+  const total = useInboxAttention(sidebarWaitingCount);
   const terminals = useTerminals();
   const media = useMediaEnabled();
   return (
     <aside className="side flex w-16 shrink-0 flex-col items-center gap-[10px] border-r border-line bg-canvas-2 pb-3.5 pt-[18px]" aria-label="Sidebar" data-testid="slim-rail">
-      <Logo mark className="mb-3 text-[18px]" onHome={() => navigate({ screen: "new" })} />
-      <button type="button" className={RAIL_BUTTON} aria-label={total > 0 ? `Inbox, ${total} needing you` : "Inbox"} title="Inbox" data-testid="inbox-link" data-walkthrough="inbox" onClick={() => navigate({ screen: "inbox" })}>
+      {media ? <div className="mb-3"><ProductSwitch compact current="dev" onSwitch={() => navigate({ screen: "media" })} /></div>
+        : <Logo mark className="mb-3 text-[18px]" onHome={() => navigate({ screen: "new" })} />}
+      <button type="button" className={RAIL_BUTTON} aria-label={total > 0 ? `Inbox, ${needYou(total)}` : "Inbox"} title="Inbox" data-testid="inbox-link" data-walkthrough="inbox" onClick={() => navigate({ screen: "inbox" })}>
         <InboxIcon size={18} />
         {total > 0 && <span className="side-nb absolute -right-1 -top-1 scale-75">{total}</span>}
       </button>
-      {media && (
-        <button type="button" className={`${RAIL_BUTTON} w-auto px-1.5 text-[12.5px] font-medium`} data-testid="media-link" onClick={() => navigate({ screen: "media" })}>
-          Media
-        </button>
-      )}
       <button type="button" className={RAIL_BUTTON} aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings" })}>
         <GearIcon size={18} />
       </button>
@@ -205,7 +255,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
       {terminals && (
         <button
           type="button"
-          className={`inline-flex h-[22px] items-center rounded-[var(--r)] border px-2 font-mono text-[11.5px] disabled:opacity-50 ${terminals.open ? "border-branch text-branch" : "border-line text-ink-2 hover:text-ink"}`}
+          className={`inline-flex h-[22px] items-center rounded-[var(--r)] border px-2 font-mono text-[11.5px] disabled:opacity-50 ${terminals.open ? "border-line-strong bg-here text-ink" : "border-line text-ink-2 hover:text-ink"}`}
           aria-label="Terminal"
           aria-pressed={terminals.open}
           disabled={!terminals.here}
@@ -215,7 +265,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
           &gt;_
         </button>
       )}
-      <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-branch" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}>
+      <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-ink" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate(usageRoute())}>
         <AccountAvatar />
       </button>
     </aside>
@@ -226,13 +276,11 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
 const inTerminal = (target: EventTarget | null) => target instanceof Element && target.closest(".xterm") !== null;
 const onMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
-/* The mockup's rows: the keyboard's cursor (a tone, not a box; the branch
-   ring comes back while the list has keyboard focus), the repo heading, the
-   foot's links. */
-const CURSOR = "bg-surface-2 in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-branch";
+/* Show the cursor's ink ring while the list has keyboard focus. */
+const CURSOR = "in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-ink";
 const REPO_HEADING = "px-s1 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3";
 
-/* The split: how tall the session's context is, kept for next time. */
+/* The split: how tall the session's context may get (with less to show it is shorter), kept for next time. */
 export const SPLIT_KEY = "brindle.sidebar.split";
 const SPLIT_DEFAULT = 330;
 const SPLIT_MIN = 120;
@@ -282,16 +330,16 @@ const clampSplit = (h: number) => Math.max(SPLIT_MIN, Math.min(h, Math.max(SPLIT
 export function NeedsYou({ count, className = "" }: { count: number; className?: string }) {
   if (count === 0) return null;
   return (
-    <span className={`side-nb ${className}`} aria-label={`${count} needing you`} data-testid="needs-you">
+    <span className={`side-nb ${className}`} aria-label={needYou(count)} data-testid="needs-you">
       {count}
     </span>
   );
 }
 
-/* The mockup's dot for a CLI status: work, wait, done, idle, fail, paused. */
-export type DotTone = "work" | "wait" | "done" | "idle" | "fail" | "paused";
+export { StateMark as Dot, type DotTone };
 
 export function dotTone(status: CliStatus, agentStatus: string): DotTone {
+  if (agentStatus === "paused") return "paused";
   if (status.style === "busy") return "work";
   if (status.style === "alert") return agentStatus === "failed" ? "fail" : "wait";
   if (status.style === "bad") return "fail";
@@ -300,11 +348,9 @@ export function dotTone(status: CliStatus, agentStatus: string): DotTone {
   return "idle";
 }
 
-export const Dot = ({ tone, className = "" }: { tone: DotTone; className?: string }) => <span className={`side-dot ${className}`} data-tone={tone} aria-hidden />;
-
 /* The agent's state in plain words (C2b: the tree says what the agent is
    doing, never that it needs a person; that is the Inbox's): a worker
-   stopped at a prompt is "waiting", one whose sign-in lapsed "stopped". */
+   stopped at a prompt or on a lapsed sign-in is "waiting", any other failure "stopped". */
 export function plainLabel(status: CliStatus, agentStatus: string): string {
   if (status.style !== "alert") return status.label;
   if (agentStatus === "waiting") return "waiting";
@@ -329,19 +375,58 @@ export function roleOf(a: Pick<AgentDTO, "id" | "role" | "mode">, root: string):
 /* The model an agent runs, as the engine names it ("Claude Opus"); nothing when it doesn't say. */
 const modelOf = (a: { model_display?: string | null }): string => a.model_display ?? "";
 
+/* The same in a worker's row, where the version matters more than the maker: "Claude Sonnet 5.6" → "Sonnet 5.6". */
+const shortModel = (model: string): string => model.replace(/^Claude (?=\S)/, "");
+
 /* A worker's job size in brindle's words: "heavy" → "Heavy". */
 const sizeOf = (weight: string | null | undefined): string | null => (weight ? weight[0].toUpperCase() + weight.slice(1) : null);
 
 /* The stage word and colour a row shares with the milestones view; none when at rest. */
 type RowStage = "code" | "checks" | "review" | "done";
-const STAGE_CLASS: Record<RowStage, string> = { code: "working", checks: "checks", review: "review", done: "done" };
+const STATE_BY_TONE: Record<DotTone, string> = {
+  work: "working", wait: "waiting", fail: "stopped", done: "done", paused: "paused", idle: "idle",
+};
 
 function stageOf(tone: DotTone, a: { mode: string }, reviewState?: string | null): RowStage | null {
   if (tone === "done") return "done";
+  if (tone === "paused" || tone === "fail" || tone === "wait") return null;
   if (a.mode === "review") return tone === "work" ? "review" : null;
   if (reviewState?.startsWith("reviewer")) return "review";
   if (reviewState?.startsWith("checks") || reviewState?.startsWith("waiting for checks")) return "checks";
   return tone === "work" ? "code" : null;
+}
+
+/* How an agent's row reads: its stage or state, the word for it, and its mark. */
+function agentLook(a: AgentDTO, workspace: WorkspaceDTO, alive: boolean | undefined) {
+  const status = cliStatus(a, workspace, alive);
+  const shown = shownStatus(a);
+  const tone = dotTone(status, shown);
+  const stage = stageOf(tone, a, workspace.review_state);
+  const word = stage ?? (tone === "paused" ? "paused" : plainLabel(status, shown));
+  const state = stage ?? (a.status === "pending" && tone === "idle" ? "pending" : STATE_BY_TONE[tone]);
+  return { status, word, state, appearance: stateAppearance(state) };
+}
+
+/* A session's one mark: the most pressing thing anywhere in it.
+   What is done says nothing here, and a finished worker is no longer part of it. `says` is that in words. */
+const PRESSING: Mark[] = ["needs", "stopped", "working"];
+
+function sessionLook(word: string, tree: AgentNode | null, alive: Record<string, boolean>): { appearance: StateAppearance; says?: string } {
+  const all = [{ worker: false, appearance: stateAppearance(word.toLowerCase()) }];
+  const walk = ({ agent, workspace, children }: AgentNode) => {
+    const worker = agent !== tree?.agent;
+    if (!worker || !isFinished(agent, workspace)) all.push({ worker, appearance: agentLook(agent, workspace, alive[agent.id]).appearance });
+    children.forEach(walk);
+  };
+  // Paused, or on its way back, its agents are stopped with it: that is no news.
+  if (tree && word !== "Paused" && word !== "Resuming") walk(tree);
+  for (const mark of PRESSING) {
+    const found = all.find((one) => one.appearance.mark === mark);
+    if (!found) continue;
+    const who = found.worker ? "A worker" : "The supervisor";
+    return { appearance: found.appearance, says: mark === "needs" ? `${who} needs you` : mark === "stopped" ? `${who} stopped` : found.worker ? "A worker is working" : word === "Idle" ? "Working" : word };
+  }
+  return { appearance: stateAppearance("idle") };
 }
 
 /* One agent in a session's tree, and its children under it: a dot, its role
@@ -351,7 +436,7 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
   const a = node.agent;
   const alive = useAppState((s) => s.alive[a.id]);
   const active = route.screen === "session" && route.root === root && (route.agent ?? root) === a.id;
-  const status = cliStatus(a, node.workspace, alive);
+  const { status, word, state, appearance } = agentLook(a, node.workspace, alive);
   const key = `agent:${a.id}`;
   const role = roleOf(a, root);
   const isBrindle = role === "supervisor";
@@ -359,8 +444,6 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
   // Every row leads with its role; a worker's job size lives in the title and on data-size, not the label.
   const size = a.id === root ? null : sizeOf(a.weight);
   const model = modelOf(a);
-  const tone = dotTone(status, a.status);
-  const stage = stageOf(tone, a, node.workspace.review_state);
   const info = [`id: ${a.id}`, `role: ${role}`, `profile: ${a.profile}`, `branch: ${node.workspace.branch}`, `milestone: ${a.milestone ?? ""}`].join("\n");
   return (
     <li className="session-tree-node">
@@ -372,22 +455,23 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
         treeAgent={a.id}
         row={key}
         title={`${a.id} · ${status.glyph} ${status.label} · ${name} · ${a.profile} · ${a.model || model || "no model"} · ${node.workspace.branch}${size ? ` · job size: ${a.weight}` : ""}${a.milestone ? ` · milestone: ${a.milestone}` : ""} (double-click to copy its info)`}
-        className={`flex w-full items-center gap-s1 rounded-r-md py-[3px] pr-s1 text-left hover:bg-surface ${active ? "bg-branch-soft" : ""} ${cursor === key ? CURSOR : ""}`}
+        className={`flex w-full items-center gap-s1 rounded-r-md py-[3px] pr-s1 text-left ${active || cursor === key ? "bg-here" : "hover:bg-surface"} ${cursor === key ? CURSOR : ""}`}
         onOpen={() => {
           setCursor(key);
           navigate({ screen: "session", root, repo, agent: a.id });
         }}
       >
-        <Dot tone={tone} className={stage ? `st-${STAGE_CLASS[stage]}` : ""} />
+        <StateMark {...appearance} label={appearance.mark === "none" ? undefined : word} />
         {isBrindle && <BrindleAvatar small />}
         <span className="min-w-0 flex-1 truncate text-xs text-ink">
-          <span className="text-ink-3" data-testid="agent-role" data-role={role} data-size={size ? a.weight! : undefined} data-model-name={model || undefined}>
+          <span className="text-ink-2" data-testid="agent-role" data-role={role} data-size={size ? a.weight! : undefined} data-model-name={model || undefined}>
             {name}
-            {model && <span className="text-ink-3">{` · ${model}`}</span>}
+            {model && <span>{` · ${shortModel(model)}`}</span>}
           </span>
         </span>
-        <span className={`max-w-[50%] shrink truncate text-[11px] ${stage ? `st-${STAGE_CLASS[stage]} stage-word` : "text-ink-3"}`} data-testid="agent-status" data-state={stage ?? undefined}>
-          {stage ?? plainLabel(status, a.status)}
+        {/* A state in a word is whole; one in a sentence ends at half the row, and the name keeps the rest. */}
+        <span className={`max-w-[50%] shrink-0 truncate text-[11px] ${appearance.wordClass}`} data-testid="agent-status" data-state={state}>
+          {word}
         </span>
       </SessionGoal>
       {node.children.length > 0 && (
@@ -406,27 +490,23 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
 type CloseRow = (root: string) => void;
 
 /* Every session row's close, at its right: a "✕" shown on hover or keyboard
-   focus, or, once the session is through (`done`: its goal Done, or no goal
-   and nothing at work), "Done · Close" shown without hovering. Closed from
-   the keyboard, focus goes back to the list. */
-function RowClose({ root, done, onClose, list }: { root: string; done: boolean; onClose: CloseRow; list: RefObject<HTMLElement | null> }) {
+   focus. An open session's has its own room at the row's end; a paused one's
+   is under its Resume (.row-close in styles.css). Closed from the keyboard,
+   focus goes back to the list. */
+function RowClose({ root, onClose, list }: { root: string; onClose: CloseRow; list: RefObject<HTMLElement | null> }) {
   return (
     <button
       type="button"
-      className={
-        done
-          ? "mt-[4px] shrink-0 whitespace-nowrap rounded-sm px-1.5 py-px text-[10.5px] font-medium text-ink-2 hover:text-ink"
-          : "mt-[4px] w-[18px] shrink-0 rounded-sm text-center text-[12px] leading-none text-ink-3 opacity-0 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
-      }
-      aria-label={done ? `Done: close session ${root}` : `Close session ${root}`}
+      className="row-close w-[18px] shrink-0 rounded-sm text-center text-[12px] leading-none text-ink-3 opacity-0 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+      aria-label={`Close session ${root}`}
       title="Close the session: it stops and leaves the list; its branches stay"
-      data-testid={done ? `session-done-${root}` : `session-close-${root}`}
+      data-testid={`session-close-${root}`}
       onClick={(e) => {
         if (e.currentTarget === document.activeElement) list.current?.focus();
         onClose(root);
       }}
     >
-      {done ? "Done · Close" : "✕"}
+      ✕
     </button>
   );
 }
@@ -448,8 +528,7 @@ function useRowGoal(repo: string, root: string) {
 /* The goal is reached: Done, whatever the session's process is doing (live or paused). */
 const goalDone = (goal: GoalDTO | null | undefined) => !!goal && goalPhase(goal, UNKNOWN).phase === "done";
 
-/* The supervisor's live activity, even when its workers are folded away.
-   A finished goal wins; a paused process cannot still be doing its last stage. */
+/* The supervisor's live activity. A finished goal wins; a paused process cannot still be doing its last stage. */
 function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined, supervisor?: AgentDTO | null, alive?: boolean) {
   if (session.status === "resuming") return "Resuming";
   if (goalDone(goal)) return "Done";
@@ -459,6 +538,7 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
   // The supervisor's own agent is the live feed (the snapshot); the session row only changes on the slower sessions feed.
   const live = supervisor && alive !== false ? supervisor.status : null;
   if (live === "waiting") return "Waiting";
+  if ((live ?? session.status) === "pending") return "Pending";
   switch (goal?.stage) {
     case "working": return "Working";
     case "checks": return "Checking";
@@ -470,61 +550,67 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
   return busy(live ?? session.status) ? "Working" : "Idle";
 }
 
-function sessionStageClass(word: string) {
-  switch (word) {
-    case "Resuming": return "st-resuming";
-    case "Waiting": return "st-waiting";
-    case "Working": return "st-working";
-    case "Checking": return "st-checks";
-    case "Reviewing": return "st-review";
-    case "Merging": return "st-merging";
-    case "Done": return "st-done";
-    default: return "text-ink-3";
-  }
-}
-
+/* The word beside a session's title; at rest there is none, and the title has the room. */
 function SessionStatus({ word }: { word: string }) {
-  const stageClass = sessionStageClass(word);
+  if (word === "Idle") return null;
   return (
-    <span className={`max-w-[50%] shrink truncate text-[11px] ${stageClass}${stageClass === "text-ink-3" ? "" : " stage-word"}`} data-testid="session-status" data-state={word.toLowerCase()}>
+    <span className={`whole-words max-w-[50%] shrink text-[11px] ${stateAppearance(word.toLowerCase()).wordClass}`} data-testid="session-status" data-state={word.toLowerCase()}>
       {word}
     </span>
   );
 }
 
 const PR_LINE: Record<string, { word: string; tone: string }> = {
-  ci: { word: "In CI", tone: "text-sap" },
+  ci: { word: "In CI", tone: "text-work" },
   ready: { word: "Ready to merge", tone: "text-pass" },
-  failed: { word: "CI failed", tone: "text-fail" },
-  fixing: { word: "Fixing CI", tone: "text-sap" },
-  pushing: { word: "Fix ready, pushing", tone: "text-sap" },
+  failed: { word: "CI failed", tone: "text-ink" },
+  fixing: { word: "Fixing CI", tone: "text-work" },
+  pushing: { word: "Fix ready, pushing", tone: "text-work" },
 };
 
 /* A session with an open PR: a small line under its goal, "PR #391 · In CI, 14 of 18". Unknown
-   (or unread) state is just "PR #391", never a guess. Its own button: it opens the PR, not the session. */
-function PrLine({ goal, working = false, openUrl }: { goal: GoalDTO | null | undefined; working?: boolean; openUrl: OpenUrl }) {
+   (or unread) state is just "PR #391", never a guess. Only the PR's number opens the PR: the line spans the
+   supervisor's row, so a click anywhere else on it opens the session, as the row above does. */
+function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | null | undefined; working?: boolean; openUrl: OpenUrl; onOpen(): void }) {
   const pr = goal?.pr_state;
   if (!pr || !goal?.pr_url) return null;
   const url = goal.pr_url;
   const state = pr.state === "failed" ? ((pr.unpushed ?? 0) > 0 ? "pushing" : working ? "fixing" : "failed") : pr.state;
   const known = PR_LINE[state];
-  const text = known ? `PR #${pr.number} · ${known.word}${pr.state === "ci" && pr.total ? `, ${pr.done} of ${pr.total}` : ""}` : `PR #${pr.number}`;
+  const status = known ? ` · ${known.word}${pr.state === "ci" && pr.total ? `, ${pr.done} of ${pr.total}` : ""}` : "";
   return (
-    <button
-      type="button"
-      className={`block max-w-full truncate py-px pb-[5px] pl-[34px] pr-s1 text-left text-[11.5px] hover:underline ${known?.tone ?? "text-ink-3"}`}
+    <div
+      className="max-w-full cursor-pointer truncate py-px pb-[5px] pl-[28px] pr-s1 text-left text-[11.5px] text-ink-3"
       data-testid="session-pr"
       data-state={state}
-      title={`${pr.state === "failed" && pr.failed_checks?.length ? `Failed: ${pr.failed_checks.join(", ")} · ` : ""}Open ${url}`}
-      onClick={() => void openUrl(url).catch(() => undefined)}
+      title={pr.state === "failed" && pr.failed_checks?.length ? `Failed: ${pr.failed_checks.join(", ")}` : undefined}
+      onClick={onOpen}
     >
-      {state === "fixing" && <span aria-hidden="true" data-pr-pulse className="mr-1 inline-block size-1.5 rounded-full bg-current motion-safe:animate-pulse" />}{text}
-    </button>
+      <button
+        type="button"
+        className="hover:underline focus-visible:-outline-offset-2"
+        title={`Open ${url}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          void openUrl(url).catch(() => undefined);
+        }}
+      >
+        PR #{pr.number}
+      </button>
+      <span className={known?.tone}>{status}</span>
+    </div>
   );
 }
 
+/* The lock after the title of a session kept private from the team. */
+function PrivateLock({ root }: { root: string }) {
+  const privacy = useSessionPrivacy(useContext(DaemonContext), root);
+  if (!privacy?.private) return null;
+  return <span className="flex shrink-0 text-ink-3" title="Private: teammates can't see this session's status or log" data-testid="session-lock"><PrivateLockIcon label="Private" /></span>;
+}
+
 /* The session row is its supervisor; workers branch directly from it. */
-function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, folded, toggle, onClose, list, openUrl }: { session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; folded: boolean; toggle(): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
+function SessionRows({ session, repo, index, route, navigate, cursor, setCursor, onClose, list, openUrl }: { session: SessionDTO; repo: string; index: number; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
@@ -533,47 +619,53 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
   const resuming = session.status === "resuming";
   const tree = useMemo(() => sessionTree(workspaces, root, hidden), [workspaces, root, hidden]);
   const word = sessionStatusWord(session, goal, tree?.agent, alive[root]);
+  const { appearance, says } = sessionLook(word, tree, alive);
   const members = useMemo(() => agentIds(tree), [tree]);
   const open = route.screen === "session" && route.root === root;
   const key = `session:${root}`;
+  const openSession = () => {
+    setCursor(key);
+    navigate({ screen: "session", root, repo, agent: root });
+  };
   // Through: its goal Done, or no goal and every agent in it at rest (the supervisor among them).
   const mine = workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id));
   const idle = mine.some((a) => a.id === root) && mine.every((a) => AT_REST.has(a.status) || alive[a.id] === false);
   const working = sessionWorking(session, mine, alive);
   const done = goalDone(goal) || (goal === null && idle);
+  const model = tree ? modelOf(tree.agent) : "";
+  const name = session.name || goal?.goal || session.goal;
   return (
     <li className="flex flex-col gap-px" data-testid={`tree-session-${root}`} data-session={root}>
-      <div className={`session-root-row group flex items-center rounded-md ${open ? "bg-branch-soft" : "hover:bg-surface/60"}`} data-connected={!folded && !!tree?.children.length}>
-        <button
-          type="button"
-          className={`session-root-dot ${sessionStageClass(word)}${resuming ? " motion-safe:animate-pulse" : ""}`}
-          data-tone={resuming ? "work" : undefined}
-          data-state={word.toLowerCase()}
-          aria-label={folded ? `Show ${root}'s agents` : `Hide ${root}'s agents`}
-          aria-expanded={!folded}
-          onClick={toggle}
-        />
+      <div className={`session-root-row group flex items-center rounded-md ${open || cursor === key ? "bg-here" : "hover:bg-surface/60"}`} data-connected={!!tree?.children.length}>
         <SessionGoal
           text={goal?.goal || session.goal}
           enterCopies={false}
           treeSession={root}
           row={key}
           current={open && (route.agent ?? root) === root ? "page" : undefined}
-          className={`flex w-full min-w-0 items-center gap-s1 rounded-md py-[5px] pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
-          title={`${root} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
-          onOpen={() => {
-            setCursor(key);
-            navigate({ screen: "session", root, repo, agent: root });
-          }}
+          className={`flex w-full min-w-0 items-center gap-2 rounded-md py-[5px] pl-2 pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
+          title={`${root}${model ? ` · ${model}` : ""} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
+          onOpen={openSession}
         >
-          <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-3">No goal set</span>}</span>
-          <span className="shrink-0 text-[11px] text-ink-3" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
-          <SessionStatus word={word} />
+          {/* The mark in words is its tooltip, and part of the row's name. */}
+          <span className="grid w-3 shrink-0 place-items-center" title={says} data-testid="session-mark" data-state={word.toLowerCase()}>
+            <StateMark {...appearance} label={says} />
+          </span>
+          {/* Short of room, the title keeps 80px and the state's word gives way. The name's tooltip carries the
+              model too: the name can fill the row. */}
+          <span className="flex min-w-0 flex-1 items-center gap-s1">
+            <span className="flex min-w-20 flex-1 items-center gap-1">
+              <span data-testid="session-title" title={[name, model].filter(Boolean).join(" · ") || undefined} className="min-w-0 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
+              <PrivateLock root={root} />
+            </span>
+            <SessionStatus word={done && word === "Idle" ? "Done" : word} />
+          </span>
         </SessionGoal>
-        {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
+        {!resuming && <RowClose root={root} onClose={onClose} list={list} />}
       </div>
-      <PrLine goal={goal} working={working} openUrl={openUrl} />
-      {folded ? null : tree ? (
+      <OutsideRow root={root} />
+      <PrLine goal={goal} working={working} openUrl={openUrl} onOpen={openSession} />
+      {tree ? (
         <ul className="session-tree mb-1">
           {tree.children.map((child) => <AgentRow key={child.agent.id} node={child} route={route} navigate={navigate} repo={repo} root={root} cursor={cursor} setCursor={setCursor} />)}
         </ul>
@@ -614,7 +706,7 @@ function ResumeButton({ client, root, repo, navigate, refresh }: { client: Daemo
       {(recovery.notice?.failed || recovery.preflight) && (
         <div className="order-last basis-full pl-s3">
           {recovery.notice?.failed && (
-            <p role="alert" className="text-xs text-sap">
+            <p role="alert" className="text-xs text-fail">
               {recovery.notice.text}
             </p>
           )}
@@ -625,66 +717,75 @@ function ResumeButton({ client, root, repo, navigate, refresh }: { client: Daemo
   );
 }
 
-/* A paused or failed session, dimmed at the foot of its repo's group: its goal, and how long ago it stopped; Resume; a close on hover or focus, "Done · Close" once its goal is Done. */
+/* A paused or failed session, dimmed at the foot of its repo's group: its goal, and how long ago it stopped; Resume; a close on hover or focus. Its group and its second line say it is paused, so beside its name only "Done" or "Failed" is said. */
 function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor, onClose, list, openUrl }: { session: SessionDTO; repo: string; refresh: () => Promise<void>; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
   const { hidden } = useSessions();
-  const members = agentIds(sessionTree(workspaces, root, hidden));
+  const tree = sessionTree(workspaces, root, hidden);
+  const members = agentIds(tree);
   const mine = workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id));
   const client = useContext(DaemonContext);
   const open = route.screen === "session" && route.root === root;
   const key = `session:${root}`;
+  const openSession = () => {
+    setCursor(key);
+    navigate({ screen: "session", root, repo, agent: root });
+  };
   const age = formatAge(Date.now() / 1000 - (session.status_since ?? session.created_at));
   const goal = useRowGoal(repo, root);
-  const done = goalDone(goal);
   const word = sessionStatusWord(session, goal);
+  // A failed one may be the person's to fix (its sign-in lapsed), and its workers may run on.
+  const { appearance, says } = sessionLook(word, word === "Failed" ? tree : null, alive);
   return (
-    <li className="group flex flex-wrap items-start gap-0.5 pr-[18px]">
+    <li className="group relative flex flex-wrap items-start gap-0.5 pr-s1">
       <button
         type="button"
-        className={`flex min-w-0 flex-1 items-start gap-s1 rounded-md px-s1 py-[5px] text-left opacity-[var(--dim)] hover:opacity-100 ${open ? "bg-branch-soft opacity-100" : ""} ${cursor === key ? CURSOR : ""}`}
+        className={`flex min-w-0 flex-1 items-start gap-s1 rounded-md px-2 py-[5px] text-left hover:opacity-100 ${open || cursor === key ? "bg-here" : ""} ${cursor === key ? CURSOR : ""}`}
+        aria-current={open ? "page" : undefined}
         data-tree-session={root}
         data-row={key}
         title={`${root} · ${session.status}`}
-        onClick={() => {
-          setCursor(key);
-          navigate({ screen: "session", root, repo, agent: root });
-        }}
+        onClick={openSession}
       >
-        <Dot tone="paused" className={`mt-[6px] ${sessionStageClass(word)}`} />
+        <span className="mt-[3px] grid w-3 shrink-0 place-items-center">
+          <StateMark {...appearance} label={says} />
+        </span>
         <span className="min-w-0 flex-1">
-          <span title={session.name || session.goal || undefined} className="block truncate text-[13px] leading-[1.35] text-ink-3">{session.name || session.goal || <span className="italic">No goal set</span>}</span>
-          <span className="block truncate text-[11.5px] text-ink-3">
+          <span className="flex items-center gap-1">
+            <span title={session.name || session.goal || undefined} className="min-w-0 truncate text-[13px] leading-[1.35] text-ink-2">{session.name || session.goal || <span className="italic">No goal set</span>}</span>
+            <PrivateLock root={root} />
+          </span>
+          <span className="block truncate text-[11.5px] text-ink-2">
             <span className="font-mono text-[11px]">{root}</span> · {session.status}
             {age !== "just now" && ` ${age}`}
           </span>
         </span>
-        <SessionStatus word={word} />
+        {word !== "Paused" && <SessionStatus word={word} />}
       </button>
       {client && <ResumeButton client={client} root={root} repo={repo} navigate={navigate} refresh={refresh} />}
-      <RowClose root={root} done={done} onClose={onClose} list={list} />
-      <div className="basis-full"><PrLine goal={goal} working={sessionWorking(session, mine, alive)} openUrl={openUrl} /></div>
+      <RowClose root={root} onClose={onClose} list={list} />
+      <OutsideRow root={root} />
+      <div className="basis-full"><PrLine goal={goal} working={sessionWorking(session, mine, alive)} openUrl={openUrl} onOpen={openSession} /></div>
     </li>
   );
 }
 
-/* "Inbox · N" at the very top (design/options-v3/C2b-inbox-only): the one
-   entry about what needs a person, everything else about attention being
-   the Inbox page's. "empty" when nothing waits. The app's own update item
-   counts too (store/appUpdates.ts). */
-function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  // Only waits count; what the team did that stops nothing is a dot beside the count.
-  const total = useInboxAttention(waitingCount);
-  const news = useInboxAttention(teamNews);
-  const on = route.screen === "inbox";
+/* The Inbox's place and its count (design/options-v3/C2b-inbox-only): the
+   one entry about what needs a person, everything else about attention
+   being the Inbox page's. The app's own update item counts too
+   (store/appUpdates.ts). */
+function InboxPlace({ route, on, onOpen }: Pick<SidebarProps, "route"> & { on: boolean; onOpen(): void }) {
+  const total = useInboxAttention(sidebarWaitingCount);
   // A count that rose since last drawn: the pill glows once (a new key restarts the animation).
   // The sidebar is always there: an item that leaves the inbox while the page is closed is new when it returns.
   const inbox = useAppState((s) => s.inbox);
   const synced = useAppState((s) => s.synced);
   useEffect(() => {
-    if (synced) pruneShown(inbox.map(seenKey));
+    if (!synced) return;
+    pruneShown(inbox.map(seenKey));
+    pruneAside(inbox.map(seenKey));
   }, [inbox, synced]);
   const last = useRef(total);
   const [pulse, setPulse] = useState(0);
@@ -693,22 +794,111 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
     last.current = total;
   }, [total]);
   return (
-    <button
-      type="button"
-      className={`mx-1 flex items-center gap-s1 rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] ${on ? "bg-surface-2" : "hover:bg-surface-2"} ${total > 0 ? "font-semibold text-ink" : "font-medium text-ink-3"}`}
-      aria-current={on ? "page" : undefined}
-      data-testid="inbox-link"
-      data-walkthrough="inbox"
-      onClick={() => navigate({ screen: "inbox" })}
-    >
-      <span className="flex-1">Inbox</span>
-      {news && <span className="side-new" title="New from the team" data-testid="inbox-news" />}
-      {total > 0 ? (
-        <span key={pulse} className="side-nb" data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-label={`${total} needing you`}>
-          {total}
+    <PlaceButton place="inbox" label="Inbox" icon={<InboxPlaceIcon />} on={on} unread={total > 0} says={total > 0 ? needYou(total) : undefined}
+      aria-current={route.screen === "inbox" ? "page" : undefined} data-testid="inbox-link" data-walkthrough="inbox" onClick={onOpen}
+      mark={total > 0 && (
+        <span key={pulse} className="place-nb" data-inbox data-wide={total > 9 || undefined} data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-hidden>
+          {capped(total)}
         </span>
-      ) : null}
-    </button>
+      )} />
+  );
+}
+
+/* Team chat's groups (card c1; spec.md UC-10, UC-11, UC-35): Channels and Direct messages, each opening
+   its conversation, with a create control. Nothing shows while chat is off. Each row carries its unread
+   mark (c2, store/chat.ts convMark). */
+function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
+  const peopleFor = useDirectPeople();
+  const client = useContext(DaemonContext);
+  const store = useStore();
+  const on = useAppState((s) => s.chat.on);
+  const unavailable = useAppState((s) => s.chat.link === "unavailable");
+  const offForOrg = useAppState((s) => !s.chat.on && s.chat.whyOff === "chat_off" && !!s.chat.wasOn);
+  const gen = useAppState((s) => s.chat.gen);
+  const org = useAppState((s) => s.chat.org);
+  const sub = useAppState((s) => s.chat.me?.sub);
+  const currentAccount = useCallback(() => {
+    const chat = store.getState().chat;
+    return chat.on && chat.gen === gen && chat.org === org && chat.me?.sub === sub;
+  }, [store, gen, org, sub]);
+  const order = useAppState((s) => s.chat.order);
+  const convs = useAppState((s) => s.chat.convs);
+  // The open New message sheet: an object of its own each time, so one dismissed knows another by it.
+  const [creating, setCreating] = useState<object | null>(null);
+  const activeSheet = useRef(creating);
+  useLayoutEffect(() => {
+    activeSheet.current = creating;
+    return () => { activeSheet.current = null; };
+  }, [creating]);
+  const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
+  // Turned off for the organization: said where the channels would be.
+  if (offForOrg) return (
+    <div className="shrink-0" data-testid="chat-off">
+      <p className="px-2 pb-2.5 text-xs text-ink-3">Team chat is off. Channels and direct messages are hidden for everyone.{" "}
+        <button type="button" className="text-ink underline underline-offset-2" onClick={() => navigate({ screen: "settings", tab: "organization" })}>Settings</button></p>
+    </div>
+  );
+  // A server with no Team chat: only what this machine already holds is listed, and nothing can be made.
+  if (!on || (unavailable && rows.length === 0)) return null;
+  const channels = rows.filter((r) => r.type === "channel");
+  const direct = rows.filter((r) => r.type !== "channel" && r.type !== "session");
+  const open = (conv: string) => navigate({ screen: "chat", conv });
+  const row = (r: (typeof rows)[number]) => {
+    const current = route.screen === "chat" && route.conv === r.conv;
+    // c2's marks (UC-60, UC-61): a bold name for unread messages, direct ones included, and a number only
+    // for mentions; a muted conversation shows only a mention. The button's name says the same.
+    const mark = convMark(r);
+    const people = r.type === "dm" ? peopleFor(r) : undefined;
+    const label = convTitle(r, people);
+    const says = [label, mark.count > 0 ? `${mark.count} ${mark.count === 1 ? "mention" : "mentions"}` : mark.state === "unread" && "unread", r.muted && "muted"].filter(Boolean).join(", ");
+    return (
+      <li key={r.conv}>
+        <button type="button" aria-label={says} data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
+          title={r.muted ? "Muted" : mark.state !== "none" ? "Unread messages" : undefined}
+          className={`flex min-h-[30px] w-full items-center gap-2 rounded-[var(--r)] px-2 py-1 text-left text-sm leading-[22px] ${current ? "bg-here text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}>
+          {r.type === "channel" ? <span className="w-3 shrink-0 text-center font-mono text-ink-3" aria-hidden="true">#</span> : people?.length ? (
+            <span className="flex shrink-0 gap-0.5">
+              {people.slice(0, 2).map((p) => <PersonAvatar key={p.sub} name={p.name || p.handle || ""} sub={p.sub ?? undefined} quiet size="sm" />)}
+            </span>
+          ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
+          <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
+          {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count">{mark.count}</span>}
+          {r.muted && <span aria-hidden="true" className="flex shrink-0 text-ink-3"><BellOffIcon size={12} /></span>}
+        </button>
+      </li>
+    );
+  };
+  const heading = (label: string, add: string, onAdd: () => void, current = false) => (
+    <div className="flex min-h-7 shrink-0 items-center pl-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+      {label}
+      {client && org && sub && !unavailable && <button type="button" className={`ml-auto inline-flex size-7 items-center justify-center rounded-sm text-base font-normal hover:bg-surface-2 hover:text-ink ${current ? "bg-[var(--here,var(--surface-2))] text-ink" : "text-ink-3"}`} aria-label={add} title={add} aria-current={current ? "page" : undefined} onClick={onAdd}>+</button>}
+    </div>
+  );
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="chat-groups">
+      {(!unavailable || channels.length > 0) && <>
+        {heading("Channels", "Find or create a channel", () => { setCreating(null); navigate({ screen: "channels" }); }, route.screen === "channels")}
+        <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
+      </>}
+      {(!unavailable || direct.length > 0) && <>
+        {channels.length > 0 && <div className="h-4 shrink-0" aria-hidden="true" />}
+        {heading("Direct messages", "New message", () => setCreating({}))}
+        <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
+      </>}
+      {creating && client && org && sub && (
+        <NewMessage client={client} account={{ org, sub }} currentAccount={currentAccount}
+          onClose={() => setCreating(null)}
+          onCreated={(conv) => {
+            // Starting a DM can return an existing pair whose unread state has since changed.
+            const row = { ...conv, ...store.getState().chat.convs[conv.conv] };
+            store.dispatch({ type: "chat_conv", conv: conv.conv, row });
+            // A dismissed sheet still created the conversation, but no longer owns navigation.
+            if (activeSheet.current !== creating || !currentAccount()) return;
+            setCreating(null);
+            open(conv.conv);
+          }} />
+      )}
+    </div>
   );
 }
 
@@ -716,16 +906,21 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
    moves with ↑ ↓ for the keyboard. */
 function Handle({ height, onChange }: { height: number; onChange(next: number): void }) {
   const [dragging, setDragging] = useState(false);
-  const start = useRef<{ y: number; h: number } | null>(null);
+  const start = useRef<{ y: number; h: number; split: number } | null>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  // Where the context ends now, short of the split while it has less to show. The handle moves from there:
+  // up it takes hold at once, and down it never lowers the split.
+  const drawn = () => Math.min(height, bar.current?.previousElementSibling?.getBoundingClientRect().height || height);
+  const moved = (from: number, by: number, was: number) => clampSplit(by < 0 ? from + by : Math.max(was, from + by));
   const down = (e: ReactMouseEvent) => {
-    start.current = { y: e.clientY, h: height };
+    start.current = { y: e.clientY, h: drawn(), split: height };
     setDragging(true);
     e.preventDefault();
   };
   useEffect(() => {
     if (!dragging) return;
     const move = (e: MouseEvent) => {
-      if (start.current) onChange(clampSplit(start.current.h + e.clientY - start.current.y));
+      if (start.current) onChange(moved(start.current.h, e.clientY - start.current.y, start.current.split));
     };
     const up = () => {
       start.current = null;
@@ -739,13 +934,14 @@ function Handle({ height, onChange }: { height: number; onChange(next: number): 
     };
   }, [dragging, onChange]);
   const keys = (e: KeyboardEvent) => {
-    if (e.key === "ArrowUp") onChange(clampSplit(height - 24));
-    else if (e.key === "ArrowDown") onChange(clampSplit(height + 24));
+    if (e.key === "ArrowUp") onChange(moved(drawn(), -24, height));
+    else if (e.key === "ArrowDown") onChange(moved(drawn(), 24, height));
     else return;
     e.preventDefault();
   };
   return (
     <div
+      ref={bar}
       role="separator"
       aria-orientation="horizontal"
       aria-label="Resize the session's context"
@@ -768,8 +964,21 @@ function Handle({ height, onChange }: { height: number; onChange(next: number): 
 const sheetOnly = (a: Extract<Route, { screen: "session" }>, b: Extract<Route, { screen: "session" }>) =>
   a.root === b.root && a.repo === b.repo && (a.agent ?? a.root) === (b.agent ?? b.root) && JSON.stringify(a.sheet ?? null) !== JSON.stringify(b.sheet ?? null);
 
+/* Something opened or closed over the page already there (a sheet over a session, a thread beside a
+   conversation), which moves neither the panel nor the folds. */
+const samePage = (a: Route, b: Route) =>
+  (a.screen === "session" && b.screen === "session" && sheetOnly(a, b))
+  || (a.screen === "chat" && b.screen === "chat" && a.conv === b.conv && (a.thread !== b.thread || a.at !== b.at));
+
+/* No project at all yet, on New session: the first run's slim rail stands in for the sidebar (and the page
+   beside it is no card). Someone with a Chat place (`chat`, chatListed) keeps the sidebar: their channels are in it. */
+export const firstRunRail = (repos: readonly unknown[] | null, route: Route, chat: boolean) => repos !== null && repos.length === 0 && route.screen === "new" && !chat;
+
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
+  const chat = useAppState((s) => chatServed(s.chat));
+  // Drops an open New message on an account change.
+  const chatAccount = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const railOpen = inProfileRail(route);
   const libraryOpen = inLibrary(route);
   const media = useMediaEnabled();
@@ -791,12 +1000,39 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
   const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
   const [cursor, setCursor] = useState<string | null>(null);
-  const [folded, setFolded] = useState<Set<string>>(new Set());
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
   const list = useRef<HTMLElement>(null);
+  // The place that is on in the rail, and the list in the panel (the last of Chat and Sessions: the Inbox
+  // keeps it beside its page). Both follow the page until the person picks another.
+  const [picked, setPlace] = useState<Place | null>(() => placeOf(route) ?? null);
+  const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
+  // The list asked for from Settings or the Library, for when the page it goes back to is there.
+  const asked = useRef<List | null>(null);
+  // A narrow window has no room for the lists beside the page: a place opens its own over it (`peek`, never
+  // set while there is room, or Escape would close nothing instead of what is open on the page).
+  const { folded: narrow } = useRailWidth(LISTS_FOLD, "window");
+  const [peek, setPeek] = useState(false);
+  useLayoutEffect(() => setPeek(false), [narrow]);
+  const frame = useRef<HTMLElement>(null);
+  // What opened the list, which gets the focus back.
+  const opener = useRef<HTMLButtonElement>(null);
+  useDismiss(peek, () => setPeek(false), opener, frame);
+  const chatPlace = useChatPlace();
+  const panel: List = chatPlace.shown ? lastPanel : "sessions";
+  const place = picked === "chat" ? panel : picked;
+  const swapped = railOpen || libraryOpen;
+  const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
+    opener.current = e.currentTarget;
+    setPlace(next);
+    setPanel(next);
+    if (swapped) {
+      asked.current = next;
+      back();
+    } else setPeek(narrow && !(peek && place === next));
+  };
+  const orgName = useAppState((s) => s.account?.orgs?.find((o) => o.id === s.chat.org)?.name);
   const noRefresh = useCallback(() => Promise.resolve(), []);
-  const { usage, saved, checking, error: usageError } = useUsage();
 
   // The live sessions in reading order (⌘1-9), and the paused ones after them.
   // The practice repos last, each grouped as "Practice run" rather than by their folder's name.
@@ -814,32 +1050,25 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return listed(readLastSession()) ?? (all[0] ? { root: all[0].session.id, repo: all[0].repo } : null);
   }, [route, all]);
 
-  // The model the selected session's own agent last ran on, from the agents the snapshot already lists.
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
   const runningAgents = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).filter((a) =>
     !isPastWorker(a) && !["paused", "done", "failed"].includes(a.status) && alive[a.id] !== false,
   ).length, [workspaces, alive]);
-  const agent = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === selected?.root), [workspaces, selected]);
-  // An open session follows its supervisor's provider, even before its model is known.
-  const sessionProvider = route.screen === "session" ? usage?.providers.find((p) => p.provider === agent?.provider) : undefined;
-  const reading = route.screen === "session"
-    ? (sessionProvider && weeklyReading(sessionProvider)) ?? saved.find((reading) => reading.provider === agent?.provider)
-    : mostUsed(usage?.providers.flatMap((provider) => weeklyReading(provider) ?? []) ?? []) ?? mostUsed(saved);
-  const provider = route.screen === "session" ? agent?.provider : reading?.provider;
-  const shown = usage?.providers.find((p) => p.provider === provider);
-  const checkingUsage = checking && (route.screen !== "session" || agent?.provider === "claude" || agent?.provider === "codex");
-  const warning = !!shown && (shown.limited || planWindows(shown).some((window) => window.used >= WARN));
 
-  // An open session's agents show, on each navigation to it; a sheet opening or closing over the
-  // session (a visual, Review changes) isn't one, so Back finds the tree folded as it was left.
+  // The panel follows the page on each navigation; a sheet opening or closing over the session
+  // (a visual, Review changes) isn't one, so Back finds the panel as it was left.
   const lastRoute = useRef(route);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const was = lastRoute.current;
     lastRoute.current = route;
-    if (route.screen !== "session") return;
-    if (was.screen === "session" && sheetOnly(was, route)) return;
-    setFolded((f) => (f.has(route.root) ? new Set([...f].filter((id) => id !== route.root)) : f));
+    // A list opened over the page goes with any move, a sheet's too; one just asked for opens over the page it is back on.
+    setPeek(narrow && asked.current !== null);
+    if (samePage(was, route)) return;
+    const next = asked.current ?? placeOf(route);
+    asked.current = null;
+    if (next !== undefined) setPlace(next);
+    if (next === "chat" || next === "sessions") setPanel(next);
   }, [route]);
 
   const resize = useCallback((next: number) => {
@@ -942,69 +1171,74 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return () => window.removeEventListener("keydown", jump);
   }, [live, navigate, toggleLibrary]);
 
-  // No project at all yet, on New session: the first run's slim rail, not an empty sidebar.
-  if (repos !== null && repos.length === 0 && route.screen === "new") return <SlimRail route={route} navigate={navigate} />;
+  if (firstRunRail(repos, route, chatPlace.shown)) return <SlimRail route={route} navigate={navigate} />;
 
+  // The list on screen: beside the page, or in a narrow window opened over it.
+  const visible = swapped || (narrow && !peek) ? null : panel;
   let index = 0;
   return (
-    <aside className="side flex min-h-0 w-[352px] max-w-full shrink-0 flex-col gap-[10px] overflow-hidden border-r border-line bg-canvas-2 px-[12px] pb-[12px] pt-[14px] text-[13px] text-ink" aria-label="Sidebar">
-      <div className="flex shrink-0 items-center gap-s1 px-1.5 pb-1">
-        <Logo className="text-[17px]" onHome={() => navigate({ screen: "new" })} />
-        <span className="flex-1" />
+    <aside ref={frame} className="side flex min-h-0 max-w-full shrink-0 flex-col bg-canvas-2 text-[13px] text-ink" aria-label="Sidebar" data-testid="sidebar">
+      <div className="flex min-h-0 flex-1">
+      <div role="group" aria-label="Places" className="flex w-[52px] shrink-0 flex-col items-center border-r border-line pl-px" data-testid="place-rail">
+        <div className="flex h-[60px] shrink-0 items-center pt-2">
+          {media ? <ProductSwitch compact current="dev" onSwitch={() => navigate({ screen: "media" })} />
+            : <Logo mark className="text-[15px]" onHome={() => navigate({ screen: "new" })} />}
+        </div>
+        <InboxPlace route={route} on={place === "inbox"} onOpen={() => { setPlace("inbox"); setPeek(false); navigate({ screen: "inbox" }); }} />
+        {chatPlace.shown && (
+          <PlaceButton place="chat" label="Chat" icon={<ChatPlaceIcon />} on={place === "chat"} unread={chatPlace.unread} aria-expanded={visible === "chat"} onClick={showPanel("chat")}
+            says={chatPlace.mentions > 0 ? `${chatPlace.mentions} ${chatPlace.mentions === 1 ? "mention" : "mentions"}` : chatPlace.unread ? "unread" : undefined}
+            mark={chatPlace.mentions > 0 ? <span className="place-nb" data-wide={chatPlace.mentions > 9 || undefined} data-testid="chat-badge" aria-hidden>{capped(chatPlace.mentions)}</span>
+              : chatPlace.unread && <span className="place-dot bg-ink-3" data-testid="chat-dot" aria-hidden />} />
+        )}
+        <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={visible === "sessions"} onClick={showPanel("sessions")} />
+        <LibraryPlace open={libraryOpen} on={place === "library"} waiting={plansWaiting} onToggle={toggleLibrary} />
+      </div>
+      <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"}>
+      {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
+      {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
+      <div hidden={swapped} className={swapped ? "hidden" : "contents"}>
+      <div className="-mb-1.5 flex h-[60px] shrink-0 items-center gap-1.5 pl-2 pt-2">
+        <h1 className="min-w-0 truncate text-[20px] font-[650] leading-7 tracking-[-0.02em]">{panel === "chat" ? orgName ?? "Chat" : "Sessions"}</h1>
+        {panel === "sessions" && runningAgents > 0 && (
+          <span
+            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-surface-2 px-1 font-mono text-[11px] font-bold leading-none text-work"
+            title={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
+            aria-label={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
+          >
+            <StateMark {...stateAppearance("working")} />
+            {runningAgents}
+          </span>
+        )}
         <button
           type="button"
-          className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium ${route.screen === "new" ? "border-pass/40 bg-pass-soft text-pass" : "border-pass/30 bg-pass-soft/60 text-ink-2 hover:bg-pass-soft hover:text-pass"}`}
+          className={`ml-auto flex h-[30px] shrink-0 items-center gap-1 rounded-md border border-pass/40 pl-1.5 pr-2 text-[13px] font-medium text-pass hover:bg-pass/20 focus-visible:outline-2 focus-visible:outline-ink ${route.screen === "new" ? "bg-pass/20" : "bg-pass/12"}`}
           aria-current={route.screen === "new" ? "page" : undefined}
           title="New session (⌘N)"
           data-walkthrough="new-session"
           onClick={() => navigate({ screen: "new" })}
         >
-          <span className="text-sm leading-none" aria-hidden>
-            +
-          </span>
+          <NewSessionIcon />
           New session
         </button>
       </div>
-      {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
-      {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
-      <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
-      <InboxEntry route={route} navigate={navigate} />
-      {media && (
-        <button
-          type="button"
-          className={`mx-1 flex items-center rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] font-medium ${route.screen === "media" ? "bg-surface-2 text-ink" : "text-ink-3 hover:bg-surface-2"}`}
-          aria-current={route.screen === "media" ? "page" : undefined}
-          data-testid="media-link"
-          onClick={() => navigate({ screen: "media" })}
-        >
-          Media
-        </button>
-      )}
-      <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
-      <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
-      <Handle height={split} onChange={resize} />
-      <div className="side-h shrink-0">
-        Sessions
-        {runningAgents > 0 && (
-          <span
-            className="ml-auto inline-flex h-[18px] items-center gap-1 rounded-full bg-pass-soft px-1.5 font-mono text-[11px] font-bold leading-none text-pass"
-            title={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
-            aria-label={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
-          >
-            <span className="size-1.5 rounded-full bg-pass" aria-hidden="true" />
-            {runningAgents}
-          </span>
-        )}
+      {/* Both lists stay mounted, so each keeps its folds, its scroll and what it has open. */}
+      <div hidden={panel !== "chat"} className={panel === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+        {chatPlace.shown && <ChatGroups key={chatAccount} route={route} navigate={navigate} />}
       </div>
-      <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-branch" tabIndex={0} onKeyDown={keys}>
+      <div hidden={panel !== "sessions"} className={panel === "sessions" ? "contents" : "hidden"}>
+      <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} split={split} />
+      <Handle height={split} onChange={resize} />
+      <OutsideSessions client={folderClient}>
+      <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-4 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-ink" tabIndex={0} onKeyDown={keys}>
         {/* A close the engine refused: the session is back in its place, and this says why. */}
         {closeError && (
-          <p className="px-s1 text-xs text-sap" data-testid="close-error">
+          <p className="px-s1 text-xs text-fail" data-testid="close-error">
             {closeError}
           </p>
         )}
         {repos === null ? (
-          <p className={`px-s1 text-xs ${feedError ? "text-sap" : "text-ink-3"}`}>{feedError ? `Couldn't load the sessions: ${feedError}` : "Loading…"}</p>
+          <p className={`px-s1 text-xs ${feedError ? "text-fail" : "text-ink-3"}`}>{feedError ? `Couldn't load the sessions: ${feedError}` : "Loading…"}</p>
         ) : repos.length === 0 ? (
           <p className="px-s1 text-xs text-ink-3">No project yet. Open a folder or clone a repository to start.</p>
         ) : (
@@ -1040,8 +1274,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                       navigate={navigate}
                       cursor={cursor}
                       setCursor={setCursor}
-                      folded={folded.has(session.id)}
-                      toggle={() => setFolded((f) => (f.has(session.id) ? new Set([...f].filter((id) => id !== session.id)) : new Set([...f, session.id])))}
                       onClose={closeRow}
                       list={list}
                       openUrl={openUrl ?? openExternal}
@@ -1056,7 +1288,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                         data-testid={`paused-toggle-${repo.name}`}
                         onClick={() => togglePaused(repo.repo_root)}
                       >
-                        <span className="w-[18px] shrink-0 text-center text-[16px] leading-none" aria-hidden>
+                        <span className="w-3 shrink-0 text-center text-[16px] leading-none" aria-hidden>
                           {pausedOpen.has(repo.repo_root) ? "▾" : "▸"}
                         </span>
                         Paused · {rested.length}
@@ -1076,13 +1308,20 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         )}
         {repos && repos.length > 0 && live.length === 0 && <p className="px-s1 text-xs text-ink-3">Nothing running. Start a session, or continue a recent one.</p>}
       </nav>
+      </OutsideSessions>
       </div>
-      <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
-        <div className="relative flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
-          <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
+      </div>
+      </div>
+      </div>
+      <div className="@container/foot shrink-0 border-t border-line" data-testid="sidebar-foot">
+        <div className="flex min-w-0 flex-col items-center gap-1 whitespace-nowrap py-2 @[200px]/foot:h-[52px] @[200px]/foot:flex-row @[200px]/foot:py-0 @[200px]/foot:pl-[10px] @[200px]/foot:pr-2" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+          <AccountPill route={route} navigate={navigate} />
+          <PauseMarker />
           <span className="flex-1" />
-          <LibraryButton open={libraryOpen} waiting={plansWaiting} onToggle={toggleLibrary} />
-          <TerminalToggle />
+          <TerminalToggle foot />
+          <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
+            <SettingsToolIcon className={railOpen ? "" : "text-ink-3"} />
+          </button>
         </div>
       </div>
     </aside>

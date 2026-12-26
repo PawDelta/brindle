@@ -6,7 +6,7 @@
    click into the app's own window. Headings, paragraphs, lists, quotes,
    fenced code, tables and rules are understood; anything else is a paragraph. */
 
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { mono } from "../../components/ui";
 
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
@@ -17,12 +17,13 @@ const OPEN_INLINE = /(?<![\\`])`+(?!`)(?<code>[\s\S]*)$|(?<![\\*])\*\*(?!\*)(?<s
 const PARTIAL_INLINE = new RegExp(`${INLINE.source}|${OPEN_INLINE.source}`, "g");
 
 /* `codeClass`: how `code` looks, for a view with its own (the drawn session view's 13px code beside 15px prose). */
-export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-surface-2 px-1`, partial = false): ReactNode[] {
+export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-surface-2 px-1`, partial = false,
+  renderText: (text: string, key: string) => ReactNode = (text) => text): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let n = 0;
   for (const m of text.matchAll(partial ? PARTIAL_INLINE : INLINE)) {
-    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m.index > last) out.push(renderText(text.slice(last, m.index), `${key}.text${n}`));
     const k = `${key}.${n++}`;
     const code = m[2] ?? m.groups?.code;
     const strong = m[7] ?? m[8] ?? m.groups?.strong;
@@ -39,17 +40,17 @@ export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-
     } else if (m[6] !== undefined) {
       out.push(
         <span key={k} className="underline decoration-line-strong" title={m[6]}>
-          {inline(m[5], k, codeClass)}
+          {inline(m[5], k, codeClass, false, renderText)}
         </span>,
       );
     } else if (strong !== undefined) {
-      out.push(<strong key={k}>{inline(strong, k, codeClass, m.groups?.strong !== undefined)}</strong>);
+      out.push(<strong key={k}>{inline(strong, k, codeClass, m.groups?.strong !== undefined, renderText)}</strong>);
     } else {
-      out.push(<em key={k}>{inline(m[9] ?? m[10] ?? m.groups?.em, k, codeClass, m.groups?.em !== undefined)}</em>);
+      out.push(<em key={k}>{inline(m[9] ?? m[10] ?? m.groups?.em, k, codeClass, m.groups?.em !== undefined, renderText)}</em>);
     }
     last = m.index + m[0].length;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) out.push(renderText(text.slice(last), `${key}.text${n}`));
   return out;
 }
 
@@ -70,9 +71,15 @@ export const TABLE_SEP =/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
 const headingClass = ["text-lg font-semibold text-ink", "text-base font-semibold text-ink", "text-sm font-semibold text-ink"];
 
-export function Markdown({ text }: { text: string }) {
+export function Markdown({ text, section }: { text: string; section?: string }) {
+  const target = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (section) target.current?.scrollIntoView?.({ block: "start" });
+  }, [section, text]);
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
+  const path: { level: number; title: string }[] = [];
+  let found = false;
   let i = 0;
   const key = () => `b${blocks.length}`;
   while (i < lines.length) {
@@ -97,8 +104,15 @@ export function Markdown({ text }: { text: string }) {
     if (heading) {
       const level = heading[1].length;
       const Tag = `h${Math.min(level + 2, 6)}` as "h3";
+      let match = false;
+      if (section && !found) {
+        while (path.length && path[path.length - 1].level >= level) path.pop();
+        path.push({ level, title: line.slice(level).trim() });
+        match = path.map(({ title }) => title).join(" > ") === section;
+        found = match;
+      }
       blocks.push(
-        <Tag key={key()} className={headingClass[Math.min(level, 3) - 1]}>
+        <Tag key={key()} ref={match ? target : undefined} className={headingClass[Math.min(level, 3) - 1]}>
           {inline(heading[2], key())}
         </Tag>,
       );
@@ -166,7 +180,7 @@ export function Markdown({ text }: { text: string }) {
       const quoted: string[] = [];
       for (; i < lines.length && lines[i].trimStart().startsWith(">"); i++) quoted.push(lines[i].trimStart().replace(/^>\s?/, ""));
       blocks.push(
-        <blockquote key={key()} className="border-l-2 border-sap pl-s1 text-ink-2">
+        <blockquote key={key()} className="border-l-2 border-line-strong pl-s1 text-ink-2">
           {inline(quoted.join(" "), key())}
         </blockquote>,
       );

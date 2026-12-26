@@ -284,3 +284,33 @@ def test_masking_stream_holds_a_secret_split_across_writes_lines_and_flushes(mon
     out.close()
     stream.write("more")
     stream.finish()
+
+
+def test_l2_a_text_attachment_is_masked_before_upload(db, monkeypatch):
+    """A person's attachment in Team chat (card l2): a text file is masked on the way into the outbox's
+    copy, so what is uploaded holds no secret; a binary file goes as it is."""
+    import base64
+
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from test_chat_library import CONV, LibraryApi
+    from test_chat_link import ORG
+    from test_routes_chat import signed_in
+
+    from brindle import plan_outbox
+    from brindle.daemon.routes_chat import CHAT_ROUTES
+
+    api = LibraryApi(convs={CONV: []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    binary = b"\x89PNG\0" + PAT.encode()
+    files = []
+    for name, data in (("notes.txt", TEXT.encode()), ("shot.png", binary)):
+        got = client.post(f"/v1/chat/conversations/{CONV}/files",
+                          json={"name": name, "data_base64": base64.b64encode(data).decode()})
+        assert got.status_code == 200 and got.json()["state"] == "queued"
+        files.append(got.json()["file"])
+    # A staged file leaves only with the message that names it.
+    plan_outbox.queue_chat(db, "usr_me", f"{ORG}/{CONV}", ("m1", "/messages", {"text": "files", "files": files}))
+    plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
+    assert list(api.uploads.values()) == [MASKED.encode(), binary]

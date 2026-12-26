@@ -238,7 +238,7 @@ export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
         <div
           aria-hidden
           data-testid="walkthrough-highlight"
-          className="absolute rounded-lg ring-2 ring-branch transition-all duration-150"
+          className="absolute rounded-lg ring-2 ring-ink transition-all duration-150"
           style={{ ...box, boxShadow: "0 0 0 9999px rgb(0 0 0 / 0.4)" }}
         />
       ) : (

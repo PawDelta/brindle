@@ -90,6 +90,11 @@ class Expired(LicenseError):
     """An entitlement past its expiry and its offline grace."""
 
 
+class LoginExpired(Expired):
+    """A stored login's entitlement past its grace that this read didn't try to renew: the login is still
+    there, and a renewal (or its refusal, which forgets the login) settles whether it still counts."""
+
+
 class NotEntitled(LicenseError):
     """A valid entitlement that doesn't include the requested feature."""
 
@@ -497,12 +502,16 @@ _request_reads: ContextVar[dict | None] = ContextVar("license_request_reads", de
 
 
 @contextmanager
-def reading():
+def reading(*, join: bool = False):
     """Reuse completed licensing evaluations for one routing request.
 
     Credential reads inside an evaluation remain fresh, especially under
-    the refresh lock. The next request starts with an empty view.
+    the refresh lock. The next request starts with an empty view. With
+    ``join``, a view already open is kept.
     """
+    if join and _request_reads.get() is not None:
+        yield
+        return
     token = _request_reads.set({})
     try:
         yield
@@ -589,6 +598,12 @@ def hold(ent: Entitlement, now: float, refresh_token: str) -> None:
     _cache = (min(now + CACHE_SECONDS, ent.grace_until or ent.exp), ent)
 
 
+def cached_entitlement() -> Entitlement | None:
+    """The entitlement already verified by this process, without loading credentials."""
+    hit = _cache
+    return hit[1] if hit and hit[0] > time.time() else None
+
+
 @request_cached
 def current(*, refresh: bool = True, now: float | None = None, store=None, client=None,
             max_age: float | None = None, _first_read: bool = True) -> Entitlement:
@@ -655,8 +670,10 @@ def current(*, refresh: bool = True, now: float | None = None, store=None, clien
     ent = None
     try:
         ent = verify(creds.get("entitlement") or "", issuer=issuer, now=now)
-    except LicenseError:
+    except LicenseError as e:
         if not refresh:
+            if isinstance(e, Expired):
+                raise LoginExpired(str(e)) from e
             raise
     if default and ent is not None and not offline and not needs_refresh(ent, now, max_age):
         _disk_cache_write(now, gen, token=creds["entitlement"], issuer=issuer)

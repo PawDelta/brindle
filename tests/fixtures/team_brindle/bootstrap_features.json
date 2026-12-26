@@ -1,0 +1,61 @@
+{
+  "settings": {
+    "team_chat": true,
+    "brindle_in_channels": true,
+    "git_locations": ["github.com/example-org"],
+    "slack": false,
+    "outside_agents": false,
+    "agent_work_requests": false,
+    "create_channels": "everyone",
+    "private_channels": true,
+    "retention_days": null
+  },
+  "me": {
+    "sub": "user_jon",
+    "handle": "jon",
+    "notify": "mentions",
+    "pause_until": null,
+    "told_notify": "asked",
+    "head": 0,
+    "version": 1
+  },
+  "conversations": [
+    {
+      "conv": "0123456789abcdef0123456789abcdef",
+      "type": "channel",
+      "visibility": "open",
+      "name": "search",
+      "state": "active",
+      "head": 9,
+      "floor": 0,
+      "read_seq": 9,
+      "mentions": 0,
+      "muted": false,
+      "joined_at": 1798000000,
+      "ended_at": null,
+      "links": [],
+      "slack": false,
+      "slack_channel": null
+    },
+    {
+      "conv": "fedcba9876543210fedcba9876543210",
+      "type": "channel",
+      "visibility": "open",
+      "company": true,
+      "name": "everyone",
+      "state": "active",
+      "head": 0,
+      "floor": 0,
+      "read_seq": 0,
+      "mentions": 0,
+      "muted": false,
+      "joined_at": 1798000000,
+      "ended_at": null,
+      "links": [],
+      "slack": false,
+      "slack_channel": null
+    }
+  ],
+  "delivery": {"mode": "local", "url": "/api/brindle/v1/orgs/org_example/chat/live", "auth": "first_frame"},
+  "features": ["l1", "brindle", "presence"]
+}

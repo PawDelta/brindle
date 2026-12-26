@@ -48,9 +48,9 @@ export function EditPill({ access }: { access: EditAccess }) {
 const STATUS_MARK: Record<FileDiff["status"], string> = { added: "A", deleted: "D", renamed: "R", modified: "M" };
 
 function lineClass(line: string): string {
-  if (line.startsWith("@@")) return "bg-branch-soft text-branch";
+  if (line.startsWith("@@")) return "bg-surface-2 text-ink-2";
   if (line.startsWith("+")) return "bg-pass-soft text-pass";
-  if (line.startsWith("-")) return "bg-sap-soft text-sap";
+  if (line.startsWith("-")) return "bg-fail-soft text-fail";
   return "text-ink-2";
 }
 
@@ -93,17 +93,17 @@ function FileList({ files, selected, onSelect }: { files: FileDiff[]; selected: 
             onClick={() => onSelect(f.path)}
             aria-current={f.path === selected ? "true" : undefined}
             className={`flex w-full items-baseline gap-s1 px-s2 py-1 text-left ${mono} ${
-              f.path === selected ? "bg-branch-soft text-ink" : "text-ink-2 hover:bg-surface-2"
+              f.path === selected ? "bg-here text-ink" : "text-ink-2 hover:bg-surface-2"
             }`}
           >
-            <span className="w-3 text-ink-3">{STATUS_MARK[f.status]}</span>
+            <span className="w-3 text-ink-2">{STATUS_MARK[f.status]}</span>
             {/* The file's name in full; its directory gives way first. */}
             <span className="flex min-w-0 flex-1" title={f.path}>
               {f.path.includes("/") && <span className="min-w-0 truncate text-ink-3">{f.path.slice(0, f.path.lastIndexOf("/") + 1)}</span>}
               <span className="shrink-0">{f.path.slice(f.path.lastIndexOf("/") + 1)}</span>
             </span>
             <span className="text-pass">+{f.added}</span>
-            <span className="text-sap">-{f.removed}</span>
+            <span className="text-fail">-{f.removed}</span>
           </button>
         </li>
       ))}
@@ -156,7 +156,7 @@ function HunkEditor({ file, hunk, access, onSaved, onDone }: { file: FileDiff; h
     <div className="flex flex-col" data-testid="hunk-editor">
       <textarea
         ref={box}
-        className={`${mono} w-full resize-y border-l-2 border-branch bg-canvas px-s2 py-1 leading-5 text-ink outline-none`}
+        className={`${mono} w-full resize-y border border-line focus:border-ink-2 bg-canvas px-s2 py-1 leading-5 text-ink outline-none`}
         aria-label={`Edit ${file.path} ${hunk.header}`}
         rows={rows}
         spellCheck={false}
@@ -168,7 +168,7 @@ function HunkEditor({ file, hunk, access, onSaved, onDone }: { file: FileDiff; h
       <div className="flex flex-wrap items-center gap-s1 border-y border-line bg-surface-2 px-s2 py-1 font-sans text-xs text-ink-2" data-testid="save-bar">
         <span>Your edit becomes a commit on the worker's branch.</span>
         {error && (
-          <span className="text-sap" role="alert">
+          <span className="text-fail" role="alert">
             {error}
           </span>
         )}
@@ -232,10 +232,10 @@ function FileView({ file, access, onSaved }: { file: FileDiff; access?: EditAcce
         </pre>
       ) : (
         hunks.map((hunk, h) => (
-          <section key={hunk.start} className={h === cursor ? "ring-1 ring-inset ring-branch/40" : ""} data-testid="hunk" data-editing={editing === h} aria-label={hunk.header}>
+          <section key={hunk.start} className={h === cursor ? "ring-1 ring-inset ring-line-strong" : ""} data-testid="hunk" data-editing={editing === h} aria-label={hunk.header}>
             <button
               type="button"
-              className={`${mono} flex w-full items-center gap-s1 px-s2 text-left leading-5 ${editing === h ? "bg-branch text-on-branch" : "bg-branch-soft text-branch"} ${canEdit ? "cursor-pointer" : "cursor-default"}`}
+              className={`${mono} flex w-full items-center gap-s1 px-s2 text-left leading-5 ${editing === h ? "bg-here-block text-ink" : "bg-surface-2 text-ink-2"} ${canEdit ? "cursor-pointer" : "cursor-default"}`}
               disabled={!canEdit}
               title={canEdit ? "Edit this hunk's new side" : access ? `Editing is off: ${access.why ?? "the worker is busy"}` : undefined}
               onClick={() => {
@@ -287,7 +287,7 @@ export function DiffView({ state, access }: { state: DiffState; access?: EditAcc
   if (error) {
     return (
       <div className="flex items-center gap-s2">
-        <p className="text-sap">{error}</p>
+        <p className="text-fail">{error}</p>
         <button type="button" className={button} onClick={reload}>
           Retry
         </button>

@@ -399,6 +399,14 @@ describe("native conversation", () => {
     render(<Conversation conversation={build(WAITING)} agent="developer" permission={{ always: null, answer: keyed }} />);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(keyed).toHaveBeenLastCalledWith("deny");
+    cleanup();
+
+    // Behind an open doc or the changes, the chat stays mounted, hidden: keys there aren't its answer.
+    const unseen = vi.fn(async () => ({}));
+    render(<div className="hidden"><Conversation conversation={build(WAITING)} agent="developer" permission={{ always: null, answer: unseen }} /></div>);
+    fireEvent.keyDown(window, { key: "Enter" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(unseen).not.toHaveBeenCalled();
   });
 
   it("folds a finished turn's work when the next turn starts, and earlier turns into one chip", () => {
@@ -412,5 +420,15 @@ describe("native conversation", () => {
     expect(folded.map((f) => [...f.querySelectorAll("[data-did]")].map((d) => (d as HTMLElement).dataset.did))).toEqual([["assign"], ["merge", "edit"]]);
     expect(folded.map((f) => f.textContent)).toEqual([expect.stringMatching(/developer.*feat\/invoice-csv/), expect.stringContaining("feat/invoice-csv")]);
     expect(screen.getAllByTestId("turn").at(-1)!.querySelectorAll("[data-testid=step]").length).toBe(2);
+  });
+});
+
+// Team chat s3: `told` is s3's prop on Conversation (docs/design/team-chat/spec.md, section 5.8).
+describe("native conversation, Team chat", () => {
+  it("s3 a Told-by card stays in view when its turn folds", () => {
+    const told = [{ by: "jon", text: "The index moved to v2.", at: 1_764_756_010 }];
+    render(<Conversation conversation={build(LONG)} agent="brindle" told={told} />);
+    expect(screen.getByTestId("told").textContent).toContain("The index moved to v2.");
+    expect(screen.getByTestId("told").closest("[data-testid=folded-work]")).toBeNull();
   });
 });

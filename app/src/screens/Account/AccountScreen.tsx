@@ -24,7 +24,7 @@ import { plain } from "../../api/wording";
 import { ProfilePhotoRow } from "../../components/ProfilePhoto";
 import { RepoSelect, useRepo } from "../../components/RepoSelect";
 import { AccountAvatar } from "../../components/SettingsRail";
-import { alert, button, card, chip, field, h2, label, main, mono, notice, pill, quiet } from "../../components/ui";
+import { button, card, chip, field, h2, label, main, mono, notice, pill, quiet } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
 import { accountTicket } from "../../store/store";
 import { useUsage } from "../../store/usage";
@@ -101,7 +101,7 @@ function SignIn({ client, openUrl, onDone }: { client: DaemonClient; openUrl: Op
                   Open again
                 </button>
               </span>
-              {openError && <span className="text-sap">The browser didn't open ({openError}): open the address above yourself.</span>}
+              {openError && <span className="text-fail">The browser didn't open ({openError}): open the address above yourself.</span>}
             </>
           )}
           {/* The device flow's lines are the code and where to type it: kept as they are. */}
@@ -111,7 +111,7 @@ function SignIn({ client, openUrl, onDone }: { client: DaemonClient; openUrl: Op
             </span>
           ))}
           {job.status === "failed" && (
-            <span role="alert" className="text-sap">
+            <span role="alert" className="text-fail">
               Sign-in failed: {job.error}
             </span>
           )}
@@ -175,7 +175,7 @@ function PlanCard({ account, client, openUrl, onChanged, linkOffer = [] }: { acc
         </button>
       </header>
       {openError && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           The browser didn't open ({openError}): the account page is {ACCOUNT_URL}.
         </p>
       )}
@@ -264,7 +264,7 @@ function PlanCard({ account, client, openUrl, onChanged, linkOffer = [] }: { acc
         </ul>
       )}
       {error && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           {error}
         </p>
       )}
@@ -425,7 +425,7 @@ function Plans({ openUrl, signedIn }: { openUrl: OpenUrl; signedIn: boolean }) {
       </table>
       <p className="text-xs text-ink-3">The pricing page has the full comparison and every cap. Enterprise contracts: support@pawdelta.com.</p>
       {openError && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           The browser didn't open ({openError}): plans are at {PRICING_URL}.
         </p>
       )}
@@ -484,14 +484,14 @@ function Spend({ client, openUrl, signedIn, paying, revision }: { client: Daemon
           )}
         </div>
       ) : error ? (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           Could not load the cost report: {error}
         </p>
       ) : cost ? (
         <>
           <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Days">
             {DAYS.map((d) => (
-              <button key={d} type="button" className={`${chip} border ${days === d ? "border-pass/55 bg-pass-soft text-pass" : "border-line text-ink-2 hover:bg-surface-2"}`} aria-pressed={days === d} onClick={() => setDays(d)}>
+              <button key={d} type="button" className={`${chip} border border-line ${days === d ? "bg-here font-medium text-ink" : "text-ink-2 hover:bg-surface-2"}`} aria-pressed={days === d} onClick={() => setDays(d)}>
                 {d} days
               </button>
             ))}
@@ -678,7 +678,7 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
         ? `Your brindle ${PLAN_LABEL[plan]} plan: what it includes, and what brindle is spending.`
         : "You're on the free plan: what it includes, what the paid plans add, and what brindle is spending.";
   return (
-    <section className="flex flex-col gap-s2" aria-label="Account">
+    <section className="ink-controls flex flex-col gap-s2" aria-label="Account">
       <p className="text-sm text-ink-2">{lede}</p>
       <ProfilePhotoRow client={client} avatar={<AccountAvatar />} />
       {bar && bar.length > 0 && (
@@ -687,7 +687,7 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
         </p>
       )}
       {loadError && (
-        <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
+        <div role="alert" className={`${notice} flex items-center justify-between gap-s2`}>
           <span>Could not load the account: {loadError}</span>
           <button type="button" className={button} onClick={() => void load()}>
             Retry
@@ -695,7 +695,7 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
         </div>
       )}
       {shown && linkState && (
-        <p role={linkState === "error" ? "alert" : "status"} className={linkState === "error" ? alert : notice} data-testid="org-link" data-state={linkState}>
+        <p role={linkState === "error" ? "alert" : "status"} className={notice} data-testid="org-link" data-state={linkState}>
           {linkState === "error" && `Couldn't open the link to ${shown.org}: ${shown.error}`}
           {linkState === "not-member" && `This account isn't in ${shown.org}, so nothing changed.`}
           {linkState === "switched" && `Now working under ${shown.org}.`}

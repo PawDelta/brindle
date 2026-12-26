@@ -13,7 +13,7 @@
 import { useEffect, useState } from "react";
 import type { DaemonClient, TeamDestination as Destination, TeamDestinationKind } from "../../api/client";
 import { plain } from "../../api/wording";
-import { alert, button, card, field, h2, label, notice } from "../../components/ui";
+import { button, card, field, h2, label, notice } from "../../components/ui";
 
 export type TeamDestinationClient = Pick<DaemonClient, "account" | "docDestination" | "setDocDestination" | "clearDocDestination">;
 
@@ -201,7 +201,7 @@ export function TeamDestination({ client }: { client: TeamDestinationClient }) {
         </p>
       )}
       {error && (
-        <p role="alert" className={alert}>
+        <p role="alert" className={notice}>
           Could not do that: {error}
         </p>
       )}

@@ -243,6 +243,7 @@ def test_critical_pane_startup_failure_is_reported(db, repo, routing, detached, 
 
     monkeypatch.setattr(tmux, "ensure_session", lambda *a, **kw: None)
     monkeypatch.setattr(tmux, "new_window", new_window)
+    monkeypatch.setattr(tmux, "gated", lambda argv: (argv, "gate-1"))   # no tmux server to lock a channel on
     monkeypatch.setattr(tmux, "open_gate", signal)
     monkeypatch.setattr(tmux, "discard_gated_launch", discard, raising=False)
     monkeypatch.setattr(tmux, "apply_theme", lambda *a: None)
@@ -314,6 +315,7 @@ def test_review_dispatch_surfaces_unconfirmed_gate_on_later_requests(
 
     monkeypatch.setattr(login_shell_env, "asks_daemon", lambda: True)
     monkeypatch.setattr(login_shell_env, "shim", lambda agent_id, argv: argv)
+    monkeypatch.setattr(tmux, "gated", lambda argv: (argv, "gate-1"))   # no tmux server to lock a channel on
     monkeypatch.setattr(tmux, "ensure_session", lambda *a, **kw: None)
     monkeypatch.setattr(tmux, "new_window", new_window)
     monkeypatch.setattr(tmux, "open_gate", fail_signal)

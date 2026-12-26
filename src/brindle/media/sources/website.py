@@ -92,6 +92,12 @@ def _scope_path(url: str) -> str:
     return path.rstrip("/")
 
 
+def website_url(url: str) -> tuple[str, str]:
+    """Return the website's canonical fetch URL and its validated crawl scope."""
+    url = public_web_url(url)
+    return url, _scope_path(url)
+
+
 class WebsiteConnector:
     kind: ClassVar[str] = "website"
 
@@ -112,8 +118,7 @@ class WebsiteConnector:
         """
         from brindle.media.sources.rss import RSSConnector, is_feed      # rss imports this module
         try:
-            start = public_web_url(self.url)
-            scope = _scope_path(start)
+            start, scope = website_url(self.url)
         except ValueError:
             raise SourceError("The website needs a valid public URL.") from None
         parsed_start = urlsplit(start)
@@ -140,8 +145,7 @@ class WebsiteConnector:
                 if len(seen) >= self.max_pages:
                     break
                 try:
-                    link = public_web_url(urljoin(url, href))
-                    path = _scope_path(link)
+                    link, path = website_url(urljoin(url, href))
                 except ValueError:
                     continue
                 parsed = urlsplit(link)

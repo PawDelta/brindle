@@ -1022,6 +1022,8 @@ def _sso_credentials(sso_region: str, account: str, role: str, token: str) -> Aw
 
 
 def _adc_path() -> Path:
+    # gcloud's application default credentials: under CLOUDSDK_CONFIG if set,
+    # else %APPDATA%\gcloud on Windows and ~/.config/gcloud elsewhere (#610).
     named = _setting("GOOGLE_APPLICATION_CREDENTIALS")
     if named:
         return Path(named)

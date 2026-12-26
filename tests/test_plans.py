@@ -263,6 +263,9 @@ def test_approved_plan_goes_to_the_library(db, session, tmp_path, monkeypatch, b
     split = [{"id": "w1", "title": "Schema", "files": ["src/brindle/db.py"], "test": "tests/test_x.py::test_a"},
              {"id": "w2", "title": "UI", "after": ["w1"]}]
     pid = mcp_server.propose_plan(PLAN, DECISIONS, split).split()[2]
+    with pytest.raises(ServiceError) as bad:        # a list isn't an option: refused, not a crash
+        plans.decide(db, pid, 1, False, picks={"d1": ["repo"]}, approval=PERSON_IN_APP)
+    assert bad.value.code == "invalid"
     out = plans.decide(db, pid, 1, True, picks={"d1": "repo"},
                        comments=[{"section": "s1", "text": "Keep it small."}], approval=PERSON_IN_APP,
                        then_build=True)
@@ -1063,7 +1066,8 @@ def _not_approved_when_a_reviewer_appeared(db, app, line, started):
         assert plans.get(db, line.pid)["state"] == "open" and started == [] and messages(db) == before
         assert gate["approval_refused"] and gate["unconfirmed"] is None
     told = [i for i in inbox.items(db, None) if i.kind == "visual" and i.visual_id == line.pid]
-    assert [i.reason for i in told] == [gate["approval_refused"]]
+    # Reading the plan doesn't clear it, so its card names no revision a read could settle.
+    assert [(i.reason, i.visual_rev) for i in told] == [(gate["approval_refused"], None)]
 
 
 def _stops_sharing_and_builds(db, app, line, started):
@@ -1200,7 +1204,7 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
 
     boss, _ = session
     monkeypatch.setattr(agents, "flush", lambda db, agent_id: None)
-    monkeypatch.setattr(inbox, "_my_sub", lambda: "me")
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: ("me", None))
     monkeypatch.setitem(review_queue._seen, "me", [{"doc_id": "other-plan", "title": "Another plan"}])
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     plan_id = plans.propose(db, boss, PLAN)["id"]
@@ -1211,8 +1215,9 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
                 if item.visual_id == plan_id or item.doc in ("doc", "other-plan")}
 
     reviewer_card = ("review_requested", "other-plan")
+    waiting_card = ("waiting_approval", "doc")
     plan_card = ("visual", plan_id)
-    assert cards() == {plan_card, reviewer_card}
+    assert cards() == {waiting_card, reviewer_card}
 
     sent_back = plans.decide(db, plan_id, 1, False, note="Explain the rollout.", approval=PERSON_IN_APP)
     assert sent_back["state"] == "redirected"

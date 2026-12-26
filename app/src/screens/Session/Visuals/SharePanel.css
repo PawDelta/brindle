@@ -13,7 +13,7 @@
 .share-panel .lab b{font-size:11px;font-weight:500;text-transform:uppercase;letter-spacing:.06em}
 .share-panel .lab+.lab,.share-panel .r+.lab{margin-top:8px}
 .share-panel .fld{display:flex;align-items:center;gap:6px;min-height:30px;border-bottom:1px solid var(--line-strong);padding:0 0 0 2px;color:var(--ink-3)}
-.share-panel .fld:focus-within{border-color:var(--branch)}
+.share-panel .fld:focus-within{border-color:var(--ink-2)}
 .share-panel .fld input{width:0;min-width:0;flex:1;color:var(--ink);outline:none;background:transparent}
 .share-panel .fld input::placeholder{color:var(--ink-3)}
 .share-panel .tok{border:1px solid var(--line-strong);border-radius:2px;padding:0 6px;font-size:12px;line-height:18px;color:var(--ink);white-space:nowrap}
@@ -50,7 +50,7 @@
 .share-panel .sp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:24px;padding:0 9px;border-radius:4px;border:1px solid transparent;color:var(--ink);font-size:12px;font-weight:500;line-height:1.25;letter-spacing:-.005em;white-space:nowrap;flex:none;cursor:pointer}
 .share-panel .sp-btn.s{border-color:var(--line-strong)}
 .share-panel .sp-btn.q{padding:2px 8px;color:var(--ink-2)}
-.share-panel .sp-btn.on{background:var(--branch-soft);color:var(--branch)}
+.share-panel .sp-btn.on{background:var(--here);color:var(--ink)}
 .share-panel .sp-btn:disabled{opacity:.45;cursor:default}
 .share-panel .end{margin-right:-8px}
 .share-panel .grow{flex:1;min-width:0}
@@ -70,15 +70,15 @@
 .share-panel .av.team{border-radius:5px}
 .share-panel .note{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;line-height:1.45;color:var(--ink-3)}
 .share-panel .note.ok{color:var(--pass)}
-.share-panel .note.wait{color:var(--sap)}
+.share-panel .note.wait{color:var(--ink)}
 .share-panel .note.bad{color:var(--fail)}
 .share-panel .mx{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-3)}
 .share-panel .mi.box{justify-content:flex-start;gap:8px;padding-top:6px;padding-bottom:6px}
 .share-panel .mi.sep{border-top:1px solid var(--line);border-radius:0 0 4px 4px;margin-top:4px}
-.share-panel .bx{display:grid;place-items:center;flex:none;width:15px;height:15px;border-radius:3px;box-shadow:inset 0 0 0 1.5px var(--line-strong);color:var(--on-branch)}
-.share-panel .bx.on{background:var(--branch);box-shadow:none}
+.share-panel .bx{display:grid;place-items:center;flex:none;width:15px;height:15px;border-radius:3px;box-shadow:inset 0 0 0 1.5px var(--line-strong);color:var(--ink)}
+.share-panel .bx.on{background:var(--here);box-shadow:none}
 .share-panel .menu.add{width:auto;margin:6px 0 2px}
 .share-panel .menu .hint.up{padding:0 8px}
 .share-panel .acts{display:flex;justify-content:flex-end;gap:6px;padding:6px 4px 4px}
-.share-panel .sp-btn.main{background:var(--branch);border-color:var(--branch);color:var(--on-branch)}
+.share-panel .sp-btn.main{background:var(--pass-soft);border-color:color-mix(in srgb,var(--pass) 40%,transparent);color:var(--pass)}
 .share-panel .sp-btn.stop{padding-left:0;color:var(--ink-2);margin-top:8px}

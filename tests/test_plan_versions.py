@@ -287,12 +287,15 @@ def test_a_freeze_made_by_the_person_on_a_teammates_words_is_asked_by_the_person
     with db.tx() as c:          # a live draft whose Library r2 is this plan's r1
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
                   " VALUES (?, 'doc1', 'me', 2, 1, ?)", (PID, json.dumps(review)))
+        # Sent back before, to a session that stopped: asking leaves that behind, whoever records it.
+        c.execute("UPDATE plans SET decision=? WHERE id=?", (json.dumps({"approved": False, "note": "Shorter."}), PID))
     shared_docs.remember_live_state(db, "doc1", 2, "me", clock.tick())     # the relay: the person froze r2
 
     # The sync's guess is who last wrote the text, a teammate.
     plans.record_library_freeze(db, plan, plan_docs.TEAMMATE + "kim", now=clock.tick())
 
     assert db.latest_plan_version(plan)["asked_by"] == plan_docs.PERSON
+    assert plans.get(db, plan)["decision"] is None
 
 
 def test_no_approval_carries_to_a_later_version(db, plan, clock):
@@ -414,6 +417,35 @@ def test_discard_draft_resumes_without_new_approval(db, plan, clock):
     assert plans.holding(db, ROOT) is None
     with db.tx() as c:
         assert db.next_plan_rev(c, plan) == 3
+    # A new draft over the discarded one is still one nobody has written in, so a sync takes the Library's text.
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    assert shared_docs._unwritten_draft(db, plans.get(db, plan), {"local_rev": 1})
+
+
+@pytest.mark.variant("a draft the person discarded must not count as their edits: the supervisor's next revision, "
+                     "read from the plan as it stands, was refused as stale for good")
+def test_the_supervisor_can_revise_the_plan_after_a_sent_back_draft_is_discarded(db, plan, clock, tmp_path):
+    from brindle import plan_docs
+
+    db.conn.execute("UPDATE workspaces SET repo_root=?", (str(tmp_path),))      # the revision's page is written there
+    building(db, clock)
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    plans.ask_for_approval(db, plan, 2, approval=PERSON_IN_APP, now=clock.tick())
+    plans.approve_version(db, plan, 2, approval=PERSON_IN_APP, now=clock.tick())
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    plans.decide(db, plan, 3, False, None, None, "Rework the goal.", approval=PERSON_IN_APP)
+    sent_back = plans.to_dto(db, plans.get(db, plan))
+    revised = sent_back["updated_at"] - 1       # taken before the Library was asked; the draft changed meanwhile
+    plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=revised)
+    back = plans.to_dto(db, plans.get(db, plan))
+    # The reader takes the later of two replies by this: the discard goes back a revision, yet never in time.
+    assert (back["rev"], sent_back["rev"]) == (2, 3) and back["updated_at"] >= sent_back["updated_at"]
+    told = plan_docs.pending(db, plans.get(db, plan))[0]      # nor is the supervisor told of its edits
+    assert [rev for rev in ("(r2)", "(r3)") if any(rev in line for line in told)] == ["(r2)"]
+
+    got = plans.propose(db, db.get_agent(ROOT), "# Org presets\n\n## Goal\n\nPresets per team.", plan_id=plan, base="r2")
+
+    assert (got["rev"], got["state"]) == (4, "open")
 
 
 @pytest.mark.variant("Approve again on an approved version whose build never started (daemon stopped) must build it")

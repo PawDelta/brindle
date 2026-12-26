@@ -64,7 +64,7 @@ def _reply(r: Any, me: str) -> dict | None:
     if not isinstance(r, dict) or not isinstance(r.get("id"), int) or not isinstance(r.get("author"), str):
         return None
     return {"id": r["id"], "author": _who(r["author"], me), "text": mask(r.get("text") or ""), "at": _at(r.get("at")),
-            "from_supervisor": r.get("from_supervisor") is True}
+            "author_name": sd.written_name(r.get("author_name")), "from_supervisor": r.get("from_supervisor") is True}
 
 
 def _thread(t: Any, me: str) -> dict | None:
@@ -78,6 +78,7 @@ def _thread(t: Any, me: str) -> dict | None:
     out = {"id": t["id"], "kind": t["kind"], "rev": t["rev"] if isinstance(t.get("rev"), int) else 0,
            "author": _who(t["author"], me), "text": mask(t.get("text") or ""), "anchor": anchor,
            "status": t["status"], "at": _at(t.get("at")), "question": t.get("question") is True,
+           "author_name": sd.written_name(t.get("author_name")),
            "replies": [r for r in (_reply(x, me) for x in t.get("replies") or []) if r]}
     if t["kind"] == "suggestion":
         out.update(before=anchor.get("quote", ""), after=mask(t.get("after") or ""))
@@ -88,9 +89,13 @@ def _thread(t: Any, me: str) -> dict | None:
 
 
 def _gate(view: dict, me: str) -> dict:
-    """The review's standing as this account sees it, counted as the author's gate is."""
+    """The review's standing as this account sees it, counted as the author's gate is: a version
+    updated to match the code (the Library's ``as_built``) is ``closed``, with nothing to approve."""
     read = plans._review_rows(view)
     people, rules = read or ({}, [])
+    as_built = view.get("as_built") is True
+    if as_built:
+        people, rules = dict.fromkeys(people, False), []
     asked: dict[str, float] = {}
     for t in view.get("threads") or []:
         if isinstance(t, dict) and sd.earlier_feedback(t, view):
@@ -101,6 +106,8 @@ def _gate(view: dict, me: str) -> dict:
     rows, policies, required, met, unmet, changes = plans.tally(people, rules, signed, asked, read is not None, me)
     if read is None:
         state, reason = "waiting", "brindle can't read this plan's review state."
+    elif as_built:
+        state, reason = "closed", plans.AS_BUILT_REASON
     elif changes:
         state, reason = plans.CHANGES, f"Changes requested by {', '.join(changes)}."
     elif unmet:
@@ -123,10 +130,17 @@ def _can(view: dict, me: str, name: str) -> bool:
     return isinstance(own, dict) and bool(own.get(name) or own.get("can_edit"))
 
 
-def _can_sign(view: dict, me: str, author: Any) -> bool:
+def _history(view: dict) -> list[dict]:
+    return [r for r in view.get("revisions") or [] if isinstance(r, dict) and isinstance(r.get("rev"), int)
+            and r.get("source") in REVISION_SOURCES]
+
+
+def _can_sign(view: dict, me: str) -> bool:
     """Use the Library's decision, or infer eligibility on older servers."""
     if "can_sign_off" in view:
         return view["can_sign_off"] is True
+    history = _history(view)
+    author = history[0].get("author") if history else view.get("author")
     people = view.get("reviewers") or []
     return me == author or bool(view.get("policy_reviewers")) or any(isinstance(r, dict) and r.get("sub") == me for r in people)
 
@@ -151,10 +165,10 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
         decisions.append({**d, "votes": {option: [_who(s, me) for s in subs] for option, subs in cast.items()},
                           "confirmed": next((option for option, subs in cast.items() if me in subs), None),
                           "answers": _answers(view, d["id"], cast, me)})
-    history = [r for r in view.get("revisions") or [] if isinstance(r, dict) and isinstance(r.get("rev"), int)
-               and r.get("source") in REVISION_SOURCES]
+    history = _history(view)
     author = history[0].get("author") if history else view.get("author")
     threads = [t for t in (_thread(x, me) for x in view.get("threads") or []) if t]
+    written = {}                                # the names the Library wrote win over the directory's
     for thread in threads:
         anchor = thread["anchor"]
         if anchor["kind"] == "diagram":
@@ -164,7 +178,13 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
             if figure and figure["kind"] in plan_docs.DIAGRAMS:
                 anchor.update(plan_docs._pin_where(sd._anchor(anchor, None) or {}, figure["markdown"], figure["kind"]))
         for row in [thread, *thread["replies"]]:
-            row["author_name"] = (names or {}).get(row["author"], "A teammate") if row["author"] != plan_docs.PERSON else None
+            if row["author"] == plan_docs.PERSON:
+                row["author_name"] = None
+                continue
+            if row["author_name"]:
+                written[row["author"]] = row["author_name"]
+            else:
+                row["author_name"] = (names or {}).get(row["author"], "A teammate")
     sign_off = view.get("sign_off") if review else None
     raw_sign_offs = view.get("sign_offs") if review else None
     sign_offs = [{"sub": s["sub"], "rev": s["rev"], "at": _at(s.get("at")), "optional": s.get("optional")}
@@ -179,12 +199,12 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
         revisions=[{"rev": r["rev"], "author": _who(r.get("author"), me), "source": r["source"],
                     "title": mask(r["title"]) if isinstance(r.get("title"), str) else None,
                     "changed": r.get("changed") or [], "at": _at(r.get("at"))} for r in history],
-        threads=threads, teammate_names=names or {},
+        threads=threads, teammate_names={**(names or {}), **written},
         gate=_gate(view, me) if review else None, me=me,
         author=_who(author, me) if isinstance(author, str) else None,
         can_edit=_can(view, me, "can_edit"),     # may write in its live draft (the reader's Editing)
         can_comment=_can(view, me, "can_comment"), can_suggest=_can(view, me, "can_suggest"),
-        can_sign_off=review and _can_sign(view, me, author),
+        can_sign_off=review and view.get("as_built") is not True and _can_sign(view, me),
         sign_off=sign_off if sign_off in ("required", "optional") else None,
         sign_offs=sign_offs,
         access_request=view.get("access_request"),
@@ -210,7 +230,7 @@ def _titled(doc_id: str, view: dict, client, store) -> dict:
     return {**view, "title": title} if title else view
 
 
-def _deliver(db, me, doc_id, client, store, **options):
+def _deliver(db, me, doc_id, client, store, *, org_id, **options):
     from brindle import plan_outbox
 
     def call(path, payload):
@@ -219,7 +239,7 @@ def _deliver(db, me, doc_id, client, store, **options):
     def load():
         return ad.api("GET", sd._path(doc_id), client=client, store=store)
 
-    return plan_outbox.deliver(db, me, doc_id, call, load, **options)
+    return plan_outbox.deliver(db, me, doc_id, call, load, org_id=org_id, **options)
 
 
 def acknowledge_receipts(db, doc_id, owner, client_ids):
@@ -254,18 +274,19 @@ def _spawn_delivery(work) -> None:
     threading.Thread(target=work, name="brindle-plan-delivery", daemon=True).start()
 
 
-def _deliver_after_read(path, owner, doc, client, store, observed) -> None:
+def _deliver_after_read(path, owner, doc, client, store, observed, *, org_id) -> None:
     key = (path, owner, doc)
     if not _claim_drain(key):
         return
 
     def work() -> None:
         try:
-            if ad.require_entitlement(store).sub != owner:
+            ent = ad.require_entitlement(store)
+            if (ent.sub, ent.org_id) != (owner, org_id):
                 return
             db = DB(path)
             try:
-                _deliver(db, owner, doc, client, store, observed=observed)
+                _deliver(db, owner, doc, client, store, org_id=org_id, observed=observed)
             finally:
                 db.conn.close()
         except Exception:
@@ -282,14 +303,14 @@ def _deliver_after_read(path, owner, doc, client, store, observed) -> None:
 def drain_pending(db, owner, client, store, *, org_id=None):
     """Deliver a signed-in reviewer's changes on the daemon's shared-plan sync pass."""
     _drain_visual_replies(db, owner, org_id, client, store)
-    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND state='waiting' "
+    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind='plan' AND state='waiting' "
                            "GROUP BY doc ORDER BY min(seq)", (owner,)).fetchall()
     for row in docs:
         key = (db.path, owner, row["doc"])
         if not _claim_drain(key):
             continue
         try:
-            _deliver(db, owner, row["doc"], client, store)
+            _deliver(db, owner, row["doc"], client, store, org_id=org_id)
         except RuntimeError:
             logging.getLogger(__name__).warning("Library plan delivery is still pending for %s", row["doc"])
         finally:
@@ -325,9 +346,11 @@ def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) 
 
     if method == "POST" and tail in ("/comments", "/suggestions", "/votes", "/sign-offs"):
         client, store = ad._session(client, store)
-        me = ad.require_entitlement(store).sub
+        ent = ad.require_entitlement(store)
+        me = ent.sub
         with plan_outbox.destination() as (db, client_id, repo, legacy):
-            view, items = _deliver(db, me, doc_id, client, store, item=(client_id, tail, body, repo), legacy=legacy)
+            view, items = _deliver(db, me, doc_id, client, store, org_id=ent.org_id,
+                                   item=(client_id, tail, body, repo), legacy=legacy)
         if (body or {}).get("question"):
             return _question_view(doc_id, view, items, me, client, store)
         if view is None:
@@ -384,6 +407,9 @@ def _asked(doc_id: str, work, client, store) -> dict:
 
 
 def _write_view(doc_id: str, view: dict, me: str, client, store) -> dict:
+    if "rev" not in view and isinstance(view.get("access_request"), dict):
+        # Someone who may not read the design is told only that they asked (UC-36).
+        return {"id": doc_id, "me": me, "access_request": view["access_request"]}
     names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
     return _dto(doc_id, _titled(doc_id, view, client, store), me, names=names)
 
@@ -413,7 +439,8 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     from brindle import plan_outbox
 
     client, store = ad._session(client, store)
-    me = ad.require_entitlement(store).sub
+    ent = ad.require_entitlement(store)
+    me = ent.sub
 
     def load():
         return ad.api("GET", sd._path(doc_id), client=client, store=store)
@@ -440,18 +467,28 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     if db is not None and any(item["state"] in ("waiting", "unconfirmed") for item in items):
         # The receipt snapshot precedes this Library read. A later change needs its own evidence.
         observed = {item["client_id"]: view for item in items if item["state"] == "unconfirmed"}
-        _deliver_after_read(db.path, me, doc_id, client, store, observed)
+        _deliver_after_read(db.path, me, doc_id, client, store, observed, org_id=ent.org_id)
     return design
 
 
-def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant", client=None, store=None) -> dict:
+def read_captured(doc_id: str, client, token) -> tuple[int, dict]:
+    """Read just the Library design with the review feed's captured credential."""
+    status, view = client.call("GET", sd._path(doc_id), None, token=token)
+    return status, view if isinstance(view, dict) else {}
+
+
+def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant",
+                   client=None, store=None, expect=None) -> dict:
     """Ask as the signed-in reader, or grant a request as its author; the Library checks both."""
     if role not in ("comment", "edit"):
         raise ServiceError("invalid", "request comment or edit access", 400)
     if action not in ("grant", "decline"):
         raise ServiceError("invalid", "grant or decline the access request", 400)
     tail = "/access-requests" + (f"/{quote(sub, safe='')}/{action}" if sub is not None else "")
-    return _ask(doc_id, "POST", tail, {"role": role}, client, store)
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+    view = ad.api("POST", sd._path(doc_id, tail), {"role": role}, client=client, store=store, expect=expect)
+    return _write_view(doc_id, view, me, client, store)
 
 
 def _str(raw: Any) -> str:
@@ -584,8 +621,8 @@ def ask_visual(db: DB, doc_id: str, rev: Any, anchor: Any, text: Any, *,
     ent = ad.require_entitlement(store)
     body = {**_comment_body(rev, anchor, text, question=True), "visual": True}
     with plan_outbox.destination() as (_, client_id, repo, legacy):
-        view, items = _deliver(db, ent.sub, doc_id, client, store, item=(client_id, "/comments", body, repo),
-                               legacy=legacy)
+        view, items = _deliver(db, ent.sub, doc_id, client, store, org_id=ent.org_id,
+                               item=(client_id, "/comments", body, repo), legacy=legacy)
     thread_id, finish = plan_outbox.saved_question(db, ent.sub, doc_id, client_id), None
     if view is not None and thread_id is not None:
         view, finish = _answer_visual(db, doc_id, thread_id, view, ent.sub, ent.org_id, client, store)

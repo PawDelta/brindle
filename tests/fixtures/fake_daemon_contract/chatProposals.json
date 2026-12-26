@@ -1,0 +1,98 @@
+{
+ "method": "GET",
+ "path": "/chat/proposals",
+ "route": "chatProposals",
+ "shape": {
+  "fields": {
+   "next_cursor": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "proposals": {
+    "items": {
+     "fields": {
+      "area": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "at": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "code": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "conv": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "proposal": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "proposed_by": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "publication": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "seq": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "text": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "title": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "what": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

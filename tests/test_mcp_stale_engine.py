@@ -606,6 +606,26 @@ def test_after_a_schema_bump_the_next_call_goes_to_the_reloaded_server(monkeypat
     assert len(acks) == int(modern)
 
 
+def test_unattached_backend_exit_cannot_make_the_replacement_report_a_migration(monkeypatch, tmp_path):
+    """On Windows a previous backend exits while the replacement serves the same connection."""
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+    path = tmp_path / "handover.db"
+    monkeypatch.setattr(brindle_db, "db_path", lambda: path)
+    setup = DB._setup_schema
+    refused = []
+
+    def during_open(db):
+        if db.path == str(path):
+            # The file exists, but the exiting process has not committed its first schema yet.
+            refused.append(mcp_server._migrated_under_us())
+        setup(db)
+
+    monkeypatch.setattr(DB, "_setup_schema", during_open)
+    mcp_server._report_server_exit()
+    assert not any(refused)
+    assert not path.exists()
+
+
 def test_an_idle_server_reloads_once_its_install_changes(monkeypatch):
     """No call has to come in, and no daemon has to start: an idle server
     that sees its install change on its next look execs the new one (or
@@ -730,7 +750,9 @@ def _app_install(at, build):
 
     venv.create(at, with_pip=False, symlinks=os.name != "nt")
     site = next(at.glob("lib/python*/site-packages"), at / "Lib" / "site-packages")     # Windows: Lib\site-packages
-    shutil.copytree(os.path.dirname(brindle.__file__), site / "brindle", ignore=shutil.ignore_patterns("__pycache__"))
+    # With its __pycache__ (copy2 keeps the sources' mtimes, so it stays valid):
+    # without it each server compiles all of brindle before it can answer.
+    shutil.copytree(os.path.dirname(brindle.__file__), site / "brindle")
     with open(site / "brindle" / "mcp_server.py", "a") as f:
         f.write(_WHICH_BUILD.format(build=build))
     # A site dir, not a bare path: its own .pth files run too (Windows' pywin32 finds its modules through one).
@@ -805,7 +827,7 @@ class _Client:
 
 
 @pytest.mark.variant("real incident: the app updater moved the running engine's bundle away mid-session")
-@pytest.mark.slow("execs a real brindle mcp reload through a moved install; about 10 s on CI's macOS runners")
+@pytest.mark.slow("two real installs and real brindle mcp processes reloading between them: seconds on CI runners")
 @pytest.mark.parametrize("mid_call, old_deleted", [(False, False), (True, False), (False, True)])
 def test_an_app_update_is_served_by_the_new_install_on_the_same_connection(tmp_path, mid_call, old_deleted):
     """The app updater renames the running app away (to a tauri_updated_app

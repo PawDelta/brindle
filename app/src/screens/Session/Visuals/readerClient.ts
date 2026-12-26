@@ -131,6 +131,12 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   startPlanDraft?: Call<"startPlanDraft">;
   discardPlanDraft?: Call<"discardPlanDraft">;
   planVersion?: Call<"planVersion">;
+  /* Compare the latest version with the code, and update the plan to as-built. */
+  comparePlan?: Call<"comparePlan">;
+  choosePlanDifferences?: Call<"choosePlanDifferences">;
+  updatePlanAsBuilt?: Call<"updatePlanAsBuilt">;
+  planAsBuiltChanges?: Call<"planAsBuiltChanges">;
+  approvePlanAsBuilt?: Call<"approvePlanAsBuilt">;
   withdrawPlanApproval?: Call<"withdrawPlanApproval">;
   keepVisual?: Call<"keepVisual">;
   unkeepVisual?: Call<"unkeepVisual">;

@@ -1,6 +1,6 @@
 /* The sessions the daemon knows, for the whole app: every repo (GET /repos)
    and each repo's live, paused and failed sessions (GET /sessions), fetched
-   whole and refetched after every bus event, on (re)connect, after a
+   whole and refetched after changes to the lists, on (re)connect, after a
    resnapshot, when a listed root's liveness changes, and on demand after an
    action's ack (a reply is an acknowledgement, not the new state). A live
    session's status, branch, workers and needs-you count come from the
@@ -9,6 +9,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type DaemonClient, type Repo } from "../api/client";
+import type { BusEvent } from "../api/events";
 import type { AgentDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import type { Route } from "../routes";
 import { unknownAncestors, type Hidden } from "../screens/Session/tree";
@@ -49,6 +50,22 @@ export interface SessionsFeed {
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function affectsSessionLists(event: BusEvent): boolean {
+  switch (event.kind) {
+    case "job.progress":
+    case "chat.changed":
+    case "message.queued":
+      return false;
+    case "agent.status":
+    case "agent.pane_registered":
+    case "agent.closed":
+      // A root can enter or leave the lists. A worker with a known root cannot.
+      return !event.root_id || !event.agent_id || event.root_id === event.agent_id;
+    default:
+      return true;
+  }
+}
 
 /* Top-level agents as the snapshot has them, still part of a session (not closed, not done). Only the
    ones a list named a session are ever read from it. */
@@ -131,8 +148,10 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
         if (!listed.has(id) && !closed.has(id) && held.has(id) && found.some((r) => r.repo_root === was.repo)) listed.set(id, was);
       }
       known.current = listed;
-      setRepos(found);
-      setSessions(Object.fromEntries(found.map((r, i) => [r.repo_root, lists[i]])));
+      const next = Object.fromEntries(found.map((r, i) => [r.repo_root, lists[i]]));
+      // These JSON DTOs come back as new objects even when every row is unchanged.
+      setRepos((old) => JSON.stringify(old) === JSON.stringify(found) ? old : found);
+      setSessions((old) => JSON.stringify(old) === JSON.stringify(next) ? old : next);
       setError(null);
       startupStep("sessions_feed");
       const settled = [...closedAt.current].filter(([, at]) => seq > at).map(([root]) => root);
@@ -176,11 +195,21 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
     return run;
   }, [load]);
 
-  // Sessions start, pause and resume outside the app too (the CLI, other
-  // windows): refetch on every bus event, on (re)connect and after a resnapshot.
-  const lastEventId = useAppState((s) => s.lastEventId);
+  // Listen at dispatch so a list-changing event still counts when a large
+  // batch of later messages arrives before React renders.
+  useEffect(() => {
+    let { recent, eventGap } = store.getState();
+    return store.subscribe(() => {
+      const next = store.getState();
+      const event = recent === next.recent ? undefined : next.recent.at(-1);
+      const gap = eventGap !== next.eventGap;
+      recent = next.recent;
+      eventGap = next.eventGap;
+      if ((gap || (event && affectsSessionLists(event))) && !busy.current.holding) void reload();
+    });
+  }, [store, reload]);
+
   const connection = useAppState((s) => s.connection);
-  const stale = useAppState((s) => s.stale);
   const readsFree = useAppState((s) => s.readsFree);
   // A session's chat can also exit with no bus event, only a liveness change
   // (sessions.live drops a root whose process is gone): watch the listed roots'.
@@ -192,7 +221,7 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
     const fresh = reload !== loader.current;
     loader.current = reload;
     if (fresh || !busy.current.holding) void reload();
-  }, [reload, lastEventId, connection, stale, rootsAlive]);
+  }, [reload, connection, rootsAlive]);
   // Lists the daemon answered busy load again when their lane frees, and not for another lane's; or
   // when a new events connection opens, which only says a lane is free for reads it saw refused.
   const opens = useAppState((s) => s.connectionOpens);

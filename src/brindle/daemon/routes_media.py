@@ -2,8 +2,12 @@
 
 ``GET /v1/media/switch`` returns ``{"enabled": bool, "available": bool}``.
 ``PUT /v1/media/switch`` takes ``{"enabled": bool}``.
+``GET|POST|DELETE /v1/media/server/session`` answer ``{"available": bool,
+"connected": bool, "store": str, "enabled": bool | null}``: the store Media uses
+and that store's own switch, null when the store can't say. The POST's optional
+``enable`` turns Media on for the team it connects.
 ``GET /v1/media/today`` (today's agenda),
-``GET /v1/media/sources``, ``PUT /v1/media/sources/{id}/rule`` (``{"rule":
+``GET|POST /v1/media/sources``, ``PUT /v1/media/sources/{id}/rule`` (``{"rule":
 "<the person's words>"}``) and ``GET /v1/media/accounts``. For staff who turn
 Media off, the reads answer empty and open no Media database.
 
@@ -18,6 +22,7 @@ Set up, Pause and Team (``brindle.media.onboarding``): ``GET|PUT
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import closing
 from datetime import datetime
 from typing import Any
@@ -39,12 +44,12 @@ from brindle.daemon.routes_media_review import ROUTES as REVIEW_ROUTES
 from brindle.daemon.routes_media_support import publish_drafts_changed, with_media_server
 from brindle.db import DB
 from brindle.media import (
-    calendar, drafts, entry, made_launches, onboarding, queue, release_link, rules, server_client, settings,
+    calendar, drafts, entry, hosted, made_launches, onboarding, queue, release_link, rules, server_client, settings,
 )
 from brindle.media.clock import SystemClock
 from brindle.media.results import post_url
 from brindle.media.store import MediaStore
-from brindle.media.types import DraftKind, DraftState, Visibility
+from brindle.media.types import DraftKind, DraftState, Platform, Visibility
 from brindle.service.errors import ServiceError
 
 _PLATFORM_GROUP = {"x": "X", "bluesky": "Bluesky", "linkedin": "LinkedIn pages", "instagram": "Instagram",
@@ -94,20 +99,44 @@ def dismiss_release_link_failure(db: DB, params: dict, body: dict) -> Any:
 
 
 def get_server_session(db: DB, params: dict, body: dict) -> Any:
-    return server_client.status()
+    return server_client.current()
 
 
 def exchange_server_session(db: DB, params: dict, body: dict) -> Any:
-    code, verifier = body.get("code"), body.get("code_verifier")
-    if not isinstance(code, str) or not isinstance(verifier, str):
+    code, verifier, enable = body.get("code"), body.get("code_verifier"), body.get("enable")
+    if not isinstance(code, str) or not isinstance(verifier, str) or not isinstance(enable, bool | None):
         raise ServiceError("invalid", "The Media sign-in response is invalid.")
-    server_client.exchange_session(code, verifier)
-    return server_client.status()
+    saved = server_client.exchange_session(code, verifier, enable)
+    return {**server_client.current(), "saved": saved}      # another sign-in may have replaced it by now
 
 
 def delete_server_session(db: DB, params: dict, body: dict) -> Any:
     server_client.disconnect()
-    return server_client.status()
+    return server_client.current()
+
+
+def start_connect(db: DB, params: dict, body: dict) -> Any:
+    try:
+        platform = Platform(params["platform"])
+    except ValueError:
+        raise ServiceError("platform_unavailable", "This network can't be connected yet.", 404) from None
+    with hosted.connect_client(params.get(server_client.STORE_PARAM)) as client:
+        return JSONResponse(client.start_connect(platform), headers={"Cache-Control": "no-store"})
+
+
+def finish_connect(db: DB, params: dict, body: dict) -> Any:
+    with hosted.connect_client() as client:
+        return hosted.complete_connect(client, body)
+
+
+def get_connected_accounts(db: DB, params: dict, body: dict) -> Any:
+    try:
+        with hosted.connect_client() as client:
+            return {"accounts": client.connect_accounts()}
+    except ServiceError as error:
+        if error.code != "signed_out":
+            raise
+        return {"accounts": []}
 
 
 def _local(value: str | None) -> datetime | None:
@@ -229,16 +258,24 @@ def get_sources(db: DB, params: dict, body: dict) -> Any:
     with closing(MediaStore()) as store:
         if not store.switched_on() or not store.exists():
             return out
-        for row in store.conn.execute("SELECT * FROM media_sources ORDER BY created_at, id"):
-            visibility = Visibility(row["visibility"])
-            rule = _stored_rule(row["rule_json"]) or rules.default_rule(visibility).text
-            count = store.conn.execute("SELECT COUNT(*) FROM media_source_items WHERE source_id = ?",
-                                       (row["id"],)).fetchone()[0]
-            out["sources"].append({
-                "id": row["id"], "name": row["name"], "kind": _SOURCE_KINDS.get(row["kind"], "upload"),
-                "detail": f"{count} item{'s' if count != 1 else ''} read" + (", paused" if row["paused"] else ""),
-                "visibility": visibility.value, "rule": rule})
+        out["sources"] = [_source_data(store, row) for row in store.conn.execute(
+            "SELECT * FROM media_sources ORDER BY created_at, id")]
     return out
+
+
+def _source_data(store: MediaStore, row: sqlite3.Row) -> dict[str, Any]:
+    visibility = Visibility(row["visibility"])
+    rule = _stored_rule(row["rule_json"]) or rules.default_rule(visibility).text
+    count = store.conn.execute("SELECT COUNT(*) FROM media_source_items WHERE source_id = ?",
+                               (row["id"],)).fetchone()[0]
+    return {"id": row["id"], "name": row["name"], "kind": _SOURCE_KINDS.get(row["kind"], "upload"),
+            "detail": f"{count} item{'s' if count != 1 else ''} read" + (", paused" if row["paused"] else ""),
+            "visibility": visibility.value, "rule": rule}
+
+
+def post_source(db: DB, params: dict, body: dict) -> Any:
+    with closing(MediaStore()) as store:
+        return _source_data(store, onboarding.add_source(store, body, SystemClock()))
 
 
 def _stored_rule(raw: str | None) -> str | None:
@@ -384,9 +421,13 @@ ROUTES = [
     Route("/v1/media/server/session", _endpoint(get_server_session), methods=["GET"]),
     Route("/v1/media/server/session", _endpoint(exchange_server_session, body_limit=lambda: 8192), methods=["POST"]),
     Route("/v1/media/server/session", _endpoint(delete_server_session), methods=["DELETE"]),
+    Route("/v1/media/connect/accounts", _endpoint(get_connected_accounts), methods=["GET"]),
+    Route("/v1/media/connect/finish", _endpoint(finish_connect, body_limit=lambda: 8192), methods=["POST"]),
+    Route("/v1/media/connect/{platform}", _endpoint(start_connect), methods=["POST"]),
     Route("/v1/media/today", _endpoint(get_today), methods=["GET"]),
     Route("/v1/media/today/draft", _endpoint(post_draft_pass), methods=["POST"]),
     Route("/v1/media/sources", _endpoint(get_sources), methods=["GET"]),
+    Route("/v1/media/sources", _endpoint(post_source), methods=["POST"]),
     Route("/v1/media/sources/{id}/rule", _endpoint(put_source_rule), methods=["PUT"]),
     Route("/v1/media/accounts", _endpoint(get_accounts), methods=["GET"]),
     *REVIEW_ROUTES,

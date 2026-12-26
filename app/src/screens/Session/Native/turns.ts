@@ -12,10 +12,33 @@ export interface Message {
   text: string;
   from: string | null;
   at: number;
-  activity?: Notice | { kind: "report"; branch: string | null; summary: string };
+  activity?: Notice | { kind: "report"; branch: string | null; summary: string } | ToldActivity;
   /* From one of a lead's workers: that worker, as brindle recorded it with the delivery. */
   credit?: Credit;
 }
+
+/* Team chat (s3, UC-65): a teammate's note to the session, delivered as information from a named remote
+   sender (wake.remote_sender: `remote:<kind>:<handle>[.<tag>]`). `by` is the handle ("maya", or
+   "maya.cache" for her supervisor); `text` is what they wrote, without brindle's header line. */
+export interface ToldActivity {
+  kind: "told";
+  by: string;
+  text: string;
+  /* person, supervisor, agent or slack: who sent it, as the sender id says. */
+  sender: string;
+}
+
+/* A Told-by card: from the log (a told prompt) or given to Conversation (`told`). */
+export interface Told {
+  by: string;
+  text: string;
+  at: number;
+}
+
+const REMOTE = /^remote:([a-z]+):([a-z0-9._-]+)$/;
+
+/* The team chat header brindle puts above a teammate's text (wake.remote_body): "[team chat #search chat:…]". */
+const REMOTE_HEAD = /^\[team chat(?: #[^\]\s]{1,80})?(?: chat:[0-9a-f]{1,64}(?::[0-9]{1,12}){1,2})?\]\n/;
 
 /* A note from brindle (or another agent) as the view reads it: `text` is its one-line summary,
    `raw` what was delivered. What it is about, when the view can tell: a worker started (its
@@ -137,6 +160,11 @@ function parseMessage(raw: string, at: number, sender?: string, display = raw, w
 function parseText(at: number, sender: string | undefined, display: string): Message {
   let text = display.replace(/\r\n?/g, "\n").trim();
   if (sender === "person") return { kind: "message", text, from: null, at };
+  const remote = sender ? REMOTE.exec(sender) : null;
+  if (remote) {
+    const said = display.replace(/\r\n?/g, "\n").replace(REMOTE_HEAD, "").trim();
+    return { kind: "message", text: said, from: remote[2], at, activity: { kind: "told", by: remote[2], text: said, sender: remote[1] } };
+  }
   let from = sender ?? null;
   const lead = /^brindle delivered this message(?: from (.+?))?:\s*\n?/.exec(text);
   if (lead && !sender) {
@@ -225,8 +253,11 @@ export function acknowledgementOf(turn: Turn): Said | null {
   return /^(?:noted|acknowledged|got it|ok(?:ay)?|understood|thanks|thank you)[.!]?$/i.test(reply.text.trim()) ? reply : null;
 }
 
+/* brindle's or another agent's message, left out of the person's view. A teammate's note never is. */
+const isBehind = (m: Message) => m.from !== null && m.activity?.kind !== "told";
+
 const newTurn = (seq: number, at: number, prompt: Message | null): Turn => ({
-  seq, prompt, startsBehind: prompt !== null && prompt.from !== null,
+  seq, prompt, startsBehind: prompt !== null && isBehind(prompt),
   items: [], start: at, end: null, reason: null, summarised: null,
 });
 
@@ -390,6 +421,28 @@ export function layout(c: Conversation): { folded: Turn[]; summary: { at: number
   return { folded: c.turns.slice(0, from), summary, shown: c.turns.slice(from) };
 }
 
+/* Team chat (s3, UC-65): where each Told-by card is drawn, so that it stays in view when its turn folds.
+   A told prompt of a shown turn is drawn as its turn's prompt, above the fold. A told prompt of a turn in
+   the folded chip, and a note given from outside the log (Conversation's `told`) that arrived during one
+   of those turns or before any, goes under the chip (`early`); a given note that arrived during a shown
+   turn goes after that turn's prompt (`byTurn`, by the turn's seq). */
+export function toldCards(laid: { folded: Turn[]; shown: Turn[] }, given: Told[] = []): { early: Told[]; byTurn: Map<number, Told[]> } {
+  const early: Told[] = [];
+  const byTurn = new Map<number, Told[]>();
+  for (const turn of laid.folded) {
+    const a = turn.prompt?.activity;
+    if (a?.kind === "told") early.push({ by: a.by, text: a.text, at: turn.prompt!.at });
+  }
+  const all = [...laid.folded, ...laid.shown];
+  for (const note of given) {
+    const turn = [...all].reverse().find((t) => t.start <= note.at);
+    if (!turn || laid.folded.includes(turn)) early.push(note);
+    else byTurn.set(turn.seq, [...(byTurn.get(turn.seq) ?? []), note]);
+  }
+  early.sort((a, b) => a.at - b.at);
+  return { early, byTurn };
+}
+
 /* -- what the person sees ---------------------------------------------------- */
 
 /* Whose conversation it is: a lead's (the session's supervisor) or a worker's. */
@@ -445,7 +498,7 @@ export function forPerson(turns: Turn[], role?: Role): PersonView {
     const items: Item[] = [];
     for (const item of turn.items) {
       if (item.kind === "message") {
-        behind = item.from !== null;
+        behind = isBehind(item);
         if (!behind) {
           pendingCredit = undefined;
           items.push(item);
@@ -480,11 +533,11 @@ const REPORTS = /^(?:mcp__brindle__)?report_result$/;
    (Conversation's WorkerNote), and the worker's own steps and words stay as they are. Its
    report_result calls (brindle's own plumbing) aren't drawn, nor a bare "Noted." to a message. */
 export function workerTurn(turn: Turn): Turn {
-  let behind = !!turn.prompt && turn.prompt.from !== null;
+  let behind = !!turn.prompt && isBehind(turn.prompt);
   const items: Item[] = [];
   for (const item of turn.items) {
     if (item.kind === "message") {
-      behind = item.from !== null;
+      behind = isBehind(item);
       items.push(item);
     } else if (item.kind === "steps") {
       const steps = item.steps.filter((s) => waiting(s) || !REPORTS.test(s.name));

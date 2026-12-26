@@ -15,8 +15,9 @@
 //! running app (`from_args`); the toast's `Activated` event, when Windows
 //! raises it too, gets there first. Either way the click is taken once
 //! (`Notifications::click`): the main window comes forward, and a PR's link
-//! opens in the browser; any other notification shows the Inbox (only its
-//! session's items when it has one) through the page's deep links. A token
+//! opens in the browser; a Team chat message's link opens it in the page; any
+//! other notification shows the Inbox (only its session's items when it has
+//! one) through the page's deep links. A token
 //! this app never showed (a toast from an earlier run) only brings the window
 //! forward. The toast is the app's own, by its identifier, so it shows
 //! brindle's name and icon (the Start Menu shortcut's, taskbar.rs).
@@ -38,13 +39,15 @@ use crate::deep_links::{DeepLinks, EVENT as DEEP_LINK_EVENT};
 const LINK_PREFIX: &str = "brindle://notification/";
 /// The page's Inbox, as a deep link (app/src/lib/deeplink.ts).
 const INBOX_LINK: &str = "brindle://inbox";
+/// A Team chat message, as a deep link the page checks before it opens it (app/src/lib/deeplink.ts).
+const CHAT_PREFIX: &str = "brindle://chat/";
 /// The most notifications whose clicks are remembered: older ones only bring the window forward.
 const KEPT: usize = 64;
 
 /// What a notification is about.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct About {
-    /// The page it is about (an opened PR), opened in the browser.
+    /// The page it is about (an opened PR), opened in the browser; or a `brindle://chat` link.
     pub link: Option<String>,
     /// The session (its root id) whose Inbox items it is about.
     pub session: Option<String>,
@@ -57,6 +60,8 @@ pub enum Click {
     Open(String),
     /// Show the Inbox, only this session's items when there is one.
     Inbox(Option<String>),
+    /// Hand the page this Team chat link.
+    Chat(String),
     /// Nothing more: a notification already clicked, or one this app never showed.
     Focus,
 }
@@ -70,6 +75,9 @@ impl About {
     pub fn click(&self) -> Click {
         if let Some(link) = self.link.as_ref().filter(|l| l.starts_with("https://") || l.starts_with("http://")) {
             return Click::Open(link.clone());
+        }
+        if let Some(link) = self.link.as_ref().filter(|l| l.starts_with(CHAT_PREFIX)) {
+            return Click::Chat(link.clone());
         }
         Click::Inbox(self.session.clone().filter(|s| plain_id(s)))
     }
@@ -174,13 +182,17 @@ pub fn clicked<R: Runtime>(app: &AppHandle<R>, token: &str) {
                 eprintln!("brindle: notification click: {e}");
             }
         }
-        Click::Inbox(session) => {
-            if app.state::<DeepLinks>().keep([inbox_link(session.as_deref())]) {
-                // The app's page only, as deep_links tells it.
-                let _ = app.emit_to("main", DEEP_LINK_EVENT, ());
-            }
-        }
+        Click::Inbox(session) => to_page(app, inbox_link(session.as_deref())),
+        Click::Chat(link) => to_page(app, link),
         Click::Focus => {}
+    }
+}
+
+/// Queue a deep link for the page, and tell it.
+fn to_page<R: Runtime>(app: &AppHandle<R>, link: String) {
+    if app.state::<DeepLinks>().keep([link]) {
+        // The app's page only, as deep_links tells it.
+        let _ = app.emit_to("main", DEEP_LINK_EVENT, ());
     }
 }
 
@@ -205,7 +217,8 @@ pub fn from_args<R: Runtime, S: AsRef<str>>(app: &AppHandle<R>, args: impl IntoI
 pub fn show<R: Runtime>(app: &AppHandle<R>, title: &str, body: &str, about: About) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let link = about.link.is_some();
+        // The "Open on GitHub" button: a web page's notification only.
+        let link = matches!(about.click(), Click::Open(_));
         let token = app.state::<Notifications>().remember(about);
         let xml = toast_xml(title, body, &token, link);
         let handle = app.clone();
@@ -219,7 +232,7 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, title: &str, body: &str, about: Abou
 }
 
 /// The page's notification on Windows (app/src/screens/Inbox/notify.ts): `link`, the page it is
-/// about (an opened PR); `session`, the session whose Inbox item it is.
+/// about (an opened PR) or the chat message's link; `session`, the session whose Inbox item it is.
 #[tauri::command]
 pub fn notification_show<R: Runtime>(
     app: AppHandle<R>,
