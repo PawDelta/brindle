@@ -144,7 +144,8 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
   // In the channel everyone reads where it stands, the addressee by name too; their Inbox shows only its answers.
   const status = passed && (!mine || (shown && !!named));
   const from = usePerson(request.from?.sub);
-  const sender = (shown && personName(from)) || senderName(request.from);
+  const sender = (shown || (!request.from?.name && !request.from?.handle && request.from?.kind !== "agent"))
+    && personName(from) || senderName(request.from);
   const decision = state === "rejected" ? "rejected" : ["accepted", "working", "completed", "failed"].includes(state) ? "accepted" : null;
   const decidedAt = decision && answered.exchange?.find((e) => e.type === decision)?.at;
   const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
@@ -181,7 +182,9 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
   } : undefined;
   // An explicit checkout overrides the daemon's lookup of the sender's repository.
   const target = !plan && !legacyPlan && typeof request.about?.repo === "string" ? request.about.repo : null;
-  const chooseCheckout = !plan && !legacyPlan && !target;
+  // Parts of a plan change hands on the Library: the accept starts no session of its own to place.
+  const part = request.offer === "part" && !request.via;
+  const chooseCheckout = !plan && !part && !legacyPlan && !target;
   const showState = (inboxShowsBrindle === undefined || state !== "submitted") && (!decision || state === "failed" || state === "completed" || (!mine && !status))
     && (!passed || mine || state !== "submitted");
   const showSender = inboxShowsBrindle === undefined || legacyPlan;
@@ -214,7 +217,7 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
     const result = account ? client.chatAct(request.request, body, account) : client.chatAct(request.request, body);
     result.then(async (acted) => {
       // The plan may have a new owner: the board and the plan read it again.
-      if (plan && body.action === "accept") libraryChanged();
+      if ((plan || part) && body.action === "accept") libraryChanged();
       if (!fresh(current)) return;
       let checkout = body.repo;
       if (acted.session && onStarted && target && body.action === "accept") {
@@ -341,6 +344,7 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
       {!plan && decision && mine && <p className="text-xs font-medium text-ink-2" data-field="yours">{decision === "accepted" ? "Accepted" : "Declined"} by you</p>}
       {canAnswer && <p className="mt-2 break-words text-xs text-ink-3">{plan
         ? "Accept makes the plan yours. Nothing starts until you build it."
+        : part ? "Accept makes this part of the plan yours."
         : legacyPlan ? "Accepting sends your answer. The plan's owner does not change."
         : <>Accept starts an agent on your Mac, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {!request.allow?.write_files && "It can use local Git and run configured checks, but can’t edit files directly. "}It never pushes or merges.</>}
       </p>}

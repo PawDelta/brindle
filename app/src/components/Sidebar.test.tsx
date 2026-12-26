@@ -2,7 +2,7 @@ import { connectDaemon, inTestContext } from "../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../api/client";
-import type { Forecast, GoalDTO, InboxItemDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
+import type { GoalDTO, InboxItemDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import type { AppUpdates } from "../api/tauri";
 import { settingsTab, type Route } from "../routes";
 import { SessionsProvider } from "../store/sessions";
@@ -13,7 +13,6 @@ import { usageScenario } from "../test/usage";
 import { AppUpdateProvider } from "./AppUpdateBanner";
 import { PAUSED_KEY, SPLIT_KEY, Sidebar, roleOf } from "./Sidebar";
 import { sidebarChanges } from "./SessionContext";
-import { when } from "../screens/Account/usage";
 import { sessionTree } from "../screens/Session/tree";
 import { DirectPeopleProvider } from "../screens/Chat/sidebarPeople";
 
@@ -43,12 +42,6 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
   const { rerender } = render(at(route));
   return { daemon, sync, navigate, store, go: (route: Route) => rerender(at(route)) };
 }
-
-/* A provider's forecast as GET /routing carries it; a run-out time gives it one window that runs out. */
-const forecastOf = (provider: string, state: Forecast["state"], exhausts_at: number | null = null): Forecast => ({
-  provider, state, model: null, next_expiry: null, governing_window: exhausts_at ? "weekly" : null,
-  windows: exhausts_at ? [{ scope: "weekly", used: 84, observed_at: Date.now() / 1000, confident: true, exhausts_at, projected_percent: 120, remaining_per_day: null, resets_at: null, reason: null }] : [],
-});
 
 const agentRow = (id: string) => document.querySelector<HTMLButtonElement>(`button[data-tree-agent="${id}"]`);
 const sessionRow = (id: string) => document.querySelector<HTMLButtonElement>(`button[data-tree-session="${id}"]`);
@@ -159,39 +152,6 @@ describe("Sidebar", () => {
     expect(store.getState().chat.order).toEqual(["c_all", "c_alpha"]);
   });
 
-  it("uses the open session supervisor's provider even before its model is known", async () => {
-    const { sync } = mount({
-      workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: null }] }, worker],
-      usage: usageScenario("near"),
-    }, { screen: "session", root: "sup1", repo: REPO, agent: "w1" });
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.state).toBe("reading"));
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("codex");
-    sync.stop();
-    cleanup();
-
-    // A remembered context session does not choose usage outside a session route.
-    mount({
-      workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: "gpt-5" }] }],
-      usage: usageScenario("near"),
-    });
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.state).toBe("reading"));
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude");
-  });
-
-  it("shows the session provider by name, without a percentage, when it has no weekly reading", async () => {
-    const usage = usageScenario("near");
-    usage.providers = usage.providers.map((provider) => provider.provider === "claude"
-      ? { ...provider, windows: provider.windows.filter((window) => window.minutes !== 10080) }
-      : provider);
-    mount({
-      workspaces: [{ ...root, agents: [{ ...root.agents![0], model: "claude-opus-4-7" }] }], usage,
-    }, { screen: "session", root: "sup1", repo: REPO });
-    await act(async () => {});
-    await waitFor(() => expect(screen.getByTestId("usage-warning-dot")).toBeTruthy());
-    expect(screen.getByTestId("profile-usage").dataset.provider).toBe("claude");
-    expect(screen.getByTestId("profile-usage").textContent).not.toContain("%");
-  });
-
   it("running agents count is the agents its rows show at work: no idle one, and none that belongs to no session", async () => {
     const at = (status: string) => ({ ...root, agents: [{ ...root.agents![0], status }] });
     const review = { ...worker, id: "pr-review", agents: [{ ...worker.agents![0], id: "r1", mode: "review", parent_id: null }] };
@@ -223,12 +183,13 @@ describe("Sidebar", () => {
     const { sync, store, navigate } = mount({ account: { signed_in: true, name: "Alex Brown" }, usage: usageScenario("normal"), providers: freshProviders({ claude: { path: "/bin/claude", version: "2" } }) });
     await waitFor(() => expect(store.getState().account?.name).toBe("Alex Brown"));
     const pill = screen.getByTestId("profile-pill");
-    await waitFor(() => expect(within(pill).getByTestId("profile-usage").dataset.state).toBe("reading"));
     expect(pill.tagName).toBe("BUTTON");
     expect(pill.textContent).toContain("AB");
+    // The pill names the person; the open session's usage is in its header, not here.
+    expect(within(pill).getByTestId("profile-name").textContent).toBe("Alex Brown");
     expect(pill.querySelector("button")).toBeNull();
     expect(screen.queryByTestId("provider-problem")).toBeNull();
-    expect(screen.queryByTestId("usage-warning-dot")).toBeNull();
+    expect(within(screen.getByTestId("sidebar-foot")).queryByTestId("session-usage")).toBeNull();
     fireEvent.click(pill);
     expect(navigate).toHaveBeenLastCalledWith({ screen: "account", section: "usage", ask: expect.any(Number) });
     act(() => store.dispatch({ type: "app_update", status: { automatic: true, version: "0.6.2", available: { version: "0.6.3", notes: null }, later: true, pending: null, updated: null, last_checked: null, checking: false } }));
@@ -239,7 +200,6 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("sidebar-foot").children).toHaveLength(1));
     expect(screen.queryByTestId("provider-problem")).toBeNull();
     expect(within(screen.getByTestId("sidebar-foot-row")).getByTestId("profile-pill")).toBeTruthy();
-    expect(screen.getByTestId("usage-warning-dot")).toBeTruthy();
   });
   it("sidebar foot Settings gear opens General unless Team chat is on", () => {
     const { navigate, store } = mount({});
@@ -268,101 +228,6 @@ describe("Sidebar", () => {
     expect(foot.querySelector("[data-paused]")).toBeTruthy();
     act(() => { vi.advanceTimersByTime(61_000); });
     expect(foot.querySelector("[data-paused]")).toBeNull();
-  });
-  it("puts the open supervisor's provider first, each with its forecast status", async () => {
-    mount({
-      workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "claude", model: null }] }, worker],
-      usage: usageScenario("normal"),
-      routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400), forecastOf("codex", "on_track")],
-      routingSaving: ["claude"],
-    }, { screen: "session", root: "sup1", repo: REPO, agent: "w1" });
-    await waitFor(() => expect(screen.getAllByTestId("usage-provider").map((p) => p.dataset.state)).toEqual(["warn", "ok"]));
-    expect(screen.getAllByTestId("usage-provider").map((p) => p.dataset.provider)).toEqual(["claude", "codex"]);
-  });
-  it.each([
-    ["on_track", [], "ok"],
-    ["shortfall", [], "ok"],
-    ["shortfall", ["claude"], "warn"],
-    ["limited", [], "limit"],
-    ["unknown", [], "unknown"],
-  ] as const)("reads a %s forecast, the daemon saving %j, as %s", async (state, saving, status) => {
-    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", state)], routingSaving: [...saving] });
-    const claude = () => screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude");
-    await waitFor(() => expect(claude()?.dataset.state).toBe(status));
-  });
-  it("Antigravity's reading is its fullest grouped weekly window, named in full in the footer's label", async () => {
-    const now = Date.now() / 1000;
-    const usage = usageScenario("normal");
-    const weekly = (name: string, used: number) => ({ used, resets_at: now + 86400, minutes: 10080, name, short: name });
-    const agy = { provider: "antigravity", known: true, limited: false, limited_until: null, updated_at: now, windows: [weekly("Claude weekly", 12), weekly("Gemini weekly", 26)] };
-    mount({ usage: { ...usage, providers: usage.providers.map((p) => (p.provider === "antigravity" ? agy : p)) }, routingForecast: [forecastOf("antigravity", "on_track")] });
-    await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "antigravity")?.dataset.state).toBe("ok"));
-    expect(screen.getByRole("button", { name: /Antigravity On track, 26% used/ })).toBeTruthy();
-  });
-  it("a connected provider that has reported nothing still shows, neutral", async () => {
-    const unknownReading = (provider: string) => ({ provider, known: false, limited: false, limited_until: null, updated_at: null, windows: [] });
-    mount({
-      usage: { providers: [unknownReading("claude"), unknownReading("antigravity")], near: [] },
-      providers: freshProviders({ claude: { path: "/bin/claude", version: "2" }, antigravity: { path: "/bin/agy", version: "1" } }),
-    });
-    await waitFor(() => expect(screen.getAllByTestId("usage-provider").map((p) => p.dataset.state)).toEqual(["unknown", "unknown"]));
-  });
-  it("a connected provider with no weekly reading shows neutral", async () => {
-    const now = Date.now() / 1000;
-    const usage = usageScenario("normal");
-    const fiveHour = { provider: "claude", known: true, limited: false, limited_until: null, updated_at: now, windows: [{ used: 36, resets_at: now + 3600, minutes: 300, name: "5-hour", short: "5h" }] };
-    mount({ usage: { ...usage, providers: usage.providers.map((p) => (p.provider === "claude" ? fiveHour : p)) } });
-    await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude")?.dataset.state).toBe("unknown"));
-  });
-  it("a confirmed limit is shown in red, ahead of a fuller reading, over a forecast that says otherwise, with its reset", async () => {
-    mount({ usage: usageScenario("several"), providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }), routingForecast: [forecastOf("antigravity", "on_track"), forecastOf("codex", "shortfall", Date.now() / 1000 + 86400)], routingSaving: ["codex"] });
-    // Codex's forecast arriving means the footer has read the forecasts, so a red that is only the pre-forecast state shows here.
-    await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "codex")?.dataset.state).toBe("warn"));
-    expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "antigravity")?.dataset.state).toBe("limit");
-    expect(screen.getByRole("tooltip").querySelector('[data-provider="antigravity"]')?.textContent).toContain("Resets");
-  });
-  it("the run-out comes from the governing window, not an earlier non-binding one", async () => {
-    const now = Date.now() / 1000;
-    const window = (scope: string, exhausts_at: number) => ({ scope, used: 84, observed_at: now, confident: true, exhausts_at, projected_percent: 120, remaining_per_day: null, resets_at: null, reason: null });
-    const forecast: Forecast = { provider: "claude", state: "shortfall", model: null, next_expiry: null, governing_window: "weekly", windows: [window("5h", now + 3600), window("weekly", now + 86400)] };
-    mount({ usage: usageScenario("normal"), routingForecast: [forecast], routingSaving: ["claude"] });
-    await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude")?.dataset.state).toBe("warn"));
-    const tip = screen.getByRole("tooltip").textContent ?? "";
-    expect(tip).toContain(`May run out ${when(now + 86400, now)}`);
-    expect(tip).not.toContain(`May run out ${when(now + 3600, now)}`);
-  });
-  it("a failed forecast read makes the provider's status neutral again", async () => {
-    let fail = false;
-    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400)], routingSaving: ["claude"] }, { screen: "new" }, (daemon) => (input, init) =>
-      fail && new URL(String(input)).pathname.endsWith("/routing") ? Promise.resolve(new Response("{}", { status: 500 })) : daemon.fetch(input, init));
-    const claude = () => screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude");
-    await waitFor(() => expect(claude()?.dataset.state).toBe("warn"));
-    fail = true;
-    fireEvent.focus(window);
-    await waitFor(() => expect(claude()?.dataset.state).toBe("unknown"));
-  });
-  it("the tooltip names each provider in full, with its usage, and is linked to the footer button", async () => {
-    mount({ usage: usageScenario("normal"), routingForecast: [forecastOf("claude", "shortfall", Date.now() / 1000 + 86400)], routingSaving: ["claude"] });
-    await waitFor(() => expect(screen.getAllByTestId("usage-provider").find((p) => p.dataset.provider === "claude")?.dataset.state).toBe("warn"));
-    const tip = screen.getByRole("tooltip");
-    expect(screen.getByRole("button", { name: /^Open Account Usage/ }).getAttribute("aria-describedby")).toBe(tip.id);
-    expect(tip.querySelector('[data-provider="claude"]')?.textContent).toContain("Claude");
-    expect(tip.querySelector('[data-provider="claude"]')?.textContent).toContain("9%");
-    expect(tip.querySelector('[data-provider="codex"]')?.textContent).toContain("41%");
-  });
-  it("a click on the footer opens Account › Usage", async () => {
-    const { navigate } = mount({ usage: usageScenario("normal") });
-    await waitFor(() => expect(screen.getAllByTestId("usage-provider")).toHaveLength(2));
-    fireEvent.click(screen.getByRole("button", { name: /^Open Account Usage/ }));
-    expect(navigate).toHaveBeenLastCalledWith({ screen: "account", section: "usage", ask: expect.any(Number) });
-  });
-  it("a single provider keeps its one reading as text, with no second name", async () => {
-    const usage = usageScenario("normal");
-    usage.providers = usage.providers.filter((p) => p.provider === "claude");
-    mount({ usage });
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.state).toBe("reading"));
-    expect(screen.queryAllByTestId("usage-provider")).toHaveLength(0);
-    expect(screen.getByTestId("profile-usage").textContent).toContain("Claude");
   });
   it.each([
     ["processing", null, undefined, "Working"],
@@ -604,19 +469,6 @@ describe("Sidebar", () => {
     expect([parentsIn(withGone, "d"), parentsIn(withGone, "r"), parentsIn(withGone, "h")]).toEqual([undefined, "sup1", "r"]);
     expect(parentsIn([ws([agent("sup1", "interactive", ""), agent("x", "assign", "sup2"), agent("r", "review", "sup1")])], "r")).toBe("sup1");
     expect(parentsIn([ws([agent("sup1", "interactive", ""), agent("d", "assign", "sup1"), agent("e", "assign", "sup1"), agent("r", "review", "sup1")])], "r")).toBe("sup1");
-  });
-
-  it("new user sees no usage failure", async () => {
-    const { daemon } = mount({});
-    const reading = await screen.findByTestId("profile-usage");
-    await waitFor(() => expect(daemon.requests.some((r) => r.path === "/usage")).toBe(true));
-    expect(reading.textContent).not.toContain("unavailable");
-  });
-
-  it("marks the usage reading failed when the load really failed", async () => {
-    mount({}, { screen: "new" }, (daemon) => (input, init) =>
-      new URL(String(input)).pathname.endsWith("/usage") ? Promise.resolve(new Response("{}", { status: 500 })) : daemon.fetch(input, init));
-    await waitFor(() => expect(screen.getByTestId("profile-usage").dataset.state).toBe("failed"));
   });
 
   it.each([

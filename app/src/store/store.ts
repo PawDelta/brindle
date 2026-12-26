@@ -197,6 +197,7 @@ const accountKinds = new Set([
   "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved", "waiting_approval",
   "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
   "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built",
+  "part_ready", "part_moved",
 ]);
 
 function localInboxItem(item: InboxItemDTO): boolean {
@@ -502,17 +503,20 @@ function liveSnapshot(workspaces: WorkspaceDTO[], inbox: InboxItemDTO[], previou
 function applyMessage(state: AppState, m: StreamMessage): AppState {
   switch (m.type) {
     case "event": {
-      const changesLibrary = m.payload.library_refresh_deferred !== true && (m.kind === "visual.plan_changed"
+      const chatPlan = m.kind === "chat.changed" && m.payload.what === "plan" && typeof m.payload.org === "string"
+        && m.payload.org === (state.chat.org ?? state.chatAccount.org) && typeof m.payload.doc === "string";
+      const changesLibrary = m.payload.library_refresh_deferred !== true && (chatPlan || m.kind === "visual.plan_changed"
         || m.kind === "visual.published" || m.kind === "library.plan_filed"
         || m.kind === "library.plan_archive_changed"
         || (m.kind === "visual.answered" && m.payload.option === "approved"));
-      const doc = m.payload.doc_id;
+      const doc = chatPlan ? m.payload.doc : m.payload.doc_id;
       const libraryDocChanges = changesLibrary && typeof doc === "string"
         ? new Map(state.libraryDocChanges).set(doc, (state.libraryDocChanges.get(doc) ?? 0) + 1)
         : state.libraryDocChanges;
       return applyEvent(
         { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS),
-          libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent,
+          // Standalone chat has no stream cursor. Its notices still advance the Library's generation.
+          libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id || state.libraryPlanEvent + 1) : state.libraryPlanEvent,
           libraryUnscopedEvent: changesLibrary && typeof doc !== "string" ? Math.max(state.libraryUnscopedEvent, m.id) : state.libraryUnscopedEvent,
           libraryDocChanges },
         m,

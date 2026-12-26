@@ -104,27 +104,31 @@ function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDT
   const current = useSyncExternalStore(store?.subscribe ?? noSubscribe, fresh);
   const generation = useLibraryDocChanges(doc);
   const [details, setDetails] = useState<{
-    link: ChatLibraryLinkDTO; client: DaemonClient; generation: number; review?: ChatLibraryReviewDTO | null;
+    link: ChatLibraryLinkDTO; client: DaemonClient; review?: ChatLibraryReviewDTO | null;
   }>();
-  // A plan the person can't open stays closed until a newer answer says otherwise.
-  const latest = current && details?.client === client
-    && (details.generation === generation || details.link.access === false) ? details : undefined;
+  // Keep the current card and its focused controls mounted while the same account reads again.
+  const latest = current && details?.client === client && details.link.doc === doc ? details : undefined;
   const access = latest && (latest.link.access ?? true);
   const postedPlan = kind === "plan" || (!!postedStage && kind !== "decision" && kind !== "backlog_item");
   const link = { doc, title: latest?.link.title ?? title, kind: latest?.link.kind ?? kind,
     access, stage: access ? latest?.link.stage : undefined };
   const request = useRequestAccess(client, doc, account, fresh);
   useEffect(() => {
-    setDetails((previous) => current && previous?.client === client && previous.link.access === false ? previous : undefined);
-    if (!current || !store || !account) return;
+    if (!current || !store || !account) {
+      setDetails(undefined);
+      return;
+    }
     let live = true;
+    const freshRead = () => live && chatAccountFresh(store.getState().chat, account)
+      && (store.getState().libraryDocChanges.get(doc) ?? 0) === generation;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
-      if (!live || !chatAccountFresh(store.getState().chat, account) ||
-        (store.getState().libraryDocChanges.get(doc) ?? 0) !== generation) return;
+      if (!freshRead()) return;
       const link = got.links.find((l) => l.doc === doc);
-      setDetails((previous) => ({ link: link ?? { ...previous?.link, doc, access: false }, client, generation,
+      setDetails((previous) => ({ link: link ?? { ...previous?.link, doc, access: false }, client,
         review: link && link.access !== false ? got.review : undefined }));
-    }, () => undefined);
+    }, () => {
+      if (freshRead()) setDetails((previous) => previous?.link.access === false ? previous : undefined);
+    });
     return () => { live = false; };
   }, [client, doc, generation, store, account, current]);
   return (

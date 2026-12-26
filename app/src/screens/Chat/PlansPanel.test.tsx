@@ -218,8 +218,10 @@ it("keeps a drafted Board answer while refreshed Library records are pending", a
 });
 
 it("keeps an open plan and its typed answer through a failed re-read, and says when the plans can't be read at all", async () => {
-  const { client, view } = mount();
+  const { client, sharedDesign, view } = mount();
+  sharedDesign.mockRejectedValueOnce(new DaemonError("rate_limited", "busy", 429));
   fireEvent.click(await screen.findByRole("button", { name: firstPlan.title }));
+  expect(await within(screen.getByTestId("plans-panel")).findByRole("status")).toBeTruthy();
   fireEvent.click(await screen.findByTestId("question-other"));
   const answer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
   fireEvent.change(answer, { target: { value: "Keep both indexes during rollout." } });

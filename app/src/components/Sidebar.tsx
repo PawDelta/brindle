@@ -22,26 +22,26 @@
    session stays listed under it). Clicking a session opens its
    provider session on the supervisor; clicking an agent opens the session
    on that agent. Keys, as in the CLI: ↑ ↓ (or j k) move, Enter opens, ⌘1-9
-   jump to a session, ⌘N starts one, ⌘L opens the Library. At the foot, the profile pill combines
-   initials and usage and opens Account › Usage; the terminal switch and Settings sit
-   beside it. Open, the Library takes the panel for its own navigation (LibraryRail), as
+   jump to a session, ⌘N starts one, ⌘L opens the Library. At the foot, one quiet row: the profile pill
+   (photo or initials, and the person's name) opens Account › Usage, a "Paused" tag shows while notifications
+   are paused, and the terminal switch and Settings sit at its far end. The open session's plan usage is in
+   the session's header (SessionHeader/SessionUsage), not here. Open, the Library takes the panel for its own navigation (LibraryRail), as
    Settings does (SettingsRail), each with "← Sessions". A narrow window has no panel: a place opens
    its list over the page. Updates live in the Inbox and Settings › About. There is no right-hand panel: this is
    where brindle's layer lives. The sidebar uses the app's selected-row tint
    and ink focus ring (styles.css .side-*). */
 
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
-import type { DaemonClient, ProviderUsage, Usage } from "../api/client";
-import { connected } from "../api/providers";
-import { useProviders } from "../store/providers";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
-import type { AgentDTO, Forecast, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
+import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
 import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
-import { FOOT_TOOL } from "./ui";
+import { FOOT_TOOL, TIP } from "./ui";
+import { usageRoute } from "./SessionHeader/SessionUsage";
 import { useMediaEnabled } from "../media/enabled";
 import { useDismiss } from "../media/useDismiss";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
@@ -60,9 +60,7 @@ import { useContinue } from "../screens/Session/useContinue";
 import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
 import { cliStatus, formatAge, isFinished, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
-import { nowSeconds, planWindows, providerName, when, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
-import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
 import { chatDraftKey, convMark } from "../store/chat";
@@ -93,126 +91,10 @@ export interface SidebarProps {
   openUrl?: OpenUrl;
 }
 
-/* The reset day only matters once the weekly window is close to full. */
-const RESET_SHOWN_FROM = 80;
-
-/* A provider's footer status, from the same read Agents uses: on track, running low (token saving is
-   on for it: a forecast alone warns of nothing), a confirmed limit, or unknown (neutral). The words go
-   with the colour. */
-export type UsageStatus = "ok" | "warn" | "limit" | "unknown";
-const STATUS_LABEL: Record<UsageStatus, string> = { ok: "On track", warn: "Running low", limit: "Limit reached", unknown: "Usage unknown" };
-const STATUS_DOT: Record<UsageStatus, string> = { ok: "bg-pass", warn: "bg-ink", limit: "bg-fail", unknown: "bg-ink-3" };
-const FORECAST_STATUS: Record<Forecast["state"], UsageStatus> = { on_track: "ok", shortfall: "ok", limited: "limit", unknown: "unknown" };
-/* The footer's short name; the tooltip and accessible words keep the full one. */
-const FOOTER_NAME: Record<string, string> = { antigravity: "Agy" };
-
-interface ShownProvider {
-  provider: string;
-  /* % used of its weekly window; null while the provider has no reading yet. */
-  used: number | null;
-  resetsAt: number | null;
-  /* When the forecast says the window runs out (a shortfall). */
-  exhaustsAt: number | null;
-  status: UsageStatus;
-}
-
-/* Antigravity reports one weekly window per model group ("<group> weekly"), which planWindows leaves out:
-   its reading is the fullest of them. */
-function groupedWeekly(provider: ProviderUsage): WeeklyReading | undefined {
-  if (provider.provider !== "antigravity") return undefined;
-  const weeklies = provider.known ? provider.windows.filter((w) => w.minutes === 10080) : [];
-  if (weeklies.length === 0) return undefined;
-  const fullest = weeklies.reduce((a, b) => (b.used > a.used ? b : a));
-  return { provider: provider.provider, used: fullest.used, resetsAt: fullest.resets_at };
-}
-
-/* The footer button's accessible name, as the mock labels it: each provider's name, status and % used. */
-const usageLabel = (shown: ShownProvider[]) => ["Open Account Usage", ...shown.map((s) => `${providerName(s.provider)} ${STATUS_LABEL[s.status]}${s.used != null ? `, ${Math.round(s.used)}% used` : ""}`)].join(". ");
-
-/* The run-out of the window that governs the forecast (not an overage-buffered window that doesn't bind). */
-function exhaustionOf(forecast?: Forecast): number | null {
-  return forecast?.windows.find((w) => w.scope === forecast.governing_window)?.exhausts_at ?? null;
-}
-
-/* The forecast Agents reads (GET /routing's `forecast`) and the providers saving (`saving`),
-   asked again whenever the usage is read. */
-const NO_FORECAST: { forecasts: Forecast[]; saving: string[] } = { forecasts: [], saving: [] };
-
-function useForecasts(repo: string | undefined, usage: Usage | null): typeof NO_FORECAST {
+/* The foot's identity: the person's photo or initials and their name in one thin-edged pill, which opens
+   Account. Under the rail alone (a narrow window) it is the avatar, the name in its tooltip. */
+function AccountPill({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const client = useContext(DaemonContext);
-  const [read, setRead] = useState(NO_FORECAST);
-  useEffect(() => {
-    if (!client || !repo) return;
-    let current = true;
-    void client.routing(repo, { learned: false }).then(
-      (routing) => { if (current) setRead({ forecasts: routing.forecast ?? [], saving: routing.saving ?? [] }); },
-      // A failed read leaves no forecast, so the status goes neutral rather than keeping an old one.
-      () => { if (current) setRead(NO_FORECAST); },
-    );
-    return () => { current = false; };
-  }, [client, repo, usage]);
-  return read;
-}
-
-/* Each click is its own request, so a second one with Account open scrolls back to Usage. */
-let usageAsks = 0;
-/* No reading is not a fault: a new user has none yet, and the first load may still be out.
-   Only a failed load says "unavailable"; otherwise a neutral "Usage" opens the same page. */
-/* Two providers, the open supervisor's first: each a status dot and its short name, the percentages in the
-   tooltip. One provider keeps its reading as text. The element stays the same as the providers change. */
-function UsageReading({ shown, warning, failed, checking }: { shown: ShownProvider[]; warning: boolean; failed: boolean; checking: boolean }) {
-  const [reading] = shown;
-  return (
-    <span
-      className={`hidden min-w-0 truncate text-[13px] tabular-nums @[200px]/foot:block ${warning && reading?.status === "limit" ? "text-fail" : reading ? "text-ink" : "text-ink-2"}`}
-      data-testid="profile-usage"
-      data-provider={reading?.provider}
-      data-state={reading ? "reading" : checking ? "checking" : failed ? "failed" : "none"}
-      data-warning={warning || undefined}
-    >
-      {shown.length > 1 ? (
-        <span className="flex items-center gap-2">
-          {shown.map((s) => (
-            <span key={s.provider} className="flex items-center gap-1" data-testid="usage-provider" data-provider={s.provider} data-state={s.status}>
-              <i className={`size-1.5 rounded-full ${STATUS_DOT[s.status]}`} aria-hidden="true" />
-              {FOOTER_NAME[s.provider] ?? providerName(s.provider)}
-            </span>
-          ))}
-        </span>
-      ) : reading ? (
-        <>
-          <span>{providerName(reading.provider)}</span>
-          {reading.used != null && <>{" "}{Math.round(reading.used)}%</>}
-          {reading.used != null && reading.resetsAt != null && reading.used >= RESET_SHOWN_FROM && <> · {new Date(reading.resetsAt * 1000).toLocaleDateString("en-US", { weekday: "short" })}</>}
-        </>
-      ) : checking ? "Checking usage…" : failed ? "Usage unavailable" : "Usage"}
-    </span>
-  );
-}
-
-/* The sidebar's tooltip, shown while the button it is in is hovered or has keyboard focus. */
-const TIP = "absolute z-20 w-max max-w-[260px] whitespace-normal rounded-md border border-line-strong bg-surface px-2.5 font-sans text-[12px] leading-[1.6] text-ink shadow-lg";
-
-/* On hover or focus: each provider's full name, status, % used, projected run-out and reset. */
-function UsageTip({ id, shown }: { id: string; shown: ShownProvider[] }) {
-  const now = nowSeconds();
-  return (
-    <span role="tooltip" id={id} className={`${TIP} bottom-full left-0 mb-2 hidden py-2 group-hover:block group-focus-visible:block`} data-testid="usage-tip">
-      {shown.map((s) => (
-        <span key={s.provider} className="block" data-provider={s.provider}>
-          <b className="font-semibold">{providerName(s.provider)}</b> · {STATUS_LABEL[s.status]}{s.used != null && <> · {Math.round(s.used)}% used</>}
-          {s.status === "warn" && s.exhaustsAt != null && <> · May run out {when(s.exhaustsAt, now)}</>}
-          {s.resetsAt != null && <> · Resets {when(s.resetsAt, now)}</>}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function AccountButton({ route, navigate, shown, warning, failed, checking }: Pick<SidebarProps, "route" | "navigate"> & { shown: ShownProvider[]; warning: boolean; failed: boolean; checking: boolean }) {
-  const client = useContext(DaemonContext);
-  const tipId = useId();
-  const primary = shown[0];
   const store = useStore();
   const connection = useAppState((s) => s.connection);
   const account = useAppState((s) => s.account);
@@ -229,38 +111,35 @@ function AccountButton({ route, navigate, shown, warning, failed, checking }: Pi
     }
     return () => { current = false; };
   }, [client, connection, store]);
-  const name = account?.signed_in ? account.name?.trim() : "";
-  const email = account?.signed_in ? account.email?.trim() : "";
+  // Nothing is said until the account is read: "Sign in" must not flash at someone who is signed in.
+  const name = !account ? "" : account.signed_in ? account.name?.trim() || account.email?.trim() || "Signed in" : "Sign in";
   const [editing, setEditing] = useState(false);
-  // The avatar is its own button laid over the reading's (a button can't hold one): it opens the photo's
-  // sheet, the rest goes on to Usage.
+  // The avatar is its own button laid over the pill's (a button can't hold one): it opens the photo's
+  // sheet, the rest goes on to Account › Usage.
   return (
     <>
       <span className="relative flex min-w-0">
         <button
           type="button"
-          aria-label={usageLabel(shown)}
-          aria-describedby={primary ? tipId : undefined}
+          aria-label={name ? `Open Account Usage, ${name}` : "Open Account Usage"}
           data-testid="profile-pill"
           data-walkthrough="profile"
           aria-current={settingsTab(route) ? "page" : undefined}
-          title={primary ? undefined : account?.signed_in ? name || email || "Signed in" : "Sign in"}
-          className="group relative flex h-9 min-w-0 items-center gap-2.5 rounded-md px-1 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink"
-          onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}
+          title={name || undefined}
+          className="flex h-8 min-w-0 items-center gap-2 rounded-full border border-line p-[3px] text-ink-2 hover:border-line-strong hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink @[200px]/foot:pr-3"
+          onClick={() => navigate(usageRoute())}
         >
-          <AccountAvatar />
-          {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-[25px] top-[3px] size-2 rounded-full bg-ink ring-2 ring-canvas-2" />}
-          <UsageReading shown={shown} warning={warning} failed={failed} checking={checking} />
-          {primary && <UsageTip id={tipId} shown={shown} />}
+          <AccountAvatar small />
+          {name && <span className="hidden min-w-0 truncate text-[12.5px] @[200px]/foot:block" data-testid="profile-name">{name}</span>}
         </button>
-        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 size-7 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
+        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 size-6 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
       </span>
       {editing && client && <ProfilePhotoSheet client={client} onClose={() => setEditing(false)} />}
     </>
   );
 }
 
-/* The foot's crossed-out bell, after the usage reading while notifications are paused (`pause_until` in the future). */
+/* The foot's "Paused" tag, after the pill, only while notifications are paused (`pause_until` in the future). */
 function PauseMarker() {
   const pausedUntil = useAppState((s) => s.chat.me?.pause_until ?? null);
   const [, rerender] = useState(0);
@@ -274,8 +153,9 @@ function PauseMarker() {
   }, [pausedUntil]);
   if (!pausedUntil || pausedUntil * 1000 <= Date.now()) return null;
   return (
-    <span className="ml-1 inline-flex flex-none text-ink-3" data-paused role="img" title="Notifications are paused. Turn this off in Settings." aria-label="Notifications are paused">
-      <PausedBellIcon />
+    <span className="inline-flex h-[22px] flex-none items-center gap-1 text-[11.5px] text-ink-3 @[200px]/foot:ml-1.5" data-paused role="img" title="Notifications are paused. Turn this off in Settings." aria-label="Notifications are paused">
+      <PausedBellIcon size={14} />
+      <span className="hidden @[200px]/foot:inline">Paused</span>
     </span>
   );
 }
@@ -385,7 +265,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
           &gt;_
         </button>
       )}
-      <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-ink" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate({ screen: "account", section: "usage", ask: ++usageAsks })}>
+      <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-ink" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate(usageRoute())}>
         <AccountAvatar />
       </button>
     </aside>
@@ -1163,8 +1043,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   };
   const orgName = useAppState((s) => s.account?.orgs?.find((o) => o.id === s.chat.org)?.name);
   const noRefresh = useCallback(() => Promise.resolve(), []);
-  const { usage, saved, checking, error: usageError } = useUsage();
-  const { rows: providerRows } = useProviders();
 
   // The live sessions in reading order (⌘1-9), and the paused ones after them.
   // The practice repos last, each grouped as "Practice run" rather than by their folder's name.
@@ -1172,7 +1050,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const live = useMemo(() => (ordered ?? []).flatMap((repo) => (sessions[repo.repo_root] ?? []).filter((s) => !isPaused(s)).map((session) => ({ session, repo: repo.repo_root }))), [ordered, sessions]);
   const paused = useMemo(() => (ordered ?? []).flatMap((repo) => (sessions[repo.repo_root] ?? []).filter(isPaused).map((session) => ({ session, repo: repo.repo_root }))), [ordered, sessions]);
   const all = useMemo(() => [...live, ...paused], [live, paused]);
-  const { forecasts, saving } = useForecasts(ordered?.[0]?.repo_root, usage);
 
   // The context pane's session: the one on screen, else the one kept from last time, while it is listed.
   const selected = useMemo<SessionRef | null>(() => {
@@ -1192,7 +1069,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
   };
 
-  // The model the selected session's own agent last ran on, from the agents the snapshot already lists.
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
   // Only what a row below shows at work: not one at rest, nor one of no session (a command-line review, a question's reader).
@@ -1200,41 +1076,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     const members = new Set(all.flatMap(({ session }) => [...agentIds(sessionTree(workspaces, session.id, hidden))]));
     return workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id) && busy(a.status) && alive[a.id] !== false).length;
   }, [workspaces, alive, all, hidden]);
-  const agent = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === selected?.root), [workspaces, selected]);
-  // The footer's providers, two at most: an open session's supervisor first, then the fullest plan reading.
-  // A session follows its own provider only, so without its reading the footer shows none. Live readings win over saved ones.
-  const readings = new Map<string, WeeklyReading>();
-  for (const reading of [...(usage?.providers.flatMap((provider) => weeklyReading(provider) ?? groupedWeekly(provider) ?? []) ?? []), ...saved]) {
-    if (!readings.has(reading.provider)) readings.set(reading.provider, reading);
-  }
-  // Every connected provider gets an entry: one with no reading yet (or a limit) shows neutral (or red) rather than none.
-  const withReading = [...readings.values()].map((r) => ({ ...r, limited: usage?.providers.find((p) => p.provider === r.provider)?.limited ?? false }));
-  // Connected: the provider's row in the providers feed when it has one (not signed out), else usage knows it.
-  const rowOf = (name: string) => providerRows?.find((r) => r.provider === name);
-  const withoutReading = (usage?.providers ?? [])
-    .filter((p) => {
-      const row = rowOf(p.provider);
-      return (row ? connected(row) && row.signed_in !== false : p.known) && !readings.has(p.provider);
-    })
-    .map((p) => ({ provider: p.provider, used: null, resetsAt: p.limited ? p.limited_until : null, limited: p.limited }));
-  // A limit comes first (it is what the user must see), then the fullest reading, then a provider with none.
-  const ranked = [...withReading, ...withoutReading].sort((a, b) => Number(b.limited) - Number(a.limited) || (b.used ?? -1) - (a.used ?? -1));
-  const sessionProvider = route.screen === "session" ? agent?.provider : undefined;
-  const supervisor = ranked.find((entry) => entry.provider === sessionProvider);
-  const footed = route.screen === "session"
-    ? (supervisor ? [supervisor, ...ranked.filter((entry) => entry !== supervisor)] : [])
-    : ranked;
-  const shown: ShownProvider[] = footed.slice(0, 2).map((entry) => {
-    const warned = saving.includes(entry.provider);
-    // Saving may be for one model's cap, whose own forecast is the one running short.
-    const forecast = forecasts.find((f) => f.provider === entry.provider && (!warned || f.state === "shortfall"));
-    // A confirmed limit wins over the forecast, which may be stale or from another repo.
-    const status: UsageStatus = entry.limited ? "limit" : !forecast ? "unknown" : warned ? "warn" : FORECAST_STATUS[forecast.state];
-    return { ...entry, exhaustsAt: exhaustionOf(forecast), status };
-  });
-  const liveWarning = usage?.providers.find((p) => p.provider === (sessionProvider ?? shown[0]?.provider));
-  const warning = !!liveWarning && (liveWarning.limited || planWindows(liveWarning).some((window) => window.used >= WARN));
-  const checkingUsage = checking && (route.screen !== "session" || agent?.provider === "claude" || agent?.provider === "codex");
 
   // The panel follows the page on each navigation; a sheet opening or closing over the session
   // (a visual, Review changes) isn't one, so Back finds the panel as it was left.
@@ -1498,8 +1339,8 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </div>
       </div>
       <div className="@container/foot shrink-0 border-t border-line" data-testid="sidebar-foot">
-        <div className="flex min-w-0 flex-col items-center gap-1 whitespace-nowrap py-2 @[200px]/foot:h-[52px] @[200px]/foot:flex-row @[200px]/foot:py-0 @[200px]/foot:px-2" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
-          <AccountButton route={route} navigate={navigate} shown={shown} warning={warning} failed={usageError != null} checking={checkingUsage} />
+        <div className="flex min-w-0 flex-col items-center gap-1 whitespace-nowrap py-2 @[200px]/foot:h-[52px] @[200px]/foot:flex-row @[200px]/foot:py-0 @[200px]/foot:pl-[10px] @[200px]/foot:pr-2" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+          <AccountPill route={route} navigate={navigate} />
           <PauseMarker />
           <span className="flex-1" />
           <TerminalToggle foot />
