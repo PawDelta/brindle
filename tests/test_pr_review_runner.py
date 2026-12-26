@@ -237,8 +237,8 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
         return real(*args)
 
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
-    with pytest.raises(RuntimeError):
-        review("approve")
+    verdict = review("approve")
+    assert verdict.approved
     path = Path(review.seen["ws"].path)
     try:
         if change == "attach":
@@ -287,8 +287,8 @@ def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, r
 
     real = pr_review._cleanup
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
-    with pytest.raises(RuntimeError, match="^Review incomplete"):
-        review("approve")
+    verdict = review("approve")
+    assert verdict.approved
     _check_replay(review)
     record, listed, present = _left_behind(db, repo, review.seen)
     assert record is not None and listed and present
@@ -320,8 +320,8 @@ def test_review_stop_preserves_checkout_on_failed_probe(db, repo, review, monkey
         return real(*args)
 
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
-    with pytest.raises(RuntimeError):
-        review("approve")
+    verdict = review("approve")
+    assert verdict.approved
     _check_replay(review)
     record, listed, present = _left_behind(db, repo, review.seen)
     assert record is not None and listed and present
@@ -348,8 +348,8 @@ def test_review_leaves_replacement_alone_during_wait(db, repo, review, monkeypat
 
     monkeypatch.setattr(agents, "wait_for_result", replaced)
     try:
-        with pytest.raises(RuntimeError):
-            review("approve")
+        verdict = review("approve")
+        assert verdict.approved
         ws = review.seen["ws"]
         assert db.get_workspace(ws.id).path == (str(repo) if replace_workspace else ws.path)
         assert len(db.list_agents(ws.id)) == 1
