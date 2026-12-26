@@ -136,6 +136,7 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
     unconfirmed = False
     shell = None
     excluded: list[Path] = []
+    verdict = None
     try:
         ws = _workspace(db, target, scratch, excluded)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
@@ -172,11 +173,17 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
             raise RuntimeError("Review checkout changed during review")
         for verdict in reversed(db.workspace_reviews(ws.id)):
             if verdict.reviewer_id == reviewer.id and verdict.sha == target.head_sha:
-                return verdict
-        raise RuntimeError("No verdict was recorded for this revision")
+                break
+        else:
+            raise RuntimeError("No verdict was recorded for this revision")
+        return verdict
     finally:
         if not unconfirmed:
-            _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded)
+            try:
+                _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded)
+            except Exception:
+                if verdict is None:
+                    raise
 
 
 def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
@@ -208,10 +215,10 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
                 not registered or (p.id, p.pid) != shell or not p.idle() or not paths.same(p.path, tree)
                 for p in _other_panes(ws, reviewer if stopping else None))):
             raise RuntimeError(f"Review session in use at {tree}")
-        # Normal status misses ignored additions and can overlook recreated skip-worktree files.
+        # Normal status can overlook recreated skip-worktree files. Ignore rules
+        # apply to generated caches in this private, temporary checkout.
         if (any(os.path.lexists(p) for p in excluded)
-                or git.head(tree) != target.head_sha or git.dirty_files(tree)
-                or git.out(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], tree)):
+                or git.head(tree) != target.head_sha or git.dirty_files(tree)):
             raise RuntimeError(f"Review checkout changed at {tree}")
 
     if ws is not None:

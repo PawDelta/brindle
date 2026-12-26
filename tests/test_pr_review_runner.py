@@ -53,6 +53,10 @@ def review(db, repo, tmp_path, monkeypatch):
             raise agents.LaunchPaneUnconfirmed("pane registration", rid, "%42", "review-server")
         if seen["mode"] == "edits":
             (Path(ws.path) / "note.txt").write_text("x")
+        if seen["mode"] == "ignored-cache":
+            cache = Path(ws.path) / ".pytest_cache"
+            cache.mkdir()
+            (cache / "lastfailed").write_text("{}")
         if seen["mode"] != "silent":
             agents.submit_review(db_, rid, seen["mode"] == "approve", "saw " + " ".join(files))
         return db_.get_agent(rid)
@@ -83,6 +87,13 @@ def review(db, repo, tmp_path, monkeypatch):
 
     run.seen, run.pin = seen, pin
     return run
+
+
+def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review):
+    verdict = review("ignored-cache")
+
+    assert verdict.approved
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
 
 
 def _left_behind(db, repo, seen):
