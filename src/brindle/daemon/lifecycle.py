@@ -1550,6 +1550,8 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
+    github_due = clock()
+    github: asyncio.Task | None = None      # its own task too: a slow GitHub never holds up shared plans
     media: asyncio.Task | None = None
     release_link: asyncio.Task | None = None
     refreshing_folders: asyncio.Task | None = None
@@ -1596,6 +1598,9 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= shared_due and (sharing is None or sharing.done()):
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
+        if clock() >= github_due and (github is None or github.done()):
+            github_due = clock() + SHARED_DOCS_EVERY
+            github = asyncio.create_task(asyncio.to_thread(_refresh_github_reviews))
         # Wall time advances across Mac suspension even if the watch clock does not.
         wall_now = time.time()
         if wall_now >= media_due or wall_now < media_due - media_interval:
@@ -1861,7 +1866,6 @@ def _sync_shared_docs() -> None:
     except Exception:  # noqa: BLE001 - a sync must never stop the watch
         log.debug("brindle: couldn't sync shared plans", exc_info=True)
     _poll_review_queue()
-    _refresh_github_reviews()
 
 
 @sweep_timing.timed("github_reviews")

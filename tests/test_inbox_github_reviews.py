@@ -89,14 +89,16 @@ def test_an_answer_for_another_account_than_the_computers_is_not_kept(db, signed
     assert rows(db) == []
 
 
-@pytest.mark.parametrize("event, shown", [
-    ("E1", []),
-    pytest.param("E2", ["E2"], marks=pytest.mark.variant("asked again, then buried: not the dismissed request")),
-    pytest.param(None, [], marks=pytest.mark.variant("the look back gets nothing: the known request stays as it was")),
+@pytest.mark.parametrize("event, shown, dismissed", [
+    ("E1", [], True),
+    pytest.param("E2", ["E2"], True, marks=pytest.mark.variant("asked again, then buried: not the dismissed request")),
+    pytest.param(None, ["E1"], False,
+                 marks=pytest.mark.variant("the look back gets nothing: the known request stays as it was")),
 ])
-def test_a_request_buried_in_the_timeline_is_looked_back_for(db, signed_in, event, shown):
+def test_a_request_buried_in_the_timeline_is_looked_back_for(db, signed_in, event, shown, dismissed):
     inbox_github.refresh(db, reader=lambda _: answer(request("E1")))
-    inbox.dismiss_item(db, rows(db)[0].to_json())
+    if dismissed:
+        inbox.dismiss_item(db, rows(db)[0].to_json())
     newer = request(event or "E1")
     others = request("E3")["timelineItems"]["nodes"]
     others[0]["requestedReviewer"] = {"login": "bo"}

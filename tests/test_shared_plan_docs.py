@@ -7,6 +7,7 @@ import copy
 import dataclasses
 import functools
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -747,6 +748,61 @@ def test_required_reviewers_are_synced_in_the_background(monkeypatch):
     monkeypatch.setattr(lifecycle, "_cull_sweep", lambda: None)
     asyncio.run(watch())
     assert synced
+
+
+def test_a_blocked_github_refresh_does_not_hold_up_the_shared_plan_sweep(monkeypatch):
+    from brindle import inbox_github
+    from brindle.daemon import health, lifecycle
+    from brindle.daemon.session_review import ReadinessWatch
+
+    now, ticks, synced, github_started = [0.0], [], [], []
+    github_release, seen = threading.Event(), {}
+    loop, sync_done = None, None
+
+    class Server:
+        should_exit = False
+
+    async def elapse(seconds):
+        now[0] += lifecycle.SHARED_DOCS_EVERY + 1
+        ticks.append(now[0])
+        if len(ticks) == 2:                      # the first sweep has finished before the second is due
+            await sync_done.wait()
+        if len(ticks) == 3:
+            Server.should_exit = True
+
+    def sweep_done():                            # the last step of a shared-plan sweep, on its worker thread
+        loop.call_soon_threadsafe(sync_done.set)
+
+    def sync_open(db, **_):
+        synced.append(True)
+
+    def blocked_refresh(db, **_):
+        github_started.append(True)
+        github_release.wait()
+
+    async def watch():
+        nonlocal loop, sync_done
+        loop, sync_done = asyncio.get_running_loop(), asyncio.Event()
+        await lifecycle._watch(Server(), lifecycle.Activity(build_app(TOKEN, port=8123)), False,
+                               wait=elapse, clock=lambda: now[0])
+        seen["github"] = len(github_started)     # counted while the refresh is still blocked
+        github_release.set()
+        await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+        seen["sweeps"] = len(synced)
+
+    monkeypatch.setattr(sd, "sync_open", sync_open)
+    monkeypatch.setattr(lifecycle, "_poll_review_queue", sweep_done)
+    monkeypatch.setattr(inbox_github, "refresh", blocked_refresh)
+    monkeypatch.setattr(health.Monitor, "tick", lambda *args: None)
+    monkeypatch.setattr(lifecycle, "_send_share_invites", lambda: None)
+    monkeypatch.setattr(lifecycle, "_provider_switch_sweep", lambda: None)
+    monkeypatch.setattr(lifecycle, "_provider_update_sweep", lambda refresh_policy: None)
+    monkeypatch.setattr(ReadinessWatch, "sweep_safely", lambda self: None)
+    monkeypatch.setattr(lifecycle, "_purge_typed_words", lambda: None)
+    monkeypatch.setattr(lifecycle, "_keep_codex_hook", lambda settle=0.0: None)
+    monkeypatch.setattr(lifecycle, "_cull_sweep", lambda: None)
+    asyncio.run(watch())
+    assert seen["github"] == 1 and seen["sweeps"] >= 2      # the second sweep ran; no second refresh began
 
 
 def test_a_teammate_with_no_local_plan_gets_the_review_requested_card_from_the_library_queue(
