@@ -1,0 +1,238 @@
+/* Remind, on a "Sent to teammates" row: a direct message to someone the item waits on, written on the row
+   with the item's Library link, and sent through Team chat's own send and outbox. One a day for each item and
+   person, remembered per organization and account: the day is used once the message is delivered, and until
+   the outbox says so no second one is posted. The reminder is bound to the row it was opened from. */
+
+import { useEffect, useState, type ReactNode } from "react";
+import type { AnalysisDoc, DaemonClient } from "../../api/client";
+import type { InboxItemDTO, PersonDTO } from "../../api/schema";
+import { quiet } from "../../components/ui";
+import { chatAccountFresh, chatCreationFresh, chatServed, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { useAppState, useStore } from "../../store/useStore";
+import { postChat } from "../Chat/Pending";
+import { Composer, useDraftLink, useDraftText, type ComposerSend } from "../Session/Chat/Composer";
+import { readSaved, save, storageKey } from "./inboxDrafts";
+import { isWaitingApproval } from "./items";
+import type { ShelfItem } from "./ShelfDetail";
+
+/* What the shelf needs to offer Remind and show the box. */
+export interface ShelfRemind {
+  /* Who Remind would message about this row, whether a message is still on its way, and when one was delivered
+     today. Undefined: not offered. */
+  offer(item: ShelfItem): { name: string; sending?: boolean; sentAt?: number } | undefined;
+  writing?: ShelfItem;
+  start(item: ShelfItem): void;
+  cancel(): void;
+  box(): ReactNode;
+}
+
+interface Writing {
+  item: ShelfItem;
+  person: PersonDTO;
+  account: ChatAccount;
+  generation: number;
+  session: string | null;
+}
+
+/* The last reminder posted: `at` is when it was posted, then when it arrived. `text` is kept until it does. */
+interface Sent { at: number; conv: string; client_id: string; state: "sending" | "sent" | "refused" | "discarded"; text?: string }
+
+/* What became of a posted reminder. The outbox lists every message still waiting or refused, so one it no
+   longer lists was delivered, whether or not its body is still cached (deleted, swept, or further back than
+   this page); a discarded one has no record left to ask about (`discardReminder`). */
+async function outcome(client: DaemonClient, account: ChatAccount, record: Sent): Promise<Sent> {
+  const page = await client.chatMessages(record.conv, {}, account);
+  const queued = page.pending?.find((p) => p.client_id === record.client_id);
+  const discarded = record.state === "discarded";
+  if (queued) return { ...record, state: queued.state !== "refused" ? "sending" : discarded ? "discarded" : "refused" };
+  const found = page.messages?.find((m) => m.client_id === record.client_id);
+  // Gone from the outbox is also what a discard looks like, so a discarded one needs the message itself.
+  if (discarded && !found) return record;
+  // Accepted limit (supervisor): delivered a day after posting and gone from this page, it is dated by the post.
+  return { ...record, state: "sent", at: found?.at ? found.at * 1000 : record.at, text: undefined };
+}
+
+export const firstName = (name?: string | null) => name?.trim().split(/\s+/)[0] || "teammate";
+const fullName = (person: PersonDTO) => person.name?.trim() || "your teammate";
+
+const sentKey = (account: ChatAccount, item: ShelfItem, person: PersonDTO) =>
+  storageKey({ owner: account.sub, item: JSON.stringify(["remind", account.org, item.waiting_approval.plan, person.sub]) });
+
+const today = (at: number) => new Date(at).toDateString() === new Date().toDateString();
+
+/* What stands in the way of another reminder: one still on its way, or one delivered today. */
+const blocking = (key: string) => {
+  const sent = readSaved<Sent>(key);
+  return sent && (sent.state === "sending" || (sent.state === "sent" && today(sent.at))) ? sent : undefined;
+};
+
+/* The same wait, still on this person. */
+const stillWaiting = (inbox: readonly InboxItemDTO[], { item, person }: Writing) => inbox.some((now) =>
+  isWaitingApproval(now) && !!now.waiting_approval && now.item_key === item.item_key
+  && now.waiting_approval.plan === item.waiting_approval.plan && now.waiting_approval.version === item.waiting_approval.version
+  && now.waiting_approval.waiting_on.some(({ sub }) => sub === person.sub));
+
+export function useRemind(client: DaemonClient, session: string | null) {
+  const store = useStore();
+  const chat = useAppState((s) => s.chat);
+  const inbox = useAppState((s) => s.inbox);
+  const generation = useAppState((s) => s.chatAccount.generation);
+  const [writing, setWriting] = useState<Writing>();
+  const [notice, setNotice] = useState<{ text: string; stopped?: boolean }>({ text: "" });
+  const account = verifiedChatAccount(chat);
+  const served = chatServed(chat);
+  const [saved, setSaved] = useState(0);
+  const [listed, setListed] = useState<{ for: string; subs: ReadonlySet<string> }>();
+
+  const waiting = inbox.flatMap((item) => isWaitingApproval(item) && item.waiting_approval ? [item as ShelfItem] : []);
+  const waitingOn = [...new Map(waiting.flatMap((item) => item.waiting_approval.waiting_on)
+    .flatMap((person) => person.sub ? [[person.sub, person] as const] : [])).values()];
+  const who = account ? JSON.stringify([account.org, account.sub, account.gen]) : "";
+  const asked = JSON.stringify([who, waitingOn.map(({ sub }) => sub).sort()]);
+
+  // Who Team chat can message: the directory, and by name for those it leaves out (it is capped).
+  useEffect(() => {
+    if (!account || !served || !waitingOn.length) return;
+    let live = true;
+    (async () => {
+      const subs = new Set<string>();
+      const look = async (q: string) => {
+        for (const row of (await client.chatPeople(q, undefined, account)).people) {
+          if (row.kind === "person" && row.sub) subs.add(row.sub);
+        }
+      };
+      await look("");
+      for (const person of waitingOn) if (!subs.has(person.sub!) && person.name) await look(person.name);
+      if (live && chatAccountFresh(store.getState().chat, account)) setListed({ for: who, subs });
+    })().catch(() => {});
+    return () => { live = false; };
+  }, [asked, served, chat.avatarRevision]);
+
+  // Where each reminder still on its way has got to: the conversation says.
+  useEffect(() => {
+    if (!account || !served) return;
+    let live = true;
+    for (const item of waiting) for (const person of item.waiting_approval.waiting_on) {
+      if (!person.sub) continue;
+      const key = sentKey(account, item, person);
+      const record = readSaved<Sent>(key);
+      if (!record || record.state === "sent") continue;
+      outcome(client, account, record).then((next) => {
+        const now = readSaved<Sent>(key);
+        if (!live || !chatAccountFresh(store.getState().chat, account)
+          || now?.client_id !== record.client_id || now.state !== record.state) return;
+        if (next.state === record.state) return;
+        save(key, next);
+        setSaved((n) => n + 1);
+        if (next.state === "sent") setNotice({ text: `Reminder sent to ${fullName(person)}` });
+        if (next.state === "refused") setNotice({ text: `Your reminder to ${fullName(person)} wasn't sent.`, stopped: true });
+      }, () => {});
+    }
+    return () => { live = false; };
+  }, [asked, served, chat.delivery, chat.reread, saved]);
+
+  // Another account, or another session's Inbox: the box goes with what it was opened on.
+  if (writing && (!chatAccountFresh(chat, writing.account) || writing.generation !== generation)) {
+    setWriting(undefined);
+    setNotice({ text: "Your account changed, so the reminder wasn't sent.", stopped: true });
+  } else if (writing && writing.session !== session) setWriting(undefined);
+
+  // The person the row is waiting on: the first in its order (the row's avatar) who can be messaged.
+  const remindee = (item: ShelfItem) => account && served && item.doc && listed?.for === who
+    ? item.waiting_approval.waiting_on.find(({ sub }) => sub && sub !== account.sub && listed.subs.has(sub)) : undefined;
+
+  async function send(to: Writing, key: string, linked: string | undefined, message: ComposerSend) {
+    const check = () => {
+      if (!chatAccountFresh(store.getState().chat, to.account) || store.getState().chatAccount.generation !== to.generation) {
+        throw new Error("Your account changed, so nothing was sent.");
+      }
+      if (!stillWaiting(store.getState().inbox, to)) throw new Error(`${fullName(to.person)} is no longer waiting on this.`);
+    };
+    check();
+    const record = sentKey(to.account, to.item, to.person);
+    // An unsent one may have been sent again from Team chat since: ask before posting another. A failed
+    // question throws, so nothing is posted and the draft stays.
+    const last = readSaved<Sent>(record);
+    if (last?.state === "refused" || last?.state === "discarded") {
+      const now = await outcome(client, to.account, last);
+      check();
+      const current = readSaved<Sent>(record);
+      if (current?.client_id === last.client_id && current.state === last.state) save(record, now);
+      setSaved((n) => n + 1);
+    }
+    const blocked = blocking(record);
+    if (blocked) throw new Error(blocked.state === "sending"
+      ? `Your last reminder to ${fullName(to.person)} is still on its way.`
+      : `You already reminded ${fullName(to.person)} today.`);
+    const { rejoins } = store.getState().chat;
+    const made = await client.chatCreate({ type: "dm", members: [{ kind: "person", id: to.person.sub }] }, to.account);
+    check();
+    const current = store.getState().chat;
+    if (!chatCreationFresh(current, rejoins, made.conv)) throw new Error("That conversation changed. Try again.");
+    store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...current.convs[made.conv] } });
+    const { client_id, state } = await postChat(store, client,
+      { conv: made.conv, account: to.account, membership: rejoins.get(made.conv), draft: key, library: () => linked ?? null }, message);
+    if (state === "refused") throw new Error("The server refused it.");
+    const sent = state === "sent";
+    save(record, { at: Date.now(), conv: made.conv, client_id, state: sent ? "sent" : "sending",
+      ...(sent ? {} : { text: message.text }) } satisfies Sent);
+    setSaved((n) => n + 1);
+    setWriting((now) => now === to ? undefined : now);
+    setNotice({ text: sent ? `Reminder sent to ${fullName(to.person)}` : `Sending your reminder to ${fullName(to.person)}` });
+  }
+
+  const gone = writing && !stillWaiting(inbox, writing);
+  const shelf: ShelfRemind = {
+    offer(item) {
+      const person = remindee(item);
+      if (!person || !account) return;
+      const sent = blocking(sentKey(account, item, person));
+      return { name: firstName(person.name), sending: sent?.state === "sending",
+        sentAt: sent?.state === "sent" ? sent.at : undefined };
+    },
+    writing: writing?.item,
+    start(item) {
+      const person = remindee(item);
+      if (!person || !account) return;
+      setNotice({ text: "" });
+      setWriting({ item, person, account, generation, session });
+    },
+    cancel: () => setWriting(undefined),
+    box: () => writing && <RemindBox key={JSON.stringify([writing.account, writing.item.waiting_approval.plan, writing.person.sub])}
+      writing={writing} gone={!!gone} kept={readSaved<Sent>(sentKey(writing.account, writing.item, writing.person))}
+      onSend={send} onCancel={() => setWriting(undefined)} />,
+  };
+  return { shelf, notice };
+}
+
+function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {
+  writing: Writing; gone: boolean; kept?: Sent; onCancel(): void;
+  onSend(to: Writing, key: string, linked: string | undefined, message: ComposerSend): Promise<void>;
+}) {
+  const { item, person, account } = to;
+  const key = `remind:${JSON.stringify([account.org, account.sub, item.waiting_approval.plan, person.sub])}`;
+  const [text, setText] = useDraftText(key);
+  const [linked, setLinked] = useDraftLink(key);
+  // A new note starts with the item linked, and with an unsent one's text; a kept one stays as it was left.
+  useEffect(() => {
+    if (text) return;
+    if ((kept?.state === "refused" || kept?.state === "discarded") && kept.text) setText(kept.text);
+    if (!linked && item.doc) setLinked({ id: item.doc, title: item.detail ?? "" } as AnalysisDoc);
+  }, []);
+  const name = fullName(person);
+  return (
+    <div className="inbox-shelf-write" onKeyDown={(event) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      onCancel();
+    }}>
+      <Composer compact="message" attach={false} autoFocus draftKey={key} value={text} onText={setText} disabled={gone}
+        placeholder={`Message ${firstName(person.name)}`} label={`Reminder to ${name}`}
+        onSend={(message) => onSend(to, key, linked?.id, message)}
+        notice={gone
+          ? <p role="alert" className="text-xs text-sap">{name} is no longer waiting on this, so nothing was sent.</p>
+          : <p className="text-xs text-ink-3">Direct message to {name}</p>}
+        actions={<button type="button" className={`${quiet} h-6 px-[9px] text-xs`} onClick={onCancel}>Cancel</button>} />
+    </div>
+  );
+}

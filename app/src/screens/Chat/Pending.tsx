@@ -11,6 +11,7 @@ import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
 import { personName, useChatPeople } from "./people";
+import { discardReminder } from "../Inbox/inboxDrafts";
 
 /* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
 export function newClientId(): string {
@@ -65,7 +66,18 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
   const chat = useAppState((s) => s.chat);
   const account = verifiedChatAccount(chat);
   const membership = chat.rejoins.get(conv);
-  return async ({ text, mentions: resolved, here, files = [] }: ComposerSend) => {
+  return async (send: ComposerSend) => {
+    await postChat(store, client, { conv, root, account, membership, library, notified }, send);
+  };
+}
+
+/* The one send path. `draft` keys the reused client_id when the text is not the conversation's own draft (the
+   Inbox's reminder). Resolves with what the daemon answered. */
+export async function postChat(store: ReturnType<typeof useStore>, client: DaemonClient,
+  { conv, root, account, membership, library, notified, draft }: {
+    conv: string; root?: number; account: ReturnType<typeof verifiedChatAccount>; membership?: number;
+    library?: () => string | null; notified?: () => number | undefined; draft?: string;
+  }, { text, mentions: resolved, here, files = [] }: ComposerSend): Promise<{ client_id: string; state?: string }> {
     // ChatSendDTO counts Unicode code points in the full body, including expanded pastes.
     // Validate before staging any files, since a rejected post would leave them in the outbox.
     if (!text.trim()) throw new Error("Add a message before sending.");
@@ -84,7 +96,7 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
         || current.rejoins.get(conv) !== membership;
     };
     if (stale()) throw changed();
-    const identity = draftIdentity(chatDraftKey(store.getState().chat, conv, root));
+    const identity = draftIdentity(draft ?? chatDraftKey(store.getState().chat, conv, root));
     const doc = library?.() ?? null;
     // Directory results can change while the same draft is open. Replay the original recipients.
     let attempt = attempts.get(identity);
@@ -107,12 +119,15 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
       keys.push(file);
     }
     if (stale()) throw changed();
+    let answered: string | undefined;
     await sendChatPending(store, { conv, root, client_id }, async () => {
       attempt.unresolvedPosts++;
       try {
-        return await client.chatPost(conv, { text, client_id, ...(root ? { root } : {}),
+        const row = await client.chatPost(conv, { text, client_id, ...(root ? { root } : {}),
           ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
           ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) }, account);
+        answered = row.state;
+        return row;
       } catch (error) {
         // A refusal before queue insertion resolves only this POST. An older
         // lost response still requires replaying the identical files and id.
@@ -124,7 +139,7 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
       }
     }, () => !stale());
     if (attempts.get(identity) === attempt) attempts.delete(identity);
-  };
+    return { client_id, state: answered };
 }
 
 /* One message on its way: dimmed while it waits; refused, the reason, Send again and Discard. `removed`:
@@ -173,6 +188,8 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
               if (!conv) throw new Error("Missing conversation.");
               // Gone, or chat off: no account to hold it to. The daemon discards only its own account's rows.
+              // Before the call: the app may quit once the row is gone, and that would read as delivered.
+              discardReminder(pending.client_id);
               await client.chatDiscard(conv, pending.client_id, removed ? undefined : requireAccount());
               if (!fresh()) return;
               store.dispatch({ type: "chat_pending", mode: "discard", pending });
