@@ -91,15 +91,16 @@ def _claim_cull() -> bool:
     return cull.claim(time.time())
 
 
-def _git_stamp(snap: list[dict]) -> tuple:
-    """The git files of the worktrees a snapshot shows, stamped without git
-    (status_cache.stamp): a commit, a stage or a ref move in one of them changes
-    it, so a read is due. Nothing for a workspace with no base or no folder."""
-    out = []
+def _git_stamp(snap: list[dict]) -> dict[str, tuple]:
+    """Each shown worktree's git stamp, without git (status_cache.stamp): a
+    commit, a stage or a ref move in one of them changes it, and so does its
+    safety look coming due, so a read is due. Nothing for a workspace with no
+    base or no folder."""
+    out = {}
     for ws in snap:
         if ws.get("base_branch") and ws.get("path") and os.path.isdir(ws["path"]):
-            out.append(status_cache.stamp(ws["path"], ws["base_branch"]))
-    return tuple(out)
+            out[ws["path"]] = status_cache.stamp(ws["path"], ws["base_branch"])
+    return out
 
 
 def _cull_in_background() -> None:
@@ -994,7 +995,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
     poller, bar, delivered_at = _start_status(), None, 0.0
     scoped_at = 0.0
     seen_version, refreshed_at, drawn_at, quiet, last_clock = None, 0.0, 0.0, False, ""
-    git_at, git_seen = 0.0, None     # the last git stamp check, and the stamp the view was read with
+    git_at, git_seen = 0.0, {}       # the last git stamp check, and the stamps the view was read with
     last_frame: tuple | None = None  # what is on screen; None forces a repaint
     if poller is not None and (own_pane := tmux.DIALECT.own_pane()):
         from brindle.pro import status as org_status
@@ -1072,7 +1073,6 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         # or when the tmux look is due. A tick that is neither only redraws, below.
         snap_changed = stale or time.time() - refreshed_at >= TMUX_LOOK_SECONDS
         if snap_changed:
-            git_seen = _git_stamp(snap)   # before the read: a change during it is seen next time
             try:
                 panes = look.take(time.time())
             except tmux.TmuxTimeout as e:
@@ -1084,6 +1084,11 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 pilot = view.autopilot_entry(db, repo_root, panes=panes, root_id=own_root)
             stale = False
             seen_version, refreshed_at = db.data_version(), time.time()
+            # The stamps after this read are the baseline, as status_cache keeps its
+            # fingerprint from after counting (git status can rewrite the index, which
+            # would otherwise read again). A change in the instant between the count
+            # and this stamp is left to the safety look (TTL, below the top level).
+            git_seen = _git_stamp(snap)
         # Re-rendered every pass: folding, filtering and `?` change it between refreshes.
         drawn_at = time.time()
         if state.help:
