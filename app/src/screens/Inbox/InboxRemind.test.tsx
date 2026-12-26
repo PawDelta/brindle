@@ -155,7 +155,8 @@ it.each(["Ping", "Pong"])("delivers one message when Team chat resends the refus
   await act(async () => release());
   await deliver(daemon);
 
-  expect(daemon.data.chat!.messages.c_dm1.map((m) => m.text)).toEqual(["Ping"]);
+  // Every conversation: the fake opens a new direct message each time.
+  expect(Object.values(daemon.data.chat!.messages).flat().map((m) => m.text)).toEqual(["Ping"]);
 });
 
 it("posts nothing when an older lookup saves a refusal before the send's own finds the delivery", async () => {
