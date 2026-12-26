@@ -651,6 +651,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
+  useEffect(() => setListing({ state: "loading" }), [listingScope, session, includeDrafts, archived]);
   useEffect(load, [load, changes, planChanges]);
   const reload = () => {
     libraryChanged();
