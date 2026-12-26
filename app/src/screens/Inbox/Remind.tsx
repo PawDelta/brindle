@@ -271,7 +271,8 @@ function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {
   useEffect(() => {
     if (text) return;
     if ((kept?.state === "refused" || kept?.state === "discarded" || kept?.state === "posting") && kept.text) setText(kept.text);
-    const doc = kept?.library ?? item.doc;
+    // A reminder still posting comes back with the link it was saved with, or none; a new one starts with the item's.
+    const doc = kept?.state === "posting" ? kept.library : item.doc;
     if (!linked && doc) setLinked({ id: doc, title: item.detail ?? "" } as AnalysisDoc);
   }, []);
   const name = fullName(person);

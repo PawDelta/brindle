@@ -283,14 +283,19 @@ it("sends again with the same key when a lost reply means the engine never got t
   const post = vi.spyOn(client, "chatPost");
   post.mockImplementationOnce(() => Promise.reject(new DaemonError("unreachable", "No answer from the engine.", 0)));
   const first = open();
-  await press((await write("Ping")).box);
+  const sent = await write("Ping");
+  fireEvent.click(sent.shelf.getByRole("button", { name: "Remove the Library link" }));
+  await press(sent.box);
   first.unmount();
 
   clearChatDrafts();
   open();
   const { shelf, box } = await write("Ping");
+  // The restored composer has no link, as the reminder was saved, and so the replay carries none either.
+  expect(shelf.queryByTestId("library-linked")).toBeNull();
   await press(box);
 
+  expect(post.mock.calls[1][1].library).toBeUndefined();
   expect(post.mock.calls[1][1].client_id).toBe(post.mock.calls[0][1].client_id);
   expect(daemon.chatSent).toHaveLength(1);
   expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
