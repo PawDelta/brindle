@@ -519,7 +519,8 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
       // Answered or dismissed, a visual asks nothing more; read, only when the engine says it no longer
       // waits (a question waits for its answer). Out of the Inbox and its badge at once, then read afresh.
       // An event recorded before they named their revision only asks for that fresh read.
-      const { visual: id, rev: said } = e.payload;
+      // A plan's verdict names the plan's revision as ``rev``, and its card's as ``visual_rev``.
+      const { visual: id, rev: own, visual_rev: said = own } = e.payload;
       if (typeof id !== "string" || typeof said !== "number" || (e.kind === "visual.read" && e.payload.pending !== false)) return { ...state, stale: true };
       // An older revision's event can come after a newer one's: the newest settled stands.
       const rev = Math.max(said, state.settledVisuals[id]?.rev ?? 0);

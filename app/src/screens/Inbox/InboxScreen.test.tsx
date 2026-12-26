@@ -502,8 +502,9 @@ describe("inbox", () => {
     const reads: ((items: InboxItemDTO[]) => void)[] = [];
     const held = vi.spyOn(client, "inbox").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
     const readEvent = (rev?: number) => daemon.publish("visual.read", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev, pending: false } });
-    // Nor does one recorded before events named a revision.
-    await act(async () => { void sync.refresh(); readEvent(1); readEvent(); });
+    // Nor does one recorded before events named a revision, or an older plan verdict whose plan had edits of its own.
+    const verdict = () => daemon.publish("visual.answered", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev: 3, visual_rev: 1, option: "redirected" } });
+    await act(async () => { void sync.refresh(); readEvent(1); readEvent(); verdict(); });
     expect(waits()).toBe(true);
     await act(async () => reads[0]!(daemon.data.inbox));
     expect(waits()).toBe(true);
